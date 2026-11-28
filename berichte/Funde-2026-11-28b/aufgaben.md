@@ -3,7 +3,7 @@
 Zweite Nur-Lesen-Durchsicht (16:34 bis 18:32, Experimente auf Kopien: simulierte Uhr, Mutationstests, Fuzzing, statische
 Scans). Entschieden von Marco am 28.11.2026 („wie vorgeschlagen“). Abarbeitung nach dem Skill `aufgaben-abarbeitung`;
 Regeln aus `CLAUDE.md` gelten: lokal committen, kein Push, kein Tag, kein Versionsbump, kein Build. Keine
-Sicherheitsfunde in dieser Liste (die fünf Härtungspunkte bleiben bewusst draußen und werden getrennt besprochen).
+Sicherheitsfunde in dieser Liste.
 
 ## Statustabelle
 
@@ -79,5 +79,4 @@ Jeder neue Test muss die Mutante töten (Gegenprobe per Hand).
 - Belege und Rohnotizen: `C:\Users\mbruv\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\side-session-notes\local_32c64af7-4a60-4bb8-97d4-472e6367880b\runde2-bericht.md`.
 - Die GUI-Suite ist unter Last und mit umgelenktem Temp-Ordner unzuverlässig (`test_ohne_nachfrage_*`,
   `test_sicherung_vor_loeschen_per_schalter`); Tests im ruhigen Lauf und mit normalem Temp-Ordner prüfen.
-- Nicht in der Liste: fünf Härtungspunkte zu manipulierten Termin-Dateien, Namenslängen, einem Thread-Rennen und
-  HTML in Statuszeilen (nur im Scratchpad).
+- Nicht in der Liste: Härtungspunkte (Sicherheitsbezug, Details nach dem Release); H1 bis H4 sind umgesetzt, H5 siehe C45.
