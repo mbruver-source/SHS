@@ -28,6 +28,12 @@ class TestZahlen(unittest.TestCase):
         for ungueltig in (None, "", "  ", "abc", "-1", "1,2,3", "NaN", "Infinity", "1e999999"):
             self.assertIsNone(lr.dezimal_lesen(ungueltig), ungueltig)
 
+    def test_km_satz_mit_punkt_und_drei_nachkommastellen_bleibt_ein_satz(self):
+        """Der Satz kennt keinen Tausenderpunkt: „1.234“ ist 1,234 €/km (Durchsicht 28.11.2026, Mutationstest)."""
+        self.assertEqual(lr.km_satz_lesen("1.234"), Decimal("1.234"))
+        self.assertEqual(lr.km_satz_lesen("0,355"), Decimal("0.355"))
+        self.assertIsNone(lr.km_satz_lesen("12.345"))  # über der Obergrenze von 10, kein Tausendertrenner
+
     def test_tausenderpunkt_bei_km_und_pauschale(self):
         self.assertEqual(lr.km_lesen("1.234"), Decimal("1234.0"))
         self.assertEqual(lr.km_lesen("1.234,5"), Decimal("1234.5"))
@@ -103,6 +109,20 @@ class TestRechnung(unittest.TestCase):
         v["wertungsrichter_4"] = "Dora Neu"
         self.assertEqual(lr.abrechnungszeilen(v)[0].km, Decimal("10.0"))
 
+    def test_fuenfter_richter_wird_gelesen_sechster_nicht(self):
+        """Durchsicht 28.11.2026 (Mutationstest): Position 5 ist die letzte, 6 gibt es nicht."""
+        eingaben = {5: {"km": "12"}, 6: {"km": "99"}}
+        text = lr.richter_eingaben_als_text(eingaben)
+        self.assertEqual(list(json.loads(text)), ["5"])
+        gelesen = lr.richter_eingaben_lesen({"lr_abrechnung": json.dumps({"5": {"km": "12"}, "6": {"km": "99"}})})
+        self.assertEqual(list(gelesen), [5])
+        v = _veranstaltung(wertungsrichter_5="Eva Eck", wertungsrichter_6="Gibt Es Nicht", lr_abrechnung=text)
+        self.assertEqual([(z.nummer, z.km) for z in lr.abrechnungszeilen(v) if z.nummer > 2], [(5, Decimal("12.0"))])
+
+    def test_eingabe_wird_auf_20_zeichen_gekuerzt(self):
+        gelesen = lr.richter_eingaben_lesen({"lr_abrechnung": json.dumps({"1": {"km": "1" * 30}})})
+        self.assertEqual(gelesen[1]["km"], "1" * 20)
+
     def test_keine_richter(self):
         self.assertEqual(lr.abrechnungszeilen(None), [])
         self.assertEqual(lr.abrechnungszeilen({"verein": "x", "datum": "2026-01-01"}), [])
@@ -144,6 +164,20 @@ class TestBetragInWorten(unittest.TestCase):
         }
         for betrag, erwartet in faelle.items():
             self.assertEqual(lr.betrag_in_worten(Decimal(betrag)), erwartet, betrag)
+
+    def test_zehnergrenzen_und_achtziger(self):
+        """Durchsicht 28.11.2026 (Mutationstest): 19/20/21 und 80-89 waren nicht abgedeckt."""
+        faelle = {
+            "19.00": "neunzehn Euro", "20.00": "zwanzig Euro", "21.00": "einundzwanzig Euro",
+            "22.00": "zweiundzwanzig Euro", "80.00": "achtzig Euro", "81.00": "einundachtzig Euro",
+            "85.50": "fünfundachtzig Euro und fünfzig Cent", "89.00": "neunundachtzig Euro", "90.00": "neunzig Euro",
+            "0.20": "null Euro und zwanzig Cent", "0.21": "null Euro und einundzwanzig Cent",
+            "0.85": "null Euro und fünfundachtzig Cent",
+        }
+        for betrag, erwartet in faelle.items():
+            self.assertEqual(lr.betrag_in_worten(Decimal(betrag)), erwartet, betrag)
+        for n in range(0, 100):  # keine Zahl unter 100 löst einen Fehler aus
+            self.assertTrue(lr.zahl_in_worten(n))
 
     def test_zahl_in_worten_grenzen(self):
         self.assertEqual(lr.zahl_in_worten(1), "eins")

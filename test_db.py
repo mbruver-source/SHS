@@ -166,6 +166,19 @@ class TestDatenbank(unittest.TestCase):
         if os.path.exists(self.pfad):
             os.remove(self.pfad)
 
+    def test_status_und_ergebnis_ohne_commit_angabe_sind_dauerhaft(self):
+        """Durchsicht 28.11.2026 (Mutationstest): Der Standard `commit=True` von setze_ergebnis_status und
+        eintragen_ergebnis wird vom Rückhol-Import und anderen Aufrufern genutzt; nach dem Neuverbinden muss
+        der Stand noch da sein."""
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="D", vorname="V", rufname_hund="H", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=1))
+        eintragen_ergebnis(self.conn, tid, "Trümmerfeld", 50, 30)
+        setze_ergebnis_status(self.conn, tid, True, False)
+        neu = self._neu_verbinden()
+        ergebnis = get_ergebnis(neu, tid)
+        self.assertEqual((ergebnis["suche_truemmerfeld"], ergebnis["anzeige_truemmerfeld"]), (50, 30))
+        self.assertTrue(ergebnis["disqualifiziert"])
+
     def _neu_verbinden(self):
         """Schließt die aktuelle Verbindung und öffnet eine neue auf dieselbe Termin-
         Datei (führt dabei die Migrationen erneut aus) - simuliert, dass die Anwendung
@@ -3159,6 +3172,84 @@ class TestZeitplan(unittest.TestCase):
         zeilen = next(p["zeilen"] for p in berechne_zeitplan(self.conn) if p["richter_id"] == r1)
         zeiten = [(z["typ"], z["start"].strftime("%H:%M"), z["ende"].strftime("%H:%M")) for z in zeilen]
         self.assertEqual(zeiten[3:], [("pause", "09:35", "10:05"), ("pruefung", "10:05", "10:15")])
+
+    def test_feste_pause_vor_dem_ersten_block(self):
+        """Durchsicht 28.11.2026 (Mutationstest): Liegt die feste Pause vor dem ersten Block (Position 0), steht sie
+        ganz vorn; es wird kein „laufender“ Block gesucht."""
+        self._dk_teams(1, 3)
+        r1 = add_zeitplan_richter(self.conn)
+        add_zeitplan_pruefungsblock(self.conn, r1, "DK", 1, "Trümmerfeld", 10)    # 09:00-09:30
+        self.assertEqual(add_zeitplan_pause_bei_allen(self.conn, "08:00", 15, "Frühstück", fest=True),
+                         [("Richter 1", "09:00")])  # die Pause beginnt frühestens nach dem Planstart
+        eintraege = list_zeitplan_eintraege(self.conn, r1)
+        self.assertEqual([e["bezeichnung"] or e["art"] for e in eintraege], ["Frühstück", "DK"])
+        self.assertEqual(eintraege[0]["fest_um"], "08:00")
+
+    def test_feste_pause_schwelle_genau_15_minuten(self):
+        """Durchsicht 28.11.2026 (Mutationstest): Begann der laufende Block genau 15 Minuten vorher, wird er
+        nicht verschoben; bei 14 Minuten rückt er hinter die Pause."""
+        self._dk_teams(1, 3)
+        for i in range(3):
+            self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=10 + i, nachname=f"E{i}")
+        for pause, erwartet in (("09:45", ["DK", "ED", "Mittag"]), ("09:44", ["DK", "Mittag", "ED"])):
+            with self.subTest(pause=pause):
+                r1 = add_zeitplan_richter(self.conn)
+                add_zeitplan_pruefungsblock(self.conn, r1, "DK", 1, "Trümmerfeld", 10)    # 09:00-09:30
+                add_zeitplan_pruefungsblock(self.conn, r1, "ED", 1, "Trümmerfeld", 10)    # 09:30-10:00
+                add_zeitplan_pause_bei_allen(self.conn, pause, 30, "Mittag", fest=True)
+                self.assertEqual([e["bezeichnung"] or e["art"] for e in list_zeitplan_eintraege(self.conn, r1)], erwartet)
+                loesche_zeitplan_richter(self.conn, r1)
+
+    def test_feste_pause_rueckt_den_ersten_kurz_laufenden_block_hinter_sich(self):
+        """Durchsicht 28.11.2026 (Mutationstest): Auch der erste Block (Position 1 der Prüfung) zählt als „laufend“:
+        Pause 09:05, Block A begann 09:00 -> A rückt hinter die Pause."""
+        self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1, nachname="A")
+        self._teilnehmer("ED", 1, "Flächensuche", startnummer=2, nachname="B")
+        r1 = add_zeitplan_richter(self.conn)
+        add_zeitplan_pruefungsblock(self.conn, r1, "ED", 1, "Trümmerfeld", 10)    # 09:00-09:10
+        add_zeitplan_pruefungsblock(self.conn, r1, "ED", 1, "Flächensuche", 10)   # 09:10-09:20
+        add_zeitplan_pause_bei_allen(self.conn, "09:05", 5, "Kaffee", fest=True)
+        self.assertEqual([e["bezeichnung"] or e["disziplin"] for e in list_zeitplan_eintraege(self.conn, r1)],
+                         ["Kaffee", "Trümmerfeld", "Flächensuche"])
+
+    def test_feste_pause_block_endet_genau_zur_pausenzeit(self):
+        """Durchsicht 28.11.2026 (Mutationstest): Endet der Block genau zur Pausenzeit, läuft er nicht mehr - die
+        Pause folgt ihm, auch wenn er erst 10 Minuten vorher begann."""
+        self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1, nachname="A")
+        self._teilnehmer("ED", 1, "Flächensuche", startnummer=2, nachname="B")
+        r1 = add_zeitplan_richter(self.conn)
+        add_zeitplan_pruefungsblock(self.conn, r1, "ED", 1, "Trümmerfeld", 10)    # 09:00-09:10
+        add_zeitplan_pruefungsblock(self.conn, r1, "ED", 1, "Flächensuche", 10)   # 09:10-09:20
+        self.assertEqual(add_zeitplan_pause_bei_allen(self.conn, "09:10", 5, "Kaffee", fest=True),
+                         [("Richter 1", "09:10")])
+        self.assertEqual([e["bezeichnung"] or e["disziplin"] for e in list_zeitplan_eintraege(self.conn, r1)],
+                         ["Trümmerfeld", "Kaffee", "Flächensuche"])
+
+    def test_ueberschneidung_grenzfaelle_abstand_und_leere_bloecke(self):
+        """Durchsicht 28.11.2026 (Mutationstest): Start genau Ende + Mindestabstand ist erlaubt, eine Minute früher
+        nicht; Start == Ende ist bei Abstand 0 erlaubt, sonst „zu wenig Abstand“, aber nicht „gleichzeitig“; Pausen
+        und leere Blöcke (teilnehmer None) zählen nicht."""
+        import datetime
+
+        from db import _ueberschneidungen_in_zeilen
+
+        basis = datetime.datetime(2026, 11, 14, 9, 0)
+
+        def zeile(start_min, ende_min, tid=1, typ="pruefung"):
+            return {"typ": typ, "teilnehmer": {"id": tid} if typ == "pruefung" else None, "eintrag_id": start_min,
+                    "start": basis + datetime.timedelta(minutes=start_min), "ende": basis + datetime.timedelta(minutes=ende_min)}
+
+        def konflikte(zweiter, abstand):
+            return _ueberschneidungen_in_zeilen([(1, [zeile(0, 10)]), (2, [zweiter])], abstand)
+
+        self.assertEqual(konflikte(zeile(20, 30), 10), [])                       # genau Ende + 10: frei
+        self.assertEqual([k["gleichzeitig"] for k in konflikte(zeile(19, 29), 10)], [False])  # eine Minute zu früh
+        self.assertEqual(konflikte(zeile(10, 20), 0), [])                        # Rücken an Rücken, Abstand 0
+        self.assertEqual([k["gleichzeitig"] for k in konflikte(zeile(10, 20), 10)], [False])  # Abstand zu klein
+        self.assertEqual([k["gleichzeitig"] for k in konflikte(zeile(5, 15), 0)], [True])
+        leer = dict(zeile(5, 5), teilnehmer=None)
+        self.assertEqual(konflikte(leer, 10), [])
+        self.assertEqual(konflikte(zeile(5, 15, typ="pause"), 10), [])
 
     def test_feste_pausenzeit_nur_wenn_lesbar(self):
         # R-B20 (Verifikation B26): fremde Werte aus einer Datei zählen nicht.

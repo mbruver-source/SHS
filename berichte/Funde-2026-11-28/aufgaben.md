@@ -16,7 +16,7 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | A4 „&“ in Checklistentexten und Richternamen | S | erledigt | Commit „Ein „&“ in Checklistenpunkten und Richternamen bleibt sichtbar“ | – | |
 | A5 Doku-Korrekturen (README_CONTAINER, Handbuch) | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |
 | A6 Kleinigkeiten `web_sync` | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |
-| A7 Testlücken schließen | M | offen | | | nur Tests, Code ist laut Lesen korrekt |
+| A7 Testlücken schließen | M | erledigt | Commit „Tests für Randfälle der Abrechnung, des Zeitplans und des Speicherns“ | – | `commit=True` der Web-Funktionen bleibt offen (nur mit PostgreSQL prüfbar) |
 | A9 Hinweis zur neuen PO in der Auswertung (R2) | S | erledigt | Commit „Hinweis zum geteilten Platz 1 in der Auswertung ab der neuen PO“ | – | |
 | A10 R18 Hinweis unter 8 Teilnehmern | S | erledigt | Commit „Hinweis, wenn eine Prüfung weniger als 8 Teilnehmer hat (R18)“ | – | Zählung je Art + LK (Annahme, siehe Entscheidungen) |
 | A11 R10 Rückfrage Mindestalter 15 Monate | S | erledigt | Commit „Rückfrage, wenn ein Hund am Prüfungstag jünger als 15 Monate wäre (R10)“ | – | nur Rückfrage |
