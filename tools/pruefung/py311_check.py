@@ -34,7 +34,7 @@ for ordner, dirs, dateien in os.walk(ROOT):
             befunde.append((rel, e.lineno, "SyntaxError " + str(e)))
             continue
         for knoten in ast.walk(baum):
-            if isinstance(knoten, ast.TypeAlias):
+            if "TypeAlias" in dir(ast) and isinstance(knoten, ast.TypeAlias):  # ast.TypeAlias gibt es erst ab 3.12
                 befunde.append((rel, knoten.lineno, "type-Anweisung (3.12)"))
             if isinstance(knoten, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and getattr(knoten, "type_params", None):
                 befunde.append((rel, knoten.lineno, "Typparameter [T] (3.12)"))

@@ -249,7 +249,9 @@ class BeagleKlickZaehler(QObject):
         bild.installEventFilter(self)
 
     def eventFilter(self, beobachtet, ereignis) -> bool:  # type: ignore[override]
-        if (beobachtet is self._bild and ereignis.type() == QEvent.MouseButtonPress
+        # getattr: Räumt die Speicherbereinigung das Objekt ab, bevor Qt den Filter entfernt hat, fehlen die
+        # Attribute schon (CI 28.11.2026: AttributeError beim Abbau von GUI-Tests).
+        if (beobachtet is getattr(self, "_bild", None) and ereignis.type() == QEvent.MouseButtonPress
                 and ereignis.button() == Qt.LeftButton):
             self.klick()
         return False
