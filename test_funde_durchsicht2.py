@@ -200,7 +200,29 @@ class TestHaertungSicherungUndDownloads(unittest.TestCase):  # H3, H4
     def test_zu_lange_dateinamen_gelten_nicht_als_sicher(self):
         import db_sicherung
         self.assertTrue(db_sicherung._ist_sicherer_dateiname("a" * 190 + ".sqlite"))
+        self.assertTrue(db_sicherung._ist_sicherer_dateiname("a" * 200))
+        self.assertFalse(db_sicherung._ist_sicherer_dateiname("a" * 201))
         self.assertFalse(db_sicherung._ist_sicherer_dateiname("a" * 250 + ".sqlite"))
+
+    def test_kopie_mit_ungueltigen_startnummern_wird_mit_klarem_text_abgelehnt(self):
+        # Ein Termin mit Werten, die die Oberfläche nie zulässt (nur über Fremddatei), lässt sich nicht
+        # veröffentlichen; die Meldung nennt den Grund (Randfall der Härtung H2).
+        for spalte_tabelle, wert, erwartet in (
+                ("veranstaltung", "DK1=1-20,DK2=10-30", "überschneiden"),
+                ("veranstaltung", "DK1=1-5000", "ungültig"),
+                ("teilnehmer", 0, "Startnummer 0 ist ungültig"),
+                ("teilnehmer", 1500, "Startnummer 1500 ist ungültig")):
+            quelle = db.init_db(":memory:")
+            db.set_veranstaltung(quelle, verein="V", datum="2027-01-01")
+            _neu(quelle, art="DK", stufe=1, disziplin=None)
+            if spalte_tabelle == "veranstaltung":
+                quelle.execute("UPDATE veranstaltung SET startnummer_bereiche = ?", (wert,))
+            else:
+                quelle.execute("UPDATE teilnehmer SET startnummer = ?", (wert,))
+            quelle.commit()
+            with self.assertRaises(ValueError) as fehler:
+                db.kopiere_termin_daten(quelle, db.init_db(":memory:"))
+            self.assertIn(erwartet, str(fehler.exception))
 
     def test_bereinigung_uebersteht_bereits_entfernten_eintrag(self):
         import time
