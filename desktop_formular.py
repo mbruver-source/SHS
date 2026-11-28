@@ -312,7 +312,6 @@ class FormularImportTab(QWidget):
             return
         except sqlite3.Error as exc:
             _import_db_fehler_melden(self, exc, self.conn, vorher)
-            self.aktualisieren()
             return
         _import_ergebnis_melden(self, ergebnis)
         if ergebnis.importiert:
@@ -339,7 +338,6 @@ class FormularImportTab(QWidget):
                 ergebnis = importiere_anmeldeformular_pdf(self.conn, pfade)
         except sqlite3.Error as exc:
             _import_db_fehler_melden(self, exc, self.conn, vorher)
-            self.aktualisieren()
             return
         _import_ergebnis_melden(self, ergebnis, "Datei(en) nicht importiert:")
         if ergebnis.importiert:

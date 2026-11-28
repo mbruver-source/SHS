@@ -857,6 +857,34 @@ def test_formular_import_tab_anmeldeformulare_importieren_zeigt_zusammenfassung(
     assert QApplication.clipboard().text() == text
 
 
+@pytest.mark.parametrize("weg", ["oma", "formular"])
+def test_formular_import_schreibfehler_meldet_genau_einmal(qtbot, conn, tmp_path, monkeypatch, weg):
+    """Durchsicht 28.11.2026: Nach einem Schreibfehler mitten im OMA- bzw. Anmeldeformular-Import rief der
+    Reiter eine nicht vorhandene Methode auf (AttributeError nach der eigentlichen Meldung)."""
+    import sqlite3
+
+    datei = tmp_path / "x.csv"
+    datei.write_bytes(b"x")
+    monkeypatch.setattr("app.QFileDialog.getOpenFileName", lambda *a, **k: (str(datei), ""))
+    monkeypatch.setattr("app.QFileDialog.getOpenFileNames", lambda *a, **k: ([str(datei)], ""))
+
+    def _schreibfehler(*a, **k):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr("desktop_formular.importiere_teilnehmer_aus_oma", _schreibfehler)
+    monkeypatch.setattr("desktop_formular.importiere_anmeldeformular_pdf", _schreibfehler)
+    gemeldet = []
+    monkeypatch.setattr("desktop_formular._import_db_fehler_melden", lambda *a, **k: gemeldet.append(a[1]))
+
+    tab = FormularImportTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    knopf = "OMA-Export importieren…" if weg == "oma" else "Anmeldeformulare (PDF) importieren…"
+    qtbot.mouseClick(next(b for b in tab.findChildren(QPushButton) if b.text() == knopf), Qt.MouseButton.LeftButton)
+
+    assert len(gemeldet) == 1 and isinstance(gemeldet[0], sqlite3.OperationalError)
+
+
 def test_letzter_import_auch_aus_dem_reiter_teilnehmer(qtbot, termin, tmp_path, monkeypatch):
     """UX-Test 2026-11, T2: Ein Import aus dem Reiter „Teilnehmer“ landet ebenfalls unter
     „Letzter Import“ im Reiter „Formular-Import“; ein zweiter Import ersetzt den Text, ohne

@@ -12,7 +12,7 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 |---|---|---|---|---|---|
 | A1 Demo-Layout-Test kippt am 01.01.2027 | S | erledigt | siehe Commit „Erklärfenster der Demo springt nach der neuen PO nicht mehr dreimal“ | – (nicht messbar) | zeitkritisch, vor dem Jahreswechsel |
 | A2 Fortschritt.md nach `historie/2026-11.md` | M | offen | | | am 30.11. fällig, Skript statt Handarbeit |
-| A3 Formular-Import: fehlendes `aktualisieren()` | S | offen | | | |
+| A3 Formular-Import: fehlendes `aktualisieren()` | S | erledigt | Commit „Formular-Import: nach einem Schreibfehler kein zweiter Fehler mehr“ | – | |
 | A4 „&“ in Checklistentexten und Richternamen | S | offen | | | |
 | A5 Doku-Korrekturen (README_CONTAINER, Handbuch) | S | offen | | | |
 | A6 Kleinigkeiten `web_sync` | S | offen (wartet auf R5) | | | |

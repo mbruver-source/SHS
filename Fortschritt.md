@@ -12,6 +12,7 @@ Entscheidungen: `berichte/Funde-2026-11-28/aufgaben.md`. Abarbeitung nach dem Sk
   (kein Verankern). Der Test `test_demo_erklaerfenster_bleibt_im_bildschirm_und_springt_nicht_doppelt` ist wie der
   Schwestertest auf `heute` in {31.12.2026, 02.01.2027} parametrisiert; Gegenprobe ohne die Änderung scheitert für
   den 02.01.2027. Am echten Bildschirm nicht gesehen.
+- **A3 Formular-Import:** `desktop_formular.py` rief nach einem Schreibfehler (OMA- und Anmeldeformular-Import) die nicht vorhandene Methode `self.aktualisieren()` auf (`AttributeError` nach der eigentlichen Meldung). Die Aufrufe entfallen; der Reiterwechsel im Hauptfenster aktualisiert wie beim CSV-Import. Test `test_formular_import_schreibfehler_meldet_genau_einmal` (beide Wege), Gegenprobe scheitert.
 
 ## 23.11.2026: macOS-Erststart mit Bild in Handbuch und Website (Marco, committet ohne Build)
 
