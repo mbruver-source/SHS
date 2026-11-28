@@ -132,6 +132,8 @@ from db_stamm import (  # noqa: F401
     bereiche_automatisch_berechnen,
     datum_anzeige,
     datum_oder_none,
+    hund_alter_in_monaten,
+    MINDESTALTER_HUND_MONATE,
     delete_teilnehmer,
     dk_mindestabstand,
     fehlende_startnummern_je_pruefung,

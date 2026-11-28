@@ -723,6 +723,17 @@ def lies_datum(text: str | None) -> datetime.date | None:
     except ValueError:
         raise ValueError(f"„{wert}“ ist kein gültiges Datum – diesen Tag gibt es nicht") from None
 
+#: R10 (PO 01.07.2022, II.1.1, Marco 28.11.2026): Hunde müssen am Prüfungstag mindestens so viele Monate alt sein.
+MINDESTALTER_HUND_MONATE = 15
+
+def hund_alter_in_monaten(wurftag: str | None, stichtag: str | None) -> int | None:
+    """Volle Monate zwischen Wurftag und Stichtag (Prüfungsdatum). None, wenn eines der Daten fehlt oder
+    nicht lesbar ist; negativ, wenn der Wurftag nach dem Stichtag liegt (dann greift die Zukunftsprüfung)."""
+    geboren, tag = datum_oder_none(wurftag), datum_oder_none(stichtag)
+    if geboren is None or tag is None:
+        return None
+    return (tag.year - geboren.year) * 12 + tag.month - geboren.month - (1 if tag.day < geboren.day else 0)
+
 def normalisiere_datum(text: str | None) -> str | None:
     """Wandelt eine Datumseingabe (siehe lies_datum) in die Speicherform JJJJ-MM-TT um.
     None bei leerem Wert, ValueError bei ungültigem Datum."""

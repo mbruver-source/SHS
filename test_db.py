@@ -2614,6 +2614,28 @@ class TestPunktgrenzen(unittest.TestCase):
             self.assertIn(f"anzeige_{disziplin} BETWEEN 0 AND {db.ANZEIGE_MAX}", " ".join(db.SCHEMA.split()))
 
 
+class TestHundeAlter(unittest.TestCase):
+    """R10 (PO 01.07.2022, II.1.1, Marco 28.11.2026): Mindestalter 15 Monate am Prüfungstag."""
+
+    def test_volle_monate(self):
+        from db import MINDESTALTER_HUND_MONATE, hund_alter_in_monaten
+
+        self.assertEqual(MINDESTALTER_HUND_MONATE, 15)
+        self.assertEqual(hund_alter_in_monaten("2025-01-15", "2026-04-14"), 14)
+        self.assertEqual(hund_alter_in_monaten("2025-01-15", "2026-04-15"), 15)
+        self.assertEqual(hund_alter_in_monaten("2025-01-31", "2025-02-28"), 0)  # Monatsende: noch kein voller Monat
+        self.assertEqual(hund_alter_in_monaten("15.01.2025", "2026-04-15"), 15)  # beide Schreibweisen
+        self.assertEqual(hund_alter_in_monaten("2027-01-01", "2026-12-31"), -1)  # Wurftag nach dem Prüfungstag
+
+    def test_fehlende_oder_unlesbare_daten(self):
+        from db import hund_alter_in_monaten
+
+        for wurftag, stichtag in ((None, "2026-01-01"), ("2025-01-01", None), ("", "2026-01-01"),
+                                  ("31.02.2025", "2026-01-01"), ("2025-01-01", "kein Datum")):
+            with self.subTest(wurftag=wurftag, stichtag=stichtag):
+                self.assertIsNone(hund_alter_in_monaten(wurftag, stichtag))
+
+
 class TestMindestzahlJePruefung(unittest.TestCase):
     """R18 (PO 01.07.2022, Marco 28.11.2026): Hinweis, wenn eine Prüfung (Art + LK) weniger als 8 Teilnehmer hat."""
 

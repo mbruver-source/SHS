@@ -33,6 +33,8 @@ from db import (
     SCHULTERHOEHE_MAX,
     datum_anzeige,
     datum_oder_none,
+    hund_alter_in_monaten,
+    MINDESTALTER_HUND_MONATE,
     normalisiere_datum,
     pruefung_nach_kuerzel,
     pruefungs_kuerzel,
@@ -93,6 +95,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # Prüfungsdatum des Termins (JJJJ-MM-TT) als Bezug für die Zukunftsprüfung von
         # Geburtsdatum/Wurftag; fehlt oder ist es nicht lesbar, gilt das heutige Datum.
         self._stichtag = stichtag
+        self._wurftag_gespeichert: str | None = None  # beim Bearbeiten: schon gespeicherter Wurftag (R10)
         # Rückruf speichern(dialog), siehe _speichern_vor_dem_schliessen.
         self._speichern = speichern
         # Bereits vergebene Startnummern (beim Bearbeiten ohne die eigene) - für
@@ -455,6 +458,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         self.chip_nr.setText(vorhandener["chip_nr"] or "")
         self.rasse.setText(vorhandener["rasse"] or "")
         self.wurftag.setText(datum_anzeige(vorhandener["wurftag"]))
+        self._wurftag_gespeichert = vorhandener["wurftag"]
         self.tollwutimpfung_bis.setText(datum_anzeige(vorhandener["tollwutimpfung_bis"]))
         if vorhandener["startnummer"] is not None:
             self.startnummer.setValue(vorhandener["startnummer"])
@@ -703,6 +707,25 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
                     return False
         return True
 
+    def _hundealter_pruefen(self) -> bool:
+        """R10 (PO: Hund am Prüfungstag mindestens 15 Monate alt): Rückfrage mit Vorgabe „Nein“, keine Sperre.
+        Nur mit lesbarem Wurftag und Prüfungsdatum, nicht bei einem Wurftag nach dem Prüfungstag (das fragt
+        schon die Zukunftsprüfung) und beim Bearbeiten nicht, wenn der Wurftag unverändert ist."""
+        wurftag = normalisiere_datum(self.wurftag.text())
+        if not wurftag or wurftag == self._wurftag_gespeichert:
+            return True
+        monate = hund_alter_in_monaten(wurftag, self._stichtag)
+        if monate is None or not 0 <= monate < MINDESTALTER_HUND_MONATE:
+            return True
+        if _ja_nein(
+            self, "Hund zu jung",
+            f"Der Hund wäre am Prüfungstag erst {monate} Monate alt (Wurftag {datum_anzeige(wurftag)}). Nach der "
+            f"Prüfungsordnung müssen Hunde mindestens {MINDESTALTER_HUND_MONATE} Monate alt sein. Trotzdem speichern?",
+        ):
+            return True
+        self.wurftag.setFocus()
+        return False
+
     def _startnummer_frei_pruefen(self) -> bool:
         if self.startnummer_unbekannt.isChecked() or self.startnummer.value() not in self._vergebene_nummern:
             return True
@@ -826,7 +849,8 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
 
     def _pruefen_und_akzeptieren(self) -> None:
         if not (self._pflichtfelder_pruefen() and self._datumsfelder_pruefen()
-                and self._zukunftsdaten_pruefen() and self._startnummer_frei_pruefen()):
+                and self._zukunftsdaten_pruefen() and self._hundealter_pruefen()
+                and self._startnummer_frei_pruefen()):
             return
         kuerzel = self._gewaehlte_pruefung()
         pruefung = pruefung_nach_kuerzel(kuerzel)

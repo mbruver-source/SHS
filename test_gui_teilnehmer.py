@@ -1011,6 +1011,36 @@ def test_teilnehmer_wurftag_nach_pruefungsdatum_fragt(qtbot, monkeypatch):
     assert len(fragen) == 1 and fragen[0][1].startswith("Wurftag")
 
 
+@pytest.mark.parametrize("antwort", [QMessageBox.No, QMessageBox.Yes])
+def test_teilnehmer_hund_unter_15_monaten_fragt(qtbot, monkeypatch, antwort):
+    """R10 (PO, Marco 28.11.2026): Rückfrage mit Vorgabe „Nein“, keine Sperre."""
+    dialog = _teilnehmer_dialog_ausgefuellt(qtbot, stichtag="2026-12-01")
+    dialog.wurftag.setText("01.10.2025")  # 14 Monate
+    fragen = rueckfragen_sammeln(monkeypatch, antwort, merke="titel_vorgabe")
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == [("Hund zu jung", QMessageBox.No)]
+    assert (dialog.result() == QDialog.Accepted) == (antwort == QMessageBox.Yes)
+
+
+@pytest.mark.parametrize("stichtag, wurftag, vorher", [
+    ("2026-12-01", "01.09.2025", None),   # genau 15 Monate: ok
+    ("2026-12-01", "02.09.2025", "x"),    # 14 Monate, aber ein Wurftag, der schon gespeichert war: nicht erneut fragen
+    (None, "01.10.2025", None),           # ohne Prüfungsdatum nichts zu prüfen
+    ("2026-12-01", "", None),             # ohne Wurftag nichts zu prüfen
+    ("2026-12-01", "01.01.2027", None),   # nach dem Prüfungsdatum: fragt nur die Zukunftsprüfung (anderer Titel)
+])
+def test_teilnehmer_hundealter_keine_rueckfrage(qtbot, monkeypatch, stichtag, wurftag, vorher):
+    dialog = _teilnehmer_dialog_ausgefuellt(qtbot, stichtag=stichtag)
+    dialog.wurftag.setText(wurftag)
+    if vorher:
+        from db import normalisiere_datum
+
+        dialog._wurftag_gespeichert = normalisiere_datum(wurftag)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, merke="titel_vorgabe")
+    dialog._pruefen_und_akzeptieren()
+    assert all(titel != "Hund zu jung" for titel, _ in fragen)
+
+
 def test_teilnehmer_tab_gibt_pruefungsdatum_als_stichtag_an_den_dialog(qtbot, conn, monkeypatch):
     """Hinzufügen und Bearbeiten reichen das Datum des Termins als Stichtag weiter."""
     set_veranstaltung(conn, "Verein", "2031-05-17")

@@ -328,7 +328,7 @@ Ein Klick auf eine Spaltenüberschrift sortiert. Die Filter **„Filter Art/LK�
 
 | Button | Wirkung |
 |---|---|
-| **„Teilnehmer hinzufügen…“** | Öffnet die Erfassungsmaske. Die Startnummer bleibt zunächst offen (siehe unten). Beim Speichern fragt das Programm nach, wenn die Prüfung im Termin nicht angeboten wird oder Geburtsdatum bzw. Wurftag in der Zukunft liegen. |
+| **„Teilnehmer hinzufügen…“** | Öffnet die Erfassungsmaske. Die Startnummer bleibt zunächst offen (siehe unten). Beim Speichern fragt das Programm nach, wenn die Prüfung im Termin nicht angeboten wird, Geburtsdatum bzw. Wurftag in der Zukunft liegen oder der Hund am Prüfungstag jünger als 15 Monate wäre (Prüfungsordnung; nur mit Wurftag und Prüfungsdatum, beim Bearbeiten nur bei geändertem Wurftag). |
 | **„Bearbeiten…“** | Öffnet die Maske für den markierten Teilnehmer – ebenso ein Doppelklick auf die Zeile. |
 | **„Löschen“** | Löscht die markierten Teilnehmer nach einer Rückfrage, inklusive Ergebnis – auch mehrere auf einmal. Die Taste **Entf** in der Liste wirkt genauso. |
 | **„Bezahlt umschalten“** | Setzt oder entfernt „bezahlt“ (mit Haken) sofort, ohne die Maske zu öffnen. Wirkt auf alle markierten Teilnehmer (mehrere mit Strg- oder Umschalt-Klick markieren): Sind schon alle bezahlt, wird „bezahlt“ bei allen entfernt, sonst bei allen gesetzt. |
