@@ -54,6 +54,7 @@ from desktop_gemeinsam import (
     _Ablageort,
     _ablageort_ordner_oeffnen,
     _aktualisiere_veranstaltung_feld,
+    text_ohne_kuerzel,
     _ausfuehren,
     _datei_gespeichert_melden,
     _db_fehler_anzeigen,
@@ -223,7 +224,7 @@ class VerwaltungTab(QWidget):
             zeilen.setContentsMargins(28, 0, 0, 8)
             for punkt in kat.punkte:
                 zeile = QHBoxLayout()
-                feld = QCheckBox(punkt.text)
+                feld = QCheckBox(text_ohne_kuerzel(punkt.text))
                 feld.toggled.connect(lambda _an: self._checkliste_geaendert())
                 self.checkliste_felder[punkt.kennung] = feld
                 zeile.addWidget(feld, 1)
@@ -275,7 +276,7 @@ class VerwaltungTab(QWidget):
         for kat in self._checkliste_kategorien:
             kennungen = {p.kennung for p in kat.punkte}
             self.checkliste_koepfe[kat.schluessel].setText(
-                f"{kat.titel}  ({len(erledigt & kennungen)} von {len(kennungen)})")
+                f"{text_ohne_kuerzel(kat.titel)}  ({len(erledigt & kennungen)} von {len(kennungen)})")
 
     def _checkliste_geaendert(self) -> None:
         if self._checkliste_laedt:

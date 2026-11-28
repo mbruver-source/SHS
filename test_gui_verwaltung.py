@@ -333,6 +333,21 @@ def test_verwaltung_checkliste_eigene_kategorie_und_punkte(qtbot, conn, monkeypa
     assert neu.checkliste_inhalte["e1"].isHidden()  # Zustand auf/zu gilt nur für die Sitzung des Reiters
 
 
+def test_verwaltung_checkliste_und_kuerzel_ein_und_zeichen_bleibt_sichtbar(qtbot, conn, monkeypatch):
+    """Durchsicht 28.11.2026: Ein „&“ im eigenen Text wurde in Qt zum Tastenkürzel (der Text erschien ohne
+    „&“, dazu Alt+Buchstabe auf dem Haken)."""
+    from PySide6.QtGui import QKeySequence
+
+    tab = _checkliste_tab(qtbot, conn)
+    antworten = iter([("Strom & Wasser", True), ("Zelt & Tische", True)])
+    monkeypatch.setattr("desktop_verwaltung.QInputDialog.getText", lambda *a, **k: next(antworten))
+    tab._checkliste_kategorie_hinzufuegen()
+    tab._checkliste_punkt_hinzufuegen("e1")
+    kopf, haken = tab.checkliste_koepfe["e1"], tab.checkliste_felder["e2"]
+    assert kopf.text() == "Strom && Wasser  (0 von 1)" and haken.text() == "Zelt && Tische"
+    assert QKeySequence.mnemonic(kopf.text()).isEmpty() and haken.shortcut().isEmpty()
+
+
 def test_verwaltung_checkliste_eigenes_loeschen(qtbot, conn, monkeypatch):
     import checkliste
 

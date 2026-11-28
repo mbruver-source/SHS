@@ -845,6 +845,20 @@ def test_zeitplan_bloecke_lassen_sich_ziehen(qtbot, conn):
     assert [e["id"] for e in list_zeitplan_eintraege(conn, richter)] == ids
 
 
+def test_richtername_mit_und_zeichen_wird_kein_tastenkuerzel(qtbot, conn):
+    """Durchsicht 28.11.2026: Der Titel der Richterspalte ist ein QGroupBox; ein „&“ im Namen würde dort zum
+    Tastenkürzel und verschwände aus der Anzeige."""
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtWidgets import QGroupBox
+
+    add_zeitplan_richter(conn, "Meier & Söhne")
+    tab = ZeitplanTab(conn)
+    qtbot.addWidget(tab)
+    boxen = [b for b in tab._scroll.widget().findChildren(QGroupBox) if b.title().startswith("Meier")]
+    assert [b.title() for b in boxen] == ["Meier && Söhne"]
+    assert QKeySequence.mnemonic(boxen[0].title()).isEmpty()
+
+
 def test_richterspalten_nutzen_den_freien_platz(qtbot, conn):
     """Persona Heinz (21.11.2026): Mit der breiteren Schrift brachen die Blockköpfe in 300 px
     breiten Spalten um, obwohl daneben Platz frei war. Bei zwei Richtern wachsen die Spalten jetzt

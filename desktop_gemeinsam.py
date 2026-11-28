@@ -445,6 +445,13 @@ def _kontextmenue_aus_knoepfen(tabelle, eintraege, allgemein=()) -> None:
     tabelle.customContextMenuRequested.connect(anzeigen)
 
 
+def text_ohne_kuerzel(text: str) -> str:
+    """Text für eine Beschriftung (Haken, Knopf, Gruppentitel), in der ein „&“ in Qt ein Tastenkürzel einleitet:
+    „&“ wird verdoppelt, damit eigene Texte (Richtername, Checklistenpunkt) unverändert erscheinen
+    (Durchsicht 28.11.2026)."""
+    return text.replace("&", "&&")
+
+
 def laufwerksart(pfad: str) -> str | None:
     """„USB-Stick (Wechseldatenträger)“ oder „Netzlaufwerk“, wenn `pfad` unter Windows auf einem
     solchen liegt, sonst None (feste Platte, andere Systeme, unbekannt) - Marco 10.11.2026."""

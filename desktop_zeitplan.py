@@ -67,6 +67,7 @@ from desktop_gemeinsam import (
     _Ablageort,
     _ablageort_ordner_oeffnen,
     _aktualisiere_veranstaltung_feld,
+    text_ohne_kuerzel,
     _ausfuehren,
     _db_fehler_anzeigen,
     _ja_nein,
@@ -490,7 +491,7 @@ class ZeitplanTab(QWidget):
 
     def _richter_spalte(self, richter: dict, zeilen: list) -> QGroupBox:
         richter_id = richter["id"]
-        box = QGroupBox(richter["name"])
+        box = QGroupBox(text_ohne_kuerzel(richter["name"]))
         box.setMinimumWidth(300)
         if self._fokus_richter_id != richter_id:
             box.setMaximumWidth(_RICHTER_SPALTE_MAX)  # in der Großansicht ohne Höchstbreite
