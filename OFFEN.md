@@ -31,8 +31,10 @@ akzeptiert, hier eintragen bzw. streichen (mit Datum); bei B*/C* zusätzlich ein
 Eigene ToDo-Liste: `PO_01012027.md` (seit 01.11.2026). Dort stehen die Punkte (PO1: Stechen
 entfällt ab 01.01.2027, ausgeliefert mit 1.0.55) mit Status und offenen Fachfragen sowie der
 Regelkatalog „aktuelle PO (01.07.2022) ↔ Programm“ (R1–R24; R7 Abbruchgründe ausgeliefert mit
-1.0.55). Offen: Gleichstandsregel der neuen PO, sobald der Text vorliegt; ob einzelne „nicht
-abgebildete“ Regeln (R10 Mindestalter, R14, R16, R18) einen Hinweis bekommen.
+1.0.55). Offen: Gleichstandsregel der neuen PO, sobald der Text vorliegt. Marco 28.11.2026 entschieden: R10
+als Rückfrage, R14 und R18 als Hinweis, R16 nur als Handbuch-Hinweis (alle umgesetzt, noch nicht ausgeliefert);
+über die übrigen „nicht abgebildeten“ Regeln (R8, R15, R19 bis R24) ist nicht entschieden. R14 zählt die
+Hunde je Hundeführer im ganzen Termin, nicht je Prüfung (Klärung offen).
 
 ## B. Bewusst zurückgestellt (Marcos Entscheidung)
 
