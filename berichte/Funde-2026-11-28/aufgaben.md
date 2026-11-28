@@ -14,8 +14,8 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | A2 Fortschritt.md nach `historie/2026-11.md` | M | offen | | | am 30.11. fällig, Skript statt Handarbeit |
 | A3 Formular-Import: fehlendes `aktualisieren()` | S | erledigt | Commit „Formular-Import: nach einem Schreibfehler kein zweiter Fehler mehr“ | – | |
 | A4 „&“ in Checklistentexten und Richternamen | S | erledigt | Commit „Ein „&“ in Checklistenpunkten und Richternamen bleibt sichtbar“ | – | |
-| A5 Doku-Korrekturen (README_CONTAINER, Handbuch) | S | offen | | | |
-| A6 Kleinigkeiten `web_sync` | S | offen (wartet auf R5) | | | |
+| A5 Doku-Korrekturen (README_CONTAINER, Handbuch) | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |
+| A6 Kleinigkeiten `web_sync` | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |
 | A7 Testlücken schließen | M | offen | | | nur Tests, Code ist laut Lesen korrekt |
 | A9 Hinweis zur neuen PO in der Auswertung (R2) | S | offen | | | |
 | A10 R18 Hinweis unter 8 Teilnehmern | S | offen | | | Zählung je Art + LK (Annahme, siehe Entscheidungen) |

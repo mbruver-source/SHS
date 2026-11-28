@@ -35,7 +35,9 @@ ZEITGRENZE_SEKUNDEN = 20
 ZEITGRENZE_UPLOAD_SEKUNDEN = 120
 #: Obergrenzen gegen Speicherüberlauf durch einen fehlerhaften oder falschen Server.
 MAX_ANTWORT_BYTES = 32 * 1024 * 1024
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+#: Wie die Grenze des Servers (app_web._API_MAX_UPLOAD_BYTES): eine größere Datei würde dort erst nach dem
+#: Hochladen mit 413 abgelehnt.
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 _MAX_FEHLERTEXT = 300
 
 
@@ -320,7 +322,7 @@ class WebClient:
         text = _fehlertext_aus(daten)
         if status == 429:
             warte = header.get("retry-after", "")
-            zusatz = f" Bitte in etwa {int(warte)} Sekunden erneut versuchen." if warte.isdigit() else " Bitte später erneut versuchen."
+            zusatz = f" Bitte in etwa {int(warte)} Sekunden erneut versuchen." if warte.isascii() and warte.isdigit() else " Bitte später erneut versuchen."
             raise AnmeldeFehler("Zu viele Anmeldeversuche." + zusatz, 429)
         if status == 401:
             raise AnmeldeFehler(text or "Anmeldung abgelehnt (Benutzername oder Passwort falsch).", 401)

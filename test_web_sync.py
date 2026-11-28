@@ -18,6 +18,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -132,6 +133,12 @@ class TestAdresse(unittest.TestCase):
         self.assertEqual(web_sync.adresse_pruefen(" https://shs.example.org:8443 "), "https://shs.example.org:8443")
         self.assertEqual(web_sync.adresse_pruefen("https://shs.example.org:443"), "https://shs.example.org")
         self.assertEqual(web_sync.adresse_pruefen("https://[::1]:8443"), "https://[::1]:8443")
+
+    def test_nur_benutzername_oder_nur_passwort_in_der_adresse_wird_abgelehnt(self):
+        for adresse in ("https://admin@shs.example.org", "https://:geheim@shs.example.org", "https://a:b@shs.example.org"):
+            with self.subTest(adresse=adresse):
+                with self.assertRaises(web_sync.AdressFehler):
+                    web_sync.adresse_pruefen(adresse)
 
     def test_http_wird_abgelehnt(self):
         with self.assertRaises(web_sync.AdressFehler) as fehler:
@@ -366,6 +373,77 @@ class TestMitServer(unittest.TestCase):
         with self.assertRaises(web_sync.AnmeldeFehler) as fehler:
             self.client.anmelden("a", "b")
         self.assertEqual(fehler.exception.status, 429)
+
+    def test_statusgrenzen_der_fehlerklassen(self):
+        """Durchsicht 28.11.2026: Randwerte der Einteilung 3xx / 4xx / 5xx (400 ist keine Weiterleitung)."""
+        faelle = [
+            (300, web_sync.WebFehler, "weitergeleitet"), (399, web_sync.WebFehler, "weitergeleitet"),
+            (400, web_sync.ServerFehler, "abgelehnt (400)"), (499, web_sync.ServerFehler, "abgelehnt (499)"),
+            (500, web_sync.ServerFehler, "internen Fehler (500)"), (599, web_sync.ServerFehler, "internen Fehler (599)"),
+        ]
+        for status, klasse, text in faelle:
+            with self.subTest(status=status):
+                self.server.antworten[("POST", "/api/login")] = (status, {}, {})
+                with self.assertRaises(klasse) as fehler:
+                    self.client.anmelden("a", "b")
+                self.assertIn(text, fehler.exception.meldung)
+                if status < 500:
+                    self.assertNotIsInstance(fehler.exception, web_sync.AnmeldeFehler)
+
+    def test_retry_after_mit_unicode_ziffern_wirft_nur_webfehler(self):
+        self.server.antworten[("POST", "/api/login")] = (429, {}, {"Retry-After": "²"})
+        with self.assertRaises(web_sync.AnmeldeFehler) as fehler:
+            self.client.anmelden("a", "b")
+        self.assertIn("später", fehler.exception.meldung)
+
+    def test_leeres_oder_falsches_token_wird_abgelehnt(self):
+        for token in ("", None, 5, ["x"]):
+            with self.subTest(token=token):
+                self.server.antworten[("POST", "/api/login")] = (200, {"token": token}, {})
+                with self.assertRaises(web_sync.WebFehler) as fehler:
+                    self.client.anmelden("a", "b")
+                self.assertIn("keinen Anmeldetoken", fehler.exception.meldung)
+
+    def test_zu_grosse_antwort_wird_verworfen_genau_an_der_grenze_noch_nicht(self):
+        self.server.antworten[("POST", "/api/login")] = (200, {"token": "t" * 40}, {})
+        laenge = len(json.dumps({"token": "t" * 40}).encode("utf-8"))
+        with mock.patch.object(web_sync, "MAX_ANTWORT_BYTES", laenge):
+            self.client.anmelden("a", "b")  # genau die Grenze: erlaubt
+        with mock.patch.object(web_sync, "MAX_ANTWORT_BYTES", laenge - 1):
+            with self.assertRaises(web_sync.WebFehler) as fehler:
+                self.client.anmelden("a", "b")
+        self.assertIn("unerwartet groß", fehler.exception.meldung)
+
+    def test_upload_grenze_genau_erlaubt_ein_byte_mehr_nicht(self):
+        self._anmelden()
+        pfad = Path(self._ordner.name) / "grenze.sqlite"
+        pfad.write_bytes(b"x" * 10)
+        self.server.antworten[("POST", "/api/termine")] = (201, {"termin": {"schema_name": "termin_9"}}, {})
+        with mock.patch.object(web_sync, "MAX_UPLOAD_BYTES", 10):
+            self.assertEqual(self.client.veroeffentlichen(str(pfad))[0]["schema_name"], "termin_9")
+        with mock.patch.object(web_sync, "MAX_UPLOAD_BYTES", 9):
+            with self.assertRaises(web_sync.WebFehler) as fehler:
+                self.client.veroeffentlichen(str(pfad))
+        self.assertIn("zu groß", fehler.exception.meldung)
+
+    def test_upload_grenze_des_clients_entspricht_der_des_servers(self):
+        """Durchsicht 28.11.2026: Eine Datei zwischen den Grenzen wurde erst nach dem Hochladen mit 413 abgelehnt."""
+        try:
+            import app_web
+        except ImportError:
+            self.skipTest("Flask nicht installiert")
+        self.assertEqual(web_sync.MAX_UPLOAD_BYTES, app_web._API_MAX_UPLOAD_BYTES)
+
+    def test_veroeffentlichen_antwort_ohne_schema_name(self):
+        self._anmelden()
+        pfad = Path(self._ordner.name) / "o.sqlite"
+        pfad.write_bytes(b"daten")
+        for termin in ({"verein": "V"}, {"schema_name": 5}, "text", None):
+            with self.subTest(termin=termin):
+                self.server.antworten[("POST", "/api/termine")] = (201, {"termin": termin}, {})
+                with self.assertRaises(web_sync.WebFehler) as fehler:
+                    self.client.veroeffentlichen(str(pfad))
+                self.assertIn("nicht bestätigt", fehler.exception.meldung)
 
     def test_antwort_kein_json(self):
         self.server.antworten[("POST", "/api/login")] = (200, b"<html>kein json</html>", {})

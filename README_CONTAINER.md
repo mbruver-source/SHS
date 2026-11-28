@@ -178,8 +178,8 @@ Das Session-Cookie der Web-Oberfläche trägt das Secure-Flag (Umgebungsvariable
 
 **Schnittstelle für das Desktop-Programm:** `POST /api/login` (JSON mit Benutzername und
 Passwort eines Administrator-Kontos) liefert ein 8 Stunden gültiges Token; die weiteren
-Aufrufe tragen es als `Authorization: Bearer <Token>`. Je Benutzername und je Client-IP sind
-10 Fehlversuche in 15 Minuten erlaubt, danach antwortet der Server mit 429. Die genauen
+Aufrufe tragen es als `Authorization: Bearer <Token>`. Je Client-IP (nicht je Benutzername, damit niemand den
+Admin-Namen sperren kann) sind 10 Fehlversuche in 15 Minuten erlaubt, danach antwortet der Server mit 429. Die genauen
 Routen und Felder stehen in `Architektur.md`, Abschnitt „API für den Desktop“.
 
 Das Image enthält seit 18.11.2026 auch `pdf_export.py`, `lr_abrechnung.py`, die Schriften aus `fonts/`

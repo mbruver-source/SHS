@@ -14,6 +14,8 @@ Entscheidungen: `berichte/Funde-2026-11-28/aufgaben.md`. Abarbeitung nach dem Sk
   den 02.01.2027. Am echten Bildschirm nicht gesehen.
 - **A3 Formular-Import:** `desktop_formular.py` rief nach einem Schreibfehler (OMA- und Anmeldeformular-Import) die nicht vorhandene Methode `self.aktualisieren()` auf (`AttributeError` nach der eigentlichen Meldung). Die Aufrufe entfallen; der Reiterwechsel im Hauptfenster aktualisiert wie beim CSV-Import. Test `test_formular_import_schreibfehler_meldet_genau_einmal` (beide Wege), Gegenprobe scheitert.
 - **A4 „&“ in Beschriftungen:** Eigene Checklistenpunkte und -kategorien (`QCheckBox`, `QToolButton`) und Richternamen (`QGroupBox`-Titel im Zeitplan) liefen in Qt als Tastenkürzel (das „&“ verschwand, Alt+Buchstabe belegt). Neue Hilfe `desktop_gemeinsam.text_ohne_kuerzel` verdoppelt das „&“ an diesen drei Stellen. Tests in `test_gui_verwaltung.py` und `test_gui_zeitplan.py`, Gegenprobe scheitert. Weitere Stellen mit Nutzertext in Beschriftungen gesucht (Auswahllisten sind nicht betroffen), keine gefunden.
+- **A5 Doku:** `README_CONTAINER.md` (Anmeldeschutz zählt nur je Client-IP) und `docs/HANDBUCH.md` (Automatische Kopie: beim Beenden immer, beim Öffnen höchstens alle zehn Minuten) berichtigt.
+- **A6 `web_sync.py`:** Upload-Grenze des Clients von 200 auf 100 MB (wie der Server, `test_upload_grenze_des_clients_entspricht_der_des_servers`); `Retry-After` mit Unicode-Ziffern (z. B. „²“) löste einen `ValueError` statt der Meldung aus. Neue Tests: Statusgrenzen 300/399/400/499/500/599, leeres oder falsches Token, Antwortgrößen-Grenze, Upload-Grenze, Antwort ohne `schema_name`, Adresse nur mit Benutzername.
 
 ## 23.11.2026: macOS-Erststart mit Bild in Handbuch und Website (Marco, committet ohne Build)
 
