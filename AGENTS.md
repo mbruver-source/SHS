@@ -49,7 +49,7 @@ Verwaltungssoftware für Spürhundsport-Prüfungen (SHS) eines Vereins. Bevor du
    `desktop-pruefung` (Desktopversion in 10 einzeln startbaren Teilen).
 4. **Viele Aufgaben automatisch abarbeiten (Projektstandard).** Gibt Marco eine größere
    Menge Befunde "zur automatischen Abarbeitung", gilt der Skill `aufgaben-abarbeitung`
-   (Limitprüfung über die Statuszeile, je Aufgabe Explore → Umsetzen → Tests → Verifikation
+   (Limitprüfung mit dem Werkzeug `get_usage`, je Aufgabe Explore → Umsetzen → Tests → Verifikation
    → `Fortschritt.md` → lokaler Commit). Das ist die Ausnahme von "KEIN Commit" unten: dort
    wird je Aufgabe lokal committet, nie gepusht.
 5. **Unabhängiger Verifikations-Subagent nach jeder Umsetzung.** Bevor eine Änderung als

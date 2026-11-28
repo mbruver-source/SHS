@@ -194,7 +194,7 @@ Aus den Mutationstests der Durchsicht (Mutante überlebt = kein Test prüft die 
   Messungen statt Annahmen. Melde nur Reproduziertes mit Datei:Zeile und Aufwand, Hypothesen getrennt. Prüfe jeden
   Fund vorher gegen `OFFEN.md`, `entscheidungen/` und `git grep` in `historie/`. Ändere nichts im Projekt (am Ende
   `git status` belegen). Schreibe Erkenntnisse sofort in eine Notizdatei, den Bericht erst nach Ablauf der Zeit.“
-- Zusätzlich offen (Marco): Statuszeile für das Limit reparieren (`shs-limit.json` ist seit 5.11.2026 veraltet).
+- Statuszeile für das Limit: am 28.11.2026 repariert, indem Skill und CLAUDE.md `get_usage` nutzen (siehe `Fortschritt.md`).
 
 ### A8 Abschluss
 - `qs-sicherheit`, `qs-korrektheit`, `qs-wartbarkeit` nacheinander über alle Commits dieser Liste, `verifikation`,

@@ -1,6 +1,6 @@
 ---
 name: aufgaben-abarbeitung
-description: Projektstandard (Marco 15.10.2026) für das automatische Abarbeiten einer größeren Menge von Befunden bzw. Aufgaben über Nutzungslimit-Pausen hinweg - Aufgabenliste anlegen, Größen schätzen, Limit über die Statuszeile prüfen, je Aufgabe Explore → Umsetzen → Tests → Verifikation → Fortschritt.md → Commit, Loop mit ScheduleWakeup. Verwenden, wenn Marco viele Punkte "zur automatischen Abarbeitung" gibt.
+description: Projektstandard (Marco 15.10.2026) für das automatische Abarbeiten einer größeren Menge von Befunden bzw. Aufgaben über Nutzungslimit-Pausen hinweg - Aufgabenliste anlegen, Größen schätzen, Limit über das Werkzeug `get_usage` prüfen, je Aufgabe Explore → Umsetzen → Tests → Verifikation → Fortschritt.md → Commit, Loop mit ScheduleWakeup. Verwenden, wenn Marco viele Punkte "zur automatischen Abarbeitung" gibt.
 ---
 
 # Aufgaben automatisch abarbeiten (Projektstandard)
@@ -26,7 +26,15 @@ Push von Programmcode).
    Kalibrierung, Entscheidungen, Rückfragen an Marco, Hinweise für den Abschlussbericht, je
    Aufgabe die Befunde mit Kurzbeschreibung der Lösung. Status: offen / läuft / erledigt /
    zurückgestellt (mit Grund).
-5. **Statuszeile einrichten** (einmalig je Rechner): `statusline-shs.ps1` aus diesem Ordner nach
+5. **Limit lesen** (Stand 28.11.2026): Im Claude-Desktop-Programm (Code-Tab) bekommt die Statuszeile keine
+   `rate_limits` (die Datei `shs-limit.json` blieb seit 5.11.2026 bei `rate_limits: null`). Darum zuerst das
+   Werkzeug **`mcp__ccd_session_mgmt__get_usage`** nutzen (vorher mit `ToolSearch` und der Anfrage
+   `select:mcp__ccd_session_mgmt__get_usage` laden): `plan.windows` nennt je Fenster („5-hour limit“,
+   „Weekly · all models“) `percentUsed`, `resetsAt` (UTC, ISO) und `resetsIn`; `context.percentUsed` ist die Füllung
+   des Kontextfensters dieser Sitzung (über etwa 70 % lieber einen eigenen Lauf mit neuem Kontext starten). Gibt
+   `plan.status` „unavailable“ oder „not_applicable“ zurück, ist das Limit nicht messbar: nach jeder Aufgabe kurz
+   anhalten und Marco fragen. **Nur im Terminal (`claude`)** liefert die Statuszeile die Werte; dort einmalig je Rechner
+   `statusline-shs.ps1` aus diesem Ordner nach
    `%USERPROFILE%\.claude\` kopieren und in `%USERPROFILE%\.claude\settings.json` eintragen:
    ```json
    "statusLine": { "type": "command",
@@ -40,9 +48,10 @@ Push von Programmcode).
 
 ## 2. Limitregel
 
-- Weiter nur, wenn **Nutzung + Schätzung + 3 % ≤ 100 %** (5-h- und 7-Tage-Wert).
+- Weiter nur, wenn **Nutzung + Schätzung + 3 % ≤ 100 %** (5-h- und 7-Tage-Wert, gelesen mit `get_usage`; die
+  Abrechnung „Extra-Nutzung“ ist hier nicht gemeint).
 - Passt die nächste Aufgabe nicht, aber eine kleinere offene: diese vorziehen und vermerken.
-- Passt keine: `ScheduleWakeup` bis `resets_at` (höchstens 3600 s je Schritt, `noop: true`),
+- Passt keine: `ScheduleWakeup` bis `resetsAt` des 5-Stunden-Fensters aus `get_usage` (höchstens 3600 s je Schritt, `noop: true`),
   kurz nach dem Reset weiter. Lieber warten als eine Aufgabe knapp anfangen.
 - Vor der Verifikation einer Aufgabe das Limit erneut lesen; Subagents zählen mit.
 - Bricht das harte Limit mitten in einer Aufgabe ab: nächste Runde setzt bei „läuft“ fort
