@@ -17,6 +17,9 @@ Anmeldeformulars kürzt zu langen Verband/Ort mit „…“), B3 bis B6, B7 (`wa
 `test_funde_durchsicht2.py` und `test_app_web.py`; Gegenprobe der Fehler-Tests gegen den alten Stand: sie scheitern dort.
 Unit-Suite (db, app_web, pdf, Altversionen) und GUI Zeitplan/Teilnehmer grün; Handbuch nicht angepasst
 (Verhalten ändert sich nur in Randfällen).
+Zusätzlich fünf Härtungspunkte besprochen (Marco: wie vorgeschlagen): Wertebereiche und Textlängen von Fremddateien beim Öffnen,
+Startnummern-Grenzen in der Datenebene, Dateinamenlänge in der Sicherung und eine Thread-Absicherung in der Web-Verwaltung sind umgesetzt
+(Sicherheitskorrektur, Details nach dem Release); die Anzeige von HTML in Statuszeilen bleibt (C45). Tests in `test_funde_durchsicht2.py`.
 
 ## 28.11.2026: Durchsicht und Abarbeitung der Funde (Marco, lokal committet, kein Build)
 

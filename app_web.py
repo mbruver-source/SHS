@@ -707,11 +707,14 @@ def _bereinige_abgelaufene_downloads() -> None:
     nebenbei auch verwaiste Downloads vorheriger Sitzungen mit auf."""
     jetzt = time.monotonic()
     abgelaufene_tokens = [
-        token for token, (_, _, erstellt_um) in _ausstehende_downloads.items()
+        token for token, (_, _, erstellt_um) in list(_ausstehende_downloads.items())  # Kopie: andere Threads ändern mit
         if jetzt - erstellt_um > _DOWNLOAD_TOKEN_GUELTIGKEIT_SEKUNDEN
     ]
     for token in abgelaufene_tokens:
-        temp_pfad, _, _ = _ausstehende_downloads.pop(token)
+        eintrag = _ausstehende_downloads.pop(token, None)  # ein anderer Thread kann ihn schon entfernt haben
+        if eintrag is None:
+            continue
+        temp_pfad = eintrag[0]
         try:
             os.remove(temp_pfad)
         except FileNotFoundError:

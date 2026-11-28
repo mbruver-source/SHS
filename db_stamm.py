@@ -54,6 +54,27 @@ def pruefe_veranstaltung_werte(conn: sqlite3.Connection, werte: dict) -> None:
         wert = werte.get(feld)
         if isinstance(wert, str) and len(wert) > hoechstens and wert != aktuell.get(feld):
             raise ValueError(f"{bezeichnung} ist zu lang (höchstens {hoechstens} Zeichen, hier {len(wert)})")
+    text = werte.get("startnummer_bereiche")
+    if text and text != aktuell.get("startnummer_bereiche"):
+        fehler = _startnummer_bereiche_fehler(text)
+        if fehler:
+            raise ValueError(fehler)
+
+def _startnummer_bereiche_fehler(text: str) -> str | None:
+    """Fehlertext, wenn der gespeicherte Bereichstext („DK1=1-20,ED1-Trümmerfeld=21-40“) unlesbar ist,
+    Nummern außerhalb 1 bis HOECHSTE_STARTNUMMER enthält oder Bereiche sich überschneiden; sonst None."""
+    bereiche: dict[str, tuple[int, int]] = {}
+    for eintrag in text.split(","):
+        kuerzel, _, spanne = eintrag.strip().partition("=")
+        von, _, bis = spanne.partition("-")
+        if not (von.strip().isascii() and von.strip().isdigit() and bis.strip().isascii() and bis.strip().isdigit()):
+            return f"Startnummern-Bereiche: „{kurzer_text(eintrag.strip())}“ ist nicht lesbar."
+        bereiche[kuerzel.strip()] = (int(von), int(bis))
+    for kuerzel, (von, bis) in bereiche.items():
+        if von < 1 or bis < von or bis > HOECHSTE_STARTNUMMER:
+            return (f"Startnummern-Bereich {kuerzel}: {von}–{bis} ist ungültig "
+                    f"(erlaubt sind 1 bis {HOECHSTE_STARTNUMMER}, bis nicht kleiner als von).")
+    return pruefe_startnummer_bereiche(bereiche)
 
 
 @_mit_rollback
@@ -91,6 +112,7 @@ def set_veranstaltung(
         "wertungsrichter_2": wertungsrichter_2, "wertungsrichter_3": wertungsrichter_3,
         "wertungsrichter_4": wertungsrichter_4, "wertungsrichter_5": wertungsrichter_5,
         "pruefungsleiter": pruefungsleiter, "meldestelle": meldestelle,
+        "startnummer_bereiche": startnummer_bereiche,
     })
     conn.execute(
         """
@@ -247,6 +269,11 @@ def pruefe_teilnehmer_werte(t: NeuerTeilnehmer, bisher: dict | None = None) -> N
         wert = getattr(t, feld)
         if isinstance(wert, int) and abs(wert) >= 2 ** 62:
             raise ValueError(f"{feld} ist zu groß")
+    nummer = t.startnummer
+    if nummer is not None and nummer != bisher.get("startnummer") and (
+            isinstance(nummer, bool) or not isinstance(nummer, int) or not 1 <= nummer <= HOECHSTE_STARTNUMMER):
+        raise ValueError(f"Startnummer {nummer if abs(nummer) < 10**6 else 'außerhalb des Bereichs'} ist ungültig "
+                         f"– erlaubt sind die Zahlen 1 bis {HOECHSTE_STARTNUMMER}")
 
 @_mit_rollback
 def add_teilnehmer(conn: sqlite3.Connection, t: NeuerTeilnehmer) -> int:

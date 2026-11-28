@@ -188,6 +188,8 @@ def _ist_sicherer_dateiname(name: str) -> bool:
     nochmal in sicherung_wiederherstellen() direkt vor dem Schreiben geprüft."""
     if not name or name != os.path.basename(name):
         return False
+    if len(name) > _MAX_DATEINAME_LAENGE:  # beim Wiederherstellen kommen Vorsatz und Endung der temporären Datei dazu
+        return False
     if "\\" in name or ".." in Path(name).parts:
         return False
     # Punkt oder Leerzeichen am Ende streicht Windows still weg (Sicherheitskorrektur D-4).
@@ -205,6 +207,7 @@ def _ist_sicherer_dateiname(name: str) -> bool:
 
 
 _UNGUELTIGE_ZEICHEN = frozenset(':*?"<>|')
+_MAX_DATEINAME_LAENGE = 200
 
 
 def eindeutigen_dateinamen_finden(

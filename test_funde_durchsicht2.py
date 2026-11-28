@@ -148,5 +148,78 @@ class TestPdfHilfen(unittest.TestCase):  # B11
         self.assertEqual(pdf_export._teil_text({}, "Trümmerfeld"), "-")
 
 
+class TestHaertungWerte(unittest.TestCase):  # H1, H2
+    def test_startnummer_bereiche_werden_geprueft(self):
+        conn = db.init_db(":memory:")
+        for text in ("DK1=1-5000", "DK1=0-5", "DK1=5-2", "DK1=1-5,DK2=3-9", "DK1=abc", "DK1=1-"):
+            with self.assertRaises(ValueError, msg=text):
+                db.set_veranstaltung(conn, verein="V", datum="2027-01-01", startnummer_bereiche=text)
+        db.set_veranstaltung(conn, verein="V", datum="2027-01-01", startnummer_bereiche="DK1=1-20,DK2=21-999")
+        self.assertEqual(db.get_veranstaltung(conn)["startnummer_bereiche"], "DK1=1-20,DK2=21-999")
+
+    def test_startnummer_ausserhalb_1_bis_999_wird_abgelehnt(self):
+        conn = db.init_db(":memory:")
+        for nummer in (0, -3, 1000, 1_000_000, True):
+            with self.assertRaises(ValueError, msg=str(nummer)):
+                _neu(conn, startnummer=nummer)
+        self.assertGreater(_neu(conn, startnummer=999), 0)
+
+    def test_termin_mit_absurd_langem_text_oder_blob_wird_beim_oeffnen_abgelehnt(self):
+        import sqlite3
+
+        import db_termine
+        blob = bytes([255, 0, 1])
+        with tempfile.TemporaryDirectory() as ordner:
+            for tabelle, spalte, wert in (("teilnehmer", "chip_nr", "9" * 400), ("veranstaltung", "ort", "O" * 700),
+                                          ("veranstaltung", "angebotene_pruefungen", blob)):
+                pfad = os.path.join(ordner, "t.sqlite")
+                conn = db.init_db(pfad)
+                db.set_veranstaltung(conn, verein="V", datum="2027-01-01")
+                _neu(conn)
+                conn.close()
+                roh = sqlite3.connect(pfad)
+                roh.execute(f"UPDATE {tabelle} SET {spalte} = ?", (wert,))
+                roh.commit()
+                roh.close()
+                with self.assertRaises(db_termine.TerminNichtOeffenbar, msg=spalte):
+                    db_termine.termin_oeffnen(pfad)
+                os.remove(pfad)
+
+    def test_normaler_termin_oeffnet_weiter(self):
+        import db_termine
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = os.path.join(ordner, "t.sqlite")
+            conn = db.init_db(pfad)
+            db.set_veranstaltung(conn, verein="V", datum="2027-01-01", angebotene_pruefungen="DK1")
+            _neu(conn, nachname="N" * 100, chip_nr="1" * 40)
+            conn.close()
+            db_termine.termin_oeffnen(pfad).close()
+
+
+class TestHaertungSicherungUndDownloads(unittest.TestCase):  # H3, H4
+    def test_zu_lange_dateinamen_gelten_nicht_als_sicher(self):
+        import db_sicherung
+        self.assertTrue(db_sicherung._ist_sicherer_dateiname("a" * 190 + ".sqlite"))
+        self.assertFalse(db_sicherung._ist_sicherer_dateiname("a" * 250 + ".sqlite"))
+
+    def test_bereinigung_uebersteht_bereits_entfernten_eintrag(self):
+        import time
+
+        import app_web
+
+        class Woerterbuch(dict):
+            def pop(self, token, *standard):
+                dict.pop(self, token, None)  # ein anderer Thread entfernt ihn zuerst
+                return dict.pop(self, token, *standard)
+
+        original = app_web._ausstehende_downloads
+        app_web._ausstehende_downloads = Woerterbuch({"x": ("gibt-es-nicht", "x", time.monotonic() - 10 ** 6)})
+        try:
+            app_web._bereinige_abgelaufene_downloads()  # früher KeyError
+        finally:
+            app_web._ausstehende_downloads = original
+        self.assertNotIn("x", original)
+
+
 if __name__ == "__main__":
     unittest.main()

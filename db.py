@@ -156,6 +156,7 @@ from db_stamm import (  # noqa: F401
     normalisiere_datum,
     nummern_ausserhalb_nach_tausch,
     pruefe_startnummer_bereiche,
+    _startnummer_bereiche_fehler,
     pruefe_teilnehmer_werte,
     pruefe_veranstaltung_werte,
     pruefungs_kuerzel,

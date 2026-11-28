@@ -678,6 +678,7 @@ def termin_werte_verletzt(conn: sqlite3.Connection) -> bool:
     (pruefe_werte_der_kopie). Vergleiche immer binär und mit Typprüfung, damit fremde
     Spaltendefinitionen (Sortierregel, Datentyp) nichts durchlassen. Nur SQLite (typeof)."""
     disz = "(" + ", ".join(f"'{d}'" for d in ALLE_DISZIPLINEN) + ")"
+    max_text_teilnehmer, max_text_veranstaltung = 300, 600  # siehe H1 unten
 
     def text_in(spalte: str, liste: str) -> str:
         return f"(typeof({spalte}) = 'text' AND ({spalte} COLLATE BINARY) IN {liste})"
@@ -697,6 +698,16 @@ def termin_werte_verletzt(conn: sqlite3.Connection) -> bool:
         for spalte, maximum in ((suche, SUCHE_MAX), (anzeige, ANZEIGE_MAX))
     )
     namen = " AND ".join(text_oder_null(s) for s in ("nachname", "vorname", "rufname_hund", "verein"))
+    # Absurd lange Texte (Durchsicht 28.11.2026, H1): weit über den Eingabegrenzen (höchstens 254 Zeichen), aber unter
+    # der Länge, ab der Ausdrucke scheitern; Altdaten aus der Zeit vor den Grenzen bleiben damit offen.
+    namen += " AND " + " AND ".join(
+        f"({s} IS NULL OR length({s}) <= {max_text_teilnehmer})"
+        for s in ("nachname", "vorname", "rufname_hund", "verein", "zwingername", "chip_nr", "email",
+                  "gegenstand_1", "gegenstand_2", "gegenstand_3"))
+    veranstaltung_texte = " AND ".join(
+        f"({s} IS NULL OR length({s}) <= {max_text_veranstaltung})"
+        for s in ("verein", "ort", "verband", "pruefungsleiter", "wertungsrichter_1", "wertungsrichter_2",
+                  "wertungsrichter_3", "wertungsrichter_4", "wertungsrichter_5"))
     # Notizen zum Bewertungsbogen: Text (oder leer) und nicht länger als NOTIZ_MAX
     notizen = " AND ".join(
         f"({text_oder_null(s)} AND ({s} IS NULL OR length({s}) <= {NOTIZ_MAX}))" for s in NOTIZ_SPALTEN.values()
@@ -712,7 +723,9 @@ def termin_werte_verletzt(conn: sqlite3.Connection) -> bool:
         f"(typeof(dauer_minuten) = 'integer' AND dauer_minuten > 0) AND ("
         f"({text_in('typ', pause)}) OR ({text_in('typ', pruefung)} "
         f"AND {text_in('art', arten)} AND {stufe_ok('stufe')} AND {text_in('disziplin', disz)})))",
-        f"SELECT COUNT(*) FROM veranstaltung WHERE NOT ({text_oder_null('verein')} AND {text_oder_null('datum')})",
+        f"SELECT COUNT(*) FROM veranstaltung WHERE NOT ({text_oder_null('verein')} AND {text_oder_null('datum')} "
+        f"AND {text_oder_null('angebotene_pruefungen')} AND {text_oder_null('startnummer_bereiche')} "
+        f"AND {veranstaltung_texte})",
     ]
     return any(conn.execute(abfrage).fetchone()[0] for abfrage in abfragen)
 
