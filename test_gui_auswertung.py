@@ -231,6 +231,9 @@ def test_auswertung_ab_neuer_po_ohne_stechen(qtbot, conn, monkeypatch):
     assert plaetze == {"1. von 2"}
     assert "Stechen" not in tab.ausstehend_label.text()
     assert not tab.stechen_btn.isVisible()
+    # R2 (Durchsicht 28.11.2026): ein Satz erklärt, warum beide „1. von 2“ tragen.
+    assert ("Gleichstand auf Platz 1 in Trümmer LK 1: A Anna mit Bello (Nr. 1), B Ben mit Bello (Nr. 2) (95 Punkte)"
+            " – nach der Prüfungsordnung ab 01.01.2027 teilen sie sich den Platz.") in tab.ausstehend_label.text()
 
     # Keine Rückfrage zum Stechen: es geht direkt zur Dateiauswahl (hier abgebrochen).
     fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
@@ -243,6 +246,7 @@ def test_auswertung_ab_neuer_po_ohne_stechen(qtbot, conn, monkeypatch):
     set_veranstaltung(conn, verein="SGV Köppern e.V.", datum="2026-12-31")
     tab.aktualisieren()
     assert tab.stechen_btn.isVisible() and tab.stechen_btn.isEnabled()
+    assert "teilen sie sich den Platz" not in tab.ausstehend_label.text()
 
 
 def test_bewertungsbogen_dialog_je_disziplin_haekchen(qtbot):

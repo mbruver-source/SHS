@@ -26,6 +26,7 @@ from shs_core import (
     berechne_wertnote_dk,
     berechne_wertnote_ed,
     platz_text,
+    geteilter_platz_1,
     stechen_gilt,
     stechen_gruppen,
 )
@@ -285,6 +286,22 @@ class TestNeuePO2027OhneStechen(unittest.TestCase):
                          {"A": (1, None), "B": (1, None), "C": (3, None)})
         self.assertEqual(platz_text(by_name["A"]), "1. von 3")
         self.assertEqual(stechen_gruppen(rangliste), {})
+
+    def test_geteilter_platz_1_nur_ohne_stechen_und_nur_bei_mehreren(self):
+        ohne = berechne_rangliste(self._gleichstand_um_platz_1(), set(), mit_stechen=False)
+        gruppen = geteilter_platz_1(ohne)
+        self.assertEqual({lk: [t.name for t in g] for lk, g in gruppen.items()}, {"ED LK 1 Trümmerfeld": ["A", "B"]})
+        # Mit Stechen (offen oder entschieden) und ohne Gleichstand: nichts zu melden.
+        self.assertEqual(geteilter_platz_1(berechne_rangliste(self._gleichstand_um_platz_1())), {})
+        self.assertEqual(geteilter_platz_1(berechne_rangliste(self._gleichstand_um_platz_1(), {"2"})), {})
+        eindeutig = [Teilnehmerergebnis("1", "A", "ED LK 1 Trümmerfeld", _wn(96)),
+                     Teilnehmerergebnis("2", "B", "ED LK 1 Trümmerfeld", _wn(90))]
+        self.assertEqual(geteilter_platz_1(berechne_rangliste(eindeutig, mit_stechen=False)), {})
+        # Gleichstand auf Platz 2 oder bei Nichtbestandenen zählt nicht.
+        zweiter = [Teilnehmerergebnis("1", "A", "ED LK 1 Trümmerfeld", _wn(99)),
+                   Teilnehmerergebnis("2", "B", "ED LK 1 Trümmerfeld", _wn(90)),
+                   Teilnehmerergebnis("3", "C", "ED LK 1 Trümmerfeld", _wn(90))]
+        self.assertEqual(geteilter_platz_1(berechne_rangliste(zweiter, mit_stechen=False)), {})
 
     def test_mit_stechen_unveraendert(self):
         rangliste = berechne_rangliste(self._gleichstand_um_platz_1())

@@ -77,6 +77,7 @@ from shs_core import (
     ABBRUCH_TEXT,
     DISQUALIFIZIERT_ABK,
     DISQUALIFIZIERT_TEXT,
+    geteilter_platz_1,
     platz_text,
     stechen_gruppen,
 )
@@ -478,6 +479,13 @@ class AuswertungTab(QWidget):
             + f" ({g[0].gesamtpunkte} Punkte) – danach „Stechen-Sieger festlegen…“."
             for lk, g in gruppen.items() if all(t.stechen == "offen" for t in g)
         ] + von_hinweise
+        # R2 (Durchsicht 28.11.2026): ab der neuen PO erklärt ein Satz, warum zwei Teilnehmer „1. von N“ tragen.
+        if not stechen_gilt_fuer_veranstaltung(self.conn):
+            von_hinweise = [
+                f"Gleichstand auf Platz 1 in {lk}: " + ", ".join(self._stechen_bezeichnung(t) for t in g)
+                + f" ({g[0].gesamtpunkte} Punkte) – nach der Prüfungsordnung ab 01.01.2027 teilen sie sich den Platz."
+                for lk, g in geteilter_platz_1(self._fertig, pruefung_sortierschluessel).items() if lk in sichtbare_lk
+            ] + von_hinweise
 
         if ausstehend_gefiltert:
             # UX-Test 02.10.2026, K2: "Vorname Nachname; …" statt "Nachname, Vorname, …" -

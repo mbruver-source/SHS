@@ -284,6 +284,20 @@ def platz_text(t: Teilnehmerergebnis) -> str | None:
     return text
 
 
+def geteilter_platz_1(ergebnisse: list[Teilnehmerergebnis],
+                      sortierschluessel: Callable[[str], object] | None = None,
+                      ) -> dict[str, list[Teilnehmerergebnis]]:
+    """Leistungsklassen, in denen mehrere Bestandene den Platz 1 ohne Stechen teilen (neue PO ab
+    PO_2027_STICHTAG, `berechne_rangliste(..., mit_stechen=False)`) - für den Hinweis in der Auswertung
+    (Durchsicht 28.11.2026, R2). Ergebnisse mit Stechen-Vermerk zählen nicht (dort gilt `stechen_gruppen`)."""
+    gruppen: dict[str, list[Teilnehmerergebnis]] = {}
+    for lk in sorted({t.leistungsklasse for t in ergebnisse}, key=sortierschluessel):
+        spitze = [t for t in ergebnisse if t.leistungsklasse == lk and t.bestanden and t.platzierung == 1]
+        if len(spitze) > 1 and all(t.stechen is None for t in spitze):
+            gruppen[lk] = spitze
+    return gruppen
+
+
 def stechen_gruppen(ergebnisse: list[Teilnehmerergebnis],
                     sortierschluessel: Callable[[str], object] | None = None,
                     ) -> dict[str, list[Teilnehmerergebnis]]:

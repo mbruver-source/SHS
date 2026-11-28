@@ -17,7 +17,7 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | A5 Doku-Korrekturen (README_CONTAINER, Handbuch) | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |
 | A6 Kleinigkeiten `web_sync` | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |
 | A7 Testlücken schließen | M | offen | | | nur Tests, Code ist laut Lesen korrekt |
-| A9 Hinweis zur neuen PO in der Auswertung (R2) | S | offen | | | |
+| A9 Hinweis zur neuen PO in der Auswertung (R2) | S | erledigt | Commit „Hinweis zum geteilten Platz 1 in der Auswertung ab der neuen PO“ | – | |
 | A10 R18 Hinweis unter 8 Teilnehmern | S | offen | | | Zählung je Art + LK (Annahme, siehe Entscheidungen) |
 | A11 R10 Rückfrage Mindestalter 15 Monate | S | offen | | | nur Rückfrage |
 | A12 R14 Hinweis ab dem 3. Hund je Hundeführer | S | offen | | | Name als Kennung |

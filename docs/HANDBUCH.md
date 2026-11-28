@@ -809,8 +809,9 @@ Startnummer wird dabei nicht berücksichtigt.
 - **Ab 01.01.2027 kein Stechen mehr:** Für Prüfungen mit einem Veranstaltungsdatum ab dem
   01.01.2027 gilt voraussichtlich eine neue Prüfungsordnung ohne Stechen. Das Programm richtet
   sich dafür nach dem Veranstaltungsdatum: Punktgleiche teilen sich dann Platz 1 (1., 1., 3.),
-  der Knopf „Stechen-Sieger festlegen…“ und der Hinweis „Stechen nötig“ entfallen. Ältere
-  Prüfungen werden weiter mit Stechen ausgewertet.
+  der Knopf „Stechen-Sieger festlegen…“ und der Hinweis „Stechen nötig“ entfallen. Unter der Tabelle
+  steht dann der Hinweis „Gleichstand auf Platz 1 in …“, damit klar ist, warum zwei Teilnehmer „1. von N“
+  tragen. Ältere Prüfungen werden weiter mit Stechen ausgewertet.
 
 ### Übersicht
 
