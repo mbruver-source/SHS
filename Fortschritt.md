@@ -2,6 +2,10 @@
 
 **Laufende Historie (ab 11.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 28.11.2026: Bericht der Härtungspunkte nach dem Release veröffentlicht
+
+Nach dem Release 1.0.64 (CI grün, Installer und Image verfügbar, EXE-Selbsttest der installierten Version grün) steht der Bericht zu H1 bis H4 in `berichte/Sicherheitspruefung-2026-11/Haertung-Runde-2.md`, ohne Skripte; H5 bleibt als C45 akzeptiert.
+
 ## Version 1.0.64 (28.11.2026, Build auf Marcos Anforderung)
 
 Gebündelt seit 1.0.63:
