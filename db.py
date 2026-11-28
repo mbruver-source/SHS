@@ -134,6 +134,7 @@ from db_stamm import (  # noqa: F401
     datum_oder_none,
     hund_alter_in_monaten,
     hunde_hinweis,
+    hunde_in_mehreren_pruefungen,
     hundefuehrer_mit_zu_vielen_hunden,
     MAX_HUNDE_JE_HUNDEFUEHRER,
     MINDESTALTER_HUND_MONATE,

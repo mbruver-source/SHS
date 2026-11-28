@@ -2672,6 +2672,23 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
                       self._t("Meier", "Ina", "b"), self._t("Meier", "Ina", "B ")]
         self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(teilnehmer), [])  # nur A und B
 
+    def test_hund_in_mehreren_pruefungen_wird_gemeldet(self):
+        """Marco 28.11.2026: Ein Team startet nur in einer Prüfung; jede ED-Disziplin und der Dreikampf sind je eine."""
+        from db import hunde_hinweis, hunde_in_mehreren_pruefungen
+
+        teilnehmer = [self._t("Meier", "Ina", "Rex", "ED"), self._t("meier", "ina", "REX ", "ED"),
+                      self._t("Meier", "Ina", "Bea", "DK"), self._t("Meier", "Jan", "Rex", "DK")]
+        self.assertEqual(hunde_in_mehreren_pruefungen(teilnehmer), [("Rex", "Ina Meier", 2)])
+        self.assertEqual(hunde_in_mehreren_pruefungen([self._t("A", "B", "x")]), [])
+        self.assertEqual(
+            hunde_hinweis(teilnehmer),
+            "Hinweis: Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).")
+        beide = teilnehmer + [self._t("Meier", "Ina", "Cid", "DK")]
+        self.assertEqual(
+            hunde_hinweis(beide),
+            "Hinweis: Nach der Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen. Mehr gemeldet: "
+            "Ina Meier (3 Hunde). Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).")
+
     def test_schreibweisen_und_verschiedene_personen(self):
         from db import hundefuehrer_mit_zu_vielen_hunden
 

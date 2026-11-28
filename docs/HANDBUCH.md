@@ -373,8 +373,9 @@ Teilnehmer mit „Keine Teilnahme“ zählen nicht mit.
 
 Meldet jemand mehr als **zwei verschiedene Hunde**, erscheint darunter der Hinweis „Nach der
 Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen“ mit Namen und Zahl (Hundeführer
-werden an Nachname und Vorname erkannt; derselbe Hund in mehreren Prüfungen zählt einmal). Das Programm sperrt
-nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
+werden an Nachname und Vorname erkannt). Ist **ein Hund in mehr als einer Prüfung** gemeldet (der Dreikampf zählt
+als eine Prüfung, jede ED-Disziplin als eigene), steht dort „Jeder Hund startet nur in einer Prüfung“ mit dem
+Namen des Hundes. Das Programm sperrt nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
 
 ### Nicht erschienene Teilnehmer („Keine Teilnahme“)
 

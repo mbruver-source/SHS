@@ -1024,6 +1024,10 @@ def test_teilnehmerliste_hinweis_ab_dem_dritten_hund_eines_hundefuehrers(qtbot, 
     setze_keine_teilnahme(conn, list_teilnehmer(conn)[0]["id"], True)
     tab.aktualisieren()
     assert not tab.hunde_label.isVisible() and tab.hunde_label.text() == ""
+    # derselbe Hund in einer zweiten Prüfung: eigener Hinweis
+    _teilnehmer_anlegen(conn, nachname="Meier", vorname="Ina", rufname_hund="Berta", disziplin="Flächensuche", startnummer=9)
+    tab.aktualisieren()
+    assert tab.hunde_label.isVisible() and "Berta (Ina Meier, 2 Prüfungen)" in tab.hunde_label.text()
 
 
 @pytest.mark.parametrize("antwort", [QMessageBox.No, QMessageBox.Yes])
