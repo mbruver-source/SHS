@@ -38,6 +38,7 @@ from db import (
     get_teilnehmer,
     get_veranstaltung,
     hat_erfasste_ergebnisse,
+    hunde_hinweis,
     leistungsklasse_label,
     list_teilnehmer,
     nummern_ausserhalb_nach_tausch,
@@ -363,6 +364,12 @@ class TeilnehmerTab(QWidget):
         self.startnummern_hinweis.setTextFormat(Qt.PlainText)
         self.startnummern_hinweis.setWordWrap(True)
         layout.addWidget(self.startnummern_hinweis)
+        # R14 (Durchsicht 28.11.2026): Hinweis ab dem dritten Hund eines Hundeführers
+        self.hunde_label = QLabel("")
+        self.hunde_label.setTextFormat(Qt.PlainText)  # enthält Namen
+        self.hunde_label.setWordWrap(True)
+        self.hunde_label.setVisible(False)
+        layout.addWidget(self.hunde_label)
         status_zeile = QHBoxLayout()
         status_zeile.addWidget(self.status_label, 1)
         status_zeile.addWidget(self.rueckgaengig_btn, 0, Qt.AlignTop)
@@ -653,6 +660,9 @@ class TeilnehmerTab(QWidget):
             f"Ohne Startnummer: {', '.join(fehlend)}" if fehlend else ""
         )
         self.startnummern_hinweis.setVisible(bool(fehlend))
+        hinweis = hunde_hinweis([t for t in self._teilnehmer_je_zeile if not t.get("keine_teilnahme")])
+        self.hunde_label.setText(hinweis or "")
+        self.hunde_label.setVisible(hinweis is not None)
 
     def _fehlende_startnummern_vergeben(self) -> None:
         filter_pruefung = self._gefilterte_pruefung_oder_meldung()

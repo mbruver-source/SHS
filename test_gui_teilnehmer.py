@@ -1011,6 +1011,21 @@ def test_teilnehmer_wurftag_nach_pruefungsdatum_fragt(qtbot, monkeypatch):
     assert len(fragen) == 1 and fragen[0][1].startswith("Wurftag")
 
 
+def test_teilnehmerliste_hinweis_ab_dem_dritten_hund_eines_hundefuehrers(qtbot, termin):
+    """R14 (Marco 28.11.2026): Hinweis unter der Liste, keine Sperre; „keine Teilnahme“ zählt nicht mit."""
+    conn, pfad = termin
+    for nr, hund in enumerate(["Anton", "Berta", "Caesar"], start=1):
+        _teilnehmer_anlegen(conn, nachname="Meier", vorname="Ina", rufname_hund=hund, startnummer=nr)
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert tab.hunde_label.isVisible()
+    assert tab.hunde_label.text().endswith("Mehr gemeldet: Ina Meier (3 Hunde).")
+    setze_keine_teilnahme(conn, list_teilnehmer(conn)[0]["id"], True)
+    tab.aktualisieren()
+    assert not tab.hunde_label.isVisible() and tab.hunde_label.text() == ""
+
+
 @pytest.mark.parametrize("antwort", [QMessageBox.No, QMessageBox.Yes])
 def test_teilnehmer_hund_unter_15_monaten_fragt(qtbot, monkeypatch, antwort):
     """R10 (PO, Marco 28.11.2026): Rückfrage mit Vorgabe „Nein“, keine Sperre."""

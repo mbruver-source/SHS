@@ -371,6 +371,11 @@ z. B. „Ohne Startnummer: DK LK 2 (1), Trümmer LK 1 (2)“. Der Hinweis zeigt 
 Prüfungen, auch bei gesetztem Filter, und verschwindet, sobald alle eine Nummer haben.
 Teilnehmer mit „Keine Teilnahme“ zählen nicht mit.
 
+Meldet jemand mehr als **zwei verschiedene Hunde**, erscheint darunter der Hinweis „Nach der
+Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen“ mit Namen und Zahl (Hundeführer
+werden an Nachname und Vorname erkannt; derselbe Hund in mehreren Prüfungen zählt einmal). Das Programm sperrt
+nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
+
 ### Nicht erschienene Teilnehmer („Keine Teilnahme“)
 
 Erscheint ein Teilnehmer nicht, markierst du ihn und klickst auf **„Keine Teilnahme“**.

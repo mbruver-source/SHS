@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 
 from db_verbindung import (
@@ -672,6 +673,34 @@ def setze_bezahlt(conn: sqlite3.Connection, teilnehmer_id: int, bezahlt: bool) -
     (z.B. am Anmeldetisch), ohne dafür den kompletten Bearbeiten-Dialog öffnen zu müssen."""
     conn.execute("UPDATE teilnehmer SET bezahlt = ? WHERE id = ?", (int(bezahlt), teilnehmer_id))
     conn.commit()
+
+#: R14 (PO 01.07.2022, II.1, Marco 28.11.2026): höchstens 2 Hunde je Hundeführer und Prüfung.
+MAX_HUNDE_JE_HUNDEFUEHRER = 2
+
+def hundefuehrer_mit_zu_vielen_hunden(teilnehmer: list[dict]) -> list[tuple[str, int]]:
+    """Hundeführer (Nachname + Vorname, ohne Groß-/Kleinschreibung, Leerraum und Unicode-Schreibweise), die mit
+    mehr als MAX_HUNDE_JE_HUNDEFUEHRER verschiedenen Hunden (Rufname) gemeldet sind, als [("Vorname Nachname", n)].
+    Dieselbe Person mit demselben Hund in mehreren Prüfungen zählt als ein Hund. Übergeben werden die
+    teilnehmenden Teilnehmer (list_teilnehmer mit nur_teilnehmende=True). Reiner Hinweis, nichts wird gesperrt."""
+    def norm(text) -> str:
+        return " ".join(unicodedata.normalize("NFC", text or "").split()).casefold()
+
+    hunde: dict[tuple[str, str], set[str]] = {}
+    namen: dict[tuple[str, str], str] = {}
+    for t in teilnehmer:
+        schluessel = (norm(t.get("nachname")), norm(t.get("vorname")))
+        hunde.setdefault(schluessel, set()).add(norm(t.get("rufname_hund")))
+        namen.setdefault(schluessel, f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip())
+    return sorted(((namen[k], len(h)) for k, h in hunde.items() if len(h) > MAX_HUNDE_JE_HUNDEFUEHRER),
+                  key=lambda eintrag: eintrag[0].casefold())
+
+def hunde_hinweis(teilnehmer: list[dict]) -> str | None:
+    """Hinweistext zu hundefuehrer_mit_zu_vielen_hunden für die Teilnehmerliste, sonst None."""
+    zu_viele = hundefuehrer_mit_zu_vielen_hunden(teilnehmer)
+    if not zu_viele:
+        return None
+    return (f"Hinweis: Nach der Prüfungsordnung darf ein Hundeführer höchstens {MAX_HUNDE_JE_HUNDEFUEHRER} Hunde je "
+            "Prüfung führen. Mehr gemeldet: " + ", ".join(f"{name} ({n} Hunde)" for name, n in zu_viele) + ".")
 
 @_mit_rollback
 def setze_keine_teilnahme(conn: sqlite3.Connection, teilnehmer_id: int, keine_teilnahme: bool) -> None:

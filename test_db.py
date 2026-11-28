@@ -2636,6 +2636,46 @@ class TestHundeAlter(unittest.TestCase):
                 self.assertIsNone(hund_alter_in_monaten(wurftag, stichtag))
 
 
+class TestHundeJeHundefuehrer(unittest.TestCase):
+    """R14 (PO 01.07.2022, II.1, Marco 28.11.2026): höchstens 2 Hunde je Hundeführer, nur ein Hinweis."""
+
+    @staticmethod
+    def _t(nachname, vorname, hund, art="ED"):
+        return {"nachname": nachname, "vorname": vorname, "rufname_hund": hund, "art": art}
+
+    def test_ab_dem_dritten_hund(self):
+        from db import MAX_HUNDE_JE_HUNDEFUEHRER, hundefuehrer_mit_zu_vielen_hunden
+
+        self.assertEqual(MAX_HUNDE_JE_HUNDEFUEHRER, 2)
+        zwei = [self._t("Meier", "Ina", "A"), self._t("Meier", "Ina", "B")]
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(zwei), [])
+        drei = zwei + [self._t("Meier", "Ina", "C")]
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(drei), [("Ina Meier", 3)])
+
+    def test_derselbe_hund_in_mehreren_pruefungen_zaehlt_einmal(self):
+        from db import hundefuehrer_mit_zu_vielen_hunden
+
+        teilnehmer = [self._t("Meier", "Ina", "A", "ED"), self._t("Meier", "Ina", "A", "DK"),
+                      self._t("Meier", "Ina", "b"), self._t("Meier", "Ina", "B ")]
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(teilnehmer), [])  # nur A und B
+
+    def test_schreibweisen_und_verschiedene_personen(self):
+        from db import hundefuehrer_mit_zu_vielen_hunden
+
+        teilnehmer = [self._t("MEIER", "ina", "A"), self._t("Meier ", " Ina", "B"),
+                      self._t("Meier", "Ina", "C"),
+                      self._t("Meier", "Jan", "A"), self._t("Meier", "Jan", "B")]  # andere Person, nur zwei
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(teilnehmer), [("ina MEIER", 3)])
+
+    def test_hinweistext(self):
+        from db import hunde_hinweis
+
+        self.assertIsNone(hunde_hinweis([self._t("A", "B", "x")]))
+        text = hunde_hinweis([self._t("Zed", "Zoe", h) for h in "abc"] + [self._t("Abel", "Ada", h) for h in "abcd"])
+        self.assertEqual(text, "Hinweis: Nach der Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung "
+                               "führen. Mehr gemeldet: Ada Abel (4 Hunde), Zoe Zed (3 Hunde).")
+
+
 class TestMindestzahlJePruefung(unittest.TestCase):
     """R18 (PO 01.07.2022, Marco 28.11.2026): Hinweis, wenn eine Prüfung (Art + LK) weniger als 8 Teilnehmer hat."""
 
