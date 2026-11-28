@@ -100,6 +100,23 @@ class TestMonatVerschieben(unittest.TestCase):
         self.assertIn("Verweise umgestellt in 2 Dateien, zusammen 4", ausgabe)
         self.assertIn("Gibt es nicht", ausgabe)  # wird als ungelöst gemeldet
 
+    def test_zweiter_lauf_ueberschreibt_das_archiv_nicht(self):
+        """QS Sicherheit 28.11.2026: Ein zweiter Aufruf mit demselben Monat bricht ab, das Archiv bleibt."""
+        self._ausfuehren()
+        archiv = self._lesen("historie/2026-11.md")
+        zweiter = subprocess.run([sys.executable, "-I", SKRIPT, self.wurzel, "2026-11", "November 2026", "01.12.2026"],
+                                 capture_output=True, text=True, encoding="utf-8")
+        self.assertNotEqual(zweiter.returncode, 0)
+        self.assertEqual(self._lesen("historie/2026-11.md"), archiv)
+
+    def test_ungueltige_angaben_werden_abgelehnt(self):
+        for monat, datum in (("2026-11/../x", "01.12.2026"), ("November", "01.12.2026"), ("2026-11", "2026-12-01")):
+            with self.subTest(monat=monat, datum=datum):
+                lauf = subprocess.run([sys.executable, "-I", SKRIPT, self.wurzel, monat, "November 2026", datum],
+                                      capture_output=True, text=True, encoding="utf-8")
+                self.assertNotEqual(lauf.returncode, 0)
+        self.assertIn("Text eins", self._lesen("Fortschritt.md"))  # nichts verändert
+
     def test_crlf_bleibt_erhalten(self):
         self._schreiben("Fortschritt.md", FORTSCHRITT.replace("\n", "\r\n"))
         self._ausfuehren()

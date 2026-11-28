@@ -12,6 +12,8 @@ import sys
 sys.stdout.reconfigure(encoding="utf-8")  # Umlaute auch bei Umleitung unter Windows (cp1252)
 
 wurzel, monat, monatsname, neu_ab = sys.argv[1:5]
+if not re.fullmatch(r"\d{4}-\d{2}", monat) or not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", neu_ab):
+    sys.exit("Der Monat muss JJJJ-MM heißen und das Datum TT.MM.JJJJ.")
 neu_monat = f"{neu_ab[3:5]}.{neu_ab[6:]}"
 ziel_datei = f"historie/{monat}.md"
 
@@ -34,6 +36,8 @@ def schreibe(p, text):
         f.write(text)
 
 
+if os.path.exists(os.path.join(wurzel, ziel_datei)):
+    sys.exit(f"{ziel_datei} gibt es schon - nichts geändert (das Archiv würde überschrieben).")
 alt = lies("Fortschritt.md")
 nl = "\r\n" if "\r\n" in alt else "\n"
 alt_lf = alt.replace("\r\n", "\n")

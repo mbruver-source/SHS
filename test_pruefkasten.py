@@ -71,6 +71,34 @@ class TestMutiere(unittest.TestCase):
                            "--arbeit", os.path.join(self.tmp.name, "arbeit2"), "--nur", liste)
         self.assertIn("getötet 0, überlebt 1", lauf.stdout)
 
+    def test_verweigert_fremden_arbeitsordner_und_pfade_ausserhalb(self):
+        """QS Sicherheit 28.11.2026: Ein nicht leerer Ordner ohne Marke wird nie gelöscht; Modul nur relativ im Projekt."""
+        fremd = os.path.join(self.tmp.name, "fremd")
+        os.makedirs(fremd)
+        wichtig = os.path.join(fremd, "wichtig.txt")
+        with open(wichtig, "w", encoding="utf-8") as f:
+            f.write("bleibt")
+        lauf = _ausfuehren(os.path.join(KASTEN, "mutiere.py"), "mini.py", "test_mini.py", "--projekt", self.projekt,
+                           "--arbeit", fremd)
+        self.assertEqual(lauf.returncode, 2, lauf.stdout)
+        self.assertTrue(os.path.exists(wichtig))
+        ueber = _ausfuehren(os.path.join(KASTEN, "mutiere.py"), "mini.py", "test_mini.py", "--projekt", self.projekt,
+                            "--arbeit", self.tmp.name)  # Elternordner des Projekts
+        self.assertEqual(ueber.returncode, 2, ueber.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.projekt, "mini.py")))
+        for modul in (os.path.join(self.projekt, "mini.py"), "../mini.py"):
+            with self.subTest(modul=modul):
+                aus = _ausfuehren(os.path.join(KASTEN, "mutiere.py"), modul, "test_mini.py", "--projekt", self.projekt)
+                self.assertEqual(aus.returncode, 2, aus.stdout)
+                self.assertIn("Verweigert", aus.stdout)
+
+    def test_eigener_arbeitsordner_mit_marke_wird_neu_angelegt(self):
+        arbeit = os.path.join(self.tmp.name, "eigene-kopie")
+        for _ in range(2):  # der zweite Lauf überschreibt die Kopie des ersten (Marke vorhanden)
+            lauf = _ausfuehren(os.path.join(KASTEN, "mutiere.py"), "mini.py", "test_mini.py", "--projekt", self.projekt,
+                               "--arbeit", arbeit)
+            self.assertEqual(lauf.returncode, 0, lauf.stdout + lauf.stderr)
+
     def test_verweigert_sperrliste_und_arbeitsordner_im_projekt(self):
         gesperrt = _ausfuehren(os.path.join(KASTEN, "mutiere.py"), "db_import.py", "test_mini.py", "--projekt", self.projekt)
         self.assertEqual(gesperrt.returncode, 2)

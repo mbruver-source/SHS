@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 
+MARKE = ".shs_mutation"  # Kennzeichen eines Arbeitsordners, den dieses Skript selbst angelegt hat
 SPERRLISTE = {"db_termine.py", "db_verbindung.py", "db_import.py", "db_sicherung.py", "desktop_gemeinsam.py"}
 VERGLEICH = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq}
 RECHNEN = {ast.Add: ast.Sub, ast.Sub: ast.Add, ast.Mult: ast.Add, ast.FloorDiv: ast.Mult}
@@ -102,6 +103,7 @@ def projekt_kopieren(projekt: str, arbeit: str) -> None:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")  # Umlaute auch bei Umleitung unter Windows
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("modul", help="Datei im Projektordner, z. B. lr_abrechnung.py")
     ap.add_argument("tests", nargs="+", help="pytest-Ziele, z. B. test_lr_abrechnung.py test_db.py::TestZeitplan")
@@ -116,16 +118,27 @@ def main() -> int:
     if os.path.basename(a.modul) in SPERRLISTE:
         print("Verweigert: dieses Modul greift auf Dateien zu, siehe SPERRLISTE.")
         return 2
+    if os.path.isabs(a.modul) or ".." in a.modul.replace("\\", "/").split("/"):
+        print("Verweigert: das Modul muss ein relativer Pfad im Projekt sein (kein absoluter Pfad, kein „..“).")
+        return 2
     arbeit = os.path.abspath(a.arbeit or tempfile.mkdtemp(prefix="shs_mutation_"))
-    if arbeit == projekt or arbeit.startswith(projekt + os.sep):
-        print("Verweigert: der Arbeitsordner darf nicht im Projektordner liegen.")
+    if arbeit == projekt or arbeit.startswith(projekt + os.sep) or projekt.startswith(arbeit + os.sep):
+        print("Verweigert: Projekt- und Arbeitsordner dürfen nicht ineinander liegen.")
         return 2
     if os.path.exists(arbeit) and os.listdir(arbeit):
+        if not os.path.exists(os.path.join(arbeit, MARKE)):
+            print(f"Verweigert: {arbeit} ist nicht leer und stammt nicht von diesem Skript (es fehlt {MARKE}).")
+            return 2
         shutil.rmtree(arbeit)
     os.makedirs(arbeit, exist_ok=True)
+    with open(os.path.join(arbeit, MARKE), "w", encoding="utf-8") as f:
+        f.write("Arbeitskopie von tools/pruefung/mutiere.py; darf überschrieben werden.\n")
     projekt_kopieren(projekt, arbeit)
 
     ziel = os.path.join(arbeit, a.modul)
+    if os.path.commonpath([os.path.abspath(ziel), arbeit]) != arbeit:
+        print("Verweigert: das Modul liegt nicht in der Kopie.")
+        return 2
     original = open(ziel, encoding="utf-8", newline="").read()
     baum = ast.parse(original)
     lo, hi = (int(x) for x in a.zeilen.split("-"))

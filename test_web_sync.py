@@ -396,6 +396,13 @@ class TestMitServer(unittest.TestCase):
             self.client.anmelden("a", "b")
         self.assertIn("später", fehler.exception.meldung)
 
+    def test_retry_after_mit_riesiger_zahl_wirft_nur_webfehler(self):
+        """QS Sicherheit 28.11.2026: Mehr als 4300 Ziffern lösen in int() einen ValueError aus."""
+        self.server.antworten[("POST", "/api/login")] = (429, {}, {"Retry-After": "9" * 5000})
+        with self.assertRaises(web_sync.AnmeldeFehler) as fehler:
+            self.client.anmelden("a", "b")
+        self.assertIn("später", fehler.exception.meldung)
+
     def test_leeres_oder_falsches_token_wird_abgelehnt(self):
         for token in ("", None, 5, ["x"]):
             with self.subTest(token=token):
