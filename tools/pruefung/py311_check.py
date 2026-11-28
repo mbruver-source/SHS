@@ -13,7 +13,7 @@ befunde = []
 API_VERDACHT = [
     r"\bitertools\.batched\b", r"\bfrom typing import[^\n]*\boverride\b", r"\btyping\.override\b",
     r"\.walk\(\)\s*$", r"\bPath\([^)]*\)\.walk\(", r"\bfull_match\(", r"warnings\.deprecated",
-    r"\bsys\.monitoring\b", r"\bdatetime\.UTC\b(?!.*3\.11)", r"\bos\.process_cpu_count\b",
+    r"\bsys\.monitoring\b", r"\bos\.process_cpu_count\b",
     r"\bcalendar\.Month\b", r"\bsqlite3\.autocommit\b", r"\bautocommit\s*=\s*(True|False)\b",
     r"\bshutil\.rmtree\([^)]*onexc\b", r"\bPath\.is_junction\b", r"\bos\.path\.isjunction\b",
     r"\bzipfile\.Path\b.*\bmkdir\b", r"\bTemporaryDirectory\([^)]*delete\s*=",

@@ -22,8 +22,8 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | A11 R10 Rückfrage Mindestalter 15 Monate | S | erledigt | Commit „Rückfrage, wenn ein Hund am Prüfungstag jünger als 15 Monate wäre (R10)“ | – | nur Rückfrage |
 | A12 R14 Hinweis ab dem 3. Hund je Hundeführer | S | erledigt | Commit „Hinweis, wenn ein Hundeführer mehr als zwei Hunde gemeldet hat (R14)“ | – | Name als Kennung |
 | A13 R16 läufige Hündinnen: Handbuch-Hinweis | S | erledigt | Commit „Handbuch: Hinweis zu läufigen Hündinnen im Zeitplan (R16)“ | – | kein Datenfeld |
-| A14 Prüfkasten und Merkblatt (zweite Runde) | M | erledigt (Rest: Statuszeile) | Commit „Prüfkasten für selbstständige Durchsichten“ | – | Prüfkasten und Test fertig; Merkblatt in `tools/pruefung/README.md`; Absatz in `CLAUDE.md` mit Marcos Ja übernommen (28.11.2026); Statuszeile für das Limit nicht repariert |
-| A8 Abschluss: QS, Doku-Abgleich, Bericht | M | offen | | | immer zuletzt |
+| A14 Prüfkasten und Merkblatt (zweite Runde) | M | erledigt (Rest: Statuszeile) | Commit „Prüfkasten für selbstständige Durchsichten“ | – | Prüfkasten und Test fertig; Merkblatt in `tools/pruefung/README.md`; Absatz in `CLAUDE.md` mit Marcos Ja übernommen (28.11.2026); Statuszeile für das Limit über `get_usage` repariert |
+| A8 Abschluss: QS, Doku-Abgleich, Bericht | M | erledigt | Commits „QS Sicherheit …“, „QS Korrektheit …“, „QS Wartbarkeit …“ | – | Verifikation und drei QS-Rollen gelaufen; zurückgestellte Hinweise in `Fortschritt.md` |
 
 ## Entscheidungen (Marco, 28.11.2026)
 

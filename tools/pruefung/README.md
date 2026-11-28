@@ -40,7 +40,7 @@ C:\Users\mbruv\anaconda3\python.exe tools/pruefung/mutiere.py lr_abrechnung.py t
 - Überlebende Mutanten sind oft gleichwertige Mutanten oder Folge einer zu schmalen Testauswahl. Nur melden, wenn
   ein Eingabewert mit falschem Ergebnis benannt werden kann.
 - Nie Module mutieren, die Dateien löschen oder schreiben (`db_termine`, `db_verbindung`, `db_import`,
-  `db_sicherung`).
+  `db_sicherung`, `desktop_gemeinsam`); `mutiere.py` verweigert sie (Sperrliste im Skript).
 - Mehrere Läufe parallel sind möglich; jeder bekommt einen eigenen Arbeitsordner.
 - Fuzzing mit `hypothesis` (steht in `requirements-dev.txt`) für Datums-, Zahlen-, CSV-, JSON- und Web-Eingaben:
   Erwartung „keine andere Ausnahme als `ValueError`“, gespeicherte Werte bleiben in ihren Bereichen.

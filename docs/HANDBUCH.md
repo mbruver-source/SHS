@@ -701,8 +701,9 @@ dann nach. Beheben lässt sich das durch Verschieben der Blöcke, eine Pause ode
 „Automatisch verteilen…“.
 
 > **Läufige Hündinnen:** Nach der Prüfungsordnung werden läufige Hündinnen am Ende des Prüfungstags geführt.
-> Das Programm kennt „läufig“ nicht und prüft es nicht; solche Teilnehmer vor dem Zeitplan-PDF von Hand ans
-> Ende der Spur setzen (Blöcke lassen sich verschieben) oder mit den Richtern absprechen.
+> Das Programm kennt „läufig“ nicht und prüft es nicht. Innerhalb eines Blocks starten die Teams in der Reihenfolge
+> der Startnummern; läufigen Hündinnen daher die letzte Startnummer ihrer Prüfung geben (Startnummern lassen sich
+> im Reiter „Teilnehmer“ tauschen) oder die Reihenfolge mit den Richtern absprechen.
 
 > **Wichtig zu „Entfernen“:** Ein Prüfungsblock merkt sich nur Art, Leistungsklasse, Disziplin
 > und Dauer. Wer darin geprüft wird, ergibt sich jedes Mal neu aus der Teilnehmerliste.

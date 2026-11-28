@@ -421,7 +421,7 @@ def _kontextmenue_bauen(tabelle, eintraege, allgemein, auf_zeile: bool):
         if knopf is None:
             menue.addSeparator()
             continue
-        aktion = menue.addAction(knopf.text().replace("&", "&&"))
+        aktion = menue.addAction(text_ohne_kuerzel(knopf.text()))
         aktion.setEnabled(knopf.isEnabled() and (auf_zeile or knopf in allgemein))
         aktion.triggered.connect(lambda _=False, k=knopf: k.click())
     return menue

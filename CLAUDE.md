@@ -20,7 +20,7 @@ Verwaltungssoftware für Spürhundsport-Prüfungen (SHS) eines Vereins. Bevor du
   einem bereits besprochenen Punkt `OFFEN.md` und `entscheidungen/` lesen und die Historie mit
   `git grep -i "Stichwort" -- historie Fortschritt.md` durchsuchen, nicht komplett lesen.
   Am Monatsende den laufenden Monat nach `historie/JJJJ-MM.md` verschieben, am besten mit
-  `python tools/monat_verschieben.py . JJJJ-MM "Monat Jahr" TT.MM.JJJJ` (stellt auch die Verweise in
+  `C:/Users/mbruv/anaconda3/python.exe tools/monat_verschieben.py . JJJJ-MM "Monat Jahr" TT.MM.JJJJ` (stellt auch die Verweise in
   `OFFEN.md` und `entscheidungen/` um und meldet, was von Hand zu prüfen bleibt).
 - **Berichte der Prüfungen** (Sicherheit, UX-Test, Desktop-Prüfung, QS, Abdeckung): `berichte/`.
 - **Ausführliche Modulbeschreibung:** `Modulreferenz.md` (in `Architektur.md` steht nur ein
