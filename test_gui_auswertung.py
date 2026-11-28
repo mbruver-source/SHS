@@ -117,6 +117,9 @@ def test_uebersicht_zeigt_teilnehmerzahlen_und_leistungsrichter_bedarf(qtbot, co
     assert tab.teilnehmer_label.text() == "Teilnehmer gesamt: 17"
     assert tab.abteilungen_label.text() == "Abteilungen gesamt: 25"
     assert tab.richter_label.text() == "Anzahl benötigter Richter: 1"
+    # R18: ED LK 1 hat 13 (genug), DK LK 1 und DK LK 2 je 2 Teilnehmer (zu wenig).
+    assert not tab.mindestzahl_label.isHidden()
+    assert tab.mindestzahl_label.text().endswith("Darunter: DK LK 1 (2), DK LK 2 (2).")
 
     # ED LK 1 (Zeile 0): 13 Teilnehmer, alle Trümmerfeld, 13 Abteilungen.
     assert tab.tabelle.item(0, 0).text() == "ED LK 1"

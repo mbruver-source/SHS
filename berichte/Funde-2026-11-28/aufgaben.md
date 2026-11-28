@@ -18,10 +18,11 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | A6 Kleinigkeiten `web_sync` | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |
 | A7 Testlücken schließen | M | offen | | | nur Tests, Code ist laut Lesen korrekt |
 | A9 Hinweis zur neuen PO in der Auswertung (R2) | S | erledigt | Commit „Hinweis zum geteilten Platz 1 in der Auswertung ab der neuen PO“ | – | |
-| A10 R18 Hinweis unter 8 Teilnehmern | S | offen | | | Zählung je Art + LK (Annahme, siehe Entscheidungen) |
+| A10 R18 Hinweis unter 8 Teilnehmern | S | erledigt | Commit „Hinweis, wenn eine Prüfung weniger als 8 Teilnehmer hat (R18)“ | – | Zählung je Art + LK (Annahme, siehe Entscheidungen) |
 | A11 R10 Rückfrage Mindestalter 15 Monate | S | offen | | | nur Rückfrage |
 | A12 R14 Hinweis ab dem 3. Hund je Hundeführer | S | offen | | | Name als Kennung |
 | A13 R16 läufige Hündinnen: Handbuch-Hinweis | S | offen | | | kein Datenfeld |
+| A14 Prüfkasten und Merkblatt (zweite Runde) | M | offen | | | Rückfrage nicht nötig; vor A8 |
 | A8 Abschluss: QS, Doku-Abgleich, Bericht | M | offen | | | immer zuletzt |
 
 ## Entscheidungen (Marco, 28.11.2026)
@@ -172,6 +173,28 @@ Aus den Mutationstests der Durchsicht (Mutante überlebt = kein Test prüft die 
 - Kein Datenfeld. Hinweis im Handbuch (Zeitplan und Teilnehmer): Läufige Hündinnen sind laut PO am Ende des
   Prüfungstags zu führen; das Programm prüft es nicht, im Zeitplan von Hand ans Ende setzen. `PO_01012027.md`
   R16 als „bewusst nur Hinweis (Marco 28.11.2026)“ eintragen, Entscheidungsdokument nur bei Bedarf.
+
+### A14 Prüfkasten und Merkblatt für selbstständige Durchsichten (vor A8 einordnen)
+- **Prüfkasten** unter `tools/pruefung/` (nur Werkzeuge, nicht im Installer): Uhr-Simulation (`sitecustomize` mit
+  `SHS_FAKE_HEUTE`), Mutationslauf je reiner Logik-Datei (Kopie des Projekts per `git archive`, Zeilenbereich,
+  Fail-fast, Nachprüfung der Überlebenden mit breiten Tests), Attribut-Scan (`self.<Name>` ohne Definition),
+  Python-3.11-Check, Link- und Anker-Check, `OFFEN.md`-Konsistenz. Vorlagen: die Skripte der Durchsicht im Scratchpad
+  (`mutiere.py`, `nachpruefen.py`, `attr.py`, `py311check.py`, `linkcheck.py`, `mdanker.py`, `offen_check.py`,
+  `fake/sitecustomize.py`). Arbeiten nur auf Kopien, nie im Projektordner; Mutationen nie an Modulen mit
+  Dateilöschung (`db_termine`, `db_verbindung`, `db_import`, `db_sicherung`).
+- **Merkblatt** als Absatz in `CLAUDE.md` (danach `python test_agents_spiegel.py --schreiben`): „Durchsichten ohne
+  Auftrag zum Ändern: nicht durch Lesen suchen, sondern mit Experimenten auf Kopien (simulierte Uhr, Mutations-
+  tests, Fuzzing, statische Scans, Messungen). Jeden Verdacht vor der Meldung gegen `OFFEN.md`, `entscheidungen/`,
+  `_unveroeffentlicht/` und die breiten Tests prüfen; Mutationsergebnisse mit schmaler Testauswahl nie ungeprüft
+  melden. Hypothesen getrennt von Belegtem.“
+- **Prompt für die zweite Runde** (nach A8): „Arbeite selbstständig am SHS-Programm, nur lesend und planend, 2 Stunden,
+  ohne Leerlauf. Lies zuerst `CLAUDE.md`, `OFFEN.md` und `berichte/Funde-2026-11-28/aufgaben.md`. Nutze den
+  Prüfkasten `tools/pruefung/` und suche mit Experimenten auf Kopien: simulierte Uhr an Stichtagen, Monats-, Jahres-
+  und Schaltjahreswechseln; Mutationstests je reiner Logik-Datei; Fuzzing der Ein- und Ausgabewege; statische Scans;
+  Messungen statt Annahmen. Melde nur Reproduziertes mit Datei:Zeile und Aufwand, Hypothesen getrennt. Prüfe jeden
+  Fund vorher gegen `OFFEN.md`, `entscheidungen/` und `git grep` in `historie/`. Ändere nichts im Projekt (am Ende
+  `git status` belegen). Schreibe Erkenntnisse sofort in eine Notizdatei, den Bericht erst nach Ablauf der Zeit.“
+- Zusätzlich offen (Marco): Statuszeile für das Limit reparieren (`shs-limit.json` ist seit 5.11.2026 veraltet).
 
 ### A8 Abschluss
 - `qs-sicherheit`, `qs-korrektheit`, `qs-wartbarkeit` nacheinander über alle Commits dieser Liste, `verifikation`,

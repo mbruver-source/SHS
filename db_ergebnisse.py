@@ -456,6 +456,30 @@ def berechne_teilnehmer_lk_uebersicht(conn) -> dict:
         "leistungsrichter_benoetigt": leistungsrichter_benoetigt,
     }
 
+#: R18 (PO 01.07.2022, I.3.1 und III.A: mindestens 8 Teilnehmer je Prüfung; Marco 28.11.2026): Zähleinheit ist
+#: die Art mit Leistungsklasse (ED LK 1 mit allen Disziplinen zusammen, DK LK 1).
+MINDESTTEILNEHMER_JE_PRUEFUNG = 8
+
+def pruefungen_unter_mindestzahl(uebersicht: dict) -> list[tuple[str, int]]:
+    """Art/Leistungsklasse mit mindestens einem, aber weniger als MINDESTTEILNEHMER_JE_PRUEFUNG Teilnehmern
+    als [("ED LK 1", 5), ...] in der Reihenfolge ED 1-3, DK 1-3. `uebersicht` ist das Ergebnis von
+    berechne_teilnehmer_lk_uebersicht. Leere Prüfungen werden nicht genannt (nicht angeboten)."""
+    ergebnis = []
+    for art in ("ed", "dk"):
+        for stufe in (1, 2, 3):
+            anzahl = uebersicht[art][stufe]["summe"]
+            if 0 < anzahl < MINDESTTEILNEHMER_JE_PRUEFUNG:
+                ergebnis.append((f"{art.upper()} LK {stufe}", anzahl))
+    return ergebnis
+
+def mindestzahl_hinweis(uebersicht: dict) -> str | None:
+    """Hinweistext zu pruefungen_unter_mindestzahl (Reiter Übersicht und Richter-Bedarf-PDF) oder None."""
+    zu_wenig = pruefungen_unter_mindestzahl(uebersicht)
+    if not zu_wenig:
+        return None
+    return (f"Hinweis: Nach der Prüfungsordnung sind für eine Prüfung mindestens {MINDESTTEILNEHMER_JE_PRUEFUNG} "
+            "Teilnehmer nötig. Darunter: " + ", ".join(f"{name} ({anzahl})" for name, anzahl in zu_wenig) + ".")
+
 # Anzahl Behältnis-Positionen der Behältnisstrecke je Leistungsklasse - 1:1 aus den
 # Original-Vorlagen der Bewertungsbögen. Zentral hier: gemeinsame Grundlage für die
 # Behältnis-Skizze in pdf_export.py und berechne_behaeltnis_bedarf() unten.

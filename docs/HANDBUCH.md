@@ -819,8 +819,10 @@ Startnummer wird dabei nicht berücksichtigt.
 
 Teilnehmerzahlen je Art/Leistungsklasse und Disziplin, die Zahl der Abteilungen und die
 **Anzahl benötigter Richter** (1 ED = 1 Einheit, 1 DK = 3 Einheiten, höchstens 36 Einheiten je
-Richter). **„Richter-Bedarf (PDF)…“** unten im Reiter erzeugt dieselbe Übersicht als PDF (auch unter
-„Ausdrucke/Export“), **„Ablageort öffnen“** zeigt den Ordner.
+Richter). Hat eine Art mit Leistungsklasse (z. B. „DK LK 1“) weniger als 8 Teilnehmer, steht darunter ein
+Hinweis, denn die Prüfungsordnung verlangt mindestens 8 Teilnehmer je Prüfung; das Programm sperrt nichts. Eine
+Prüfung ohne Teilnehmer wird nicht genannt. **„Richter-Bedarf (PDF)…“** unten im Reiter erzeugt dieselbe Übersicht als
+PDF (mit demselben Hinweis, auch unter „Ausdrucke/Export“), **„Ablageort öffnen“** zeigt den Ordner.
 
 Darunter zeigt die Tabelle **„Behältnisse Behältnisstrecke“**, wie viele Behältnisse je
 Leistungsklasse bereitliegen müssen. Mitgezählt werden alle Teilnehmer, die die

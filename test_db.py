@@ -2614,6 +2614,47 @@ class TestPunktgrenzen(unittest.TestCase):
             self.assertIn(f"anzeige_{disziplin} BETWEEN 0 AND {db.ANZEIGE_MAX}", " ".join(db.SCHEMA.split()))
 
 
+class TestMindestzahlJePruefung(unittest.TestCase):
+    """R18 (PO 01.07.2022, Marco 28.11.2026): Hinweis, wenn eine Prüfung (Art + LK) weniger als 8 Teilnehmer hat."""
+
+    @staticmethod
+    def _uebersicht(ed=(0, 0, 0), dk=(0, 0, 0)):
+        return {"ed": {s: {"summe": n} for s, n in zip((1, 2, 3), ed)},
+                "dk": {s: {"summe": n} for s, n in zip((1, 2, 3), dk)}}
+
+    def test_grenze_sieben_acht_null(self):
+        from db import MINDESTTEILNEHMER_JE_PRUEFUNG, pruefungen_unter_mindestzahl
+
+        self.assertEqual(MINDESTTEILNEHMER_JE_PRUEFUNG, 8)
+        self.assertEqual(pruefungen_unter_mindestzahl(self._uebersicht(ed=(7, 8, 0), dk=(1, 9, 0))),
+                         [("ED LK 1", 7), ("DK LK 1", 1)])
+        self.assertEqual(pruefungen_unter_mindestzahl(self._uebersicht(ed=(8, 8, 8), dk=(8, 8, 8))), [])
+        self.assertEqual(pruefungen_unter_mindestzahl(self._uebersicht()), [])  # nichts angeboten: kein Hinweis
+
+    def test_hinweistext(self):
+        from db import mindestzahl_hinweis
+
+        self.assertIsNone(mindestzahl_hinweis(self._uebersicht(ed=(8, 0, 0))))
+        self.assertEqual(
+            mindestzahl_hinweis(self._uebersicht(ed=(5, 0, 12), dk=(0, 3, 0))),
+            "Hinweis: Nach der Prüfungsordnung sind für eine Prüfung mindestens 8 Teilnehmer nötig. "
+            "Darunter: ED LK 1 (5), DK LK 2 (3).")
+
+    def test_mit_echter_uebersicht(self):
+        from db import berechne_teilnehmer_lk_uebersicht, mindestzahl_hinweis
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        conn = init_db(os.path.join(tmp.name, "m.sqlite"))
+        self.addCleanup(conn.close)
+        for i in range(8):
+            add_teilnehmer(conn, NeuerTeilnehmer(nachname=f"E{i}", vorname="X", rufname_hund="H", art="ED", stufe=1,
+                                                 disziplin="Trümmerfeld", startnummer=i + 1))
+        add_teilnehmer(conn, NeuerTeilnehmer(nachname="D", vorname="X", rufname_hund="H", art="DK", stufe=2, startnummer=20))
+        self.assertIn("DK LK 2 (1)", mindestzahl_hinweis(berechne_teilnehmer_lk_uebersicht(conn)))
+        self.assertNotIn("ED LK 1", mindestzahl_hinweis(berechne_teilnehmer_lk_uebersicht(conn)))
+
+
 class TestZeitplan(unittest.TestCase):
     """Tests für die Zeitplan-Verwaltung: Richter-Spuren mit frei sortierbaren
     Prüfungsblöcken/Pausen, Teilnehmer-Gruppierung, automatische Verteilung sowie die

@@ -172,7 +172,8 @@ Punktgleiche teilen sich dann Platz 1 (ein Hinweis unter der Tabelle nennt sie),
 <h3>Reiter "Übersicht"</h3>
 <p>Teilnehmerzahlen je Art/Leistungsklasse und Disziplin, die Zahl der Abteilungen und die
 Anzahl benötigter Richter (1 ED = 1 Einheit, 1 DK = 3 Einheiten, höchstens 36 Einheiten je
-Richter). Darunter die benötigten Behältnisse der Behältnisstrecke je LK (ED Behältnisstrecke
+Richter). Hat eine Art mit Leistungsklasse weniger als 8 Teilnehmer (Prüfungsordnung), steht ein
+Hinweis darunter. Darunter die benötigten Behältnisse der Behältnisstrecke je LK (ED Behältnisstrecke
 + DK): leere einmal je LK, eines mit Gegenstand je Teilnehmer, in LK3 wahlweise zusätzlich ein
 separates Behältnis für die Material-Verleitung je Teilnehmer. Die gleiche Tabelle steht auch
 in der Richter-Bedarf-PDF, die du mit "Richter-Bedarf (PDF)…" gleich hier erzeugst.</p>

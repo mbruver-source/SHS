@@ -1839,6 +1839,9 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("Gesamteinheiten: 8", text)
         self.assertIn("Benötigte Richter", text)
         self.assertIn(": 1", text)
+        # R18: alle vier Prüfungen haben weniger als 8 Teilnehmer.
+        flach = " ".join(text.split())
+        self.assertIn("mindestens 8 Teilnehmer nötig. Darunter: ED LK 2 (1), ED LK 3 (1), DK LK 1 (2).", flach)
 
     def test_leistungsrichter_bedarf_rundet_auf(self):
         # 13x DK = 39 Einheiten -> über 36, also 2 Richter benötigt (aufgerundet).
@@ -1858,6 +1861,7 @@ class TestPdfExport(unittest.TestCase):
         text = _text(pfad)
         self.assertIn("Keine Teilnehmer erfasst.", text)
         self.assertIn("Gesamteinheiten: 0", text)
+        self.assertNotIn("Prüfungsordnung", text)
         self.assertIn("aufgerundet): 0", text)
         # Behältnis-Tabelle erscheint auch ohne Teilnehmer, dann mit Nullen.
         zeilen = " ".join(text.split())

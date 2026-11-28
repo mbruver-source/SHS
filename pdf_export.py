@@ -72,10 +72,12 @@ from db import (
     DISZIPLIN_SPALTEN,
     LR_EINHEITEN_JE_ART,
     LR_EINHEITEN_PRO_RICHTER,
+    mindestzahl_hinweis,
     NOTIZ_SPALTEN,
     berechne_auswertung,
     behaeltnis_bedarf_zeilentexte,
     berechne_behaeltnis_bedarf,
+    berechne_teilnehmer_lk_uebersicht,
     berechne_zeitplan,
     datum_anzeige,
     datum_oder_none,
@@ -1780,6 +1782,10 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
         f"aufgerundet): {richter_benoetigt}",
         _TEXT_FETT,
     ))
+    hinweis = mindestzahl_hinweis(berechne_teilnehmer_lk_uebersicht(conn))  # R18
+    if hinweis:
+        story.append(Spacer(1, 2 * mm))
+        story.append(Paragraph(hinweis, _TEXT))
 
     # Behältnis-Bedarf (Nutzerwunsch 25.09.) - dieselbe Tabelle wie im Reiter "Übersicht",
     # auch ohne Teilnehmer (dann mit Nullen).

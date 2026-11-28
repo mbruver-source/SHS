@@ -42,6 +42,7 @@ from db import (
     berechne_behaeltnis_bedarf,
     berechne_teilnehmer_lk_uebersicht,
     leistungsklasse_label,
+    mindestzahl_hinweis,
     pruefung_sortierschluessel,
     sortiere_pruefungen,
     list_teilnehmer,
@@ -559,6 +560,10 @@ class TeilnehmerUebersichtTab(QWidget):
         layout.addWidget(self.teilnehmer_label)
         layout.addWidget(self.abteilungen_label)
         layout.addWidget(self.richter_label)
+        self.mindestzahl_label = QLabel()  # R18: Hinweis, wenn eine Prüfung weniger als 8 Teilnehmer hat
+        self.mindestzahl_label.setWordWrap(True)
+        self.mindestzahl_label.setVisible(False)
+        layout.addWidget(self.mindestzahl_label)
         layout.addSpacing(12)
         layout.addWidget(QLabel(BEHAELTNIS_BEDARF_TITEL))
         layout.addWidget(self.behaeltnis_tabelle)
@@ -623,6 +628,9 @@ class TeilnehmerUebersichtTab(QWidget):
         self.teilnehmer_label.setText(f"Teilnehmer gesamt: {daten['teilnehmer_gesamt']}")
         self.abteilungen_label.setText(f"Abteilungen gesamt: {daten['abteilungen_gesamt']}")
         self.richter_label.setText(f"Anzahl benötigter Richter: {daten['leistungsrichter_benoetigt']}")
+        hinweis = mindestzahl_hinweis(daten)
+        self.mindestzahl_label.setText(hinweis or "")
+        self.mindestzahl_label.setVisible(hinweis is not None)
 
         for row, zeile in enumerate(berechne_behaeltnis_bedarf(self.conn)):
             for col, wert in enumerate(behaeltnis_bedarf_zeilentexte(zeile)):
