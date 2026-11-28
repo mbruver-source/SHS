@@ -91,6 +91,13 @@ Am 10.11.2026 stand ein Name in `Fortschritt.md` und einer Commit-Nachricht und 
 Release 1.0.60 raus; das Release musste neu gebaut werden. Erfundene Personas des UX-Tests sind
 keine echten Personen.
 
+## Durchsichten ohne Auftrag zum Ändern (Marco 28.11.2026)
+
+Nicht durch Lesen suchen, sondern mit Experimenten auf Kopien (simulierte Uhr, Mutationstests, Fuzzing, statische
+Scans, Messungen); die Werkzeuge liegen in `tools/pruefung/` (README dort). Jeden Verdacht vor der Meldung gegen
+`OFFEN.md`, `entscheidungen/`, `_unveroeffentlicht/` und die breiten Tests prüfen; Mutationsergebnisse mit schmaler
+Testauswahl nie ungeprüft melden. Hypothesen getrennt von Belegtem.
+
 ## Bereits bewusst akzeptierte, nicht zu wiederholende QS-Funde
 
 Diese zwei Punkte sind vom Nutzer als akzeptables Restrisiko eingestuft (Entscheidung
