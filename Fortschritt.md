@@ -14,6 +14,8 @@ Gebündelt seit 1.0.63:
 - **Sicherheitskorrektur H1 bis H4:** Details folgen nach dem Release (siehe `entscheidungen/C45`).
 - **Werkzeuge:** Prüfkasten `tools/pruefung/`, Monatswerkzeug `tools/monat_verschieben.py`.
 
+Quellcode-Spiegel nachgezogen (517 Dateien, Byte-Abgleich ohne Abweichung; nur Marcos lokale Geheimnisdateien liegen zusätzlich dort).
+
 Die Einzelschritte stehen im Abschnitt „28.11.2026“ darüber. Verifikation (`verifikation`-Agent, 28.11.2026): 1186 Unit-Tests
 grün, keine Konstrukte ab Python 3.12, Sicherheitsdetails nur allgemein beschrieben. Zurückgestellt (mit Marco, 28.11.2026):
 doppelte Normalisierung `db_stamm`/`db_import`, Stilangleichung `tools/pruefung`, Hilfetext zu den neuen Hinweisen. Screenshots
