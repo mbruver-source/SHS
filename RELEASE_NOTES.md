@@ -1,38 +1,31 @@
-## Was ist neu in 1.0.63
+## Was ist neu in 1.0.64
 
-**Neues Aussehen „Schiefer und Signal“**
-- Programm, Web-Version und Website haben ein neues, ruhigeres Aussehen: heller grau-grüner Grund,
-  dunkle Schrift, ein dunkler Hauptknopf je Ansicht und deutlich umrandete Eingabefelder. Alles ist
-  auch bei hellem Licht und draußen am Handy gut lesbar.
-- Noch nicht gespeicherte Zeilen sind kräftig gelb wie ein Absperrband. Disqualifiziert und Abbruch
-  zeigen einen dunklen Haken (gespeichert, aber kein normales Ergebnis), der Abbruchgrund steht ganz
-  lesbar in der Spalte „Abbruch“.
-- Neue, besonders gut lesbare Schrift (Atkinson Hyperlegible Next). Die Null ist durchgestrichen,
-  damit sie nicht mit dem Buchstaben O verwechselt wird.
-- Im Menü „Ansicht“ heißt die Auswahl jetzt **„Design“**: Schiefer (Standard), Dunkel oder Hoher
-  Kontrast. Die Wahl der Akzentfarbe und das Design „Hell“ gibt es nicht mehr; eine frühere Wahl
-  wird automatisch zu „Schiefer“.
-- **Zeitplan:** Bei wenigen Richtern werden die Spalten breiter. Neu ist **„Groß anzeigen“** je
-  Richter: Die Spalte erscheint allein über die ganze Breite, praktisch bei großer Schrift oder
-  vielen Richtern.
+**Vorbereitung auf die neue Prüfungsordnung (ab 01.01.2027)**
+- **Auswertung:** Haben ab dem 01.01.2027 mehrere Teilnehmer gleich viele Punkte auf Platz 1, steht
+  unter der Tabelle ein Hinweis, dass sie sich den Platz teilen.
+- **Mindestzahl:** Hat eine Prüfung (Art und Leistungsklasse) weniger als 8 Teilnehmer, erscheint ein
+  Hinweis im Reiter „Übersicht“ und im Richter-Bedarf-PDF. Gesperrt wird nichts.
+- **Mindestalter:** Wäre ein Hund am Prüfungstag jünger als 15 Monate, fragt das Programm beim Speichern
+  nach. Die vorgewählte Antwort ist „Nein“.
+- **Hunde je Hundeführer:** Ein Hinweis erscheint, wenn ein Hundeführer mehr als zwei Hunde gemeldet hat
+  oder wenn derselbe Hund in mehr als einer Prüfung steht. Auch das sperrt nichts.
+- **Läufige Hündinnen:** Das Handbuch erklärt, wie man sie im Zeitplan ans Ende setzt.
 
-**Ergebnisse im Browser erfassen (Web-Version)**
-- **Veröffentlichen direkt aus dem Programm:** Termine lassen sich über eine gesicherte Verbindung
-  (HTTPS mit Prüfung des Server-Fingerabdrucks) ins Web stellen und die Ergebnisse von dort zurück
-  in die Termin-Datei holen. Ein Bericht zeigt, was sich geändert hat.
-- **Ergebnistabelle** im Browser wie in der Ergebniserfassung des Programms, auch am Handy mit fester
-  Kopfzeile, sortiert nach Startnummer. Disqualifikation und Abbruch mit Grund lassen sich dort und
-  auf der Seite je Teilnehmer eintragen.
-- **Online-Bewertungsbogen** je Disziplin mit Notizfeld. Der Hauptknopf **„Speichern, nächster
-  Start“** springt gleich zur nächsten Startnummer derselben Disziplin; darunter steht, wer als
-  Nächstes kommt.
-- Die Teilnehmerliste zeigt je Teilnehmer „offen“, „teilweise“, „bewertet“, „disqualifiziert“ oder
-  „Abbruch“. Nach dem Speichern gibt es überall eine Bestätigung.
-- Administratoren sehen, wer zuletzt etwas eingetragen hat. Alle benutzten Bewertungsbögen lassen sich
-  als ein PDF herunterladen.
-- Löschknöpfe sind rot umrandet, Fehlermeldungen haben ein Warnzeichen.
-- Die Anleitung für den eigenen Server (`README_CONTAINER.md`) ist gründlich überarbeitet.
-
-**Für dieses Update** bitte wie gewohnt das Programm vorher schließen und die neue Version
-über die alte installieren. Deine Termine bleiben erhalten. Wer die Web-Version betreibt, holt das
-neue Image wie in `README_CONTAINER.md` beschrieben.
+**Verbesserungen und Korrekturen**
+- Ein „&“ in Checklistenpunkten und Richternamen wird jetzt richtig angezeigt und nicht mehr verschluckt.
+- **Formular-Import:** Nach einem Schreibfehler erscheint nur noch eine Fehlermeldung statt zwei.
+- **Demo:** Das Erklärfenster springt nach dem 01.01.2027 nicht mehr mehrfach in Schritt 13.
+- **Datumsanzeige:** Jahre unter 1000 erscheinen vierstellig, sodass der Wert wieder einlesbar ist
+  (CSV-Export und Teilnehmer-Dialog).
+- **Gegenstände:** Bei Dreikampf Leistungsklasse 3 gelten „Ball“ und „ball“ als derselbe Gegenstand.
+- **Anmeldeformular-PDF:** Sehr lange Angaben zu Verband und Ort laufen nicht mehr aus dem Kopfkasten,
+  sie werden mit „…“ gekürzt.
+- **Zurückholen aus dem Web:** Der Bericht auf der Web-Seite und in der Kommandozeile nennt jetzt auch
+  geänderte Disqualifikationen und Abbrüche sowie übernommene und gelöschte Notizen, wie im Programm.
+- **Web-Verbindung:** Die Upload-Grenze im Programm (100 MB) passt zum Server. Eine ungültige
+  Wartezeit-Angabe des Servers führt zu einer verständlichen Meldung. Unvollständige Antworten mit
+  fehlerhaften Einträgen brechen das Zurückholen nicht mehr ab.
+- **Handbuch:** ergänzt um den macOS-Erststart, die neuen Hinweise, den Anmeldeschutz und die
+  automatische Kopie.
+- **Sicherheit:** Weitere Absicherungen beim Öffnen und Wiederherstellen von Termin-Dateien und bei der
+  Web-Verwaltung.

@@ -2,6 +2,24 @@
 
 **Laufende Historie (ab 11.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## Version 1.0.64 (28.11.2026, Build auf Marcos Anforderung)
+
+Gebündelt seit 1.0.63:
+- **Hinweise zur neuen Prüfungsordnung (ab 01.01.2027):** Gleichstand auf Platz 1 in der Auswertung, Mindestzahl von 8
+  Teilnehmern je Prüfung (Übersicht, Richter-Bedarf-PDF), Rückfrage bei Hunden unter 15 Monaten, Hinweis zu mehr als zwei
+  Hunden je Hundeführer und zu einem Hund in mehreren Prüfungen; Handbuch-Hinweis zu läufigen Hündinnen.
+- **Korrekturen:** „&“ in Checklisten und Richternamen, doppelte Fehlermeldung beim Formular-Import, Erklärfenster der Demo
+  nach dem 01.01.2027, vierstelliges Jahr, Hunde ohne Rufnamen, Gegenstände ohne Groß-/Kleinschreibung, Kopfkasten des
+  Anmeldeformulars, Rückhol-Bericht mit Status und Notizen, Upload-Grenze und Retry-After der Web-Verbindung.
+- **Sicherheitskorrektur H1 bis H4:** Details folgen nach dem Release (siehe `entscheidungen/C45`).
+- **Werkzeuge:** Prüfkasten `tools/pruefung/`, Monatswerkzeug `tools/monat_verschieben.py`.
+
+Die Einzelschritte stehen im Abschnitt „28.11.2026“ darüber. Verifikation (`verifikation`-Agent, 28.11.2026): 1186 Unit-Tests
+grün, keine Konstrukte ab Python 3.12, Sicherheitsdetails nur allgemein beschrieben. Zurückgestellt (mit Marco, 28.11.2026):
+doppelte Normalisierung `db_stamm`/`db_import`, Stilangleichung `tools/pruefung`, Hilfetext zu den neuen Hinweisen. Screenshots
+neu aufgenommen (alle 17 Desktop-Bilder, neue Versionsnummer, Hinweis in „Übersicht“ sichtbar); für „Hund zu jung“, Mehrfach-Hunde
+und Gleichstand gibt es kein eigenes Bild.
+
 ## 28.11.2026: Zweite Durchsicht, Funde aufgenommen und abgearbeitet (Marco, lokal committet, kein Build)
 
 Zweite Nur-Lesen-Durchsicht (Experimente auf Kopien: simulierte Uhr an zehn Stichtagen, Mutationstests, Fuzzing der
