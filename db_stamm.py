@@ -688,6 +688,8 @@ def hundefuehrer_mit_zu_vielen_hunden(teilnehmer: list[dict]) -> list[tuple[str,
     hunde: dict[tuple[str, str], set[str]] = {}
     namen: dict[tuple[str, str], str] = {}
     for t in teilnehmer:
+        if not norm(t.get("rufname_hund")):
+            continue  # ohne Rufname lässt sich kein Hund zählen (wie in hunde_in_mehreren_pruefungen)
         schluessel = (norm(t.get("nachname")), norm(t.get("vorname")))
         hunde.setdefault(schluessel, set()).add(norm(t.get("rufname_hund")))
         namen.setdefault(schluessel, f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip())
@@ -806,7 +808,7 @@ def datum_anzeige(gespeichert: str | None) -> str:
         datum = lies_datum(gespeichert)
     except ValueError:
         return gespeichert or ""
-    return f"{datum.day:02d}.{datum.month:02d}.{datum.year}" if datum else ""
+    return f"{datum.day:02d}.{datum.month:02d}.{datum.year:04d}" if datum else ""
 
 def datum_oder_none(text: str | None) -> datetime.date | None:
     """Wie lies_datum(), aber tolerant: None statt ValueError - für Auswertungen, die bei

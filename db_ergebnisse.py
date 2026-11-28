@@ -590,7 +590,8 @@ def _dk_gegenstand_status(teilnehmer: dict, stufe: int) -> str:
     oder "nicht_zugeordnet" (genug Texte, aber die begonnene Disziplin-Zuordnung ist
     unvollständig - nur Hinweis)."""
     mindestanzahl = {1: 1, 2: 2, 3: 3}.get(stufe, 3)
-    texte = {teilnehmer.get(feld) for feld in _GEGENSTAND_FELDER if teilnehmer.get(feld)}
+    # Groß-/Kleinschreibung und Leerraum zählen nicht als Unterschied („Ball“ = „ball “), Marco 28.11.2026.
+    texte = {" ".join(teilnehmer[feld].split()).casefold() for feld in _GEGENSTAND_FELDER if teilnehmer.get(feld)}
     if len(texte) < mindestanzahl:
         return "fehlt"
     text_je_disziplin: dict[str, str] = {}
@@ -602,7 +603,7 @@ def _dk_gegenstand_status(teilnehmer: dict, stufe: int) -> str:
     if not text_je_disziplin:
         return "ok"  # alles "frei" - gültig, Mindestanzahl ist erreicht
     alle_disziplinen_abgedeckt = set(text_je_disziplin) == set(ALLE_DISZIPLINEN)
-    if alle_disziplinen_abgedeckt and len(set(text_je_disziplin.values())) >= mindestanzahl:
+    if alle_disziplinen_abgedeckt and len({" ".join(t.split()).casefold() for t in text_je_disziplin.values()}) >= mindestanzahl:
         return "ok"
     return "nicht_zugeordnet"
 

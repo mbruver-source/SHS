@@ -457,6 +457,8 @@ def importiere_ergebnisse_aus_liste(ziel_conn, teilnehmer_liste) -> ImportBerich
     for nummer, eintrag in enumerate(teilnehmer_liste, start=1):
         if (not isinstance(eintrag, dict) or any(f not in eintrag for f in _TEILNEHMER_PFLICHTFELDER)
                 or not isinstance(eintrag.get("ergebnis"), (dict, type(None)))
+                or any(not isinstance(eintrag.get(f), (str, type(None)))
+                       for f in ("nachname", "vorname", "rufname_hund"))
                 or isinstance(eintrag.get("startnummer"), bool)
                 or not isinstance(eintrag.get("startnummer"), (int, type(None)))):
             ungueltig.append(f"Eintrag {nummer} der Web-Liste")
