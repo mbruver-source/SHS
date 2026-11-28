@@ -699,6 +699,10 @@ Stellen – etwa nach dem Verschieben von Hand –, sind die betroffenen Zeilen 
 dann nach. Beheben lässt sich das durch Verschieben der Blöcke, eine Pause oder erneutes
 „Automatisch verteilen…“.
 
+> **Läufige Hündinnen:** Nach der Prüfungsordnung werden läufige Hündinnen am Ende des Prüfungstags geführt.
+> Das Programm kennt „läufig“ nicht und prüft es nicht; solche Teilnehmer vor dem Zeitplan-PDF von Hand ans
+> Ende der Spur setzen (Blöcke lassen sich verschieben) oder mit den Richtern absprechen.
+
 > **Wichtig zu „Entfernen“:** Ein Prüfungsblock merkt sich nur Art, Leistungsklasse, Disziplin
 > und Dauer. Wer darin geprüft wird, ergibt sich jedes Mal neu aus der Teilnehmerliste.
 > „Entfernen“ löscht deshalb immer den **ganzen Block** (nach einer Rückfrage). Fällt ein Teilnehmer aus, ihn im

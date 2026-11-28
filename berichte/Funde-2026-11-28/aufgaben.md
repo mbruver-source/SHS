@@ -21,7 +21,7 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | A10 R18 Hinweis unter 8 Teilnehmern | S | erledigt | Commit „Hinweis, wenn eine Prüfung weniger als 8 Teilnehmer hat (R18)“ | – | Zählung je Art + LK (Annahme, siehe Entscheidungen) |
 | A11 R10 Rückfrage Mindestalter 15 Monate | S | erledigt | Commit „Rückfrage, wenn ein Hund am Prüfungstag jünger als 15 Monate wäre (R10)“ | – | nur Rückfrage |
 | A12 R14 Hinweis ab dem 3. Hund je Hundeführer | S | erledigt | Commit „Hinweis, wenn ein Hundeführer mehr als zwei Hunde gemeldet hat (R14)“ | – | Name als Kennung |
-| A13 R16 läufige Hündinnen: Handbuch-Hinweis | S | offen | | | kein Datenfeld |
+| A13 R16 läufige Hündinnen: Handbuch-Hinweis | S | erledigt | Commit „Handbuch: Hinweis zu läufigen Hündinnen im Zeitplan (R16)“ | – | kein Datenfeld |
 | A14 Prüfkasten und Merkblatt (zweite Runde) | M | offen | | | Rückfrage nicht nötig; vor A8 |
 | A8 Abschluss: QS, Doku-Abgleich, Bericht | M | offen | | | immer zuletzt |
 
