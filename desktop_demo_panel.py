@@ -419,8 +419,15 @@ class DemoPanel(QWidget):
             return  # anzeigen() passt am Ende einmal an
         # Layout jetzt aktualisieren, nicht erst im nächsten Ereignisdurchlauf: sonst rechnete
         # das mit veralteten Mindestmaßen, und Qt vergrößerte das Fenster danach selbst noch
-        # einmal (ein zweiter Sprung).
-        self.layout().activate()
+        # einmal (ein zweiter Sprung). Wächst das Fenster dabei von selbst (Qt setzt die Mindesthöhe),
+        # ist das kein Ziehen des Anwenders und soll weder verankern noch die Unterkante merken
+        # (resizeEvent): ab 01.01.2027 ist Schritt 12 niedriger, und das Fenster sprang in Schritt 13
+        # dreimal statt zweimal (Durchsicht 28.11.2026).
+        self._anpassung_folgt = True
+        try:
+            self.layout().activate()
+        finally:
+            self._anpassung_folgt = False
         geo = self.geometry()
         breite = max(geo.width(), self.minimumSizeHint().width())
         hoehe = self.layout().totalHeightForWidth(breite)

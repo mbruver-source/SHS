@@ -524,14 +524,25 @@ def test_demo_schritt_2_abbrechen_oder_verwerfen(qtbot, termin, demo_umgebung, m
     assert get_ergebnis(conn, tid)["suche_truemmerfeld"] is None  # nie gespeichert
 
 
+@pytest.mark.parametrize("heute", [datetime.date(2026, 12, 31), datetime.date(2027, 1, 2)])
 def test_demo_erklaerfenster_bleibt_im_bildschirm_und_springt_nicht_doppelt(
-    qtbot, termin, demo_umgebung, monkeypatch
+    qtbot, termin, demo_umgebung, monkeypatch, heute
 ):
     """Desktop-Prüfung 14.10.2026, Teil 10 Nr. 1 und 2: in jedem Schritt vollständig im
-    verfügbaren Bildschirmbereich, und je „Weiter“ höchstens ein Ortswechsel."""
+    verfügbaren Bildschirmbereich, und je „Weiter“ höchstens ein Ortswechsel. Die Demo spielt
+    „heute“: ab 01.01.2027 (neue PO) ist Schritt 12 niedriger - dort ist die Grenze ebenfalls
+    einzuhalten (Durchsicht 28.11.2026: sonst wird der Test am Stichtag rot)."""
+    import types
+
     import desktop_demo
     from PySide6.QtWidgets import QWidget
 
+    class _Datum(datetime.date):
+        @classmethod
+        def today(cls):
+            return heute
+
+    monkeypatch.setattr(desktop_demo, "datetime", types.SimpleNamespace(date=_Datum))
     verschiebungen = []
 
     def zaehlen(panel, *args):

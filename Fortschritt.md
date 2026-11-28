@@ -2,6 +2,17 @@
 
 **Laufende Historie (ab 11.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 28.11.2026: Durchsicht und Abarbeitung der Funde (Marco, lokal committet, kein Build)
+
+Zwei Stunden Nur-Lesen-Durchsicht (Experimente auf Kopien: simulierte Uhr, Mutationstests, Fuzzing). Aufgabenliste mit
+Entscheidungen: `berichte/Funde-2026-11-28/aufgaben.md`. Abarbeitung nach dem Skill `aufgaben-abarbeitung`.
+- **A1 Erklärfenster der Demo (Marco: Layout anpassen):** Ab 01.01.2027 ist Schritt 12 niedriger; das Fenster
+  wurde in Schritt 13 dreimal statt zweimal verschoben, weil `layout().activate()` in `_groesse_anpassen` Qt zum
+  Wachsen brachte und `resizeEvent` das als Ziehen verankerte. Jetzt läuft `activate()` mit `_anpassung_folgt`
+  (kein Verankern). Der Test `test_demo_erklaerfenster_bleibt_im_bildschirm_und_springt_nicht_doppelt` ist wie der
+  Schwestertest auf `heute` in {31.12.2026, 02.01.2027} parametrisiert; Gegenprobe ohne die Änderung scheitert für
+  den 02.01.2027. Am echten Bildschirm nicht gesehen.
+
 ## 23.11.2026: macOS-Erststart mit Bild in Handbuch und Website (Marco, committet ohne Build)
 
 Marco hat auf einem echten Mac die Gatekeeper-Meldung „SHS-Pruefungsprogramm nicht geöffnet“ erhalten (Programm nicht notarisiert, kein Fehler).
