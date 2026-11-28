@@ -2689,6 +2689,14 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
             "Hinweis: Nach der Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen. Mehr gemeldet: "
             "Ina Meier (3 Hunde). Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).")
 
+    def test_hunde_ohne_rufname_werden_nicht_als_mehrfach_gemeldet(self):
+        """QS Korrektheit 28.11.2026: Leere Rufnamen (Import, Altdaten) sind kein erkennbarer Hund."""
+        from db import hunde_hinweis, hunde_in_mehreren_pruefungen
+
+        teilnehmer = [self._t("Meier", "Ina", ""), self._t("Meier", "Ina", " "), self._t("Meier", "Ina", None)]
+        self.assertEqual(hunde_in_mehreren_pruefungen(teilnehmer), [])
+        self.assertIsNone(hunde_hinweis(teilnehmer))
+
     def test_schreibweisen_und_verschiedene_personen(self):
         from db import hundefuehrer_mit_zu_vielen_hunden
 

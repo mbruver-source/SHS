@@ -1,6 +1,6 @@
 """Verschiebt den laufenden Monat aus Fortschritt.md nach historie/<JJJJ-MM>.md (Regel aus CLAUDE.md).
 
-Aufruf:  python monat_verschieben.py <Projektordner> <JJJJ-MM> "<Monatsname Jahr>" <neuer Monat TT.MM.JJJJ>
+Aufruf:  python monat_verschieben.py <Projektordner> <JJJJ-MM> "<Monatsname Jahr>" <neuer Monat TT.MM.JJJJ> ["Inhalt für historie/README.md"]
 Beispiel: python monat_verschieben.py . 2026-11 "November 2026" 01.12.2026
 Schreibt nur in <Projektordner>. Stellt Verweise der Form `Fortschritt.md` „Titel“ in allen .md-Dateien
 (außer historie/) auf das Archiv um, wenn der Titel eine Überschrift des verschobenen Monats ist. Kein Commit.
@@ -9,9 +9,11 @@ import os
 import re
 import sys
 
-sys.stdout.reconfigure(encoding="utf-8")  # Umlaute auch bei Umleitung unter Windows (cp1252)
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")  # Umlaute auch bei Umleitung unter Windows (cp1252)
 
 wurzel, monat, monatsname, neu_ab = sys.argv[1:5]
+readme_inhalt = sys.argv[5] if len(sys.argv) > 5 else monatsname
 if not re.fullmatch(r"\d{4}-\d{2}", monat) or not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", neu_ab):
     sys.exit("Der Monat muss JJJJ-MM heißen und das Datum TT.MM.JJJJ.")
 neu_monat = f"{neu_ab[3:5]}.{neu_ab[6:]}"
@@ -39,6 +41,8 @@ def schreibe(p, text):
 if os.path.exists(os.path.join(wurzel, ziel_datei)):
     sys.exit(f"{ziel_datei} gibt es schon - nichts geändert (das Archiv würde überschrieben).")
 alt = lies("Fortschritt.md")
+if not re.search(r"\| `Fortschritt.md` \(Wurzel\) \|[^\n]*\n", lies("historie/README.md").replace("\r\n", "\n")):
+    sys.exit("Zeile Fortschritt.md (Wurzel) fehlt in historie/README.md - nichts geändert.")
 nl = "\r\n" if "\r\n" in alt else "\n"
 alt_lf = alt.replace("\r\n", "\n")
 kopf, trenner, rumpf = alt_lf.partition("\n## ")
@@ -62,7 +66,7 @@ r_lf = readme.replace("\r\n", "\n")
 zeile_alt = re.search(r"\| `Fortschritt.md` \(Wurzel\) \|[^\n]*\n", r_lf)
 assert zeile_alt, "Zeile Fortschritt.md (Wurzel) fehlt in historie/README.md"
 r_lf = r_lf.replace(zeile_alt.group(0),
-                    f"| `{monat}.md` | {monatsname}: Versionen 1.0.52 bis 1.0.63, Durchsicht und Abarbeitung vom 28.11.2026 |\n"
+                    f"| `{monat}.md` | {readme_inhalt} |\n"
                     f"| `Fortschritt.md` (Wurzel) | laufender Monat (ab {neu_monat}) |\n")
 schreibe("historie/README.md", r_lf.replace("\n", rnl))
 

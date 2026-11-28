@@ -705,6 +705,8 @@ def hunde_in_mehreren_pruefungen(teilnehmer: list[dict]) -> list[tuple[str, str,
     anzahl: dict[tuple[str, str, str], int] = {}
     anzeige: dict[tuple[str, str, str], tuple[str, str]] = {}
     for t in teilnehmer:
+        if not norm(t.get("rufname_hund")):
+            continue  # ohne Rufname lässt sich kein Hund wiedererkennen (Import, Altdaten)
         schluessel = (norm(t.get("nachname")), norm(t.get("vorname")), norm(t.get("rufname_hund")))
         anzahl[schluessel] = anzahl.get(schluessel, 0) + 1
         anzeige.setdefault(schluessel, (
@@ -782,7 +784,9 @@ MINDESTALTER_HUND_MONATE = 15
 
 def hund_alter_in_monaten(wurftag: str | None, stichtag: str | None) -> int | None:
     """Volle Monate zwischen Wurftag und Stichtag (Prüfungsdatum). None, wenn eines der Daten fehlt oder
-    nicht lesbar ist; negativ, wenn der Wurftag nach dem Stichtag liegt (dann greift die Zukunftsprüfung)."""
+    nicht lesbar ist; negativ, wenn der Wurftag nach dem Stichtag liegt (dann greift die Zukunftsprüfung).
+    Streng gerechnet: Ein Wurftag am 29. bis 31. gilt in kürzeren Monaten erst am Monatsersten als voller Monat
+    (die Prüfungsordnung nennt keine Rechenregel; die Rückfrage kommt dann höchstens einige Tage zu früh)."""
     geboren, tag = datum_oder_none(wurftag), datum_oder_none(stichtag)
     if geboren is None or tag is None:
         return None

@@ -141,7 +141,11 @@ def main() -> int:
         return 2
     original = open(ziel, encoding="utf-8", newline="").read()
     baum = ast.parse(original)
-    lo, hi = (int(x) for x in a.zeilen.split("-"))
+    try:
+        lo, hi = (int(x) for x in a.zeilen.split("-"))
+    except ValueError:
+        print("Verweigert: --zeilen muss die Form VON-BIS haben, z. B. 150-440.")
+        return 2
     nur = None
     if a.nur:
         nur = {z.strip() for z in open(a.nur, encoding="utf-8") if z.strip()}
@@ -183,7 +187,8 @@ def main() -> int:
     finally:
         with open(ziel, "w", encoding="utf-8", newline="") as f:
             f.write(original)
-    print(f"getötet {getoetet}, überlebt {len(ueberlebt)}, Dauer {time.time() - start:.0f}s")
+    print(f"getötet {getoetet}, überlebt {len(ueberlebt)}, Dauer {time.time() - start:.0f}s "
+          f"(von {zaehler.n} Stellen; nicht übersetzbare Mutanten und mit --nur ausgelassene zählen nicht mit)")
     for beschreibung in ueberlebt:
         print("ÜBERLEBT:", beschreibung)
     return 0

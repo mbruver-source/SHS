@@ -109,6 +109,19 @@ class TestMonatVerschieben(unittest.TestCase):
         self.assertNotEqual(zweiter.returncode, 0)
         self.assertEqual(self._lesen("historie/2026-11.md"), archiv)
 
+    def test_readme_text_als_argument_und_nichts_geschrieben_ohne_readme_zeile(self):
+        """QS Korrektheit 28.11.2026: Der Text der README-Zeile kommt vom Aufrufer; fehlt die Zeile, bleibt alles unverändert."""
+        subprocess.run([sys.executable, "-I", SKRIPT, self.wurzel, "2026-11", "November 2026", "01.12.2026", "Beispielinhalt"],
+                       capture_output=True, check=True)
+        self.assertIn("| `2026-11.md` | Beispielinhalt |", self._lesen("historie/README.md"))
+        self.setUp()  # frischer Zustand ohne die Zeile in der README
+        self._schreiben("historie/README.md", "| Datei | Inhalt |\n|---|---|\n")
+        lauf = subprocess.run([sys.executable, "-I", SKRIPT, self.wurzel, "2026-11", "November 2026", "01.12.2026"],
+                              capture_output=True, text=True, encoding="utf-8")
+        self.assertNotEqual(lauf.returncode, 0)
+        self.assertIn("Text eins", self._lesen("Fortschritt.md"))
+        self.assertFalse(os.path.exists(os.path.join(self.wurzel, "historie", "2026-11.md")))
+
     def test_ungueltige_angaben_werden_abgelehnt(self):
         for monat, datum in (("2026-11/../x", "01.12.2026"), ("November", "01.12.2026"), ("2026-11", "2026-12-01")):
             with self.subTest(monat=monat, datum=datum):
