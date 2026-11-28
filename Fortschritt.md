@@ -15,8 +15,8 @@ Abgearbeitet: B1 (Rückhol-Bericht der Web-Verwaltung und von `sync_termin.py` n
 Anmeldeformulars kürzt zu langen Verband/Ort mit „…“), B3 bis B6, B7 (`waitUntil` im Zeitplan-Test), B8 (Testbefehl in
 `CLAUDE.md`/`AGENTS.md` mit den drei fehlenden Dateien und `test_funde_durchsicht2`), B9, B10, B11. Neue Tests in
 `test_funde_durchsicht2.py` und `test_app_web.py`; Gegenprobe der Fehler-Tests gegen den alten Stand: sie scheitern dort.
-Unit-Suite (db, app_web, pdf, Altversionen) und GUI Zeitplan/Teilnehmer grün; Handbuch unverändert nötig nicht
-(Verhalten nur in Randfällen).
+Unit-Suite (db, app_web, pdf, Altversionen) und GUI Zeitplan/Teilnehmer grün; Handbuch nicht angepasst
+(Verhalten ändert sich nur in Randfällen).
 
 ## 28.11.2026: Durchsicht und Abarbeitung der Funde (Marco, lokal committet, kein Build)
 
