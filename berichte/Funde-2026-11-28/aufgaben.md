@@ -22,7 +22,7 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | A11 R10 Rückfrage Mindestalter 15 Monate | S | erledigt | Commit „Rückfrage, wenn ein Hund am Prüfungstag jünger als 15 Monate wäre (R10)“ | – | nur Rückfrage |
 | A12 R14 Hinweis ab dem 3. Hund je Hundeführer | S | erledigt | Commit „Hinweis, wenn ein Hundeführer mehr als zwei Hunde gemeldet hat (R14)“ | – | Name als Kennung |
 | A13 R16 läufige Hündinnen: Handbuch-Hinweis | S | erledigt | Commit „Handbuch: Hinweis zu läufigen Hündinnen im Zeitplan (R16)“ | – | kein Datenfeld |
-| A14 Prüfkasten und Merkblatt (zweite Runde) | M | offen | | | Rückfrage nicht nötig; vor A8 |
+| A14 Prüfkasten und Merkblatt (zweite Runde) | M | teilweise erledigt | Commit „Prüfkasten für selbstständige Durchsichten“ | – | Prüfkasten und Test fertig; Merkblatt in `tools/pruefung/README.md`; Absatz in `CLAUDE.md` wartet auf Marcos Ja; Statuszeile für das Limit nicht repariert |
 | A8 Abschluss: QS, Doku-Abgleich, Bericht | M | offen | | | immer zuletzt |
 
 ## Entscheidungen (Marco, 28.11.2026)
