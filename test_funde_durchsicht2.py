@@ -1,8 +1,14 @@
 """Tests zu den Funden der zweiten Durchsicht vom 28.11.2026 (berichte/Funde-2026-11-28b/aufgaben.md)."""
 
+import contextlib
+import io
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 import db
+import sync_termin
 
 
 def _t(nachname="Muster", vorname="Anna", rufname="Rex", **rest):
@@ -91,6 +97,55 @@ class TestRichterBedarfUndBehaeltnisse(unittest.TestCase):  # B11
         weg = _neu(conn, nachname="Weg", disziplin="Behältnisstrecke", startnummer=2)
         db.setze_keine_teilnahme(conn, weg, True)
         self.assertEqual(db.berechne_behaeltnis_bedarf(conn), vorher)
+
+
+class TestAnmeldeformularKopf(unittest.TestCase):  # B2
+    def _breiten(self, verband, ort):
+        import pdf_export
+        pypdf = __import__("pypdf")
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+        conn = db.init_db(":memory:")
+        db.set_veranstaltung(conn, verein="SV Muster", datum="2027-02-02", verband=verband, ort=ort,
+                             angebotene_pruefungen="DK1,ED1-Trümmerfeld")
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = os.path.join(ordner, "f.pdf")
+            pdf_export.erstelle_anmeldeformular_pdf(conn, pfad)
+            seite = pypdf.PdfReader(pfad).pages[0]
+            gefunden = []
+
+            def besuch(text, cm, tm, fd, fs):
+                if text.strip():
+                    x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+                    gefunden.append((text, x + stringWidth(text, pdf_export._SCHRIFT, fs or 10)))
+            seite.extract_text(visitor_text=besuch)
+        return gefunden
+
+    def test_langer_verband_und_ort_ragen_nicht_ueber_den_kasten(self):
+        import pdf_export
+        rand = pdf_export._AF_RAND + pdf_export._AF_BREITE
+        lang = "Verband für das Deutsche Hundewesen (VDH) Landesverband Hessen Süd"
+        for text, ende in self._breiten(lang, lang):
+            self.assertLessEqual(ende, rand + 0.5, text)
+
+    def test_kurzer_verband_bleibt_unveraendert(self):
+        texte = [t for t, _e in self._breiten("VDH", "Köppern")]
+        self.assertIn("VDH", "".join(texte))
+        self.assertNotIn("…", "".join(texte))
+
+
+class TestPdfHilfen(unittest.TestCase):  # B11
+    def test_datum_lang_bei_unlesbarem_und_leerem_datum(self):
+        import pdf_export
+        self.assertEqual(pdf_export._datum_lang("irgendwas"), "irgendwas")
+        self.assertEqual(pdf_export._datum_lang(None), "")
+        self.assertEqual(pdf_export._datum_lang("2027-01-02"), "Samstag, 2. Januar 2027")
+
+    def test_teil_text_nur_teilweise_erfasst(self):
+        import pdf_export
+        self.assertEqual(pdf_export._teil_text({"suche_truemmerfeld": 30, "anzeige_truemmerfeld": None}, "Trümmerfeld"), "30")
+        self.assertEqual(pdf_export._teil_text({"suche_truemmerfeld": None, "anzeige_truemmerfeld": 20}, "Trümmerfeld"), "20")
+        self.assertEqual(pdf_export._teil_text({"suche_truemmerfeld": 0, "anzeige_truemmerfeld": 0}, "Trümmerfeld"), "0")
+        self.assertEqual(pdf_export._teil_text({}, "Trümmerfeld"), "-")
 
 
 if __name__ == "__main__":

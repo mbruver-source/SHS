@@ -1693,6 +1693,26 @@ class TestAppWeb(_AppWebTestBasis):
         zweite_antwort = self.client.get(treffer.group(1))
         self.assertEqual(zweite_antwort.status_code, 404)
 
+    def test_termin_zurueckholen_nennt_status_und_notizen(self):
+        # Durchsicht 28.11.2026 (B1): wie im Desktop-Bericht.
+        self.import_bericht = db.ImportBericht(
+            aktualisiert=2, ohne_startnummer_uebersprungen=[], nicht_gefunden=[],
+            status_geaendert=["Nr. 1 Muster, A: disqualifiziert → ohne Status"],
+            notizen_uebernommen=3, notizen_geloescht=2,
+        )
+        self._anmelden()
+        antwort = self.client.post(
+            f"/admin/termine/{_TEST_SCHEMA}/zurueckholen",
+            data={"sqlite_datei": self._leere_sqlite_datei()},
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        text = antwort.data.decode()
+        self.assertIn("Disqualifikation/Abbruch aus dem Web übernommen", text)
+        self.assertIn("disqualifiziert → ohne Status", text)
+        self.assertIn("3 Notiz(en) zum Bewertungsbogen übernommen", text)
+        self.assertIn("2 Notiz(en) im Web gelöscht", text)
+
     def test_termin_zurueckholen_mit_unbekanntem_schema_liefert_400(self):
         self._anmelden()
         antwort = self.client.post(

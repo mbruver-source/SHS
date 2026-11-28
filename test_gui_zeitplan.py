@@ -883,7 +883,10 @@ def test_richterspalten_nutzen_den_freien_platz(qtbot, conn):
     for name in ("Carla", "Dora", "Emil", "Fritz"):
         add_zeitplan_richter(conn, name)
     tab.aktualisieren()
-    qtbot.wait(50)
+    # Warten, bis das Layout fertig ist (feste 50 ms waren unter Last zu kurz, Durchsicht 28.11.2026, B7).
+    qtbot.waitUntil(
+        lambda: len([b for b in tab._scroll.widget().findChildren(QGroupBox) if b.isVisible()]) == 6
+        and tab._scroll.horizontalScrollBar().maximum() > 0, timeout=5000)
     spalten = [b for b in tab._scroll.widget().findChildren(QGroupBox) if b.isVisible()]
     assert len(spalten) == 6
     assert all(spalte.width() == 300 for spalte in spalten)

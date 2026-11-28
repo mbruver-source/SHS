@@ -134,6 +134,15 @@ def _import(postgres_dsn: str | None, schema_name: str, sqlite_pfad: str) -> Non
             "NICHT übernommen - Startnummer gehört in der Termin-Datei zu einem anderen "
             "Teilnehmer (bitte manuell prüfen/nachtragen): " + "; ".join(bericht.abweichungen)
         )
+    if bericht.status_geaendert:
+        print(
+            "Disqualifikation/Abbruch aus dem Web übernommen (Stand der Datei ersetzt): "
+            + "; ".join(bericht.status_geaendert)
+        )
+    if bericht.notizen_uebernommen:
+        print(f"{bericht.notizen_uebernommen} Notiz(en) zum Bewertungsbogen übernommen.")
+    if bericht.notizen_geloescht:
+        print(f"{bericht.notizen_geloescht} Notiz(en) im Web gelöscht und in der Datei entfernt.")
     if bericht.im_web_leer:
         # Codeprüfung 22.09., G2
         print(

@@ -9,17 +9,17 @@ Sicherheitsfunde in dieser Liste (die fünf Härtungspunkte bleiben bewusst drau
 
 | Aufgabe | Größe | Status | Bemerkung |
 |---|---|---|---|
-| B1 Rückhol-Bericht in Web-Verwaltung und `sync_termin.py` | S | offen | wie im Desktop-Bericht |
-| B2 Anmeldeformular: Verband/Ort im Kopfkasten | S | offen | kürzen mit „…“ |
-| B3 `datum_anzeige` Jahr vierstellig | XS | offen | `{datum.year:04d}` |
-| B4 Hunde ohne Rufnamen bei der Obergrenze auslassen (F9) | XS | offen | wie `hunde_in_mehreren_pruefungen` |
-| B5 Web-Liste mit Nicht-Text-Namen (F6) | XS | offen | als `fehler` melden |
-| B6 Gegenstände ohne Groß-/Kleinschreibung vergleichen (F1) | XS | offen | auch Leerraum normalisieren |
-| B7 Flaky Zeitplan-Test | XS | offen | `qtbot.waitUntil` |
-| B8 Testbefehl in `CLAUDE.md` ergänzen (F8) | XS | offen | danach `python test_agents_spiegel.py --schreiben` |
-| B9 `bandit-2026-11-01.md` als UTF-8 | XS | offen | |
-| B10 Datei-Eingabe in `admin_termine.html` beschriften | XS | offen | |
-| B11 Testlücken schließen | XS | offen | siehe unten |
+| B1 Rückhol-Bericht in Web-Verwaltung und `sync_termin.py` | S | erledigt | wie im Desktop-Bericht |
+| B2 Anmeldeformular: Verband/Ort im Kopfkasten | S | erledigt | kürzen mit „…“ |
+| B3 `datum_anzeige` Jahr vierstellig | XS | erledigt | `{datum.year:04d}` |
+| B4 Hunde ohne Rufnamen bei der Obergrenze auslassen (F9) | XS | erledigt | wie `hunde_in_mehreren_pruefungen` |
+| B5 Web-Liste mit Nicht-Text-Namen (F6) | XS | erledigt | als `fehler` melden |
+| B6 Gegenstände ohne Groß-/Kleinschreibung vergleichen (F1) | XS | erledigt | auch Leerraum normalisieren |
+| B7 Flaky Zeitplan-Test | XS | erledigt | `qtbot.waitUntil` |
+| B8 Testbefehl in `CLAUDE.md` ergänzen (F8) | XS | erledigt | danach `python test_agents_spiegel.py --schreiben` |
+| B9 `bandit-2026-11-01.md` als UTF-8 | XS | erledigt | |
+| B10 Datei-Eingabe in `admin_termine.html` beschriften | XS | erledigt | |
+| B11 Testlücken schließen | XS | erledigt | siehe unten |
 
 ## Aufgaben
 

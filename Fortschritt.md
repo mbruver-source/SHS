@@ -2,7 +2,7 @@
 
 **Laufende Historie (ab 11.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
-## 28.11.2026: Zweite Durchsicht, Funde aufgenommen (Marco, noch nicht abgearbeitet)
+## 28.11.2026: Zweite Durchsicht, Funde aufgenommen und abgearbeitet (Marco, lokal committet, kein Build)
 
 Zweite Nur-Lesen-Durchsicht (Experimente auf Kopien: simulierte Uhr an zehn Stichtagen, Mutationstests, Fuzzing der
 Ein- und Ausgabewege, statische Scans). Elf Aufgaben B1 bis B11 in `berichte/Funde-2026-11-28b/aufgaben.md`, von Marco
@@ -11,6 +11,12 @@ Notizen, Kopfkasten des Anmeldeformulars bei langem Verband/Ort, Jahr unter 1000
 Rufnamen bei der Obergrenze (auslassen), Netzdaten mit falschem Typ, Gegenstände ohne Groß-/Kleinschreibung vergleichen,
 flaky Zeitplan-Test, Testbefehl in `CLAUDE.md`, nicht-UTF-8-Bericht, Beschriftung eines Datei-Felds, Testlücken. Fünf
 Härtungspunkte mit Sicherheitsbezug bleiben außerhalb des Repos, bis sie besprochen sind.
+Abgearbeitet: B1 (Rückhol-Bericht der Web-Verwaltung und von `sync_termin.py` nennt Status und Notizen), B2 (Kopfkasten des
+Anmeldeformulars kürzt zu langen Verband/Ort mit „…“), B3 bis B6, B7 (`waitUntil` im Zeitplan-Test), B8 (Testbefehl in
+`CLAUDE.md`/`AGENTS.md` mit den drei fehlenden Dateien und `test_funde_durchsicht2`), B9, B10, B11. Neue Tests in
+`test_funde_durchsicht2.py` und `test_app_web.py`; Gegenprobe der Fehler-Tests gegen den alten Stand: sie scheitern dort.
+Unit-Suite (db, app_web, pdf, Altversionen) und GUI Zeitplan/Teilnehmer grün; Handbuch unverändert nötig nicht
+(Verhalten nur in Randfällen).
 
 ## 28.11.2026: Durchsicht und Abarbeitung der Funde (Marco, lokal committet, kein Build)
 

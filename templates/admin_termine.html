@@ -58,6 +58,16 @@
         prüfen, ob das so gewollt ist):
         {{ zurueckgeholt_bericht.im_web_leer | join("; ") }}
       {% endif %}
+      {% if zurueckgeholt_bericht.status_geaendert %}
+        <br><strong>Disqualifikation/Abbruch aus dem Web übernommen</strong> (Stand der Datei ersetzt):
+        {{ zurueckgeholt_bericht.status_geaendert | join("; ") }}
+      {% endif %}
+      {% if zurueckgeholt_bericht.notizen_uebernommen %}
+        <br>{{ zurueckgeholt_bericht.notizen_uebernommen }} Notiz(en) zum Bewertungsbogen übernommen.
+      {% endif %}
+      {% if zurueckgeholt_bericht.notizen_geloescht %}
+        <br>{{ zurueckgeholt_bericht.notizen_geloescht }} Notiz(en) im Web gelöscht und in der Datei entfernt.
+      {% endif %}
     </p>
     <p>
       <a class="knopf" href="{{ url_for('admin_termin_download', token=zurueckgeholt_token) }}">
@@ -79,7 +89,8 @@
         <form method="post" action="{{ url_for('admin_termin_zurueckholen', schema_name=termin.schema_name) }}"
               enctype="multipart/form-data" style="display: flex; gap: 0.5em; align-items: center; margin: 0;">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <input type="file" name="sqlite_datei" accept=".sqlite" required style="width: auto;">
+          <input type="file" name="sqlite_datei" accept=".sqlite" required style="width: auto;"
+                 aria-label="Termin-Datei zum Zurückholen für {{ termin.verein or termin.schema_name }}">
           <button type="submit" class="knopf-sekundaer">Ergebnisse zurückholen</button>
         </form>
         <form method="post" action="{{ url_for('admin_termin_loeschen', schema_name=termin.schema_name) }}" style="margin: 0;">

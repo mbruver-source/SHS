@@ -2344,6 +2344,13 @@ class _AnmeldeformularZeichner:
 
         def wert(x: float, y: float, text: str, max_breite: float) -> None:
             groesse = _schriftgroesse_fuer_breite(text, max_breite, _AF_SCHRIFT + 1, 7)
+            if stringWidth(text, _SCHRIFT, groesse) > max_breite:
+                # Passt auch bei 7 pt nicht: mit „…“ kürzen statt über Kasten und Seitenrand zu laufen
+                # (Durchsicht 28.11.2026, B2).
+                text = text.rstrip()
+                while text and stringWidth(text + "…", _SCHRIFT, groesse) > max_breite:
+                    text = text[:-1].rstrip()
+                text += "…"
             self.text(x, y, text, groesse=groesse)
 
         y1 = oben - 12.5
