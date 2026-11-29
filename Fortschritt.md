@@ -2,6 +2,10 @@
 
 **Laufende Historie (ab 11.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 29.11.2026: Fuzzing-Durchsicht, Web-Adresse mit Leerzeichen abgelehnt (Marco, lokal committet, kein Build)
+
+- Fuzzing mit hypothesis (Rechenkern, Zahlen- und Datumsparser, CSV-/OMA-Import samt Roundtrip, Web-Routen und API, ZIP-Wiederherstellung, beschädigte Termindateien, Web-Importliste): einziger Fund war die Web-Adressprüfung. `web_sync.adresse_pruefen` ließ Leerzeichen, Steuerzeichen und einige Sonderzeichen im Servernamen durch (`"0 0"` → `https://0 0`, zweiter Durchlauf nicht stabil); der Verbindungsaufbau scheiterte erst später. Jetzt wird der Servername sofort abgelehnt; zwei neue Tests in `test_web_sync.py`, Idempotenz mit 30.000 Zufallsadressen geprüft. Kein Sicherheitseffekt erkennbar.
+
 ## 28.11.2026: Bericht der Härtungspunkte nach dem Release veröffentlicht
 
 Nach dem Release 1.0.64 (CI grün, Installer und Image verfügbar, EXE-Selbsttest der installierten Version grün) steht der Bericht zu H1 bis H4 in `berichte/Sicherheitspruefung-2026-11/Haertung-Runde-2.md`, ohne Skripte; H5 bleibt als C45 akzeptiert.

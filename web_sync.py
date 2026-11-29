@@ -106,6 +106,10 @@ def adresse_pruefen(text: str) -> str:
     if teile.query or teile.fragment or teile.path.strip("/"):
         raise AdressFehler("Bitte nur die Adresse des Servers ohne Pfad angeben (z. B. https://shs.example.org).")
     host = teile.hostname.lower()
+    # Fuzzing 29.11.2026: Leerzeichen und Steuerzeichen im Servernamen ("0 0") wurden bisher
+    # durchgereicht und scheiterten erst beim Verbindungsaufbau.
+    if any(not z.isprintable() or z.isspace() or z in '\\<>"{}|^`%' for z in host):
+        raise AdressFehler("Die Adresse ist ungültig (unzulässige Zeichen im Servernamen).")
     if ":" in host:  # IPv6
         host = f"[{host}]"
     return f"https://{host}" + (f":{port}" if port and port != 443 else "")

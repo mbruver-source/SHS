@@ -151,6 +151,17 @@ class TestAdresse(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(web_sync.AdressFehler):
                 web_sync.adresse_pruefen(text)
 
+    def test_leerzeichen_und_steuerzeichen_im_servernamen_werden_abgelehnt(self):
+        for text in ("0 0", "0 ?", "shs example.org", "https://a b.example.org", "https://x y.example.org",
+                     "https://x‮y.example.org", "https://x<y>.example.org"):
+            with self.subTest(text=text), self.assertRaises(web_sync.AdressFehler):
+                web_sync.adresse_pruefen(text)
+
+    def test_gueltige_adresse_bleibt_nach_erneuter_pruefung_gleich(self):
+        for text in ("shs.example.org", "https://[::1]:8443", "https://Shs.Example.org:8443/", "192.168.0.5:8443"):
+            erstes = web_sync.adresse_pruefen(text)
+            self.assertEqual(web_sync.adresse_pruefen(erstes), erstes)
+
     def test_client_lehnt_http_ab(self):
         with self.assertRaises(web_sync.AdressFehler):
             web_sync.WebClient("http://127.0.0.1:1", "ab" * 32)
