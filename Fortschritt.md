@@ -5,6 +5,7 @@
 ## 29.11.2026: Fuzzing-Durchsicht, Web-Adresse mit Leerzeichen abgelehnt (Marco, lokal committet, kein Build)
 
 - Fuzzing mit hypothesis (Rechenkern, Zahlen- und Datumsparser, CSV-/OMA-Import samt Roundtrip, Web-Routen und API, ZIP-Wiederherstellung, beschädigte Termindateien, Web-Importliste): einziger Fund war die Web-Adressprüfung. `web_sync.adresse_pruefen` ließ Leerzeichen, Steuerzeichen und einige Sonderzeichen im Servernamen durch (`"0 0"` → `https://0 0`, zweiter Durchlauf nicht stabil); der Verbindungsaufbau scheiterte erst später. Jetzt wird der Servername sofort abgelehnt; zwei neue Tests in `test_web_sync.py`, Idempotenz mit 30.000 Zufallsadressen geprüft. Kein Sicherheitseffekt erkennbar.
+- Zweiter Fund aus dem PDF-Fuzzing: `erstelle_ergebnisliste_etiketten_pdf` schrieb ohne Teilnehmer eine PDF mit 0 Seiten (PDF-Programme melden einen Fehler). Jetzt eine leere Seite wie bei den anderen Listen, ohne Hinweistext (die Etiketten-PDF enthält bewusst keine Beschriftung); Test in `test_pdf_export.py`. Anmeldeformular-Import mit zufälligen Feldwerten und beschädigten PDF-Bytes: ohne Befund.
 
 ## 28.11.2026: Bericht der Härtungspunkte nach dem Release veröffentlicht
 

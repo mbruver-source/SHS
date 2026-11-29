@@ -486,6 +486,12 @@ class TestPdfExport(unittest.TestCase):
         ziel = self._pfad("leer_etiketten.pdf")
         self.assertEqual(pdf_export.erstelle_behaeltnis_etiketten_pdf(self.conn, ziel), 0)
         self.assertIn("Keine Teilnehmer", _text(ziel))
+
+    def test_ergebnisliste_etiketten_ohne_teilnehmer_hat_eine_leere_seite(self):
+        """Fuzzing 29.11.2026: früher eine PDF mit 0 Seiten, die PDF-Programme nicht öffnen."""
+        ziel = self._pfad("leer_ergebnis_etiketten.pdf")
+        pdf_export.erstelle_ergebnisliste_etiketten_pdf(self.conn, ziel)
+        self.assertEqual(len(PdfReader(ziel).pages), 1)
         for n in range(1, 31):
             add_teilnehmer(self.conn, NeuerTeilnehmer(
                 nachname=f"N{n}", vorname="V", rufname_hund="H", art="ED", stufe=1,

@@ -1270,6 +1270,10 @@ def erstelle_ergebnisliste_etiketten_pdf(conn: sqlite3.Connection, pfad: str) ->
             ))
     # Bewusst KEIN Hinweistext bei fehlenden/leeren Daten - dieses Dokument enthält
     # ausschließlich die reinen Etikett-Zeilen zum Ausschneiden, keinerlei Beschriftung.
+    if not story:
+        # Fuzzing 29.11.2026: ohne Teilnehmer entstand eine PDF mit 0 Seiten (PDF-Programme
+        # melden einen Fehler); jetzt eine leere Seite wie bei den anderen Listen.
+        story.append(Spacer(1, 1))
 
     SimpleDocTemplate(pfad, pagesize=A4, topMargin=10 * mm, bottomMargin=10 * mm, leftMargin=15 * mm, rightMargin=15 * mm).build(story)
 
