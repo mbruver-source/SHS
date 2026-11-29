@@ -326,7 +326,10 @@ class WebClient:
         text = _fehlertext_aus(daten)
         if status == 429:
             warte = header.get("retry-after", "")
-            zusatz = f" Bitte in etwa {int(warte)} Sekunden erneut versuchen." if warte.isascii() and warte.isdigit() and len(warte) <= 7 else " Bitte später erneut versuchen."
+            if warte.isascii() and warte.isdigit() and len(warte) <= 7:
+                zusatz = f" Bitte in etwa {int(warte)} Sekunden erneut versuchen."
+            else:
+                zusatz = " Bitte später erneut versuchen."
             raise AnmeldeFehler("Zu viele Anmeldeversuche." + zusatz, 429)
         if status == 401:
             raise AnmeldeFehler(text or "Anmeldung abgelehnt (Benutzername oder Passwort falsch).", 401)

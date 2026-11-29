@@ -1346,7 +1346,7 @@ class TestDatenbank(unittest.TestCase):
 
     def test_importiere_teilnehmer_aus_csv_legt_teilnehmer_an(self):
         # Nutzerwunsch (20.09.): Meldeformulare per KI-System in eine CSV umwandeln lassen
-        # (siehe FormularImportTab/_formular_import_prompt() in app.py) und diese CSV hier
+        # (siehe FormularImportTab/_formular_import_prompt() in desktop_formular.py) und diese CSV hier
         # importieren, statt Teilnehmer von Hand abzutippen.
         # Eigene temporäre Datei statt einer Ableitung aus self.pfad (das existiert bei
         # TestDatenbankPostgres nicht - dort setzt _PostgresBackendMixin.setUp() kein
@@ -1814,6 +1814,26 @@ class TestDatenbank(unittest.TestCase):
             self.assertEqual(ergebnis.importiert, 1)
             # Zeilennummer bezieht sich auf die Datei (2 Leerzeilen + Kopf + 1 gute Zeile).
             self.assertTrue(ergebnis.fehler[0].startswith("Zeile 5 (X):"), ergebnis.fehler)
+        finally:
+            os.remove(pfad)
+
+    def test_csv_import_zeilennummern_zaehlen_leerzeilen_im_inneren_mit(self):
+        """QS-Fund 29.11.2026: Leerzeilen zwischen den Datenzeilen verschoben die Zeilennummern."""
+        fd, pfad = tempfile.mkstemp(suffix=".csv")
+        os.close(fd)
+        try:
+            with open(pfad, "w", encoding="utf-8") as f:
+                f.write("nachname;vorname;rufname_hund;art;stufe;disziplin\n"
+                        "A;B;C;ED;1;Trümmerfeld\n"
+                        "\n"
+                        "D;E;F;XX;1;\n"
+                        "\n"
+                        "G;H;I;DK;9;\n")
+            ergebnis = importiere_teilnehmer_aus_csv(self.conn, pfad)
+            self.assertEqual(ergebnis.importiert, 1)
+            self.assertEqual(len(ergebnis.fehler), 2, ergebnis.fehler)
+            self.assertTrue(ergebnis.fehler[0].startswith("Zeile 4 (E D):"), ergebnis.fehler)
+            self.assertTrue(ergebnis.fehler[1].startswith("Zeile 6 (H G):"), ergebnis.fehler)
         finally:
             os.remove(pfad)
 

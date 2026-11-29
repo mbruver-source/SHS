@@ -44,11 +44,11 @@ from lr_abrechnung import abrechnungszeilen, zahl_text
 # Nutzerwunsch (20.09., Anmerkung zum Programm, Abschnitt "Teilnehmer"): Meldeformulare
 # nicht mehr von Hand abtippen müssen. Die Desktop-Anwendung selbst hat keinen eigenen
 # KI-Zugriff (arbeitet komplett offline) - deshalb läuft das Einlesen über einen
-# vorformulierten Prompt (siehe FormularImportTab/_formular_import_prompt() in app.py),
+# vorformulierten Prompt (siehe FormularImportTab/_formular_import_prompt() in desktop_formular.py),
 # den der Nutzer zusammen mit einem ausgefüllten Meldeformular einem beliebigen externen
 # KI-System übergibt. Das liefert eine CSV-Datei zurück, die sich hier direkt importieren
 # lässt. CSV_IMPORT_SPALTEN ist die einzige Quelle der Wahrheit für die erwarteten
-# Spaltennamen - der Prompt-Text in app.py baut seine Kopfzeile aus genau dieser Liste,
+# Spaltennamen - der Prompt-Text in desktop_formular.py baut seine Kopfzeile aus genau dieser Liste,
 # damit Prompt und Parser nie auseinanderlaufen können.
 CSV_IMPORT_SPALTEN = [
     "nachname", "vorname", "rufname_hund", "art", "stufe", "disziplin",
@@ -413,11 +413,28 @@ def _zu_gross_text(groesse: int, hoechstens: int, art: str) -> str:
             f"das ist keine {art} dieses Programms.")
 
 
+def _liste_als_text(pfad: str) -> tuple[str | None, int]:
+    """Liest eine Meldeliste (CSV oder OMA) als Text; gemeinsame Stelle für beide Importe.
+    Liefert (None, Dateigröße), wenn die Datei größer als MAX_LISTE_BYTES ist. Kodierung:
+    UTF-16 mit BOM (Excel „Unicode-Text“, Teil 5 Nr. 2 d), UTF-8 (mit/ohne BOM), sonst Windows-1252."""
+    groesse = os.path.getsize(pfad)
+    if groesse > MAX_LISTE_BYTES:
+        return None, groesse
+    with open(pfad, "rb") as datei:
+        rohdaten = datei.read()
+    if rohdaten[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return rohdaten.decode("utf-16", errors="replace"), groesse
+    try:
+        return rohdaten.decode("utf-8-sig"), groesse
+    except UnicodeDecodeError:
+        return rohdaten.decode("cp1252", errors="replace"), groesse
+
+
 def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImportErgebnis:
     """Liest eine CSV-Datei (Kopfzeile mit Spaltennamen aus CSV_IMPORT_SPALTEN - zusätzliche
     oder fehlende optionale Spalten werden toleriert, fehlen Pflichtspalten
     (CSV_PFLICHTSPALTEN), bricht der Import mit `abbruch` ab) und legt daraus Teilnehmer an, siehe
-    FormularImportTab in app.py. Eine einzelne fehlerhafte Zeile bricht den Import nicht
+    FormularImportTab in desktop_formular.py. Eine einzelne fehlerhafte Zeile bricht den Import nicht
     ab, sondern wird übersprungen und im Ergebnis aufgeführt - der Rest der Datei wird
     trotzdem importiert. 'utf-8-sig' statt 'utf-8', damit ein von Excel/Windows-Tools
     gespeichertes BOM am Dateianfang nicht versehentlich Teil des ersten Spaltennamens
@@ -442,19 +459,9 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
     # UX-Test 02.10.2026, U10/N1: Excel speichert auf deutschem Windows mit Semikolon und
     # (bei "CSV (Trennzeichen-getrennt)") in Windows-1252 - beides wird jetzt erkannt,
     # statt mit "nicht UTF-8-kodiert" abzubrechen (wie beim OMA-Import).
-    groesse = os.path.getsize(pfad)
-    if groesse > MAX_LISTE_BYTES:
+    text, groesse = _liste_als_text(pfad)
+    if text is None:
         return CsvImportErgebnis(importiert=0, fehler=[], abbruch=_zu_gross_text(groesse, MAX_LISTE_BYTES, "Meldeliste"))
-    with open(pfad, "rb") as datei:
-        rohdaten = datei.read()
-    if rohdaten[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        # Excel "Unicode-Text" speichert UTF-16 (Teil 5 Nr. 2 d).
-        text = rohdaten.decode("utf-16", errors="replace")
-    else:
-        try:
-            text = rohdaten.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = rohdaten.decode("cp1252", errors="replace")
     # Leerzeilen vor der Kopfzeile überspringen (Zeilennummern in Meldungen bleiben die der Datei).
     rest = text.lstrip("\r\n")
     fuehrende_leerzeilen = len(re.findall(r"\r\n|\r|\n", text[: len(text) - len(rest)]))
@@ -478,7 +485,9 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
             if "starter_nachname" in text[:2000].casefold():
                 meldung += " Die Datei sieht aus wie ein OMA-Export – dafür bitte den Knopf „OMA-Export importieren…“ verwenden."
             return CsvImportErgebnis(importiert=0, fehler=[], abbruch=meldung)
-    iterator = enumerate(reader, start=2 + fuehrende_leerzeilen)
+    # Zeilennummer der Datei, nicht der Datensätze: DictReader überspringt Leerzeilen im Inneren
+    # still, reader.line_num zählt sie mit (bei mehrzeiligen Feldern: letzte Zeile des Satzes).
+    iterator = ((reader.line_num + fuehrende_leerzeilen, zeile) for zeile in reader)
     excel_hinweise: list[str] = []
     letzte_zeile += fuehrende_leerzeilen
     while True:
@@ -615,20 +624,10 @@ def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImp
 
     Kodierung: die OMA liefert Windows-1252; UTF-8 (auch mit BOM) wird ebenfalls erkannt.
     Zeilennummern in den Meldungen beziehen sich auf die Datei (inkl. Metazeile/Kopf)."""
-    groesse = os.path.getsize(pfad)
-    if groesse > MAX_LISTE_BYTES:
+    text, groesse = _liste_als_text(pfad)
+    if text is None:
         return CsvImportErgebnis(importiert=0, fehler=[
             _zu_gross_text(groesse, MAX_LISTE_BYTES, "OMA-Liste") + " Es wurde nichts importiert."])
-    with open(pfad, "rb") as datei:
-        rohdaten = datei.read()
-    if rohdaten[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        # Excel "Unicode-Text" speichert UTF-16 (Teil 5 Nr. 2 d).
-        text = rohdaten.decode("utf-16", errors="replace")
-    else:
-        try:
-            text = rohdaten.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = rohdaten.decode("cp1252", errors="replace")
 
     # Bewusst zeilenweise mit split("\t") statt csv.reader (Verifikation 25.09.): der
     # OMA-Export kennt keine Anführungszeichen, und so gibt es weder das Feldgrößen-Limit
