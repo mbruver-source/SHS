@@ -26,6 +26,6 @@ Wenn mehrere echte Nutzer über die Null stolpern oder die Schrift ohnehin gewec
 ## Fundstellen
 
 - `berichte/Design-Bewertung-2026-11-Heinz.md` (Wunsch 3, Einordnung)
-- `Fortschritt.md` „21.11.2026: Wünsche 3 und 5, Großansicht im Zeitplan …“ (Entscheidung) und
+- `historie/2026-11.md` „21.11.2026: Wünsche 3 und 5, Großansicht im Zeitplan …“ (Entscheidung) und
   „21.11.2026: Bewertung durch die Persona Heinz …“ (Anlass)
 - `schrift/README.md`

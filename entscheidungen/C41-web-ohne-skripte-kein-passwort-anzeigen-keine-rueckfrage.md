@@ -25,5 +25,5 @@ Tabelle verlieren.
 
 ## Fundstellen
 
-- `Fortschritt.md` „20.11.2026: Rückfragen aus dem UX-Test Web geklärt (Marco)“, „19.11.2026: UX-Test Web U4“, „U6“
+- `historie/2026-11.md` „20.11.2026: Rückfragen aus dem UX-Test Web geklärt (Marco)“, „19.11.2026: UX-Test Web U4“, „U6“
 - `berichte/UX-Test-2026-11-Web/aufgaben-umsetzung.md`, Rückfragen F3 und C3

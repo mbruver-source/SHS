@@ -26,4 +26,4 @@ Beim nächsten größeren Umbau der Web-Templates.
 ## Fundstellen
 
 - `berichte/UX-Test-2026-11-Web/aufgaben-umsetzung.md`, „Vor dem Push / Build von Marco zu entscheiden“
-- `Fortschritt.md` „Version 1.0.63“
+- `historie/2026-11.md` „Version 1.0.63“

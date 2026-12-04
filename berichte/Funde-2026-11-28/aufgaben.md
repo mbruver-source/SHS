@@ -11,7 +11,7 @@ Alle Funde sind verifiziert (Reproduktion oder Messung), Ausnahmen stehen unter 
 | Aufgabe | Größe | Status | Commit | Limit vorher → nachher | Bemerkung |
 |---|---|---|---|---|---|
 | A1 Demo-Layout-Test kippt am 01.01.2027 | S | erledigt | siehe Commit „Erklärfenster der Demo springt nach der neuen PO nicht mehr dreimal“ | – (nicht messbar) | zeitkritisch, vor dem Jahreswechsel |
-| A2 Fortschritt.md nach `historie/2026-11.md` | M | vorbereitet | Commit „Werkzeug für die Monatsverschiebung von Fortschritt.md“ | – | Ausführung erst am 30.11. (Monatsende), Befehl im Fortschritt-Eintrag |
+| A2 Fortschritt.md nach `historie/2026-11.md` | M | erledigt (04.12.2026, geplant 30.11.) | Commits „Werkzeug für die Monatsverschiebung von Fortschritt.md“ und „Fortschritt.md: November 2026 nach historie/2026-11.md verschoben“ | – | 94 Abschnitte verschoben, 50 Verweise per Werkzeug und 3 von Hand (OFFEN.md C40, K01 „(B19)“, B16 Zeilenumbruch) umgestellt |
 | A3 Formular-Import: fehlendes `aktualisieren()` | S | erledigt | Commit „Formular-Import: nach einem Schreibfehler kein zweiter Fehler mehr“ | – | |
 | A4 „&“ in Checklistentexten und Richternamen | S | erledigt | Commit „Ein „&“ in Checklistenpunkten und Richternamen bleibt sichtbar“ | – | |
 | A5 Doku-Korrekturen (README_CONTAINER, Handbuch) | S | erledigt | Commit „Doku und web_sync: Anmeldeschutz, automatische Kopie, Upload-Grenze 100 MB“ | – | |

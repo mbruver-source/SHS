@@ -9,7 +9,7 @@
 > Ende-zu-Ende-Test, abgespeckter UX-Test mit Umsetzung U1–U13). Die Konfliktprüfung gegen stilles Überschreiben
 > gibt es seit 18.11.2026 je Einheit (Punkte einer Disziplin, Disqualifiziert, Abbruch) in Tabelle, Einzelseite und
 > Bogen (siehe C7, ergänzt). Weiter offen bleiben die Web-Testarten aus B10 (gleichzeitige Eingaben, ZAP/XSS); die
-> übrigen Web-Entscheidungen (B7, C1 bis C7, C36) gelten einzeln weiter. Siehe `Fortschritt.md`
+> übrigen Web-Entscheidungen (B7, C1 bis C7, C36) gelten einzeln weiter. Siehe `historie/2026-11.md`
 > „18.11.2026: Desktop-Web-Sync per HTTPS“, „18.11.2026: Web-Ergebnistabelle und Rückimport …“ und die Einträge
 > „UX-Test Web U1“ bis „U13“.
 
@@ -23,6 +23,6 @@ Beim Wiedereinstieg in die Web-Version (B16): alle Web-Entscheidungen (B7, C1 bi
 
 ## Fundstellen
 
-- Fortschritt.md (11.11.2026, Code-Struktur)
+- historie/2026-11.md (11.11.2026, Code-Struktur)
 
 Neue Entscheidungen bitte nach `entscheidungen/VORLAGE.md` anlegen und in `OFFEN.md` eintragen.

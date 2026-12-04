@@ -22,5 +22,5 @@ Behältnis-Nr.) oder die Sicherheitsrichtlinie sich ändert.
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „18.11.2026: Online-Bewertungsbogen im Web mit Notizfeld (Marco)“
+- `historie/2026-11.md`, Abschnitt „18.11.2026: Online-Bewertungsbogen im Web mit Notizfeld (Marco)“
 - `pdf_export._bewertungsabschnitt` (Papierbogen), `templates/bewertungsbogen.html`

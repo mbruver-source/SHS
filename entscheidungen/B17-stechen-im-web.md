@@ -24,5 +24,5 @@ Wenn das Stechen im Web gewünscht wird und der Termin noch vor dem 01.01.2027 l
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „18.11.2026: Web-Ergebnistabelle und Rückimport von Disqualifikation/Abbruch (Marco)“
+- `historie/2026-11.md`, Abschnitt „18.11.2026: Web-Ergebnistabelle und Rückimport von Disqualifikation/Abbruch (Marco)“
 - `desktop_auswertung.py` (Stechen), `db_ergebnisse.setze_stechen_sieger`, `shs_core.stechen_gilt`

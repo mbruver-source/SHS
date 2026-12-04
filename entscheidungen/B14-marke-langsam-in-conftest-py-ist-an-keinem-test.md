@@ -12,6 +12,6 @@ Marke `langsam` in `conftest.py` war an keinem Test angebracht.
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „10.11.2026: Automatische Kopie des Termins und Hinweis bei USB-Stick/Netzlaufwerk“
+- `historie/2026-11.md`, Abschnitt „10.11.2026: Automatische Kopie des Termins und Hinweis bei USB-Stick/Netzlaufwerk“
 
 Neue Entscheidungen bitte nach `entscheidungen/VORLAGE.md` anlegen und in `OFFEN.md` eintragen.

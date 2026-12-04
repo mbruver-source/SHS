@@ -20,4 +20,4 @@ Wenn eine Statuszeile Text aus fremden Quellen (Import, Web) mit Verweisen anzei
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „28.11.2026: Zweite Durchsicht …“
+- `historie/2026-11.md`, Abschnitt „28.11.2026: Zweite Durchsicht …“

@@ -35,5 +35,5 @@ Wenn die Notizen in der Desktop-Oberfläche sichtbar sein sollen. Stellen: `desk
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „18.11.2026: Online-Bewertungsbogen im Web mit Notizfeld (Marco)“
+- `historie/2026-11.md`, Abschnitt „18.11.2026: Online-Bewertungsbogen im Web mit Notizfeld (Marco)“
 - `db_ergebnisse.setze_notiz`, `db_sync._ergebnisse_einarbeiten`

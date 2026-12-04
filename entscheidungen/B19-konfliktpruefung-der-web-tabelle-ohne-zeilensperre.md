@@ -28,5 +28,5 @@ Mit B16, bevor die Web-Version regelmäßig mit mehreren Richtern gleichzeitig i
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „18.11.2026: Web-Ergebnistabelle und Rückimport von Disqualifikation/Abbruch (Marco)“
+- `historie/2026-11.md`, Abschnitt „18.11.2026: Web-Ergebnistabelle und Rückimport von Disqualifikation/Abbruch (Marco)“
 - `entscheidungen/C07-gleichzeitiges-speichern.md`, `entscheidungen/B16-web-komponenten-insgesamt-zurueckgestellt.md`

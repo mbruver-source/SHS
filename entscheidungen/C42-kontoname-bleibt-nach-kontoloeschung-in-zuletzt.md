@@ -20,5 +20,5 @@ Wenn Konten echter Personen langfristig auf dem Server bleiben sollen oder eine 
 
 ## Fundstellen
 
-- `Fortschritt.md` „20.11.2026: UX-Test Web U12 …“, „U13 …“, „Rückfragen aus dem UX-Test Web geklärt“
+- `historie/2026-11.md` „20.11.2026: UX-Test Web U12 …“, „U13 …“, „Rückfragen aus dem UX-Test Web geklärt“
 - `db_web.py` (`web_aenderungen`), `app_web.py` (`_zuletzt_texte`)

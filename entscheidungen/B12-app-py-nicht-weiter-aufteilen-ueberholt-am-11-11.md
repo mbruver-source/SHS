@@ -10,6 +10,6 @@
 
 ## Fundstellen
 
-- Fortschritt.md (11.11.2026, Code-Struktur)
+- historie/2026-11.md (11.11.2026, Code-Struktur)
 
 Neue Entscheidungen bitte nach `entscheidungen/VORLAGE.md` anlegen und in `OFFEN.md` eintragen.

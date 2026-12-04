@@ -24,5 +24,5 @@ spürbar hängt (dann Obergrenze je Aufruf oder Erzeugung im Hintergrund).
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „18.11.2026: Online-Bewertungsbogen im Web mit Notizfeld (Marco)“
+- `historie/2026-11.md`, Abschnitt „18.11.2026: Online-Bewertungsbogen im Web mit Notizfeld (Marco)“
 - `app_web.py` (`ergebnis_boegen_pdf`), `pdf_export.erstelle_alle_bewertungsboegen_pdf`

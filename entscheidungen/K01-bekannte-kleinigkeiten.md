@@ -160,7 +160,7 @@ UX-Test 2026-11: Demo-Erklärfenster verdeckt auf 1366 px unten rechts einen Tei
 
 Fundstellen:
 
-- Fortschritt.md (B19)
+- historie/2026-11.md (B19)
 
 ## C44: Zeitplan bei „Sehr groß“ mit drei oder mehr Richtern
 
@@ -172,4 +172,4 @@ anzeigen“ zeigt eine Spalte über die ganze Breite.
 
 Fundstellen:
 
-- Fortschritt.md „21.11.2026: Wünsche 3 und 5, Großansicht im Zeitplan …“
+- historie/2026-11.md „21.11.2026: Wünsche 3 und 5, Großansicht im Zeitplan …“

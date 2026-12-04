@@ -9,7 +9,7 @@
 > mit denselben Regeln und denselben Hilfsfunktionen wie die Tabelle (Grund nötig, Sperre der
 > Punkte, Konfliktprüfung des Status, keine Punkte in eine inzwischen fremd gesperrte Zeile). Die
 > Punkte der Einzelseite werden sonst wie bisher je Disziplin nur geschrieben, wenn sie verändert
-> wurden (C7). Siehe `Fortschritt.md` „19.11.2026: UX-Test Web U2“.
+> wurden (C7). Siehe `historie/2026-11.md` „19.11.2026: UX-Test Web U2“.
 
 ## Entscheidung
 
@@ -27,5 +27,5 @@ Wenn Richter am Handy die Einzelseite bevorzugen und dort Disqualifikation oder 
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „18.11.2026: Web-Ergebnistabelle und Rückimport von Disqualifikation/Abbruch (Marco)“
+- `historie/2026-11.md`, Abschnitt „18.11.2026: Web-Ergebnistabelle und Rückimport von Disqualifikation/Abbruch (Marco)“
 - `app_web.py` (Route `ergebnistabelle`, `ergebnis_erfassen`)

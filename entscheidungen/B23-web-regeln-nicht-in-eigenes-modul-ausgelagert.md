@@ -23,5 +23,5 @@ Bei der nächsten größeren Änderung an der Web-Version oder wenn `app_web.py`
 
 ## Fundstellen
 
-- `Fortschritt.md` „20.11.2026: Rückfragen aus dem UX-Test Web geklärt (Marco)“, „UX-Test Web U16 …“
+- `historie/2026-11.md` „20.11.2026: Rückfragen aus dem UX-Test Web geklärt (Marco)“, „UX-Test Web U16 …“
 - `berichte/UX-Test-2026-11-Web/aufgaben-umsetzung.md`, Aufräumpaket

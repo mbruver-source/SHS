@@ -10,7 +10,7 @@ dmgbuild nutzt intern das von Apple als veraltet geführte `hdiutil udifrez`; f�
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „01.11.2026: Lizenzen im Versionsfenster und Lizenzseite im Installer (Marco)“
-- `Fortschritt.md`, Abschnitt „01.11.2026: Durchgang aller offenen Punkte mit Marco“
+- `historie/2026-11.md`, Abschnitt „01.11.2026: Lizenzen im Versionsfenster und Lizenzseite im Installer (Marco)“
+- `historie/2026-11.md`, Abschnitt „01.11.2026: Durchgang aller offenen Punkte mit Marco“
 
 Neue Entscheidungen bitte nach `entscheidungen/VORLAGE.md` anlegen und in `OFFEN.md` eintragen.
