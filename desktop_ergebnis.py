@@ -34,7 +34,9 @@ from PySide6.QtWidgets import (
 from db import (
     ALLE_DISZIPLINEN,
     DISZIPLIN_SPALTEN,
+    NOTIZ_SPALTEN,
     alle_leistungsklassen,
+    setze_notiz,
     ergebnisse_je_teilnehmer,
     leistungsklasse_label,
     list_teilnehmer,
@@ -55,6 +57,8 @@ from desktop_darstellung import (
 from desktop_ergebnis_speichern import _ErgebnisSpeichernMixin
 from desktop_ergebnis_zellen import (
     _ABBRUCH_OHNE_GRUND,
+    _NOTIZ_ROLLE,
+    _NotizDialog,
     _PUNKTE_EDITOR_STIL,
     _PUNKTESPALTEN,
     _SORTIERSPALTEN_AUS_STAMMDATEN,
@@ -249,7 +253,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self.tabelle.currentCellChanged.connect(lambda *_: self._bewertungsbogen_knopf_aktualisieren())
         _kontextmenue_aus_knoepfen(
             self.tabelle, [self.bewertungsbogen_btn, None, speichern_btn, aktualisieren_btn],
-            allgemein=(speichern_btn, aktualisieren_btn))
+            allgemein=(speichern_btn, aktualisieren_btn), zusatz=self.notiz_menue_eintraege)
 
     def _hinweise_aufbauen(self) -> None:
         self.status_label = QLabel("")
@@ -673,6 +677,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             # "0" noch ein Platzhalterzeichen), damit ein versehentlich stehen
             # gelassenes Feld nicht als echte 0-Punkte-Bewertung gespeichert wird.
             suche_feld = _PunkteItem("" if angezeigt_suche is None else str(angezeigt_suche))
+            suche_feld.setData(_NOTIZ_ROLLE, aktuell.get(NOTIZ_SPALTEN[disziplin]) or None)  # B20
             self.tabelle.setItem(row, spalte_suche, suche_feld)
             anzeige_feld = _PunkteItem("" if angezeigt_anzeige is None else str(angezeigt_anzeige))
             self.tabelle.setItem(row, spalte_anzeige, anzeige_feld)
@@ -1008,6 +1013,66 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         if t is not None:
             _bewertungsbogen_fuer_teilnehmer(self, self.conn, self._ablageort, self.status_label, t["id"])
 
+    # --- Notizen je Disziplin (B20, Marco 05.12.2026) ---------------------------------------
+
+    def _notiz_disziplin(self, zeile: int, spalte: int) -> str | None:
+        """Disziplin der Zelle, wenn sie für den Teilnehmer gilt (keine „–“-Zelle), sonst None."""
+        if not 0 <= zeile < len(self._boxen_je_zeile):
+            return None
+        for disziplin, paar in _ERGEBNIS_SPALTEN_JE_DISZIPLIN.items():
+            if spalte in paar:
+                return disziplin if disziplin in self._boxen_je_zeile[zeile] else None
+        return None
+
+    def notiz(self, zeile: int, disziplin: str) -> str | None:
+        """Angezeigte Notiz der Disziplin (None = keine)."""
+        return self._boxen_je_zeile[zeile][disziplin][0].data(_NOTIZ_ROLLE) or None
+
+    def notiz_menue_eintraege(self, index) -> list:
+        """Zusatz fürs Rechtsklick-Menü: „Notiz zu <Disziplin> …“ auf jeder Zelle einer Disziplin,
+        die für den Teilnehmer gilt - auch ohne Notiz, zum Anlegen."""
+        disziplin = self._notiz_disziplin(index.row(), index.column())
+        if disziplin is None:
+            return []
+        zeile, spalte = index.row(), index.column()
+        return [(f"Notiz zu {disziplin} …", lambda: self.notiz_bearbeiten(zeile, spalte))]
+
+    def notiz_bearbeiten(self, zeile: int, spalte: int) -> bool:
+        """Öffnet die Notiz der Disziplin zum Ansehen/Bearbeiten und speichert sie bei OK sofort.
+        Nur die Notizspalte wird geschrieben; ungespeicherte Punkte bleiben unverändert in der
+        Tabelle stehen (kein Neuaufbau). True, wenn gespeichert wurde."""
+        disziplin = self._notiz_disziplin(zeile, spalte)
+        if disziplin is None:
+            return False
+        t = self._teilnehmer_je_zeile[zeile]
+        bisher = self.notiz(zeile, disziplin) or ""
+        dialog = _NotizDialog(self, f"Notiz zu {disziplin} – {t['nachname']}, {t['vorname']}", bisher)
+        if not dialog.exec():
+            return False
+        if dialog.text().strip() == bisher.strip():
+            return False
+        if getattr(self.conn, "in_transaction", False):
+            # Eine fremde, noch offene Transaktion würde sonst unbemerkt mitcommittet.
+            QMessageBox.warning(self, "Notiz nicht gespeichert",
+                                "Die Datenbank ist gerade mit einer anderen Änderung beschäftigt. "
+                                "Bitte die Notiz gleich noch einmal speichern.")
+            return False
+        stand_vorher = self._datenstand()
+        try:
+            setze_notiz(self.conn, t["id"], disziplin, dialog.text())
+        except (ValueError, sqlite3.Error) as fehler:
+            QMessageBox.warning(self, "Notiz nicht gespeichert", str(fehler))
+            return False
+        if stand_vorher is not None and stand_vorher == self._geladener_datenstand:
+            # Eigene Änderung: beim nächsten Reiterwechsel nicht neu aufbauen (das verwürfe
+            # ungespeicherte Punkte), wie nach alle_speichern.
+            self._geladener_datenstand = self._datenstand()
+        with self._intern():
+            self._boxen_je_zeile[zeile][disziplin][0].setData(_NOTIZ_ROLLE, dialog.text().strip() or None)
+        self._aktualisiere_zeilenstatus(zeile, hinweis_ausblenden=False)
+        self.status_label.setText(f"Notiz zu {disziplin} gespeichert.")
+        return True
+
     @staticmethod
     def _feldwert(feld: QTableWidgetItem) -> int | None:
         """Liest eine Punktezelle als Zahl - leer (oder ein durch die Validierung noch
@@ -1234,7 +1299,11 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                     item.setData(_ZU_HOCH_ROLLE, zu_hoch)
                 if bool(item.data(_UNGESPEICHERT_ROLLE)) != ungespeichert:
                     item.setData(_UNGESPEICHERT_ROLLE, ungespeichert)
-                tooltip = f"Höchstens {maximum} Punkte." if zu_hoch else ""
+                teile = [f"Höchstens {maximum} Punkte."] if zu_hoch else []
+                notiz = item.data(_NOTIZ_ROLLE)
+                if notiz:  # B20: Notiz der Disziplin (nur an der Suche-Zelle)
+                    teile.append(f"Notiz: {notiz}")
+                tooltip = "\n".join(teile)
                 if item.toolTip() != tooltip:
                     item.setToolTip(tooltip)
 

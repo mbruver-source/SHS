@@ -33,8 +33,13 @@ from db_verbindung import (
     ALLE_DISZIPLINEN,
     ALLE_PRUEFUNGEN,
     DISZIPLIN_SPALTEN,
+    BEHAELTNIS_KAMMERN,
+    BEHAELTNIS_POSITIONEN,
+    KAMMER_SPALTE,
     NOTIZ_MAX,
     NOTIZ_SPALTEN,
+    POSITION_SPALTEN,
+    RASTER_FELDER,
     pruefe_werte_der_kopie,
     pruefung_nach_kuerzel,
     sortierschluessel_text,
@@ -77,6 +82,20 @@ def ergebnisse_je_teilnehmer(conn: sqlite3.Connection) -> dict[int, dict]:
         for r in conn.execute("SELECT * FROM ergebnisse").fetchall()
     }
 
+def skizzen_spalten(disziplin: str) -> tuple[str, ...]:
+    """Spalten der Skizze einer Disziplin (B21): Position, bei der Behältnisstrecke dazu die Kammer."""
+    spalte = POSITION_SPALTEN[disziplin]
+    return (spalte, KAMMER_SPALTE) if disziplin == "Behältnisstrecke" else (spalte,)
+
+
+def skizze_text(disziplin: str, position, kammer=None) -> str:
+    """Lesbarer Text der Skizzen-Angabe, z. B. „Feld 5“ oder „Behältnis 3, Kammer 2“."""
+    if disziplin == "Behältnisstrecke":
+        teile = ([f"Behältnis {position}"] if position else []) + ([f"Kammer {kammer}"] if kammer else [])
+        return ", ".join(teile) or "keine Angabe"
+    return f"Feld {position}" if position else "keine Angabe"
+
+
 # Einzeln zurückholbare Werte einer Ergebniszeile (Marco 12.11.2026, „Aus automatischer Kopie
 # wiederherstellen“): Schlüssel -> (Bezeichnung, Spalten). Suche und Anzeige einer Disziplin bilden
 # einen Wert (nur beide oder keiner, siehe pruefe_ergebnis_eingabe), Abbruch gehört mit seinem Grund
@@ -86,6 +105,9 @@ ERGEBNIS_WERTE: dict[str, tuple[str, tuple[str, ...]]] = {
     "disqualifiziert": ("Disqualifiziert", ("disqualifiziert",)),
     "abbruch": ("Abbruch", ("abbruch", "abbruch_grund")),
     "stechen_sieger": ("Stechen-Sieger", ("stechen_sieger",)),
+    # B20/B21 (Marco 05.12.2026): Notiz und Skizze je Disziplin lassen sich ebenfalls einzeln zurückholen.
+    **{f"notiz:{d}": (f"Notiz {d}", (s,)) for d, s in NOTIZ_SPALTEN.items()},
+    **{f"skizze:{d}": (f"Skizze {d}", skizzen_spalten(d)) for d in POSITION_SPALTEN},
 }
 
 
@@ -93,6 +115,10 @@ def ergebnis_wert_text(schluessel: str, werte: tuple | None) -> str:
     """Lesbarer Text eines Wertes aus ERGEBNIS_WERTE für die Anzeige (None = Spalten fehlen)."""
     if werte is None:
         return "–"
+    if schluessel.startswith("notiz:"):
+        return werte[0] if werte[0] else "keine Notiz"
+    if schluessel.startswith("skizze:"):
+        return skizze_text(schluessel.split(":", 1)[1], *werte)
     if schluessel in DISZIPLIN_SPALTEN:
         suche, anzeige = werte
         return "nicht eingetragen" if suche is None and anzeige is None else f"Suche {suche} / Anzeige {anzeige}"
@@ -237,6 +263,72 @@ def pruefe_notiz(text) -> str | None:
     if len(text) > NOTIZ_MAX:
         raise ValueError(f"Die Notiz ist zu lang (höchstens {NOTIZ_MAX} Zeichen, eingegeben {len(text)}).")
     return text or None
+
+def skizze_hoechstwerte(disziplin: str, stufe: int) -> tuple[int, int | None]:
+    """Größte zulässige Position und Kammer (None = keine Kammer) der Skizze einer Disziplin in der LK."""
+    if disziplin not in POSITION_SPALTEN:
+        raise ValueError(f"Unbekannte Disziplin: {disziplin!r}")
+    if disziplin == "Behältnisstrecke":
+        if stufe not in BEHAELTNIS_POSITIONEN:
+            raise ValueError(f"Unbekannte Leistungsklasse: {stufe!r}")
+        return BEHAELTNIS_POSITIONEN[stufe], BEHAELTNIS_KAMMERN[stufe]
+    return RASTER_FELDER, None
+
+
+def _skizzen_zahl(wert, hoechst: int, was: str) -> int | None:
+    if wert is None or wert == "":
+        return None
+    if isinstance(wert, bool):
+        raise ValueError(f"{was} muss eine Zahl sein.")
+    if isinstance(wert, str):
+        wert = wert.strip()
+        if not wert.isdigit() or not wert.isascii():
+            raise ValueError(f"{was} muss eine Zahl von 1 bis {hoechst} sein.")
+        wert = int(wert)
+    if not isinstance(wert, int) or not 1 <= wert <= hoechst:
+        raise ValueError(f"{was} muss eine Zahl von 1 bis {hoechst} sein.")
+    return wert
+
+
+def pruefe_skizze(disziplin: str, stufe: int, position, kammer=None) -> tuple[int | None, int | None]:
+    """Prüft die Angaben der Skizze (B21, Marco 05.12.2026): Position 1-9 im 3x3-Raster (Trümmerfeld,
+    Fläche) bzw. Behältnis-Nr. 1-6/8/10 und Kammer-Nr. 1-3/4/5 je LK (Behältnisstrecke). Leer oder None
+    = keine Angabe. Liefert (position, kammer) als int oder None; ValueError (deutsche Meldung) sonst.
+    Eine Kammer außerhalb der Behältnisstrecke ist ein Fehler."""
+    hoechst_pos, hoechst_kammer = skizze_hoechstwerte(disziplin, stufe)
+    was = "Die Behältnis-Nr." if disziplin == "Behältnisstrecke" else "Das Feld der Skizze"
+    pos = _skizzen_zahl(position, hoechst_pos, was)
+    if hoechst_kammer is None:
+        if kammer not in (None, ""):
+            raise ValueError("Eine Kammer-Nr. gibt es nur bei der Behältnisstrecke.")
+        return pos, None
+    return pos, _skizzen_zahl(kammer, hoechst_kammer, "Die Kammer-Nr.")
+
+
+@_mit_rollback
+def setze_skizze(
+    conn: sqlite3.Connection, teilnehmer_id: int, disziplin: str, position, kammer=None, *, commit: bool = True,
+) -> None:
+    """Speichert die Skizzen-Angabe einer Disziplin (B21) und schreibt nur deren Spalten. Geprüft wird
+    gegen die LK des Teilnehmers (pruefe_skizze); unbekannter Teilnehmer ergibt ValueError. Fehlt die
+    Ergebniszeile, wird sie angelegt. Kein cursor.rowcount (PostgreSQL-Wrapper, siehe setze_notiz)."""
+    if disziplin not in POSITION_SPALTEN:
+        raise ValueError(f"Unbekannte Disziplin: {disziplin!r}")
+    zeile = conn.execute("SELECT stufe FROM teilnehmer WHERE id = ?", (teilnehmer_id,)).fetchone()
+    if not zeile:
+        raise ValueError(f"Unbekannter Teilnehmer: {teilnehmer_id!r}")
+    pos, kammer = pruefe_skizze(disziplin, zeile["stufe"], position, kammer)
+    spalten = skizzen_spalten(disziplin)
+    werte = (pos, kammer)[: len(spalten)]
+    if conn.execute("SELECT 1 FROM ergebnisse WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchone():
+        conn.execute(f"UPDATE ergebnisse SET {', '.join(f'{s} = ?' for s in spalten)} WHERE teilnehmer_id = ?",
+                     (*werte, teilnehmer_id))
+    else:
+        conn.execute(f"INSERT INTO ergebnisse (teilnehmer_id, {', '.join(spalten)}) "
+                     f"VALUES (?, {', '.join('?' for _ in spalten)})", (teilnehmer_id, *werte))
+    if commit:
+        conn.commit()
+
 
 @_mit_rollback
 def setze_notiz(
@@ -480,10 +572,9 @@ def mindestzahl_hinweis(uebersicht: dict) -> str | None:
     return (f"Hinweis: Nach der Prüfungsordnung sind für eine Prüfung mindestens {MINDESTTEILNEHMER_JE_PRUEFUNG} "
             "Teilnehmer nötig. Darunter: " + ", ".join(f"{name} ({anzahl})" for name, anzahl in zu_wenig) + ".")
 
-# Anzahl Behältnis-Positionen der Behältnisstrecke je Leistungsklasse - 1:1 aus den
-# Original-Vorlagen der Bewertungsbögen. Zentral hier: gemeinsame Grundlage für die
-# Behältnis-Skizze in pdf_export.py und berechne_behaeltnis_bedarf() unten.
-BEHAELTNIS_POSITIONEN = {1: 6, 2: 8, 3: 10}
+# Anzahl Behältnis-Positionen der Behältnisstrecke je Leistungsklasse (BEHAELTNIS_POSITIONEN) steht
+# seit B21 in db_verbindung.py: gemeinsame Grundlage für die Behältnis-Skizze in pdf_export.py,
+# berechne_behaeltnis_bedarf() unten und die Prüfung der Skizzen-Angaben (pruefe_skizze).
 
 # Überschrift, Spaltenköpfe und Hinweis der Behältnis-Tabelle - gemeinsam für GUI-Reiter
 # und Richter-Bedarf-PDF, damit beide gleich beschriftet bleiben.

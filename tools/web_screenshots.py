@@ -41,7 +41,7 @@ BILDER = {
     "handbuch_web_ergebnis_fehler": ("@fehler", 520, 620, "richterin"),
     "handbuch_web_admin_termine": ("/admin/termine", 1100, 900, "admin"),
     "handbuch_web_ergebnistabelle": ("/ergebnisse", 1980, 1180, "admin"),
-    "handbuch_web_bewertungsbogen": ("/bewertungsbogen/@bogen/Tr%C3%BCmmerfeld", 900, 1480, "admin"),
+    "handbuch_web_bewertungsbogen": ("/bewertungsbogen/@bogen/Tr%C3%BCmmerfeld", 900, 1900, "admin"),
 }
 
 
@@ -81,6 +81,9 @@ def _vorbereiten(tmp: Path):
     db.benutzer_anlegen(conn, RICHTERIN, RICHTERIN_PW)
     db.eintragen_ergebnis(conn, ids["Testuser5"], "Trümmerfeld", 58, 39)
     db.eintragen_ergebnis(conn, ids["Testuser3"], "Trümmerfeld", 50, 32)
+    # Bild des Online-Bogens mit Position (B21) und Notiz
+    db.setze_skizze(conn, ids["Testuser1"], "Trümmerfeld", 4)
+    db.setze_notiz(conn, ids["Testuser1"], "Trümmerfeld", "Gegenstand unter dem Brett, Hund zeigte ruhig an.")
     return conn, ids, patches, termine
 
 

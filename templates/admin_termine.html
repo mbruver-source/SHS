@@ -68,6 +68,13 @@
       {% if zurueckgeholt_bericht.notizen_geloescht %}
         <br>{{ zurueckgeholt_bericht.notizen_geloescht }} Notiz(en) im Web gelöscht und in der Datei entfernt.
       {% endif %}
+      {% if zurueckgeholt_bericht.skizzen_uebernommen %}
+        <br>{{ zurueckgeholt_bericht.skizzen_uebernommen }} Skizzen-Angabe(n) (Position des Gegenstands) übernommen.
+      {% endif %}
+      {% if zurueckgeholt_bericht.skizzen_verworfen %}
+        <br>Skizzen-Angabe verworfen (passt nicht zur Leistungsklasse):
+        {{ zurueckgeholt_bericht.skizzen_verworfen | join("; ") }}
+      {% endif %}
     </p>
     <p>
       <a class="knopf" href="{{ url_for('admin_termin_download', token=zurueckgeholt_token) }}">

@@ -143,6 +143,10 @@ def _import(postgres_dsn: str | None, schema_name: str, sqlite_pfad: str) -> Non
         print(f"{bericht.notizen_uebernommen} Notiz(en) zum Bewertungsbogen übernommen.")
     if bericht.notizen_geloescht:
         print(f"{bericht.notizen_geloescht} Notiz(en) im Web gelöscht und in der Datei entfernt.")
+    if bericht.skizzen_uebernommen:
+        print(f"{bericht.skizzen_uebernommen} Skizzen-Angabe(n) (Position des Gegenstands) übernommen.")
+    if bericht.skizzen_verworfen:
+        print("Skizzen-Angabe verworfen (passt nicht zur Leistungsklasse): " + "; ".join(bericht.skizzen_verworfen))
     if bericht.im_web_leer:
         # Codeprüfung 22.09., G2
         print(

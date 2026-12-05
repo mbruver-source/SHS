@@ -38,7 +38,8 @@ PRUEFUNGEN: dict[str, tuple[int, int]] = {
 }
 
 #: Teilnehmer in Meldereihenfolge. "daten" sind die Felder von db.NeuerTeilnehmer,
-#: "ergebnis" die Punkte je Disziplin als (Suche, Anzeige), "status" ggf. "dq".
+#: "ergebnis" die Punkte je Disziplin als (Suche, Anzeige), "status" ggf. "dq", "notizen"/"skizze" ggf.
+#: die Angaben des Online-Bewertungsbogens (siehe online_bogen_angaben_setzen).
 TEILNEHMER: list[dict] = [
     {
         "daten": dict(nachname="Albers", vorname="Anna", rufname_hund="Aika", art="ED", stufe=1,
@@ -83,6 +84,10 @@ TEILNEHMER: list[dict] = [
                       gegenstand_3="Brille", gegenstand_3_disziplin="Behältnisstrecke"),
         # 86 + 92 + 92 = 270 - SG
         "ergebnis": {"Trümmerfeld": (52, 34), "Flächensuche": (55, 37), "Behältnisstrecke": (56, 36)},
+        # Notiz und Skizze aus dem Online-Bewertungsbogen (B20/B21, 05.12.2026): Disziplin -> Text bzw.
+        # Disziplin -> Position (Feld 1-9 bzw. Behältnis-Nr.) oder (Behältnis-Nr., Kammer-Nr.).
+        "notizen": {"Trümmerfeld": "Gegenstand unter dem Brett hinten links, Hund zeigte ruhig und sicher an."},
+        "skizze": {"Trümmerfeld": 7, "Flächensuche": 3, "Behältnisstrecke": (4, 2)},
     },
     {
         # Ohne Chip-Nr. - zeigt die Warnung "⚠ Chip-Nr. fehlt" in der Teilnehmerliste.
@@ -113,3 +118,14 @@ def veranstaltung(datum: datetime.date | None = None) -> dict:
         "angebotene_pruefungen": pruefungen_als_text(list(PRUEFUNGEN)),
         "startnummer_bereiche": startnummer_bereiche_als_text(PRUEFUNGEN),
     }
+
+
+def online_bogen_angaben_setzen(conn, eintrag: dict, teilnehmer_id: int) -> None:
+    """Schreibt Notizen und Skizzen-Angaben eines Demo-Teilnehmers (wie aus dem Online-Bewertungsbogen
+    zurückgeholt, B20/B21) über db.setze_notiz/db.setze_skizze."""
+    from db import setze_notiz, setze_skizze
+
+    for disziplin, text in eintrag.get("notizen", {}).items():
+        setze_notiz(conn, teilnehmer_id, disziplin, text)
+    for disziplin, wert in eintrag.get("skizze", {}).items():
+        setze_skizze(conn, teilnehmer_id, disziplin, *(wert if isinstance(wert, tuple) else (wert,)))

@@ -29,13 +29,19 @@ from PySide6.QtGui import (
     QPolygonF,
     QRegularExpressionValidator,
     QKeySequence,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
     QAbstractItemView,
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QLabel,
     QLineEdit,
+    QPlainTextEdit,
+    QVBoxLayout,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -46,6 +52,7 @@ from PySide6.QtWidgets import (
 from shs_core import (
     ABBRUCH_GRUENDE,
 )
+from db_verbindung import NOTIZ_MAX
 from desktop_darstellung import (
     _farbe,
     ziffern_gleich_breit,
@@ -82,6 +89,81 @@ _PUNKTESPALTEN = frozenset(c for paar in _ERGEBNIS_SPALTEN_JE_DISZIPLIN.values()
 # Rollen der Punktezellen, gesetzt von ErgebnisTab._aktualisiere_zeilenstatus.
 _ZU_HOCH_ROLLE = Qt.UserRole + 1
 _UNGESPEICHERT_ROLLE = Qt.UserRole + 2
+# B20 (Marco 05.12.2026): Notiztext der Disziplin an der Suche-Zelle (leer/None = keine Notiz);
+# _PunkteDelegate malt daraus das Notiz-Symbol. Eine Data-Rolle statt setIcon, damit das Symbol
+# in jedem Design aus den aktuellen Farben entsteht.
+_NOTIZ_ROLLE = Qt.UserRole + 3
+
+
+def _notiz_symbol_rechteck(zelle: QRect) -> QRect:
+    """Fläche des Notiz-Symbols oben rechts in einer Suche-Zelle (Malen und Doppelklick)."""
+    groesse = max(8, min(12, zelle.height() // 2 - 2))
+    return QRect(zelle.right() - groesse - 4, zelle.top() + 4, groesse, groesse)
+
+
+def _notiz_symbol_malen(painter: QPainter, rechteck: QRect, farbe) -> None:
+    """Kleines Blatt mit Eselsohr und zwei Zeilen, in `farbe` (Textfarbe des Designs, damit es
+    auf hellem wie dunklem Grund sichtbar ist) - gezeichnet, ohne zusätzliche Symboldatei."""
+    r = QRectF(rechteck).adjusted(0.5, 0.5, -0.5, -0.5)
+    ecke = r.width() * 0.35
+    blatt = QPolygonF([
+        r.topLeft(), QPointF(r.right() - ecke, r.top()), QPointF(r.right(), r.top() + ecke),
+        r.bottomRight(), r.bottomLeft(),
+    ])
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(farbe, 1))
+    painter.setBrush(Qt.NoBrush)
+    painter.drawPolygon(blatt)
+    for anteil in (0.5, 0.75):
+        y = r.top() + r.height() * anteil
+        painter.drawLine(QPointF(r.left() + 2, y), QPointF(r.right() - 2, y))
+    painter.restore()
+
+
+class _NotizDialog(QDialog):
+    """Notiz zum Bewertungsbogen einer Disziplin ansehen/bearbeiten (B20): höchstens NOTIZ_MAX
+    Zeichen - längere Eingaben (auch eingefügte) werden abgeschnitten, ein Zähler zeigt den Stand.
+    Leer lassen löscht die Notiz."""
+
+    def __init__(self, parent, titel: str, text: str):
+        super().__init__(parent)
+        self.setWindowTitle(titel)
+        self.feld = QPlainTextEdit()
+        self.feld.setPlainText((text or "")[:NOTIZ_MAX])
+        self.zaehler = QLabel()
+        self.feld.textChanged.connect(self._begrenzen)
+        knoepfe = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        knoepfe.button(QDialogButtonBox.Ok).setText("OK")
+        knoepfe.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        knoepfe.accepted.connect(self.accept)
+        knoepfe.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.feld)
+        layout.addWidget(self.zaehler)
+        layout.addWidget(knoepfe)
+        self.resize(420, 240)
+        self._zaehler_setzen()
+        self.feld.moveCursor(QTextCursor.End)
+
+    def _begrenzen(self) -> None:
+        text = self.feld.toPlainText()
+        if len(text) > NOTIZ_MAX:
+            cursor = self.feld.textCursor()
+            position = min(cursor.position(), NOTIZ_MAX)
+            self.feld.blockSignals(True)
+            self.feld.setPlainText(text[:NOTIZ_MAX])
+            self.feld.blockSignals(False)
+            cursor = self.feld.textCursor()
+            cursor.setPosition(position)
+            self.feld.setTextCursor(cursor)
+        self._zaehler_setzen()
+
+    def _zaehler_setzen(self) -> None:
+        self.zaehler.setText(f"{len(self.feld.toPlainText())} / {NOTIZ_MAX} Zeichen")
+
+    def text(self) -> str:
+        return self.feld.toPlainText()
 # Das allgemeine Feld-Stylesheet (desktop_darstellung, padding 4px 8px) ist für eine
 # Tabellenzelle zu groß - die Ziffern würden abgeschnitten.
 _PUNKTE_EDITOR_STIL = "padding: 0px 2px;"
@@ -467,6 +549,18 @@ class _PunkteDelegate(QStyledItemDelegate):
             painter.setPen(opt.palette.color(QPalette.Text))
             painter.drawText(feld, Qt.AlignCenter, text)
         painter.restore()
+        if index.data(_NOTIZ_ROLLE):
+            _notiz_symbol_malen(painter, _notiz_symbol_rechteck(opt.rect), opt.palette.color(QPalette.Text))
+
+    def editorEvent(self, event, model, option, index):  # noqa: N802
+        # B20: Doppelklick genau auf das Notiz-Symbol öffnet die Notiz statt des Punktefelds;
+        # überall sonst in der Zelle bleibt der Doppelklick die Punktebearbeitung.
+        if (event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton
+                and index.data(_NOTIZ_ROLLE)
+                and _notiz_symbol_rechteck(option.rect).contains(event.position().toPoint())):
+            self._tab.notiz_bearbeiten(index.row(), index.column())
+            return True
+        return super().editorEvent(event, model, option, index)
 
 
 class _HakenDelegate(QStyledItemDelegate):
