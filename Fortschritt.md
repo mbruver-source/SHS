@@ -15,8 +15,9 @@
 - `RELEASE_NOTES.md` neu, Version 1.0.65, alle Screenshots (Desktop und Web) neu, `HANDBUCH.pdf` und
   `INSTALLATION_KURZ.pdf` neu.
 - Quellcode-Spiegel nachgezogen: 522 Dateien kopiert (Workflows auch in die Wurzel), Byte-Abgleich ohne
-  Abweichung. Veraltet im Spiegel: `tools/pruefung/py311_check.py` (im Repo entfernt), Löschen nur mit
-  Marcos Ja.
+  Abweichung. Veraltet im Spiegel: `tools/pruefung/py311_check.py` (im Repo entfernt), mit
+  Marcos Ja gelöscht.
+- Release 1.0.65 veröffentlicht, alle CI-Jobs grün (Marco 05.12.2026).
 - Offen nach dem CI-Lauf: Programm auf Windows, macOS und Linux einmal starten (erstes Release mit 3.14).
 
 ## 05.12.2026: Umstellung auf Python 3.14 (Marco)
