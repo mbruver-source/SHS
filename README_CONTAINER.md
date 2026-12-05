@@ -210,11 +210,11 @@ nichts unbemerkt ändert:
 - **Web-Image:** `ghcr.io/mbruver-source/shs-web:X.Y.Z` in `compose.yaml`. `bump_version.py`
   zieht die Nummer bei jedem Build mit. Eine andere Version (oder `latest`) lässt sich über
   `SHS_WEB_IMAGE` in `.env` wählen.
-- **Basis-Image** `python:3.11.x-slim` im `Containerfile`, **`postgres:16.x`** und
+- **Basis-Image** `python:3.14.x-slim` im `Containerfile`, **`postgres:16.x`** und
   **`caddy:2.x`** (HTTPS-Proxy) in `compose.yaml` sind per Digest (`@sha256:…`) festgelegt.
   Für Sicherheitsupdates von Zeit zu Zeit nachziehen, z. B. bei einem Build:
   ```
-  docker buildx imagetools inspect python:3.11-slim
+  docker buildx imagetools inspect python:3.14-slim
   docker buildx imagetools inspect postgres:16
   docker buildx imagetools inspect caddy:2
   ```

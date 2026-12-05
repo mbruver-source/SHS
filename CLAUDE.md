@@ -138,9 +138,9 @@ Details je Test (mit Erklärung): `bericht.md` im Berichtsordner der Suite - nur
 - Dateien mit dem Edit-/Write-Werkzeug ändern, nicht mit sed, PowerShell oder Heredoc-Skripten:
   Skript-Ersetzungen haben hier wiederholt Escapes, Backslashes, Zeilenenden und Zeilennummern
   zerstört.
-- Python: lokal Anaconda 3.14, die CI (Tests und Installer-Build) läuft mit 3.11. Code und Tests
-  müssen unter 3.11 laufen (keine Syntax/Bibliotheken erst ab 3.12+). Maßgeblich sind die
-  Workflows in `.github/workflows/`, nicht die lokale Version.
+- Python: 3.14 lokal (Anaconda) wie in der CI (Tests und Installer-Build) und im Container,
+  seit 05.12.2026 (B13). Maßgeblich sind die Workflows in `.github/workflows/`, nicht die
+  lokale Version.
 
 ## Fertig-Definition für Funktionen
 

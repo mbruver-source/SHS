@@ -110,14 +110,6 @@ class TestMutiere(unittest.TestCase):
 
 
 class TestStatischePruefer(unittest.TestCase):
-    def test_py311_check_findet_neuere_konstrukte(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with open(os.path.join(tmp, "neu.py"), "w", encoding="utf-8") as f:
-                f.write("import itertools\nx = {'a': 1}\nprint(f\"{x['a']}\")\nlist(itertools." + "batched([1], 1))\n")
-            lauf = _ausfuehren(os.path.join(KASTEN, "py311_check.py"), tmp)
-        self.assertIn("neu.py:", lauf.stdout)
-        self.assertNotIn("Befunde: 0", lauf.stdout)
-
     def test_link_check_meldet_fehlendes_ziel(self):
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "a.md"), "w", encoding="utf-8") as f:
@@ -127,9 +119,7 @@ class TestStatischePruefer(unittest.TestCase):
         self.assertIn("Fehler: 1", lauf.stdout)
 
     def test_projekt_ist_sauber_bei_den_billigen_pruefern(self):
-        """Der Prüfkasten auf dem echten Projekt (nur lesend): keine 3.12-Konstrukte, OFFEN.md konsistent."""
-        py = _ausfuehren(os.path.join(KASTEN, "py311_check.py"), ORDNER)
-        self.assertIn("Befunde: 0", py.stdout, py.stdout)
+        """Der Prüfkasten auf dem echten Projekt (nur lesend): OFFEN.md konsistent."""
         offen = _ausfuehren(os.path.join(KASTEN, "offen_check.py"), ORDNER)
         self.assertIn("in OFFEN verlinkt, Datei fehlt: []", offen.stdout)
         self.assertIn("nicht in OFFEN verlinkt: []", offen.stdout)

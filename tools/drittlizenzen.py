@@ -86,11 +86,12 @@ Lizenzen. Quellcode: https://github.com/psycopg/psycopg2""",
 PYTHON_BIBLIOTHEKEN_HINWEIS = """\
 Python bringt unter macOS und Linux weitere Bibliotheken mit, die mit dem Programm ausgeliefert
 werden, u. a. OpenSSL (Apache-2.0), libffi (MIT), SQLite (gemeinfrei), zlib (zlib-Lizenz),
-bzip2 (BSD-artig), xz/liblzma (gemeinfrei/BSD) und expat (MIT). Ihre Lizenztexte stehen unter
+bzip2 (BSD-artig), xz/liblzma (gemeinfrei/BSD), zstd (BSD, seit Python 3.14) und expat (MIT).
+Ihre Lizenztexte stehen unter
 https://docs.python.org/3/license.html ("Licenses and Acknowledgements for Incorporated
 Software")."""
 CONTAINER_HINWEIS = """\
-Das Container-Image baut auf dem offiziellen Image python:3.11-slim (Debian) auf. Die Lizenzen
+Das Container-Image baut auf dem offiziellen Image python:3.14-slim (Debian) auf. Die Lizenzen
 der darin enthaltenen Debian-Pakete stehen im Image unter /usr/share/doc/<paket>/copyright."""
 LIZENZ_DATEINAME = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)", re.IGNORECASE)
 TRENNER = "=" * 78

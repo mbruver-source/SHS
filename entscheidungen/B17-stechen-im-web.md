@@ -1,6 +1,6 @@
 # B17: Stechen im Web
 
-- **Status:** bewusst zurückgestellt
+- **Status:** überholt (05.12.2026, Marco: verworfen, wird nicht umgesetzt; das Stechen entfällt ab 01.01.2027)
 - **Bereich:** Web
 - **Datum:** 18.11.2026 (Marco)
 
@@ -20,7 +20,7 @@ Prüfungsordnung ohnehin (siehe `PO_01012027.md`). Das Stechen wird beim Zurück
 
 ## Wann neu bewerten
 
-Wenn das Stechen im Web gewünscht wird und der Termin noch vor dem 01.01.2027 liegt, sonst nie.
+Nie (verworfen 05.12.2026).
 
 ## Fundstellen
 

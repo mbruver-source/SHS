@@ -120,7 +120,7 @@ Sicherheitslücken bitte **nicht** als Issue melden, sondern wie in der
 
 ## Für Entwickler
 
-Python 3.11+, PySide6 (Desktop), Flask + PostgreSQL (Web), reportlab (PDF).
+Python 3.14+, PySide6 (Desktop), Flask + PostgreSQL (Web), reportlab (PDF).
 
 - Architektur und Module: [Architektur.md](Architektur.md)
 - Installer bauen und Release erstellen: [README_INSTALLER.md](README_INSTALLER.md)

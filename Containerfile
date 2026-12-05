@@ -12,8 +12,8 @@
 # die benutzten Bewertungsbögen als Sammel-PDF liefert; es braucht nur reportlab, kein Qt.
 
 # Feste Basis per Digest (Sicherheitshinweis H-2, Marco 05.10.2026): entspricht
-# python:3.11.17-slim, Stand 05.10.2026. Nachziehen: siehe README_CONTAINER.md, "Versionen".
-FROM python:3.11.17-slim@sha256:6f31d6e9ba2b0a787a3f81c37b004155b87b9efa1b771182bd550c1615745be5
+# python:3.14.10-slim, Stand 05.12.2026. Nachziehen: siehe README_CONTAINER.md, "Versionen".
+FROM python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 WORKDIR /app
 

@@ -13,5 +13,6 @@
 #
 # Obergrenze (Codeprüfung 22.09., G12): "<" die nächste Major-Version NACH der aktuell
 # (Stand 22.09.2026) neuesten (2.9.x), damit ein Major-Sprung nicht unbemerkt in CI/
-# Container landet - Untergrenze unverändert.
-psycopg2-binary>=2.9,<3
+# Container landet. Untergrenze 2.9.11 seit 05.12.2026: erste Version mit Wheels für
+# Python 3.14.
+psycopg2-binary>=2.9.11,<3

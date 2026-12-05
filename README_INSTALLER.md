@@ -16,7 +16,7 @@ siehe [unten](#macos--und-linux-vorschau).
 
 ## Voraussetzungen (einmalig, auf dem Windows-Build-Rechner)
 
-1. Python 3.11+ installiert.
+1. Python 3.14+ installiert.
 2. Inno Setup installiert (kostenlos, <https://jrsoftware.org/isinfo.php>) –
    stellt den Befehl `ISCC.exe` (Inno Setup Compiler) bereit.
 3. Im Projektordner:

@@ -17,7 +17,6 @@ nie ungeprüft melden. Hypothesen getrennt von Belegtem.
 |---|---|
 | `sitecustomize.py` | Uhr-Simulation: mit `PYTHONPATH=tools/pruefung` und `SHS_FAKE_HEUTE=2027-01-02T12:00:00` melden `datetime.date.today()` und `datetime.datetime.now()` einen festen Tag. Ohne die Umgebungsvariable wirkungslos. Damit die Suite an Stichtagen und Wechseln (Jahres-, Monats-, Schaltjahr) laufen lassen; Tests, die gefälschte Uhr und echte Dateizeiten vergleichen (`test_backup` Mindestabstand), schlagen dann als Artefakt fehl. |
 | `mutiere.py` | Mutationstest einer reinen Logik-Datei auf einer Kopie des Arbeitsstands (`git ls-files`). `--zeilen` begrenzt den Bereich, `--nur` prüft die Überlebenden eines früheren Laufs mit breiteren Tests nach. Verweigert Module mit Dateizugriff (Sperrliste) und Arbeitsordner im Projekt. |
-| `py311_check.py` | Konstrukte, die erst ab Python 3.12 laufen (CI nutzt 3.11). |
 | `attribut_scan.py` | `self.<Name>`-Zugriffe ohne Definition in `app.py` und `desktop_*.py` (braucht PySide6). |
 | `link_check.py`, `anker_check.py` | Relative Links und Inhaltsverzeichnis-Anker in Markdown und HTML. |
 | `offen_check.py` | `OFFEN.md` gegen `entscheidungen/`. |
