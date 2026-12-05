@@ -235,8 +235,20 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   zurück …“ leitet dorthin, woher der Bogen kam (seit 19.11.2026): `?von=liste` zur Teilnehmerliste (mit
   Bestätigung), `?von=teilnehmer` zur Seite je Teilnehmer, sonst `/ergebnisse#zeile-<id>`; nur auf dem
   Tabellenweg hängt der Tabellenfilter (`lk`, `nr`, `q`) an den Adressen. Die Notizen werden im Web gespeichert und mit „Ergebnisse aus Web holen“ in die
-  Termin-Datei übernommen; die Desktop-Oberfläche zeigt sie noch nicht an, der PDF-Bewertungsbogen
-  (Desktop und Web) druckt sie, wenn eine Notiz vorhanden ist.
+  Termin-Datei übernommen; der PDF-Bewertungsbogen (Desktop und Web) druckt sie, wenn eine Notiz vorhanden
+  ist, und die Ergebniserfassung des Desktops zeigt sie seit 05.12.2026 (B20) als Symbol in der Suche-Zelle
+  (Tooltip, Bearbeiten per Doppelklick auf das Symbol oder Kontextmenü, `desktop_ergebnis_zellen._NotizDialog`).
+  **Skizze und Verleitungs-Hinweis (B21, 05.12.2026):** Der Bogen erfasst die Position des Gegenstands ohne
+  JavaScript: Trümmerfeld und Fläche als 3×3-Raster aus Radio-Knöpfen (`position_<id>`, Feld 1-9 zeilenweise
+  von links oben), Behältnisstrecke mit Auswahl von Behältnis-Nr. (`position_<id>`, 1-6/8/10 je LK) und
+  Kammer-Nr. (`kammer_<id>`, 1-3/4/5 je LK); dazu der Verleitungs-Hinweis aus `db.VERLEITUNGEN` (gemeinsam mit
+  dem Papierbogen). Spalten `ergebnisse.position_truemmerfeld/_flaechensuche/_behaeltnis`, `kammer_behaeltnis`
+  (`db.POSITION_SPALTEN`, `db.KAMMER_SPALTE`); Prüfung je LK in `db.pruefe_skizze`, Speichern über
+  `db.setze_skizze` mit Lost-Update-Schutz über `geladen_skizze_<id>` (`_bogen_skizze_schreiben`). Gespeichert
+  wird nur, wenn das Formular alle Felder der Skizze schickt. Veröffentlichen und Zurückholen nehmen die
+  Angaben mit (Web führt; eine Behältnis-Angabe, die nur nicht zur LK der Datei passt, wird verworfen und im
+  Bericht genannt). Der PDF-Bogen markiert die Angabe in der Skizze (Kreuz im Raster, eingekreistes Behältnis,
+  Kammer-Nr. auf der Linie); ohne Angabe bleibt er unverändert.
 - **Sammel-PDF der benutzten Bewertungsbögen (`GET /ergebnisse/boegen.pdf`, `ergebnis_boegen_pdf` in
   `app_web.py`, 18.11.2026)**: Knopf „Benutzte Bögen als PDF“ in der Ergebnistabelle (Link ohne
   JavaScript, trägt den Filter `lk`/`nr`/`q` mit). Beide Rollen, `@_termin_erforderlich`, nur GET.

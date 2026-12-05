@@ -238,6 +238,38 @@ class TestPositionsSkizzen(unittest.TestCase):
                 self.assertEqual(nummern, [str(i) for i in range(1, anzahl + 1)])
         self.assertEqual(pdf_export._BEHAELTNIS_POSITIONEN, {1: 6, 2: 8, 3: 10})
 
+    def test_angegebene_position_wird_markiert_und_leer_bleibt_die_skizze_wie_bisher(self):
+        # B21 (05.12.2026): Raster und Kreuz nur mit Angabe; Größe der Zeichnung ändert sich nie.
+        from reportlab.graphics.shapes import Ellipse, Line
+
+        for bauen in (pdf_export._skizze_truemmerfeld, pdf_export._skizze_flaeche):
+            with self.subTest(skizze=bauen.__name__):
+                leer = bauen()
+                self.assertFalse([e for e in leer.contents if isinstance(e, Line)])
+                for ungueltig in (None, 0, 10, True, "5"):
+                    self.assertEqual(len(bauen(ungueltig).contents), len(leer.contents))
+                markiert = bauen(5)
+                self.assertEqual(len([e for e in markiert.contents if isinstance(e, Line)]), 4 + 2)  # Raster + Kreuz
+                self.assertEqual((markiert.width, markiert.height), (leer.width, leer.height))
+        leer = pdf_export._skizze_behaeltnisse(8)
+        markiert = pdf_export._skizze_behaeltnisse(8, 3)
+        self.assertEqual(len(markiert.contents), len(leer.contents) + 1)
+        kreise = [e for e in markiert.contents if isinstance(e, Ellipse) and e.fillColor is None]
+        self.assertEqual(len(kreise), 1)
+        breite = 9 * 72 / 25.4  # 9 mm je Behältnis: der Kreis sitzt auf dem dritten
+        self.assertTrue(2 * breite < kreise[0].cx < 3 * breite)
+        self.assertEqual(len(pdf_export._skizze_behaeltnisse(8, 9).contents), len(leer.contents))
+
+    def test_kreuz_liegt_im_richtigen_feld(self):
+        from reportlab.graphics.shapes import Line
+
+        zeichnung = pdf_export._skizze_truemmerfeld(3)  # oben rechts
+        kreuz = [e for e in zeichnung.contents if isinstance(e, Line)][-2:]
+        mitte_x = sum(l.x1 + l.x2 for l in kreuz) / 4
+        mitte_y = sum(l.y1 + l.y2 for l in kreuz) / 4
+        self.assertGreater(mitte_x, zeichnung.width * 2 / 3)
+        self.assertGreater(mitte_y, zeichnung.height * 2 / 3)
+
     def test_skizzen_passen_in_die_linke_spalte(self):
         from reportlab.lib.units import mm
 
@@ -1075,6 +1107,32 @@ class TestPdfExport(unittest.TestCase):
         ziel2 = self._pfad("notiz_keine.pdf")
         pdf_export.erstelle_bewertungsbogen_pdf(self.conn, ohne_notiz, ziel2)
         self.assertEqual(_text(ziel2).replace("Muster2", "Muster1").replace("Nr.\n2\n", "Nr.\n1\n"), text)
+
+    def test_kammer_nr_erscheint_im_bogen_und_dk_bleibt_bei_drei_seiten(self):
+        # B21: angegebene Kammer steht auf der Linie, Behältnis eingekreist; DK-Seitenaufteilung bleibt.
+        from db import setze_skizze
+
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Skizze", vorname="Anna", rufname_hund="Rex", art="DK", stufe=3, startnummer=7))
+        ziel_leer = self._pfad("skizze_leer.pdf")
+        pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, ziel_leer)
+        seiten_leer = len(PdfReader(ziel_leer).pages)
+        self.assertIn("Kammer-Nr.: .......", _text(ziel_leer))
+        setze_skizze(self.conn, tid, "Behältnisstrecke", 10, 5)
+        setze_skizze(self.conn, tid, "Trümmerfeld", 1)
+        setze_skizze(self.conn, tid, "Flächensuche", 9)
+        setze_notiz(self.conn, tid, "Flächensuche", "Lange Notiz " * 40)
+        ziel = self._pfad("skizze_voll.pdf")
+        pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, ziel)
+        text = _text(ziel)
+        self.assertIn("Kammer-Nr.: 5", text)
+        self.assertEqual(len(PdfReader(ziel).pages), seiten_leer)
+
+    def test_skizze_allein_macht_die_disziplin_benutzt(self):
+        self.assertFalse(pdf_export._disziplin_benutzt({"position_truemmerfeld": None}, "Trümmerfeld"))
+        self.assertTrue(pdf_export._disziplin_benutzt({"position_truemmerfeld": 2}, "Trümmerfeld"))
+        self.assertFalse(pdf_export._disziplin_benutzt({"position_truemmerfeld": 2}, "Flächensuche"))
+        self.assertTrue(pdf_export._disziplin_benutzt({"kammer_behaeltnis": 1}, "Behältnisstrecke"))
 
     def test_notiz_erscheint_im_bogen_je_disziplin_und_nur_dort(self):
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(

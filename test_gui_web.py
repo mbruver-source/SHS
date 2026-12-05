@@ -1048,7 +1048,12 @@ def test_bericht_text_nennt_alle_gruppen():
     assert "werden aus dem Web übernommen" in leer_einzeln
     mit_notizen = desktop_web.bericht_text(ImportBericht(2, [], [], unveraendert=1, notizen_uebernommen=3))
     assert "3 Notiz(en) zum Bewertungsbogen übernommen (sichtbar im PDF-Bewertungsbogen)." in mit_notizen[0]
-    assert "im Desktop-Programm werden sie nicht angezeigt" in mit_notizen[1]
+    assert "als Notiz-Symbol an der Disziplin" in mit_notizen[1]  # B20 (05.12.2026)
+    mit_skizzen = desktop_web.bericht_text(ImportBericht(1, [], [], skizzen_uebernommen=2))[0]
+    assert "2 Skizzen-Angabe(n) (Position des Gegenstands) übernommen" in mit_skizzen  # B21
+    verworfen = desktop_web.bericht_text(ImportBericht(1, [], [], skizzen_verworfen=["Nr. 3 Muster, Anna – Behältnisstrecke"]))
+    assert "1 Skizzen-Angabe(n) passten nicht zur LK und wurden verworfen" in verworfen[0]
+    assert "Nr. 3 Muster, Anna – Behältnisstrecke" in verworfen[1]
     geloescht = desktop_web.bericht_text(ImportBericht(1, [], [], notizen_geloescht=1))[0]
     assert "1 Notiz(en) im Web gelöscht und in der Datei entfernt." in geloescht and "übernommen" not in geloescht
     mit_status = ImportBericht(1, [], [], status_geaendert=["Nr. 2 Muster, Anna: ohne Status → disqualifiziert"])

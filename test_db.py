@@ -293,6 +293,58 @@ class TestDatenbank(unittest.TestCase):
         self.assertEqual(get_ergebnis(conn, tid)["notiz_flaechensuche"], "Wind von links")
         self.assertEqual(get_ergebnis(conn, tid)["suche_truemmerfeld"], 58)
 
+    def test_migration_ergaenzt_skizzenspalten_in_alter_ergebnisse_tabelle(self):
+        # B21 (05.12.2026): ältere Datei ohne die Skizzen-Spalten wird beim Öffnen ergänzt.
+        from db import SKIZZEN_SPALTEN, setze_skizze
+
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Alt", vorname="Vorname", rufname_hund="Hund", art="DK", stufe=3, startnummer=1))
+        self._lege_alte_ergebnisse_tabelle_an()
+        self.conn.execute("INSERT INTO ergebnisse (teilnehmer_id, suche_truemmerfeld) VALUES (?, ?)", (tid, 41))
+        self.conn.commit()
+        conn = self._neu_verbinden()
+        ergebnis = get_ergebnis(conn, tid)
+        for spalte in SKIZZEN_SPALTEN:
+            self.assertIsNone(ergebnis[spalte])
+        setze_skizze(conn, tid, "Behältnisstrecke", 10, 5)
+        ergebnis = get_ergebnis(conn, tid)
+        self.assertEqual((ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"], ergebnis["suche_truemmerfeld"]),
+                         (10, 5, 41))
+
+    def test_setze_skizze_prueft_bereich_je_lk_und_schreibt_nur_ihre_spalten(self):
+        from db import pruefe_skizze, setze_skizze, skizze_text
+
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Muster", vorname="Anna", rufname_hund="Rex", art="DK", stufe=1, startnummer=1))
+        eintragen_ergebnis(self.conn, tid, "Trümmerfeld", 50, 30)
+        setze_notiz(self.conn, tid, "Trümmerfeld", "bleibt")
+        vorher = get_ergebnis(self.conn, tid)
+        setze_skizze(self.conn, tid, "Trümmerfeld", "9")
+        setze_skizze(self.conn, tid, "Behältnisstrecke", 6, 3)  # LK 1: 6 Behältnisse, 3 Kammern
+        ergebnis = get_ergebnis(self.conn, tid)
+        self.assertEqual((ergebnis["position_truemmerfeld"], ergebnis["position_behaeltnis"],
+                          ergebnis["kammer_behaeltnis"]), (9, 6, 3))
+        for spalte in vorher:
+            if not spalte.startswith(("position_", "kammer_")):
+                self.assertEqual(ergebnis[spalte], vorher[spalte], spalte)
+        for disziplin, position, kammer in (("Trümmerfeld", 10, None), ("Trümmerfeld", 0, None),
+                                            ("Trümmerfeld", "x", None), ("Trümmerfeld", True, None),
+                                            ("Trümmerfeld", 2.5, None), ("Trümmerfeld", 1, 1),
+                                            ("Behältnisstrecke", 7, None), ("Behältnisstrecke", 1, 4),
+                                            ("Behältnisstrecke", "٣", None), ("Gibt es nicht", 1, None)):
+            with self.subTest(disziplin=disziplin, position=position, kammer=kammer):
+                with self.assertRaises(ValueError):
+                    setze_skizze(self.conn, tid, disziplin, position, kammer)
+        self.assertEqual(get_ergebnis(self.conn, tid)["position_truemmerfeld"], 9)
+        with self.assertRaises(ValueError):
+            setze_skizze(self.conn, 99999, "Trümmerfeld", 1)
+        setze_skizze(self.conn, tid, "Behältnisstrecke", "", None)  # keine Angabe löscht
+        ergebnis = get_ergebnis(self.conn, tid)
+        self.assertEqual((ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"]), (None, None))
+        self.assertEqual(pruefe_skizze("Behältnisstrecke", 3, "10", "5"), (10, 5))
+        self.assertEqual(skizze_text("Behältnisstrecke", 3, 2), "Behältnis 3, Kammer 2")
+        self.assertEqual(skizze_text("Flächensuche", None), "keine Angabe")
+
     def test_notiz_spalten_und_grenze(self):
         self.assertEqual(NOTIZ_SPALTEN, {"Trümmerfeld": "notiz_truemmerfeld", "Flächensuche": "notiz_flaechensuche",
                                          "Behältnisstrecke": "notiz_behaeltnis"})
@@ -5002,6 +5054,119 @@ class TestErgebnisseAusListe(unittest.TestCase):
         self.ziel.execute("UPDATE ergebnisse SET notiz_behaeltnis = NULL WHERE teilnehmer_id = ?", (tid,))
         self.assertFalse(termin_werte_verletzt(self.ziel))
 
+    # --- Skizze (B21, 05.12.2026) beim Veröffentlichen, Zurückholen und Wiederherstellen ---------
+
+    def test_skizze_wird_veroeffentlicht_und_zurueckgeholt(self):
+        from db import setze_skizze
+
+        quelle_id = self._teilnehmer(self.quelle)
+        setze_skizze(self.quelle, quelle_id, "Trümmerfeld", 2)
+        web = init_db(self._neue_temp_datei())
+        self.addCleanup(web.close)
+        zuordnung = kopiere_termin_daten(self.quelle, web)
+        self.assertEqual(get_ergebnis(web, zuordnung[quelle_id])["position_truemmerfeld"], 2)
+        setze_skizze(web, zuordnung[quelle_id], "Trümmerfeld", 8)
+
+        bericht = importiere_ergebnisse_nach_startnummer(web, self.quelle)
+
+        self.assertEqual(bericht.skizzen_uebernommen, 1)
+        self.assertEqual(bericht.aktualisiert, 1)
+        self.assertEqual(get_ergebnis(self.quelle, quelle_id)["position_truemmerfeld"], 8)
+        self.assertEqual(importiere_ergebnisse_nach_startnummer(web, self.quelle).skizzen_uebernommen, 0)
+
+    def test_fehlende_skizzenschluessel_lassen_den_wert_der_datei_und_ungueltige_sind_fehler(self):
+        from db import setze_skizze
+
+        _quelle_id, ziel_id = self._paar()
+        stufe = get_teilnehmer(self.ziel, ziel_id)["stufe"]
+        setze_skizze(self.ziel, ziel_id, "Trümmerfeld", 4)
+        setze_skizze(self.ziel, ziel_id, "Behältnisstrecke", 2, 1)
+        eintrag = dict(self._web_liste()[0])
+        eintrag["ergebnis"] = {"suche_truemmerfeld": 50, "anzeige_truemmerfeld": 30}  # älterer Server
+        importiere_ergebnisse_aus_liste(self.ziel, [eintrag])
+        ergebnis = get_ergebnis(self.ziel, ziel_id)
+        self.assertEqual((ergebnis["position_truemmerfeld"], ergebnis["position_behaeltnis"],
+                          ergebnis["kammer_behaeltnis"]), (4, 2, 1))
+        # Nur die Kammer geschickt: Behältnis bleibt aus der Datei
+        eintrag["ergebnis"] = {"kammer_behaeltnis": 3}
+        bericht = importiere_ergebnisse_aus_liste(self.ziel, [eintrag])
+        self.assertEqual(bericht.skizzen_uebernommen, 1)
+        ergebnis = get_ergebnis(self.ziel, ziel_id)
+        self.assertEqual((ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"]), (2, 3))
+        self.assertEqual(stufe, 1)
+        # in keiner LK gültig (11 Behältnisse, Kammer 0); zur LK unpassende Werte siehe ..._nur_verworfen
+        for falsch in ({"position_truemmerfeld": 10}, {"position_truemmerfeld": "5"},
+                       {"position_behaeltnis": 11}, {"kammer_behaeltnis": 0},
+                       {"position_flaechensuche": True}):
+            with self.subTest(falsch=falsch):
+                eintrag["ergebnis"] = dict(falsch, notiz_truemmerfeld="soll nicht ankommen")
+                bericht = importiere_ergebnisse_aus_liste(self.ziel, [eintrag])
+                self.assertEqual(len(bericht.fehler), 1)
+                self.assertIsNone(get_ergebnis(self.ziel, ziel_id)["notiz_truemmerfeld"])
+                self.assertEqual(get_ergebnis(self.ziel, ziel_id)["position_truemmerfeld"], 4)
+
+    def test_skizze_eines_umgestuften_teilnehmers_wird_nur_verworfen(self):
+        # Marco 05.12.2026: Behältnis 9 passt nach Herabstufung auf LK 1 nicht mehr - nur die Skizze
+        # fällt weg, Punkte und Notiz kommen an; der Bericht nennt den Fall.
+        from db import setze_skizze
+
+        _quelle_id, ziel_id = self._paar()
+        self.ziel.execute("UPDATE teilnehmer SET stufe = 1 WHERE id = ?", (ziel_id,))
+        self.ziel.commit()
+        setze_skizze(self.ziel, ziel_id, "Behältnisstrecke", 2, 1)
+        eintrag = dict(self._web_liste()[0], stufe=1)
+        eintrag["ergebnis"] = {"suche_truemmerfeld": 50, "anzeige_truemmerfeld": 30,
+                               "notiz_truemmerfeld": "kommt an", "position_behaeltnis": 9, "kammer_behaeltnis": 4,
+                               "position_truemmerfeld": 6}
+        bericht = importiere_ergebnisse_aus_liste(self.ziel, [eintrag])
+        self.assertEqual(bericht.fehler, [])
+        self.assertEqual(len(bericht.skizzen_verworfen), 1)
+        self.assertIn("Behältnisstrecke", bericht.skizzen_verworfen[0])
+        ergebnis = get_ergebnis(self.ziel, ziel_id)
+        self.assertEqual((ergebnis["suche_truemmerfeld"], ergebnis["notiz_truemmerfeld"], ergebnis["position_truemmerfeld"]),
+                         (50, "kommt an", 6))
+        self.assertEqual((ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"]), (2, 1))  # Datei bleibt
+        eintrag["ergebnis"] = {"position_behaeltnis": 11}  # in keiner LK gültig: weiter ein Fehler
+        self.assertEqual(len(importiere_ergebnisse_aus_liste(self.ziel, [eintrag]).fehler), 1)
+
+    def test_skizzen_spalten_werden_beim_oeffnen_geprueft(self):
+        from db import termin_werte_verletzt
+
+        tid = self._teilnehmer(self.ziel)
+        for spalte, wert in (("position_truemmerfeld", 10), ("position_behaeltnis", 11),
+                             ("kammer_behaeltnis", 6), ("position_flaechensuche", 2.5),
+                             ("position_flaechensuche", b"x")):
+            with self.subTest(spalte=spalte, wert=wert):
+                # an der CHECK-Bedingung vorbei, wie eine von Hand veränderte Datei
+                self.ziel.execute("PRAGMA ignore_check_constraints = ON")
+                self.ziel.execute(f"UPDATE ergebnisse SET {spalte} = ? WHERE teilnehmer_id = ?", (wert, tid))
+                self.assertTrue(termin_werte_verletzt(self.ziel))
+                self.ziel.execute(f"UPDATE ergebnisse SET {spalte} = NULL WHERE teilnehmer_id = ?", (tid,))
+                self.ziel.execute("PRAGMA ignore_check_constraints = OFF")
+        self.assertFalse(termin_werte_verletzt(self.ziel))
+
+    def test_notiz_und_skizze_lassen_sich_aus_der_kopie_wiederherstellen(self):
+        # B20/B21: ERGEBNIS_WERTE kennt Notiz und Skizze je Disziplin.
+        from db import ERGEBNIS_WERTE, ergebnis_unterschiede, ergebnis_wert_text, ergebnis_werte_wiederherstellen, setze_skizze
+
+        quelle_id = self._teilnehmer(self.quelle)  # spielt die automatische Kopie
+        ziel_id = self._teilnehmer(self.ziel)
+        self.assertEqual(quelle_id, ziel_id)
+        setze_notiz(self.quelle, quelle_id, "Flächensuche", "aus der Kopie")
+        setze_skizze(self.quelle, quelle_id, "Behältnisstrecke", 3, 2)
+        self.assertIn("notiz:Flächensuche", ERGEBNIS_WERTE)
+        unterschiede = {w["schluessel"]: w for w in ergebnis_unterschiede(self.quelle, self.ziel)[0]["werte"]}
+        self.assertEqual(set(unterschiede), {"notiz:Flächensuche", "skizze:Behältnisstrecke"})
+        self.assertEqual(ergebnis_wert_text("skizze:Behältnisstrecke", unterschiede["skizze:Behältnisstrecke"]["kopie"]),
+                         "Behältnis 3, Kammer 2")
+        self.assertEqual(ergebnis_wert_text("notiz:Flächensuche", (None,)), "keine Notiz")
+        zahl = ergebnis_werte_wiederherstellen(self.ziel, self.quelle,
+                                               [(ziel_id, "notiz:Flächensuche"), (ziel_id, "skizze:Behältnisstrecke")])
+        self.assertEqual(zahl, 2)
+        ergebnis = get_ergebnis(self.ziel, ziel_id)
+        self.assertEqual((ergebnis["notiz_flaechensuche"], ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"]),
+                         ("aus der Kopie", 3, 2))
+
 
 class TestExportiereTerminNachPostgresFehlerpfad(unittest.TestCase):
     """Prüft den Fehlerpfad von exportiere_termin_nach_postgres() rein über Mocks für
@@ -6134,6 +6299,7 @@ class TestDemoDaten(unittest.TestCase):
                 eintragen_ergebnis(self.conn, tid, disziplin, suche, anzeige)
             if eintrag.get("status") == "dq":
                 setze_ergebnis_status(self.conn, tid, True, False)
+            demo_daten.online_bogen_angaben_setzen(self.conn, eintrag, tid)  # B20/B21: gültig je LK
         self.vergabe = fehlende_startnummern_vergeben(self.conn)
 
     def tearDown(self):

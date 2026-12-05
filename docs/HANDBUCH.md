@@ -752,6 +752,14 @@ gesperrt.
   bestanden und ohne Platz. **„kein Abbruch“** oder **Entf** nimmt den Abbruch zurück. Ein
   Abbruch aus einer älteren Programmversion ohne Grund heißt dort nur „Abbruch“ und sperrt die
   Punkte wie bisher, bis du einen Grund wählst.
+- **Notizen** zum Bewertungsbogen (meist aus dem Online-Bewertungsbogen, siehe Kapitel 11): Hat eine
+  Disziplin eine Notiz, zeigt ihre Zelle **Suche** oben rechts ein kleines **Notiz-Symbol**. Fährst du
+  mit der Maus über die Zelle, steht der Text da. Ein **Doppelklick genau auf das Symbol** öffnet die
+  Notiz zum Ansehen und Bearbeiten (höchstens 500 Zeichen, ein Zähler zeigt den Stand); ein Doppelklick
+  sonst in der Zelle ändert wie gewohnt die Punkte. Über den **Rechtsklick** auf eine Zelle der
+  Disziplin gibt es immer **„Notiz zu <Disziplin> …“**, damit legst du auch eine neue Notiz an. **OK**
+  speichert die Notiz sofort in der Termin-Datei; leer gelassen wird sie gelöscht. Noch nicht
+  gespeicherte Punkte bleiben dabei unverändert und ungespeichert.
 - Die Filter blenden nur aus, ungespeicherte Eingaben bleiben erhalten. **„Liste aktualisieren“**
   fragt vorher nach, wenn noch etwas ungespeichert ist.
 - Ein Klick auf einen **Spaltenkopf** sortiert nach dieser Spalte (Pfeil im Kopf), ein zweiter
@@ -948,7 +956,11 @@ deshalb beidseitig drucken. ED-Bögen druckst du am besten einseitig, sonst steh
 Rückseite das nächste Team.
 Zum Einzeichnen des Verstecks gibt es je Disziplin eine eigene Skizze: ein Quadrat beim
 Trümmerfeld, ein Feld mit Mittelstreifen bei der Flächensuche und nummerierte Behälter bei der
-Behältnisstrecke.
+Behältnisstrecke. Wurde die Position im Online-Bewertungsbogen angegeben (und mit „Ergebnisse aus
+Web holen“ übernommen), ist sie schon eingetragen: Beim Trümmerfeld und bei der Fläche ist die Skizze
+dann mit gestrichelten Linien in neun Felder geteilt und das angegebene Feld angekreuzt, bei der
+Behältnisstrecke ist das Behältnis eingekreist und die Kammer-Nr. eingetragen. Ohne Angabe bleibt die
+Skizze leer zum Einzeichnen.
 
 ## 10. Datensicherung
 
@@ -1121,8 +1133,9 @@ Angabe nicht, und sie kommt beim Zurückholen nicht in die Termin-Datei.
 Über der Tabelle steht der Knopf **„Benutzte Bögen als PDF“**. Er lädt **alle Bewertungsbögen mit
 Eintragungen** als eine PDF herunter, zum Speichern oder Ausdrucken. Aufbau wie der Papierbogen im
 Desktop-Programm, mit den eingetragenen **Punkten**, dem **Status** (disqualifiziert, Abbruch) und den
-**Notizen**. Ein Bogen zählt als benutzt, sobald für den Teilnehmer ein Punktwert, „Disqualifiziert“,
-ein Abbruch oder eine Notiz gespeichert ist; Teilnehmer ohne Eintragung fehlen. Die Reihenfolge ist
+**Notizen** und der angegebenen **Position des Gegenstands** in der Skizze. Ein Bogen zählt als
+benutzt, sobald für den Teilnehmer ein Punktwert, „Disqualifiziert“, ein Abbruch, eine Position oder
+eine Notiz gespeichert ist; Teilnehmer ohne Eintragung fehlen. Die Reihenfolge ist
 die der Startnummern. Ein Einzelstarter-Bogen hat eine Seite, ein Dreikampf-Bogen zwei. Ist ein
 Dreikampf erst teilweise bewertet (und weder disqualifiziert noch abgebrochen), kommt nur je Disziplin
 mit Eintragung (Punkte oder Notiz) ein Blatt, Disziplinen ohne Eintragung fehlen. Die PDF hat dadurch
@@ -1140,7 +1153,7 @@ dabei stehen, und der Browser legt die Datei meist im Download-Ordner ab.
 
 ### Online-Bewertungsbogen je Disziplin
 
-![Online-Bewertungsbogen: Punkte, Disqualifikation, Abbruch, Notiz und Gesamtpunktzahl](bilder/handbuch_web_bewertungsbogen.png)
+![Online-Bewertungsbogen: Punkte, Disqualifikation, Abbruch, Position des Gegenstands, Notiz und Gesamtpunktzahl](bilder/handbuch_web_bewertungsbogen.png)
 
 Wer lieber wie auf dem Papierbogen arbeitet, öffnet den **Online-Bewertungsbogen** auf einem von
 drei Wegen: in der Teilnehmerliste über die Links hinter **„Bewertungsbogen:“**, auf der Seite je
@@ -1165,18 +1178,25 @@ Gegenstand** dieser Disziplin (die Zeile fehlt, wenn im Termin kein Gegenstand e
    Regeln wie in der Tabelle (Sperre der Punkte bei Disqualifiziert oder Abbruch ohne Grund,
    Teilbewertung bei Abbruch mit Grund, ein Abbruch braucht einen Grund). Beides gilt für die ganze
    Prüfung des Teilnehmers, nicht nur für diese Disziplin.
-3. Im Feld **„Notiz zum Bogen (Position Gegenstand, Besonderheiten)“** kannst du bis zu 500 Zeichen
-   festhalten.
-4. **„Speichern, nächster Start“** (der dunkle Hauptknopf, auch mit der Eingabetaste) speichert und
+3. Unter **„Position Gegenstand“** gibst du an, wo der Gegenstand lag, wie in der Skizze des
+   Papierbogens. Beim **Trümmerfeld** und bei der **Fläche** ist das Suchgebiet in neun Felder geteilt
+   (3 × 3, Feld 1 oben links bis Feld 9 unten rechts); du tippst das passende Feld an. Bei der
+   **Behältnisstrecke** wählst du die **Behältnis-Nr.** (LK 1: 1–6, LK 2: 1–8, LK 3: 1–10) und die
+   **Kammer-Nr.** (LK 1: 1–3, LK 2: 1–4, LK 3: 1–5). **„keine Angabe“** löscht die Angabe wieder. Die
+   Angabe erscheint auf dem PDF-Bewertungsbogen in der Skizze. Ab LK 2 steht unter der Überschrift
+   außerdem der **Verleitungs-Hinweis** wie auf dem Papierbogen, z. B. „(Eigengeruchsverleitung,
+   5 Spielzeugverleitungen)“.
+4. Im Feld **„Notiz zum Bogen (Besonderheiten)“** kannst du bis zu 500 Zeichen festhalten.
+5. **„Speichern, nächster Start“** (der dunkle Hauptknopf, auch mit der Eingabetaste) speichert und
    öffnet gleich den Bogen derselben Disziplin für die **nächste Startnummer**, ob schon bewertet oder
    nicht. Wer das ist, steht direkt unter dem Knopf („Danach: Start-Nr. 2, …“). Kam der Bogen aus
    einer gefilterten Tabelle, geht es nur innerhalb des Filters weiter. Oben steht dann z. B. „Gespeichert: Start-Nr. 1, Muster, Anna. Weiter mit dem nächsten
    Start.“ Nach der letzten Startnummer der Disziplin geht es zurück dorthin, wo du den Bogen
    geöffnet hast, mit dem Hinweis „Das war der letzte Start in dieser Disziplin.“
-5. **„Speichern und zurück …“** führt dorthin zurück, wo du den Bogen geöffnet
+6. **„Speichern und zurück …“** führt dorthin zurück, wo du den Bogen geöffnet
    hast: zur Zeile in der Tabelle, zur Teilnehmerliste (mit „Gespeichert: <Name>.“) oder zur Seite
    des Teilnehmers (mit „Bewertungsbogen gespeichert.“).
-6. **„Nur speichern“** bleibt auf dem Bogen. Darunter erscheinen die **Gesamtpunktzahl** der Disziplin
+7. **„Nur speichern“** bleibt auf dem Bogen. Darunter erscheinen die **Gesamtpunktzahl** der Disziplin
    (Suche plus Anzeige, sobald beides gespeichert ist), der **Status** und die **Wertnote**: beim
    Einzelstarter die der Disziplin, beim Dreikampf erst, wenn alle drei Disziplinen vollständig
    eingetragen sind.
@@ -1186,12 +1206,13 @@ Speichern auf demselben Weg wie „Speichern und zurück …“.
 
 Bei einem Fehler (z. B. nur die Suche ausgefüllt, ein Wert über dem Höchstwert, eine zu lange Notiz)
 wird nichts gespeichert, deine Eingaben bleiben stehen. Hat in der Zwischenzeit ein anderer Richter
-dieselben Punkte, Disqualifiziert/Abbruch oder die Notiz geändert, wird dieser Wert nicht überschrieben:
-Der Bogen zeigt den aktuellen Stand mit einem Hinweis.
+dieselben Punkte, Disqualifiziert/Abbruch, die Position oder die Notiz geändert, wird dieser Wert nicht
+überschrieben: Der Bogen zeigt den aktuellen Stand mit einem Hinweis.
 
-**Notizen und Desktop:** Die Notizen werden im Web gespeichert und mit **„Ergebnisse aus Web holen…“**
-in die Termin-Datei übernommen; der Bericht nennt, wie viele es waren. Sie stehen auf dem
-PDF-Bewertungsbogen, in der Oberfläche des Desktop-Programms werden sie noch nicht angezeigt.
+**Notizen, Position und Desktop:** Notizen und Positionsangaben werden im Web gespeichert und mit
+**„Ergebnisse aus Web holen…“** in die Termin-Datei übernommen; der Bericht nennt, wie viele es waren.
+Beide stehen auf dem PDF-Bewertungsbogen. Die Notizen zeigt die Ergebniserfassung des
+Desktop-Programms außerdem als kleines Notiz-Symbol an der Disziplin (siehe Kapitel 7).
 
 ## 12. Für die Prüfungsleitung: Termin im Web veröffentlichen
 
@@ -1261,8 +1282,10 @@ Das Programm fragt dann beim ersten Veröffentlichen oder Zurückholen danach.
 3. Ein Bericht nennt, bei wie vielen Teilnehmern sich in der Datei etwas geändert hat und wie viele
    **unverändert** blieben (z. B. „9 Teilnehmer geändert, 3 unverändert“ – die Frage davor nennt
    alle Teilnehmer aus dem Web), wie viele **Notizen** zum Bewertungsbogen übernommen wurden (sie
-   stehen auf dem PDF-Bewertungsbogen, im Programm selbst werden sie nicht angezeigt) bzw. im Web
-   gelöscht und deshalb auch in der Datei entfernt wurden, und nur dann,
+   stehen auf dem PDF-Bewertungsbogen und als Notiz-Symbol in der Ergebniserfassung) bzw. im Web
+   gelöscht und deshalb auch in der Datei entfernt wurden, wie viele **Positionsangaben** (Skizze)
+   übernommen wurden (eine Behältnis-Angabe, die nach einer Umstufung nicht mehr zur Leistungsklasse
+   passt, wird verworfen und genannt), und nur dann,
    wenn es vorkam: welche Teilnehmer übersprungen, nicht gefunden oder **nicht übernommen** wurden
    (anderer Name oder Hund unter derselben Startnummer) und welche Disziplinen im Web leer, in der
    Datei aber gefüllt waren (der Wert der Datei bleibt dann erhalten). In der Rückfrage steht der

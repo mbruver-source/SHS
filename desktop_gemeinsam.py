@@ -410,13 +410,18 @@ def _name_passt(suchtext: str, *felder) -> bool:
     return all(w in text for w in woerter)
 
 
-def _kontextmenue_bauen(tabelle, eintraege, allgemein, auf_zeile: bool):
+def _kontextmenue_bauen(tabelle, eintraege, allgemein, auf_zeile: bool, zellen_eintraege=()):
     """Baut das Rechtsklick-Menü (siehe _kontextmenue_aus_knoepfen). Auf leerer Fläche unter den
     Zeilen (`auf_zeile` False) bleiben nur die Knöpfe in `allgemein` bedienbar, alle anderen
-    sind grau - sie würden sonst auf eine zuvor markierte, nicht angeklickte Zeile wirken."""
+    sind grau - sie würden sonst auf eine zuvor markierte, nicht angeklickte Zeile wirken.
+    `zellen_eintraege` (Text, Funktion) stehen zuoberst, durch eine Linie getrennt."""
     from PySide6.QtWidgets import QMenu
 
     menue = QMenu(tabelle)
+    for text, funktion in zellen_eintraege:
+        menue.addAction(text).triggered.connect(lambda _=False, f=funktion: f())
+    if zellen_eintraege:
+        menue.addSeparator()
     for knopf in eintraege:
         if knopf is None:
             menue.addSeparator()
@@ -427,18 +432,21 @@ def _kontextmenue_bauen(tabelle, eintraege, allgemein, auf_zeile: bool):
     return menue
 
 
-def _kontextmenue_aus_knoepfen(tabelle, eintraege, allgemein=()) -> None:
+def _kontextmenue_aus_knoepfen(tabelle, eintraege, allgemein=(), zusatz=None) -> None:
     """Rechtsklick-Menü für eine Tabelle: `eintraege` sind Knöpfe des Reiters; das Menü zeigt
     ihre aktuelle Beschriftung, gesperrte Knöpfe grau, und löst bei Auswahl den Klick aus
     (Marco 10.11.2026, UI-Abgleich: alles ging nur über die Knöpfe unter der Tabelle).
     Ein Eintrag `None` ergibt eine Trennlinie. Das Menü erscheint auch auf der leeren Fläche
     unter den Zeilen; dort gelten nur die Knöpfe in `allgemein` (die nicht an eine Zeile
-    gebunden sind, z. B. „Alle Ergebnisse speichern“)."""
+    gebunden sind, z. B. „Alle Ergebnisse speichern“).
+    `zusatz(index)` (optional) liefert Einträge (Text, Funktion) für die angeklickte Zelle, die
+    über den Knöpfen stehen (B20: „Notiz zu … “ in der Ergebniserfassung)."""
     def anzeigen(position) -> None:
         index = tabelle.indexAt(position)
         if index.isValid() and not tabelle.selectionModel().isRowSelected(index.row(), index.parent()):
             tabelle.selectRow(index.row())  # wie im Explorer: Rechtsklick markiert die Zeile
-        menue = _kontextmenue_bauen(tabelle, eintraege, allgemein, index.isValid())
+        zellen_eintraege = zusatz(index) if zusatz is not None and index.isValid() else ()
+        menue = _kontextmenue_bauen(tabelle, eintraege, allgemein, index.isValid(), zellen_eintraege)
         menue.exec(tabelle.viewport().mapToGlobal(position))
 
     tabelle.setContextMenuPolicy(Qt.CustomContextMenu)

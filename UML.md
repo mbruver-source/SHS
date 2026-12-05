@@ -743,11 +743,11 @@ sequenceDiagram
     end
 
     R->>W: Knopf Bogen: POST /ergebnisse (speichert die Tabelle, bei Fehler/Konflikt bleibt die Tabelle), dann GET /bewertungsbogen/id/disziplin
-    W->>D: Teilnehmer, Gegenstand, Ergebnis, Notiz lesen
-    W-->>R: Bogen mit Punkten, Status, Notiz
+    W->>D: Teilnehmer, Gegenstand, Ergebnis, Notiz, Skizze lesen
+    W-->>R: Bogen mit Punkten, Status, Verleitungs-Hinweis, Skizze (3x3-Raster bzw. Behältnis-/Kammer-Nr.), Notiz
     R->>W: POST Bogen (Speichern, nächster Start / Nur speichern / Speichern und zurück)
     W->>D: gleiche Prüf- und Schreibwege wie die Tabelle
-    W->>D: setze_notiz (höchstens 500 Zeichen), aenderung_merken
+    W->>D: setze_notiz (höchstens 500 Zeichen), setze_skizze (Bereich je LK), aenderung_merken
     alt Speichern, nächster Start
         W-->>R: Bogen der nächsten Startnummer derselben Disziplin (?vorher=id), nach dem letzten zurück zur Herkunft mit ?letzter=1
     else Nur speichern
@@ -757,7 +757,7 @@ sequenceDiagram
     end
 
     R->>W: GET /ergebnisse/boegen.pdf (gleiche Filter)
-    W->>D: benutzte Teilnehmer wählen (Punkte, Status oder Notiz)
+    W->>D: benutzte Teilnehmer wählen (Punkte, Status, Skizze oder Notiz)
     alt keine benutzten Bögen oder Fehler
         W-->>R: Redirect zur Tabelle mit festem Hinweis
     else
@@ -767,7 +767,7 @@ sequenceDiagram
     end
 ```
 
-Die Notizen gehen beim Veröffentlichen mit ins Web und kommen mit „Ergebnisse aus Web holen“ (10a)
+Die Notizen und Skizzen-Angaben (B21) gehen beim Veröffentlichen mit ins Web und kommen mit „Ergebnisse aus Web holen“ (10a)
 in die Termin-Datei zurück; der Web-Stand führt.
 
 ---

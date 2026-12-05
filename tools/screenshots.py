@@ -512,6 +512,8 @@ def _ergebnisse_eintippen(fenster, ids, werte_je_name) -> None:
 
 def _bild_ergebniserfassung(termine: _Termine, ziel: Path) -> list[Path]:
     conn, pfad, ids = termine.neu(ergebnisse="vorhanden")
+    # B20: eine Notiz aus dem Online-Bogen, damit das Notiz-Symbol im Bild ist
+    db.setze_notiz(conn, ids["Testuser1"], "Trümmerfeld", "Gegenstand unter dem Brett, Hund zeigte ruhig an.")
     fenster = _hauptfenster(conn, pfad)
     _reiter(fenster, "ergebnis_tab")
     tab = fenster.ergebnis_tab

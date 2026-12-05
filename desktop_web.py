@@ -748,12 +748,16 @@ def bericht_text(bericht: ImportBericht) -> tuple[str, str]:
                       "(sichtbar im PDF-Bewertungsbogen).")
     if bericht.notizen_geloescht:
         saetze.append(f"{bericht.notizen_geloescht} Notiz(en) im Web gelöscht und in der Datei entfernt.")
+    if bericht.skizzen_uebernommen:
+        saetze.append(f"{bericht.skizzen_uebernommen} Skizzen-Angabe(n) (Position des Gegenstands) übernommen "
+                      "(sichtbar im PDF-Bewertungsbogen).")
     sonderfaelle = [
         (len(bericht.status_geaendert), "Status (Disqualifikation/Abbruch) geändert"),
         (len(bericht.abweichungen), "nicht übernommen (anderer Teilnehmer unter derselben Startnummer)"),
         (len(bericht.nicht_gefunden), "Startnummer(n) in dieser Datei nicht gefunden"),
         (len(bericht.ohne_startnummer_uebersprungen), "ohne Startnummer übersprungen"),
         (len(bericht.im_web_leer), "Disziplin(en) im Web leer, in dieser Datei gefüllt (Wert der Datei blieb)"),
+        (len(bericht.skizzen_verworfen), "Skizzen-Angabe(n) passten nicht zur LK und wurden verworfen"),
         (len(bericht.fehler), "Fehler"),
     ]
     vorhanden = [f"{anzahl} {text}" for anzahl, text in sonderfaelle if anzahl]
@@ -769,6 +773,8 @@ def bericht_text(bericht: ImportBericht) -> tuple[str, str]:
     abschnitt("Nicht übernommen - anderer Teilnehmer unter dieser Startnummer:", bericht.abweichungen)
     abschnitt("Disqualifikation/Abbruch aus dem Web übernommen (Stand der Datei ersetzt):", bericht.status_geaendert)
     abschnitt("Im Web leer, in der Termin-Datei gefüllt (Wert der Datei beibehalten):", bericht.im_web_leer)
+    abschnitt("Skizzen-Angabe verworfen (passt nicht zur Leistungsklasse in dieser Datei, Teilnehmer umgestuft?):",
+              bericht.skizzen_verworfen)
     abschnitt("Startnummern, die es in dieser Termin-Datei nicht gibt:", bericht.nicht_gefunden)
     abschnitt("Ohne Startnummer übersprungen:", bericht.ohne_startnummer_uebersprungen)
     abschnitt("Fehler:", bericht.fehler)
@@ -776,8 +782,8 @@ def bericht_text(bericht: ImportBericht) -> tuple[str, str]:
         "Hinweis: Disqualifikation und Abbruch (mit Grund) werden aus dem Web übernommen; der Web-Stand "
         "ersetzt die Werte der Datei.")
     if bericht.notizen_uebernommen:
-        teile.append("Die Notizen der Richter stehen auf dem Bewertungsbogen (PDF), im Desktop-Programm werden "
-                     "sie nicht angezeigt.")
+        teile.append("Die Notizen der Richter stehen auf dem Bewertungsbogen (PDF) und im Reiter „Ergebnisse“ "
+                     "als Notiz-Symbol an der Disziplin.")
     return zusammenfassung, "\n\n".join(teile)
 
 

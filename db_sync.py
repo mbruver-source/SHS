@@ -15,8 +15,11 @@ from db_ergebnisse import (
     get_ergebnis,
     leistungsklasse_label,
     pruefe_notiz,
+    pruefe_skizze,
     setze_ergebnis_status,
     setze_notiz,
+    setze_skizze,
+    skizzen_spalten,
 )
 from shs_core import ABBRUCH_GRUENDE
 from db_stamm import (
@@ -29,6 +32,8 @@ from db_stamm import (
 from db_verbindung import (
     DISZIPLIN_SPALTEN,
     NOTIZ_SPALTEN,
+    BEHAELTNIS_POSITIONEN,
+    POSITION_SPALTEN,
 )
 from db_web import (
     erstelle_termin_postgres,
@@ -148,6 +153,13 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
             for disziplin, spalte in NOTIZ_SPALTEN.items():
                 if alte_ergebnisse.get(spalte):
                     setze_notiz(ziel_conn, neue_id, disziplin, alte_ergebnisse[spalte])
+            # Skizzen-Angaben (B21, Marco 05.12.2026) ebenso. Werte außerhalb der LK (Teilnehmer danach
+            # umgestuft) werden nicht mitgenommen, damit das Veröffentlichen nicht scheitert.
+            for disziplin in POSITION_SPALTEN:
+                werte = [alte_ergebnisse.get(s) for s in skizzen_spalten(disziplin)]
+                if any(w is not None for w in werte):
+                    with suppress(ValueError):
+                        setze_skizze(ziel_conn, neue_id, disziplin, *werte)
 
     return id_zuordnung
 
@@ -244,6 +256,12 @@ class ImportBericht:
     unveraendert: int = 0
     notizen_uebernommen: int = 0
     notizen_geloescht: int = 0
+    # B21 (Marco 05.12.2026): Disziplinen, deren Skizzen-Angabe (Position, Kammer) durch den Web-Stand
+    # geändert wurde (gesetzt, geändert oder gelöscht).
+    skizzen_uebernommen: int = 0
+    # Skizzen-Angaben, die nicht zur LK in der Datei passen (Teilnehmer umgestuft) und deshalb verworfen
+    # wurden, je "Nr. N Nachname, Vorname – Disziplin" (Marco 05.12.2026).
+    skizzen_verworfen: list[str] = field(default_factory=list)
 
 def _status_text(disqualifiziert: bool, abbruch: bool, grund) -> str:
     teile = []
@@ -277,6 +295,34 @@ def _notizen_aus_ergebnis(ergebnis: dict) -> dict[str, str | None]:
     deren Schlüssel im dict steht, kommen vor (fehlt er - älterer Server - bleibt die Notiz der Datei
     unberührt). Ungültige Werte (Netzdaten: kein Text, zu lang) lösen ValueError aus."""
     return {d: pruefe_notiz(ergebnis[s]) for d, s in NOTIZ_SPALTEN.items() if s in ergebnis}
+
+def _skizzen_aus_ergebnis(ergebnis: dict, stufe, ziel_ergebnis: dict) -> dict[str, tuple]:
+    """Liest die Skizzen-Angaben (Disziplin -> geprüfte Werte in der Reihenfolge von skizzen_spalten)
+    aus einem Ergebnis-dict (B21). Nur Disziplinen mit mindestens einem Schlüssel kommen vor; ein
+    fehlender Schlüssel (älterer Server) übernimmt den Wert der Datei (`ziel_ergebnis`). Ungültige
+    Werte (Netzdaten) lösen ValueError aus. Ausnahme (Marco 05.12.2026): Eine Behältnis-Angabe, die in
+    einer höheren LK gültig wäre, aber nicht in der LK der Datei (Teilnehmer nach dem Veröffentlichen
+    herabgestuft), wird nur verworfen; die übrigen Werte des Teilnehmers werden übernommen. Liefert
+    (Disziplin -> Werte, verworfene Disziplinen)."""
+    ergebnis_je_disziplin = {}
+    verworfen: list[str] = []
+    for disziplin in POSITION_SPALTEN:
+        spalten = skizzen_spalten(disziplin)
+        if not any(s in ergebnis for s in spalten):
+            continue
+        werte = [ergebnis[s] if s in ergebnis else ziel_ergebnis.get(s) for s in spalten]
+        for w in werte:
+            if w is not None and (isinstance(w, bool) or not isinstance(w, int)):
+                raise ValueError("Ungültige Skizzen-Angabe")
+        try:
+            geprueft = pruefe_skizze(disziplin, stufe, *werte)
+        except ValueError:
+            hoechste_lk = max(BEHAELTNIS_POSITIONEN)
+            pruefe_skizze(disziplin, hoechste_lk, *werte)  # auch in keiner LK gültig: echter Fehler
+            verworfen.append(disziplin)
+            continue
+        ergebnis_je_disziplin[disziplin] = geprueft[: len(spalten)]
+    return ergebnis_je_disziplin, verworfen
 
 def _teilnehmer_merkmale(t: dict) -> tuple:
     """Vergleichsschlüssel für importiere_ergebnisse_nach_startnummer(): Nachname, Rufname
@@ -341,9 +387,11 @@ def _ergebnisse_einarbeiten(quelle_paare, ziel_conn, quelle_conn=None) -> Import
     abweichungen: list[str] = []
     im_web_leer: list[str] = []
     status_geaendert: list[str] = []
+    skizzen_verworfen: list[str] = []
     unveraendert = 0
     notizen_uebernommen = 0
     notizen_geloescht = 0
+    skizzen_uebernommen = 0
     for quelle_teilnehmer, quelle_ergebnis in quelle_paare:
         startnummer = quelle_teilnehmer.get("startnummer")
         name = f"{quelle_teilnehmer['nachname']}, {quelle_teilnehmer['vorname']}"
@@ -371,6 +419,7 @@ def _ergebnisse_einarbeiten(quelle_paare, ziel_conn, quelle_conn=None) -> Import
         try:
             status = _status_aus_ergebnis(ergebnis)  # vor dem Schreiben: ungültige Netzdaten ändern nichts
             notizen = _notizen_aus_ergebnis(ergebnis)
+            skizzen, verworfen = _skizzen_aus_ergebnis(ergebnis, ziel_teilnehmer.get("stufe"), ziel_ergebnis)
         except ValueError:
             fehler.append(name)
             continue
@@ -417,11 +466,21 @@ def _ergebnisse_einarbeiten(quelle_paare, ziel_conn, quelle_conn=None) -> Import
                         notizen_hier += 1
                     else:
                         geloescht_hier += 1
+            # Skizze (B21): der Web-Stand führt wie bei den Notizen; nur Änderungen werden geschrieben.
+            skizzen_hier = 0
+            for disziplin, neu_werte in skizzen.items():
+                alt_werte = tuple(ziel_ergebnis.get(s) for s in skizzen_spalten(disziplin))
+                if neu_werte != alt_werte:
+                    setze_skizze(ziel_conn, ziel_id, disziplin, *neu_werte)
+                    hat_wert = True
+                    skizzen_hier += 1
         except Exception:
             fehler.append(name)
             continue
         notizen_uebernommen += notizen_hier
         notizen_geloescht += geloescht_hier
+        skizzen_uebernommen += skizzen_hier
+        skizzen_verworfen.extend(f"Nr. {startnummer} {name} – {d}" for d in verworfen)
         if hat_wert:
             aktualisiert += 1
         else:
@@ -437,6 +496,8 @@ def _ergebnisse_einarbeiten(quelle_paare, ziel_conn, quelle_conn=None) -> Import
         unveraendert=unveraendert,
         notizen_uebernommen=notizen_uebernommen,
         notizen_geloescht=notizen_geloescht,
+        skizzen_uebernommen=skizzen_uebernommen,
+        skizzen_verworfen=skizzen_verworfen,
     )
 
 _TEILNEHMER_PFLICHTFELDER = ("nachname", "vorname", "art", "stufe", "disziplin")

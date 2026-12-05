@@ -1698,7 +1698,7 @@ class TestAppWeb(_AppWebTestBasis):
         self.import_bericht = db.ImportBericht(
             aktualisiert=2, ohne_startnummer_uebersprungen=[], nicht_gefunden=[],
             status_geaendert=["Nr. 1 Muster, A: disqualifiziert → ohne Status"],
-            notizen_uebernommen=3, notizen_geloescht=2,
+            notizen_uebernommen=3, notizen_geloescht=2, skizzen_uebernommen=4,
         )
         self._anmelden()
         antwort = self.client.post(
@@ -1712,6 +1712,7 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertIn("disqualifiziert → ohne Status", text)
         self.assertIn("3 Notiz(en) zum Bewertungsbogen übernommen", text)
         self.assertIn("2 Notiz(en) im Web gelöscht", text)
+        self.assertIn("4 Skizzen-Angabe(n) (Position des Gegenstands) übernommen", text)  # B21
 
     def test_termin_zurueckholen_mit_unbekanntem_schema_liefert_400(self):
         self._anmelden()
@@ -1864,7 +1865,7 @@ class _FormularLeser(HTMLParser):
             self._textarea = a["name"]
             self.daten[self._textarea] = ""
         elif tag == "input" and a.get("name"):
-            if a.get("type") == "checkbox":
+            if a.get("type") in ("checkbox", "radio"):  # Radio-Knöpfe (Skizze, B21): nur der gewählte
                 if "checked" in a:
                     self.daten[a["name"]] = a.get("value", "on")
             else:
@@ -2547,7 +2548,7 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self.assertEqual(antwort.status_code, 200)
         self.assertIn("Bewertungsbogen SHS – Spürhundsport", html)
         for text in ("Muster, Anna", "Rex", "Flächensuche", "Metallröhrchen", "Suchleistung – Punktzahl (0-60)",
-                     "Anzeige – Punktzahl (0-40)", "Disqualifiziert", "Notiz zum Bogen (Position Gegenstand, Besonderheiten)",
+                     "Anzeige – Punktzahl (0-40)", "Disqualifiziert", "Notiz zum Bogen (Besonderheiten)",
                      "Speichern und zurück zur Tabelle"):
             self.assertIn(text, html)
         self.assertIn("Gesamtpunktzahl Flächensuche", html)
@@ -3006,6 +3007,100 @@ class TestBewertungsbogen(_AppWebTestBasis):
         neu = _FormularLeser()
         neu.feed(html)
         self.assertEqual(neu.daten[f"notiz_{self.ed}"], "Notiz von A")
+
+    # --- Skizze und Verleitungs-Hinweis (B21, Marco 05.12.2026) ---------------------------------
+
+    def test_raster_speichert_position_und_ist_beschriftet(self):
+        self._anmelden()
+        html = self.client.get(self._pfad(self.ed, self.F)).data.decode()
+        self.assertEqual(html.count(f'type="radio" name="position_{self.ed}"'), 10)  # 9 Felder + keine Angabe
+        self.assertIn("<legend>Position Gegenstand", html)
+        self.assertIn("unten rechts", html)
+        daten = self._bogen(self.ed, self.F)
+        self.assertEqual(daten[f"position_{self.ed}"], "")  # „keine Angabe“ vorgewählt
+        daten[f"position_{self.ed}"] = "7"
+        self.assertEqual(self._senden(daten, self.ed, self.F).status_code, 302)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["position_flaechensuche"], 7)
+        self.assertEqual(self._bogen(self.ed, self.F)[f"position_{self.ed}"], "7")  # wieder gewählt
+        daten = self._bogen(self.ed, self.F)
+        daten[f"position_{self.ed}"] = ""  # „keine Angabe“ löscht
+        self._senden(daten, self.ed, self.F)
+        self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["position_flaechensuche"])
+
+    def test_behaeltnis_und_kammer_als_auswahl_je_lk(self):
+        self._anmelden()
+        html = self.client.get(self._pfad(self.dk, self.B)).data.decode()  # DK LK 2: 8 Behältnisse, 4 Kammern
+        self.assertIn('<option value="8">8</option>', html)
+        self.assertNotIn('<option value="9">9</option>', html)
+        self.assertIn("Kammer-Nr.", html)
+        daten = self._bogen(self.dk, self.B)
+        daten[f"position_{self.dk}"], daten[f"kammer_{self.dk}"] = "8", "4"
+        self.assertEqual(self._senden(daten, self.dk, self.B).status_code, 302)
+        ergebnis = db.get_ergebnis(self.conn, self.dk)
+        self.assertEqual((ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"]), (8, 4))
+
+    def test_ungueltige_skizzen_werte_werden_abgelehnt(self):
+        self._anmelden()
+        for disziplin, tid, feld, wert in ((self.F, self.ed, "position", "10"), (self.F, self.ed, "position", "x"),
+                                           (self.B, self.dk, "position", "9"), (self.B, self.dk, "kammer", "5"),
+                                           (self.F, self.ed, "position", "0"), (self.F, self.ed, "position", "-1")):
+            with self.subTest(disziplin=disziplin, feld=feld, wert=wert):
+                daten = self._bogen(tid, disziplin)
+                daten[f"{feld}_{tid}"] = wert
+                antwort = self._senden(daten, tid, disziplin)
+                self.assertEqual(antwort.status_code, 200)
+                self.assertIn("Es wurde nichts gespeichert", antwort.data.decode())
+                ergebnis = db.get_ergebnis(self.conn, tid)
+                self.assertIsNone(ergebnis[db.POSITION_SPALTEN[disziplin]])
+                self.assertIsNone(ergebnis["kammer_behaeltnis"])
+
+    def test_unvollstaendiges_skizzenformular_laesst_die_angabe_unangetastet(self):
+        self._anmelden()
+        db.setze_skizze(self.conn, self.dk, self.B, 5, 2)
+        daten = self._bogen(self.dk, self.B)
+        daten.pop(f"position_{self.dk}")  # nur die Kammer kommt an
+        daten[f"kammer_{self.dk}"] = "3"
+        self.assertEqual(self._senden(daten, self.dk, self.B).status_code, 302)
+        ergebnis = db.get_ergebnis(self.conn, self.dk)
+        self.assertEqual((ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"]), (5, 2))
+
+    def test_skizze_braucht_csrf(self):
+        self._anmelden()
+        daten = self._bogen(self.ed, self.F)
+        daten.pop("csrf_token")
+        daten[f"position_{self.ed}"] = "3"
+        antwort = FlaskClient.post(self.client, self._pfad(self.ed, self.F), data=daten)
+        self.assertEqual(antwort.status_code, 403)
+        self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["position_flaechensuche"])
+
+    def test_lost_update_bei_der_skizze(self):
+        self._anmelden()
+        richter_a = self._bogen(self.ed, self.F)
+        richter_b = self._bogen(self.ed, self.F)
+        richter_a[f"position_{self.ed}"] = "1"
+        self._senden(richter_a, self.ed, self.F)
+        richter_b[f"position_{self.ed}"] = "9"
+        html = self._senden(richter_b, self.ed, self.F).data.decode()
+        self.assertIn("Position des Gegenstands wurde inzwischen von jemand anderem geändert", html)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["position_flaechensuche"], 1)
+        # unverändert abgeschickt überschreibt eine fremde Angabe nicht
+        richter_c = self._bogen(self.ed, self.F)
+        db.setze_skizze(self.conn, self.ed, self.F, 5)
+        self._punkte(richter_c, self.ed, self.F, "40", "20")
+        self.assertEqual(self._senden(richter_c, self.ed, self.F).status_code, 302)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["position_flaechensuche"], 5)
+
+    def test_verleitungs_hinweis_wie_auf_dem_papierbogen(self):
+        self._anmelden()
+        html_lk2 = self.client.get(self._pfad(self.dk, self.T)).data.decode()
+        self.assertIn('<p class="verleitung">(Eigengeruchsverleitung, 5 Spielzeugverleitungen)</p>', html_lk2)
+        html_lk1 = self.client.get(self._pfad(self.ed, self.F)).data.decode()
+        self.assertNotIn('class="verleitung"', html_lk1)  # LK 1 ohne Verleitungen
+
+    def test_skizze_allein_zaehlt_als_benutzter_bogen(self):
+        self.assertFalse(app_web._bogen_benutzt({"position_truemmerfeld": None}))
+        self.assertTrue(app_web._bogen_benutzt({"position_truemmerfeld": 4}))
+        self.assertTrue(app_web._bogen_benutzt({"kammer_behaeltnis": 2}))
 
     def test_unveraenderte_notiz_ueberschreibt_fremde_aenderung_nicht(self):
         self._anmelden()
@@ -4131,7 +4226,8 @@ class TestApiDesktop(_AppWebTestBasis):
             {"teilnehmer_id", "suche_truemmerfeld", "anzeige_truemmerfeld", "suche_flaechensuche",
              "anzeige_flaechensuche", "suche_behaeltnis", "anzeige_behaeltnis", "disqualifiziert",
              "abbruch", "abbruch_grund", "stechen_sieger",
-             "notiz_truemmerfeld", "notiz_flaechensuche", "notiz_behaeltnis"},
+             "notiz_truemmerfeld", "notiz_flaechensuche", "notiz_behaeltnis",
+             "position_truemmerfeld", "position_flaechensuche", "position_behaeltnis", "kammer_behaeltnis"},
         )
         self.assertIsNone(teilnehmer["Muster"]["startnummer"])
         # Keine Kontaktdaten o. Ä. in der Antwort.

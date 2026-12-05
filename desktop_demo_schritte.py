@@ -176,7 +176,10 @@ class _DemoSchritteMixin:
                 "Erst „Alle Ergebnisse speichern“ (oder Strg+S) schreibt die Eingaben in die "
                 "Termin-Datei – die gelbe Markierung verschwindet.\n\n"
                 "Vergisst man es doch einmal, fragt das Programm beim Reiterwechsel nach. "
-                "Beim Schließen des Programms speichert es automatisch.",
+                "Beim Schließen des Programms speichert es automatisch.\n\n"
+                "Notizen aus dem Online-Bewertungsbogen zeigt die Tabelle als kleines Symbol an der "
+                "Disziplin (bei Greta Gerdes im Trümmerfeld): Tooltip zum Lesen, Doppelklick auf das "
+                "Symbol oder Rechtsklick zum Bearbeiten.",
                 self._aktionen_speichern,
             ),
             DemoSchritt(
@@ -540,6 +543,12 @@ class _DemoSchritteMixin:
             tab.alle_speichern()
             if tab.hat_ungespeicherte_aenderungen():
                 raise DemoFehler("Nicht alle Ergebnisse ließen sich speichern (siehe Meldung).")
+            # Notiz und Skizze wie aus dem Online-Bewertungsbogen zurückgeholt (B20/B21): die Tabelle
+            # zeigt danach das Notiz-Symbol, der Bewertungsbogen (Schritt 13) die markierte Skizze.
+            for eintrag in demo_daten.TEILNEHMER:
+                if "notizen" in eintrag or "skizze" in eintrag:
+                    demo_daten.online_bogen_angaben_setzen(self.conn, eintrag, self._ids[eintrag["daten"]["nachname"]])
+            tab.aktualisieren()
             self._markieren(tab.tabelle)
 
         return [lambda: self._markieren(tab.speichern_btn), speichern]

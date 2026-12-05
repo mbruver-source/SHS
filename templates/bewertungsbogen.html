@@ -29,6 +29,18 @@
   /* Abbrechen als Textlink, groß genug zum Antippen (mindestens 44 px hoch). */
   p.abbrechen { margin: 0.8em 0 0; }
   p.abbrechen a { display: inline-block; padding: 0.7em 0.2em; min-height: 44px; box-sizing: border-box; }
+  /* Skizze (B21): 3x3-Raster aus großen, antippbaren Feldern; das gewählte Feld ist kräftig umrandet. */
+  fieldset.skizze { border: 1px solid var(--grau-rand); border-radius: 6px; margin: 0.8em 0; padding: 0.4em 0.8em 0.8em; }
+  fieldset.skizze legend { font-weight: 600; padding: 0 0.3em; }
+  .raster { display: grid; grid-template-columns: repeat(3, minmax(44px, 5em)); gap: 4px; margin: 0.4em 0; }
+  .rasterfeld { display: flex; align-items: center; justify-content: center; gap: 0.3em; min-height: 44px;
+                border: 1px dashed var(--rand); border-radius: 4px; cursor: pointer; font-weight: 600; }
+  .rasterfeld:has(input:checked) { border: 3px solid var(--text); background: var(--grau-hell); }
+  .rasterfeld input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .keine-angabe { display: inline-flex; align-items: center; gap: 0.3em; min-height: 44px; }
+  .skizze-auswahl { display: flex; flex-wrap: wrap; gap: 0.8em; }
+  .unsichtbar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  p.verleitung { margin: 0.6em 0; }
   @media (max-width: 480px) { .bogen-punkte { grid-template-columns: 1fr; } }
 </style>
 {% endblock %}
@@ -64,6 +76,8 @@
   <input type="hidden" name="geladen_notiz_{{ zeile.id }}" value="{{ notiz_geladen }}">
 
   <h2 class="ohne-abstand">Bewertung {{ disziplin }}</h2>
+  {# Verleitungs-Hinweis wie auf dem Papierbogen (B21; LK 1 hat keinen). #}
+  {% if verleitung %}<p class="verleitung">{{ verleitung }}</p>{% endif %}
   <div class="bogen-punkte">
     <div>
       <label for="suche">Suchleistung – Punktzahl (0-{{ suche_max }})</label>
@@ -87,7 +101,43 @@
   </div>
   {{ b.status_erklaerung(je_disziplin=true) }}
 
-  <label for="notiz">Notiz zum Bogen (Position Gegenstand, Besonderheiten)</label>
+  {# B21 (Marco 05.12.2026): Skizze des Papierbogens als reine Formularfelder (kein JavaScript):
+     3x3-Raster aus Radio-Knöpfen bzw. Auswahl von Behältnis- und Kammer-Nr. #}
+  <input type="hidden" name="geladen_skizze_{{ zeile.id }}" value="{{ skizze_geladen }}">
+  {% if disziplin == "Behältnisstrecke" %}
+  <fieldset class="skizze">
+    <legend>Position Gegenstand</legend>
+    <div class="skizze-auswahl">
+      <div>
+        <label for="position">Behältnis-Nr.</label>
+        <select id="position" name="position_{{ zeile.id }}">
+          <option value=""{% if not skizze_position %} selected{% endif %}>keine Angabe</option>
+          {% for n in positionen %}<option value="{{ n }}"{% if skizze_position == n|string %} selected{% endif %}>{{ n }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="kammer">Kammer-Nr.</label>
+        <select id="kammer" name="kammer_{{ zeile.id }}">
+          <option value=""{% if not skizze_kammer %} selected{% endif %}>keine Angabe</option>
+          {% for n in kammern %}<option value="{{ n }}"{% if skizze_kammer == n|string %} selected{% endif %}>{{ n }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+  </fieldset>
+  {% else %}
+  <fieldset class="skizze">
+    <legend>Position Gegenstand ({{ "Trümmerfeld" if disziplin == "Trümmerfeld" else "Fläche" }} in neun Felder geteilt)</legend>
+    <div class="raster">
+      {% for n in positionen %}
+      <label class="rasterfeld"><input type="radio" name="position_{{ zeile.id }}" value="{{ n }}"{% if skizze_position == n|string %} checked{% endif %}>
+        <span>{{ n }}</span><span class="unsichtbar"> – {{ raster_beschriftung[n - 1] }}</span></label>
+      {% endfor %}
+    </div>
+    <label class="keine-angabe"><input type="radio" name="position_{{ zeile.id }}" value=""{% if not skizze_position %} checked{% endif %}> keine Angabe</label>
+  </fieldset>
+  {% endif %}
+
+  <label for="notiz">Notiz zum Bogen (Besonderheiten)</label>
   <textarea class="notiz" id="notiz" name="notiz_{{ zeile.id }}" maxlength="{{ notiz_max }}" rows="4">{{ notiz }}</textarea>
   <small>Höchstens {{ notiz_max }} Zeichen.</small>
 

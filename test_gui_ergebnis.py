@@ -8,7 +8,7 @@ import os
 import sys
 import pytest
 from contextlib import closing
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 from app import HauptFenster
@@ -1900,3 +1900,152 @@ def test_alle_symbole_ergeben_ein_bild():
     # Fehlende Datei: leeres Icon statt Fehler.
     assert gemeinsam.symbol("gibt-es-nicht").isNull()
     assert gemeinsam.symbol_png("gibt-es-nicht") is None
+
+
+# --- B20: Notiz je Disziplin in der Ergebniserfassung (Marco 05.12.2026) -----------------------
+
+def _notiz_tab(qtbot, conn, notiz=None):
+    from db import setze_notiz
+    tid = _teilnehmer_anlegen(conn, nachname="Notiz", disziplin="Flächensuche")
+    if notiz is not None:
+        setze_notiz(conn, tid, "Flächensuche", notiz)
+    tab = ErgebnisTab(conn)
+    qtbot.addWidget(tab)
+    tab.resize(1400, 500)
+    tab.show()
+    return tab, tid
+
+
+def _notiz_dialog_antwort(monkeypatch, text, annehmen=True):
+    """Ersetzt exec des Notizdialogs: setzt `text` ins Feld (wie getippt) und antwortet."""
+    gesehen = {}
+
+    def _exec(dialog):
+        gesehen["vorher"] = dialog.text()
+        dialog.feld.setPlainText(text)
+        gesehen["nachher"] = dialog.text()
+        gesehen["zaehler"] = dialog.zaehler.text()
+        return 1 if annehmen else 0
+
+    monkeypatch.setattr(desktop_ergebnis_zellen._NotizDialog, "exec", _exec)
+    return gesehen
+
+
+def _suche_spalte(disziplin):
+    return _ERGEBNIS_SPALTEN_JE_DISZIPLIN[disziplin][0]
+
+
+def test_notiz_symbol_und_tooltip_bei_vorhandener_notiz(qtbot, termin):
+    conn, _ = termin
+    tab, _ = _notiz_tab(qtbot, conn, "Hund war unruhig")
+    item = tab.tabelle.item(0, _suche_spalte("Flächensuche"))
+    assert item.data(desktop_ergebnis_zellen._NOTIZ_ROLLE) == "Hund war unruhig"
+    assert "Notiz: Hund war unruhig" in item.toolTip()
+    # Tooltip „zu hoch“ bleibt zusätzlich erhalten.
+    tab.punkte_eintragen(0, "Flächensuche", "99", "10")
+    assert "Höchstens" in item.toolTip() and "Notiz: Hund war unruhig" in item.toolTip()
+
+
+def test_kein_notiz_symbol_ohne_notiz(qtbot, termin):
+    conn, _ = termin
+    tab, _ = _notiz_tab(qtbot, conn)
+    item = tab.tabelle.item(0, _suche_spalte("Flächensuche"))
+    assert not item.data(desktop_ergebnis_zellen._NOTIZ_ROLLE)
+    assert "Notiz" not in item.toolTip()
+
+
+def test_notiz_kontextmenue_nur_bei_geltender_disziplin(qtbot, termin):
+    conn, _ = termin
+    tab, _ = _notiz_tab(qtbot, conn)
+    modell = tab.tabelle.model()
+    for spalte in _ERGEBNIS_SPALTEN_JE_DISZIPLIN["Flächensuche"]:
+        eintraege = tab.notiz_menue_eintraege(modell.index(0, spalte))
+        assert [t for t, _ in eintraege] == ["Notiz zu Flächensuche …"]
+    # „–“-Zelle (Trümmerfeld gilt für ED Flächensuche nicht) und Info-Spalte: kein Eintrag.
+    assert tab.notiz_menue_eintraege(modell.index(0, _suche_spalte("Trümmerfeld"))) == []
+    assert tab.notiz_menue_eintraege(modell.index(0, 1)) == []
+
+
+def test_notiz_kontextmenue_erscheint_im_menue(qtbot, termin, monkeypatch):
+    from desktop_gemeinsam import _kontextmenue_bauen
+    conn, _ = termin
+    tab, _ = _notiz_tab(qtbot, conn)
+    aufgerufen = []
+    monkeypatch.setattr(tab, "notiz_bearbeiten", lambda z, s: aufgerufen.append((z, s)))
+    index = tab.tabelle.model().index(0, _suche_spalte("Flächensuche"))
+    menue = _kontextmenue_bauen(tab.tabelle, [tab.speichern_btn], (tab.speichern_btn,), True,
+                                tab.notiz_menue_eintraege(index))
+    aktionen = menue.actions()
+    assert aktionen[0].text() == "Notiz zu Flächensuche …"
+    assert aktionen[1].isSeparator()
+    assert aktionen[2].text() == "Alle Ergebnisse speichern"  # die Knopf-Einträge bleiben
+    aktionen[0].trigger()
+    assert aufgerufen == [(0, _suche_spalte("Flächensuche"))]
+
+
+def test_notiz_dialog_speichert_und_loescht(qtbot, termin, monkeypatch):
+    conn, _ = termin
+    tab, tid = _notiz_tab(qtbot, conn)
+    tab.punkte_eintragen(0, "Flächensuche", "50", "30")  # ungespeichert
+    kennung = tab.aufbau_kennung
+    _notiz_dialog_antwort(monkeypatch, "  Neue Notiz ")
+    assert tab.notiz_bearbeiten(0, _suche_spalte("Flächensuche"))
+    assert get_ergebnis(conn, tid)["notiz_flaechensuche"] == "Neue Notiz"
+    assert tab.notiz(0, "Flächensuche") == "Neue Notiz"
+    assert "Notiz: Neue Notiz" in tab.tabelle.item(0, _suche_spalte("Flächensuche")).toolTip()
+    # Ungespeicherte Punkte bleiben stehen und wurden nicht mitgespeichert, kein Neuaufbau.
+    assert tab.aufbau_kennung == kennung
+    assert tab.punkte(0, "Flächensuche") == ("50", "30")
+    assert tab.hat_ungespeicherte_aenderungen()
+    assert get_ergebnis(conn, tid)["suche_flaechensuche"] is None
+    tab.aktualisieren_falls_geaendert()
+    assert tab.aufbau_kennung == kennung
+
+    _notiz_dialog_antwort(monkeypatch, "   ")
+    assert tab.notiz_bearbeiten(0, _suche_spalte("Flächensuche"))
+    assert get_ergebnis(conn, tid)["notiz_flaechensuche"] is None
+    assert tab.notiz(0, "Flächensuche") is None
+
+
+def test_notiz_dialog_abbrechen_speichert_nichts(qtbot, termin, monkeypatch):
+    conn, _ = termin
+    tab, tid = _notiz_tab(qtbot, conn, "alt")
+    gesehen = _notiz_dialog_antwort(monkeypatch, "neu", annehmen=False)
+    assert not tab.notiz_bearbeiten(0, _suche_spalte("Flächensuche"))
+    assert gesehen["vorher"] == "alt"
+    assert get_ergebnis(conn, tid)["notiz_flaechensuche"] == "alt"
+
+
+def test_notiz_dialog_hoechstens_500_zeichen(qtbot, termin, monkeypatch):
+    from db import NOTIZ_MAX
+    conn, _ = termin
+    tab, tid = _notiz_tab(qtbot, conn)
+    gesehen = _notiz_dialog_antwort(monkeypatch, "x" * (NOTIZ_MAX + 20))
+    assert tab.notiz_bearbeiten(0, _suche_spalte("Flächensuche"))
+    assert len(gesehen["nachher"]) == NOTIZ_MAX
+    assert gesehen["zaehler"] == f"{NOTIZ_MAX} / {NOTIZ_MAX} Zeichen"
+    assert get_ergebnis(conn, tid)["notiz_flaechensuche"] == "x" * NOTIZ_MAX
+
+
+def test_notiz_doppelklick_auf_symbol_oeffnet_dialog_sonst_punktefeld(qtbot, termin, monkeypatch):
+    from PySide6.QtTest import QTest
+    from desktop_ergebnis_zellen import _notiz_symbol_rechteck
+    conn, _ = termin
+    tab, _ = _notiz_tab(qtbot, conn, "Notiz da")
+    spalte = _suche_spalte("Flächensuche")
+    geoeffnet = []
+    monkeypatch.setattr(tab, "notiz_bearbeiten", lambda z, s: geoeffnet.append((z, s)) or False)
+    rechteck = tab.zellrechteck(0, spalte)
+    ansicht = tab.tabelle.viewport()
+    # Der allererste Doppelklick, den QTest in eine frische Ansicht schickt, kommt nicht als
+    # Doppelklick an (Testumgebung) - ein vorheriger Doppelklick auf dieselbe Stelle gleicht das aus.
+    QTest.mouseDClick(ansicht, Qt.LeftButton, Qt.NoModifier, _notiz_symbol_rechteck(rechteck).center())
+    geoeffnet.clear()
+
+    QTest.mouseDClick(ansicht, Qt.LeftButton, Qt.NoModifier, _notiz_symbol_rechteck(rechteck).center())
+    assert geoeffnet == [(0, spalte)]
+    assert tab.tabelle.indexWidget(tab.tabelle.model().index(0, spalte)) is None
+
+    QTest.mouseDClick(ansicht, Qt.LeftButton, Qt.NoModifier, rechteck.bottomLeft() + QPoint(6, -4))
+    assert geoeffnet == [(0, spalte)]
+    assert tab.tabelle.indexWidget(tab.tabelle.model().index(0, spalte)) is not None

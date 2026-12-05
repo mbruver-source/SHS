@@ -1,8 +1,16 @@
 # B20: Notizen zum Online-Bewertungsbogen nur im Web und in der Termin-Datei
 
-- **Status:** bewusst zurückgestellt
+- **Status:** erledigt (05.12.2026, Marco; noch nicht ausgeliefert)
 - **Bereich:** Web | Daten | Desktop
 - **Datum:** 18.11.2026 (Marco)
+
+> **Erledigt 05.12.2026 (Marco):** Die Ergebniserfassung des Desktop-Programms zeigt eine vorhandene Notiz
+> als kleines Symbol in der „Suche“-Zelle der Disziplin, der Tooltip zeigt den Text. Ein Doppelklick genau auf
+> das Symbol öffnet ein Fenster zum Ansehen und Bearbeiten (höchstens 500 Zeichen, `db_ergebnisse.setze_notiz`);
+> ein Doppelklick sonst in der Zelle bearbeitet weiter die Punkte. Das Kontextmenü bietet immer „Notiz zu
+> <Disziplin> …“ (auch zum Anlegen). `ERGEBNIS_WERTE` kennt jetzt Notiz und Skizze je Disziplin
+> (`notiz:<Disziplin>`, `skizze:<Disziplin>`), sie lassen sich also einzeln aus der automatischen Kopie
+> zurückholen. Fundstelle: `Fortschritt.md` „05.12.2026: B20 und B21 umgesetzt …“.
 
 ## Entscheidung
 

@@ -1858,6 +1858,8 @@ def _bogen_benutzt(ergebnis: dict | None) -> bool:
         return True
     if any(ergebnis.get(spalte) is not None for spalten in db.DISZIPLIN_SPALTEN.values() for spalte in spalten):
         return True
+    if any(ergebnis.get(spalte) is not None for spalte in db.SKIZZEN_SPALTEN):  # Skizze, B21
+        return True
     return any(_notiz_text(ergebnis.get(spalte)) for spalte in db.NOTIZ_SPALTEN.values())
 
 
@@ -1914,6 +1916,17 @@ def ergebnis_boegen_pdf(conn):
 
 _BOGEN_NOTIZ_FELD = "notiz_{}"
 _BOGEN_NOTIZ_GELADEN = "geladen_notiz_{}"
+# Skizze (B21, Marco 05.12.2026): Position des Gegenstands (3x3-Raster bzw. Behältnis-Nr.) und Kammer-Nr.
+# als reine Formularfelder; geladen_skizze_<id> hält „Position,Kammer“ beim Laden (Lost-Update-Schutz).
+_BOGEN_POSITION_FELD = "position_{}"
+_BOGEN_KAMMER_FELD = "kammer_{}"
+_BOGEN_SKIZZE_GELADEN = "geladen_skizze_{}"
+#: Beschriftung der Felder des 3x3-Rasters (für Screenreader), zeilenweise von links oben.
+_RASTER_BESCHRIFTUNG = (
+    "oben links", "oben Mitte", "oben rechts",
+    "Mitte links", "Mitte", "Mitte rechts",
+    "unten links", "unten Mitte", "unten rechts",
+)
 
 
 def _bogen_sicht(teilnehmer: dict, disziplin: str) -> dict:
@@ -1963,6 +1976,44 @@ def _bogen_notiz_schreiben(conn, teilnehmer_id: int, disziplin: str, neu: str, g
     if entscheidung == _KONFLIKT:
         return False, ("Die Notiz wurde inzwischen von jemand anderem geändert - Ihre Änderung wurde nicht "
                        "gespeichert (die Seite zeigt die aktuelle Notiz).")
+    return False, None
+
+
+def _skizze_gespeichert(ergebnis: dict, disziplin: str) -> tuple:
+    """Gespeicherte Skizzen-Angabe der Disziplin als (Position, Kammer) (Kammer None außer Behältnis)."""
+    werte = tuple(ergebnis.get(s) for s in db.skizzen_spalten(disziplin))
+    return werte + (None,) * (2 - len(werte))
+
+
+def _skizze_text_fuer_formular(werte: tuple) -> str:
+    """(Position, Kammer) als Text des versteckten Feldes geladen_skizze_<id>, z. B. „3,“."""
+    return ",".join("" if w is None else str(w) for w in werte)
+
+
+def _skizze_geladen(roh: str | None, disziplin: str, stufe) -> tuple | None:
+    """Liest geladen_skizze_<id>; fehlt es oder ist es kaputt, None (= Stand unbekannt)."""
+    if roh is None or roh.count(",") != 1:
+        return None
+    try:
+        return db.pruefe_skizze(disziplin, stufe, *roh.split(","))
+    except ValueError:
+        return None
+
+
+def _bogen_skizze_schreiben(conn, teilnehmer_id: int, disziplin: str, neu: tuple, geladen: tuple | None,
+                            ergebnis: dict) -> tuple[bool, str | None]:
+    """Speichert die Skizzen-Angabe wie _bogen_notiz_schreiben (gleiche Lost-Update-Regel)."""
+    entscheidung = _wert_entscheiden(neu, geladen, _skizze_gespeichert(ergebnis, disziplin))
+    if entscheidung == _SCHREIBEN:
+        try:
+            db.setze_skizze(conn, teilnehmer_id, disziplin, *neu)
+        except ValueError as fehler:
+            return False, f"Die Position des Gegenstands wurde nicht gespeichert: {fehler}"
+        _aenderung_merken(conn, teilnehmer_id, disziplin)
+        return True, None
+    if entscheidung == _KONFLIKT:
+        return False, ("Die Position des Gegenstands wurde inzwischen von jemand anderem geändert - Ihre "
+                       "Änderung wurde nicht gespeichert (die Seite zeigt die aktuelle Angabe).")
     return False, None
 
 
@@ -2056,6 +2107,9 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         filter_ = {"von": von}  # die Tabellenfilter gelten auf diesen Wegen nicht
     notiz_feld = _BOGEN_NOTIZ_FELD.format(teilnehmer_id)
     notiz_geladen_feld = _BOGEN_NOTIZ_GELADEN.format(teilnehmer_id)
+    position_feld = _BOGEN_POSITION_FELD.format(teilnehmer_id)
+    kammer_feld = _BOGEN_KAMMER_FELD.format(teilnehmer_id)
+    skizze_geladen_feld = _BOGEN_SKIZZE_GELADEN.format(teilnehmer_id)
 
     fehler = None
     konflikt = None
@@ -2068,6 +2122,17 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         notiz_neu = _notiz_text(form.get(notiz_feld)) if notiz_feld in form else None
         if fehler is None and notiz_neu is not None and len(notiz_neu) > db.NOTIZ_MAX:
             fehler = f"Die Notiz ist zu lang: höchstens {db.NOTIZ_MAX} Zeichen sind möglich."
+        # Skizze (B21): nur, wenn das Formular die Felder schickt; Server-seitig geprüft (Bereich je LK).
+        skizze_neu = None
+        # Nur wenn ALLE Felder der Skizze ankommen (Behältnis: Position und Kammer); ein unvollständiges
+        # Formular lässt die gespeicherte Angabe unangetastet, statt einen fehlenden Teil zu löschen.
+        skizze_felder = [position_feld] + ([kammer_feld] if disziplin == "Behältnisstrecke" else [])
+        if all(f in form for f in skizze_felder):
+            try:
+                skizze_neu = db.pruefe_skizze(disziplin, teilnehmer["stufe"], form.get(position_feld),
+                                              form.get(kammer_feld) if disziplin == "Behältnisstrecke" else None)
+            except ValueError as skizzen_fehler:
+                fehler = fehler or f"Position des Gegenstands: {skizzen_fehler}"
         if fehler is not None:
             formular = form  # nichts gespeichert, alle Eingaben bleiben stehen
         else:
@@ -2082,6 +2147,14 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
                 geschrieben = geschrieben or notiz_geschrieben
                 if notiz_konflikt:
                     konflikt_texte.append(notiz_konflikt)
+            if skizze_neu is not None:
+                skizze_geschrieben, skizze_konflikt = _bogen_skizze_schreiben(
+                    conn, teilnehmer_id, disziplin, skizze_neu,
+                    _skizze_geladen(form.get(skizze_geladen_feld), disziplin, teilnehmer["stufe"]),
+                    db.get_ergebnis(conn, teilnehmer_id) or {})
+                geschrieben = geschrieben or skizze_geschrieben
+                if skizze_konflikt:
+                    konflikt_texte.append(skizze_konflikt)
             if not konflikt_texte:
                 if form.get("weiter") == "tabelle":  # „Speichern und zurück …“
                     return redirect(_bogen_ruecksprung(von, teilnehmer_id, filter_, geschrieben))
@@ -2110,6 +2183,15 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         notiz_geladen = _feld_roh(formular, notiz_geladen_feld) or ""
     else:
         notiz = notiz_geladen = gespeicherte_notiz
+    # Skizze (B21): bei einem Fehler bleiben die Eingaben stehen, sonst der gespeicherte Stand.
+    skizze_gespeichert = _skizze_gespeichert(ergebnis, disziplin)
+    if formular is not None:
+        skizze_wahl = (formular.get(position_feld) or "", formular.get(kammer_feld) or "")
+        skizze_geladen = _feld_roh(formular, skizze_geladen_feld) or ""
+    else:
+        skizze_wahl = tuple("" if w is None else str(w) for w in skizze_gespeichert)
+        skizze_geladen = _skizze_text_fuer_formular(skizze_gespeichert)
+    hoechst_position, hoechst_kammer = db.skizze_hoechstwerte(disziplin, teilnehmer["stufe"])
 
     return render_template(
         "bewertungsbogen.html",
@@ -2123,6 +2205,13 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         notiz=notiz,
         notiz_geladen=notiz_geladen,
         notiz_max=db.NOTIZ_MAX,
+        verleitung=db.VERLEITUNGEN.get((disziplin, teilnehmer["stufe"])),
+        skizze_position=skizze_wahl[0],
+        skizze_kammer=skizze_wahl[1],
+        skizze_geladen=skizze_geladen,
+        positionen=range(1, hoechst_position + 1),
+        kammern=range(1, hoechst_kammer + 1) if hoechst_kammer else None,
+        raster_beschriftung=_RASTER_BESCHRIFTUNG,
         zusammenfassung=_bogen_zusammenfassung(teilnehmer, ergebnis, disziplin),
         abbruch_gruende=[(code, text[0]) for code, text in db.ABBRUCH_GRUENDE.items()],
         suche_max=db.SUCHE_MAX,
@@ -2394,7 +2483,9 @@ def api_termin_ergebnisse(schema_name):
     für den Desktop ohne Bedeutung), suche_truemmerfeld, anzeige_truemmerfeld,
     suche_flaechensuche, anzeige_flaechensuche, suche_behaeltnis, anzeige_behaeltnis
     (je int|null), disqualifiziert, abbruch (0/1), abbruch_grund (str|null),
-    stechen_sieger (0/1); null, falls zum Teilnehmer keine Ergebniszeile existiert.
+    stechen_sieger (0/1), notiz_truemmerfeld/_flaechensuche/_behaeltnis (str|null),
+    position_truemmerfeld/_flaechensuche/_behaeltnis und kammer_behaeltnis (int|null, Skizze B21);
+    null, falls zum Teilnehmer keine Ergebniszeile existiert.
     Fehler: 404 (Schema-Name ungültig oder kein veröffentlichter Termin)."""
     conn = _postgres_verbindung()
     try:

@@ -163,7 +163,15 @@ CREATE TABLE IF NOT EXISTS ergebnisse (
     -- keine Notiz. Die Längengrenze (NOTIZ_MAX) prüft setze_notiz(), nicht die Datenbank.
     notiz_truemmerfeld TEXT,
     notiz_flaechensuche TEXT,
-    notiz_behaeltnis TEXT
+    notiz_behaeltnis TEXT,
+    -- Skizze des Bewertungsbogens (B21, Marco 05.12.2026): Position des Gegenstands. Trümmerfeld und
+    -- Fläche: Feld 1-9 eines 3x3-Rasters (zeilenweise von links oben); Behältnisstrecke: Behältnis-Nr.
+    -- (1-6/8/10 je LK) und Kammer-Nr. (1-3/4/5 je LK). NULL = keine Angabe. Den Bereich je LK prüft
+    -- pruefe_skizze(), die Datenbank nur die Obergrenze.
+    position_truemmerfeld INTEGER CHECK (position_truemmerfeld IS NULL OR position_truemmerfeld BETWEEN 1 AND 9),
+    position_flaechensuche INTEGER CHECK (position_flaechensuche IS NULL OR position_flaechensuche BETWEEN 1 AND 9),
+    position_behaeltnis INTEGER CHECK (position_behaeltnis IS NULL OR position_behaeltnis BETWEEN 1 AND 10),
+    kammer_behaeltnis INTEGER CHECK (kammer_behaeltnis IS NULL OR kammer_behaeltnis BETWEEN 1 AND 5)
 );
 
 -- Zeitplan: je Termin beliebig viele "Richter"-Spuren (zeitplan_richter), jede
@@ -322,6 +330,37 @@ NOTIZ_SPALTEN = {
 }
 #: Höchstzahl Zeichen einer Notiz (nach dem Trimmen); geprüft in setze_notiz(), nicht in der Datenbank.
 NOTIZ_MAX = 500
+
+# Skizze des Bewertungsbogens (B21, Marco 05.12.2026): Disziplin -> Spalte der Position des Gegenstands.
+POSITION_SPALTEN = {
+    "Trümmerfeld": "position_truemmerfeld",
+    "Flächensuche": "position_flaechensuche",
+    "Behältnisstrecke": "position_behaeltnis",
+}
+#: Kammer-Nr. im Behältnis (nur Behältnisstrecke).
+KAMMER_SPALTE = "kammer_behaeltnis"
+#: Felder des 3x3-Rasters (Trümmerfeld, Fläche), zeilenweise von links oben.
+RASTER_FELDER = 9
+#: Zahl der Behältnisse je Leistungsklasse (PO III.C, wie die Skizze des Papierbogens).
+BEHAELTNIS_POSITIONEN = {1: 6, 2: 8, 3: 10}
+#: Kammern je Behältnis und Leistungsklasse (Eimer mit 3 bzw. 4 Geruchskammern, Kiste mit 5 Gläsern).
+BEHAELTNIS_KAMMERN = {1: 3, 2: 4, 3: 5}
+# "Verleitungen"-Hinweise je (Disziplin, LK) - 1:1 aus den 12 Original-Vorlagen der Bewertungsbögen.
+# Gemeinsam für den Papierbogen (pdf_export) und den Online-Bogen (B21, Marco 05.12.2026).
+VERLEITUNGEN = {
+    ("Trümmerfeld", 1): None,
+    ("Trümmerfeld", 2): "(Eigengeruchsverleitung, 5 Spielzeugverleitungen)",
+    ("Trümmerfeld", 3): "(Eigengeruchsverleitung, 5 Spielzeugverleitungen, 5 Futterverleitungen, 1 Material-/baugleicher Gegenstand)",
+    ("Flächensuche", 1): None,
+    ("Flächensuche", 2): "(5 Spielzeugverleitungen)",
+    ("Flächensuche", 3): "(5 Spielzeugverleitungen, 5 Futterverleitungen, 1 Material-/baugleicher Gegenstand)",
+    ("Behältnisstrecke", 1): None,
+    ("Behältnisstrecke", 2): "(Eigengeruchsverleitung, 2 Spielzeugverleitungen)",
+    ("Behältnisstrecke", 3): "(Eigengeruchsverleitung, 2 Spielzeugverleitungen, 2 Futterverleitungen, 1 Material-/baugleicher Gegenstand)",
+}
+
+#: Alle Skizzen-Spalten der Ergebniszeile.
+SKIZZEN_SPALTEN = (*POSITION_SPALTEN.values(), KAMMER_SPALTE)
 
 _VERANSTALTUNG_NEUE_SPALTEN = [
     "vereins_nr", "pruefungsnummer", "wertungsrichter_1", "wertungsrichter_2", "pruefungsleiter",
@@ -549,6 +588,13 @@ _ERGEBNISSE_NEUE_SPALTEN = [
     ("notiz_truemmerfeld", "TEXT"),
     ("notiz_flaechensuche", "TEXT"),
     ("notiz_behaeltnis", "TEXT"),
+    # Skizze des Bewertungsbogens (B21, Marco 05.12.2026); NULL = keine Angabe. Ohne CHECK, weil
+    # ALTER TABLE ... ADD COLUMN mit CHECK unter SQLite und PostgreSQL verschieden wirkt; den Bereich
+    # prüfen pruefe_skizze() und termin_werte_verletzt().
+    ("position_truemmerfeld", "INTEGER"),
+    ("position_flaechensuche", "INTEGER"),
+    ("position_behaeltnis", "INTEGER"),
+    ("kammer_behaeltnis", "INTEGER"),
 ]
 
 def _migriere_ergebnisse_spalten(conn) -> None:
@@ -711,6 +757,15 @@ def termin_werte_verletzt(conn: sqlite3.Connection) -> bool:
     # Notizen zum Bewertungsbogen: Text (oder leer) und nicht länger als NOTIZ_MAX
     notizen = " AND ".join(
         f"({text_oder_null(s)} AND ({s} IS NULL OR length({s}) <= {NOTIZ_MAX}))" for s in NOTIZ_SPALTEN.values()
+    )
+    # Skizze (B21): ganze Zahl im größtmöglichen Bereich oder leer
+    notizen += " AND " + " AND ".join(
+        f"({s} IS NULL OR (typeof({s}) = 'integer' AND {s} BETWEEN 1 AND {hoechst}))"
+        for s, hoechst in (
+            *((s, RASTER_FELDER) for d, s in POSITION_SPALTEN.items() if d != "Behältnisstrecke"),
+            (POSITION_SPALTEN["Behältnisstrecke"], max(BEHAELTNIS_POSITIONEN.values())),
+            (KAMMER_SPALTE, max(BEHAELTNIS_KAMMERN.values())),
+        )
     )
     arten, pause, pruefung = "('ED', 'DK')", "('pause')", "('pruefung')"
     abfragen = [

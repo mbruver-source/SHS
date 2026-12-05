@@ -30,7 +30,7 @@ import sys
 from typing import NamedTuple
 from xml.sax.saxutils import escape as _xml_escape
 
-from reportlab.graphics.shapes import Drawing, Ellipse, Rect, String
+from reportlab.graphics.shapes import Drawing, Ellipse, Line, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -74,6 +74,9 @@ from db import (
     LR_EINHEITEN_PRO_RICHTER,
     mindestzahl_hinweis,
     NOTIZ_SPALTEN,
+    KAMMER_SPALTE,
+    POSITION_SPALTEN,
+    VERLEITUNGEN,
     berechne_auswertung,
     behaeltnis_bedarf_zeilentexte,
     berechne_behaeltnis_bedarf,
@@ -247,17 +250,8 @@ def _schriftgroesse_fuer_breite(
 
 # "Verleitungen"-Hinweise und Anzahl Behältnis-Positionen je Leistungsklasse/Disziplin -
 # 1:1 aus den 12 Original-Vorlagen übernommen (siehe dortige Klammer-Hinweise).
-_VERLEITUNGEN = {
-    ("Trümmerfeld", 1): None,
-    ("Trümmerfeld", 2): "(Eigengeruchsverleitung, 5 Spielzeugverleitungen)",
-    ("Trümmerfeld", 3): "(Eigengeruchsverleitung, 5 Spielzeugverleitungen, 5 Futterverleitungen, 1 Material-/baugleicher Gegenstand)",
-    ("Flächensuche", 1): None,
-    ("Flächensuche", 2): "(5 Spielzeugverleitungen)",
-    ("Flächensuche", 3): "(5 Spielzeugverleitungen, 5 Futterverleitungen, 1 Material-/baugleicher Gegenstand)",
-    ("Behältnisstrecke", 1): None,
-    ("Behältnisstrecke", 2): "(Eigengeruchsverleitung, 2 Spielzeugverleitungen)",
-    ("Behältnisstrecke", 3): "(Eigengeruchsverleitung, 2 Spielzeugverleitungen, 2 Futterverleitungen, 1 Material-/baugleicher Gegenstand)",
-}
+# Seit B21 (05.12.2026) zentral in db_verbindung.VERLEITUNGEN, weil der Online-Bogen sie ebenfalls zeigt.
+_VERLEITUNGEN = VERLEITUNGEN
 _BEHAELTNIS_POSITIONEN = BEHAELTNIS_POSITIONEN  # zentral in db.py
 _SUCHGEGENSTAENDE_TEXT = {1: "ein Suchgegenstand", 2: "zwei Suchgegenstände", 3: "drei Suchgegenstände"}
 
@@ -393,24 +387,51 @@ def _stammdaten_tabelle(t: dict) -> Table:
 # pdf/ (Nutzerwunsch 24.09.): Trümmerfeld = Quadrat, Flächensuche = Rechteck mit grauem
 # Mittelstreifen, Behältnisstrecke = gezeichnete, nummerierte Behälter (6/8/10 je LK).
 
-def _skizze_truemmerfeld() -> Drawing:
+# B21 (Marco 05.12.2026): Ist im Online-Bogen eine Position angegeben, wird sie in der Skizze markiert:
+# Trümmerfeld und Fläche bekommen ein dünnes graues 3x3-Raster mit einem Kreuz im Feld (1-9 zeilenweise von
+# links oben, wie im Web), beim Behältnis wird das Behältnis eingekreist. Ohne Angabe bleibt die Skizze leer
+# wie bisher; die Größe der Zeichnung ändert sich nie (DK-Seite 2 ist knapp).
+_SKIZZE_RASTER_FARBE = colors.Color(0.65, 0.65, 0.65)
+
+
+def _raster_markieren(zeichnung: Drawing, x0: float, y0: float, breite: float, hoehe: float, feld) -> None:
+    """Zeichnet das 3x3-Raster und ein Kreuz im Feld `feld` (1-9); andere Werte zeichnen nichts."""
+    if not isinstance(feld, int) or isinstance(feld, bool) or not 1 <= feld <= 9:
+        return
+    zb, zh = breite / 3, hoehe / 3
+    for i in (1, 2):
+        zeichnung.add(Line(x0 + i * zb, y0, x0 + i * zb, y0 + hoehe, strokeWidth=0.4,
+                           strokeColor=_SKIZZE_RASTER_FARBE, strokeDashArray=[2, 2]))
+        zeichnung.add(Line(x0, y0 + i * zh, x0 + breite, y0 + i * zh, strokeWidth=0.4,
+                           strokeColor=_SKIZZE_RASTER_FARBE, strokeDashArray=[2, 2]))
+    zeile, spalte = divmod(feld - 1, 3)
+    links, oben = x0 + spalte * zb, y0 + hoehe - zeile * zh
+    rand = min(zb, zh) * 0.2
+    for (xa, ya, xb, yb) in ((links + rand, oben - rand, links + zb - rand, oben - zh + rand),
+                             (links + rand, oben - zh + rand, links + zb - rand, oben - rand)):
+        zeichnung.add(Line(xa, ya, xb, yb, strokeWidth=1.6, strokeColor=colors.black))
+
+
+def _skizze_truemmerfeld(feld: int | None = None) -> Drawing:
     seite = 34 * mm
     zeichnung = Drawing(seite + 2, seite + 2)
     zeichnung.add(Rect(1, 1, seite, seite, strokeWidth=1, fillColor=None))
+    _raster_markieren(zeichnung, 1, 1, seite, seite, feld)
     return zeichnung
 
 
-def _skizze_flaeche() -> Drawing:
+def _skizze_flaeche(feld: int | None = None) -> Drawing:
     # 24 mm hoch: damit passt DK-Seite 2 (Fläche + Behältnis + Gesamt) auch bei LK 2/3 mit
     # Verleitungs-Hinweisen noch auf eine A4-Seite.
     breite, hoehe, streifen = 70 * mm, 24 * mm, 3 * mm
     zeichnung = Drawing(breite + 2, hoehe + 2)
     zeichnung.add(Rect(1, 1, breite, hoehe, strokeWidth=1, fillColor=None))
     zeichnung.add(Rect(1, 1 + (hoehe - streifen) / 2, breite, streifen, strokeWidth=0, fillColor=colors.grey))
+    _raster_markieren(zeichnung, 1, 1, breite, hoehe, feld)
     return zeichnung
 
 
-def _skizze_behaeltnisse(anzahl: int) -> Drawing:
+def _skizze_behaeltnisse(anzahl: int, markiert: int | None = None) -> Drawing:
     """Zeichnet `anzahl` stilisierte Zylinder (Rechteck + Ellipse als Deckel) mit fetter
     Nummer - Ersatz für die frühere Textdarstellung "[1] [2] ...". 9 mm je Behälter,
     damit auch die 10 Behälter von LK 3 in die 100-mm-Spalte passen."""
@@ -422,6 +443,9 @@ def _skizze_behaeltnisse(anzahl: int) -> Drawing:
         zeichnung.add(Ellipse(x + breite / 2, 1 + hoehe, breite / 2, deckel, strokeWidth=0.8, fillColor=colors.white))
         zeichnung.add(String(x + breite / 2, 1 + hoehe / 2 - 4, str(i + 1),
                              fontName=_SCHRIFT_FETT, fontSize=11, textAnchor="middle"))
+        if markiert == i + 1:  # B21: angegebenes Behältnis eingekreist (Kreis um die Nummer)
+            zeichnung.add(Ellipse(x + breite / 2, 1 + hoehe / 2, breite / 2 - 0.6, hoehe / 2 - 1.2,
+                                  strokeWidth=1.8, strokeColor=colors.black, fillColor=None))
     return zeichnung
 
 
@@ -519,13 +543,15 @@ def _spaltenhoehe(elemente: list, breite: float) -> float:
 
 
 def _bewertungsabschnitt(disziplin: str, stufe: int, suche: int | None, anzeige: int | None, gegenstand: str | None,
-                         mit_wertungsnoten: bool = True, notiz: str | None = None) -> list:
+                         mit_wertungsnoten: bool = True, notiz: str | None = None,
+                         position: int | None = None, kammer: int | None = None) -> list:
     """Baut den kompletten "Bewertung <Disziplin>"-Block: Überschrift, ggf. Verleitungs-
     Hinweis, die beiden Bewertungsfelder (Suche/Anzeige) und die Positions-/Gesamtpunktzahl-
     Zeile mit der Positions-Skizze der Disziplin. `mit_wertungsnoten=False` lässt die
     Punkte-Band-Tabelle am Ende weg (DK-Seite 2: nur einmal unter der Behältnisstrecke,
     wie in der Vorlage). `notiz` (nur wenn vorhanden): kleiner Text „Notiz:“ in der rechten Spalte
-    der Positionszeile, siehe _notiz_block; ohne Notiz bleibt der Abschnitt unverändert."""
+    der Positionszeile, siehe _notiz_block; ohne Notiz bleibt der Abschnitt unverändert. `position`/`kammer`
+    (B21): Angabe der Skizze aus dem Online-Bogen, markiert in der Skizze; ohne Angabe unverändert."""
     elemente: list = [Paragraph(f"Bewertung {_p_wert(disziplin)}", _ABSCHNITT)]
     hinweis = _VERLEITUNGEN[(disziplin, stufe)]
     if hinweis:
@@ -578,12 +604,13 @@ def _bewertungsabschnitt(disziplin: str, stufe: int, suche: int | None, anzeige:
         links = [
             Paragraph("<b>Position Gegenstand im Behältnis-Nr.:</b>", _TEXT),
             Spacer(1, 1.5 * mm),
-            _skizze_behaeltnisse(_BEHAELTNIS_POSITIONEN[stufe]),
+            _skizze_behaeltnisse(_BEHAELTNIS_POSITIONEN[stufe], position),
             Spacer(1, 2 * mm),
-            Paragraph("Gegenstand: ..................... Kammer-Nr.: .......", _TEXT),
+            Paragraph("Gegenstand: ..................... Kammer-Nr.: "
+                      + (f"<b>{kammer}</b>" if isinstance(kammer, int) else "......."), _TEXT),
         ]
     else:
-        skizze = _skizze_truemmerfeld() if disziplin == "Trümmerfeld" else _skizze_flaeche()
+        skizze = _skizze_truemmerfeld(position) if disziplin == "Trümmerfeld" else _skizze_flaeche(position)
         links = [Paragraph("<b>Position Gegenstand:</b>", _TEXT), Spacer(1, 1.5 * mm), skizze]
     gesamt_feld = Table(
         [[Paragraph(f"<b>Gesamtpunktzahl<br/>{gesamt_label}</b>", _TEXT), Paragraph(_p_wert(gesamt), _TEXT_FETT)]],
@@ -708,9 +735,12 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         suche, anzeige = einzelpunkte[disziplin]
         # Notiz der Disziplin (Web-Bogen); .get, weil ältere Dateien/Aufrufer die Spalte nicht kennen.
         notiz = ergebnis.get(NOTIZ_SPALTEN[disziplin]) if ergebnis else None
+        # Skizze (B21) ebenso mit .get; die Kammer gibt es nur bei der Behältnisstrecke.
+        position = ergebnis.get(POSITION_SPALTEN[disziplin]) if ergebnis else None
+        kammer = ergebnis.get(KAMMER_SPALTE) if ergebnis and disziplin == "Behältnisstrecke" else None
         return KeepTogether(_bewertungsabschnitt(
             disziplin, t["stufe"], suche, anzeige, gegenstand_fuer_disziplin(t, disziplin), mit_wertungsnoten,
-            notiz=notiz,
+            notiz=notiz, position=position, kammer=kammer,
         ))
 
     verein = veranstaltung["verein"] if veranstaltung else ""
@@ -828,10 +858,13 @@ def erstelle_bewertungsbogen_pdf(conn: sqlite3.Connection, teilnehmer_id: int, p
 
 
 def _disziplin_benutzt(ergebnis: dict | None, disziplin: str) -> bool:
-    """Hat die Disziplin eine Eintragung (Suche, Anzeige oder Notiz mit Inhalt)?"""
+    """Hat die Disziplin eine Eintragung (Suche, Anzeige, Skizzen-Angabe oder Notiz mit Inhalt)?"""
     if not ergebnis:
         return False
     if any(ergebnis.get(spalte) is not None for spalte in DISZIPLIN_SPALTEN[disziplin]):
+        return True
+    skizze = (POSITION_SPALTEN[disziplin],) + ((KAMMER_SPALTE,) if disziplin == "Behältnisstrecke" else ())
+    if any(ergebnis.get(spalte) is not None for spalte in skizze):
         return True
     return bool((ergebnis.get(NOTIZ_SPALTEN[disziplin]) or "").strip())
 
