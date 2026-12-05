@@ -1,31 +1,26 @@
-## Was ist neu in 1.0.64
+## Was ist neu in 1.0.65
 
-**Vorbereitung auf die neue Prüfungsordnung (ab 01.01.2027)**
-- **Auswertung:** Haben ab dem 01.01.2027 mehrere Teilnehmer gleich viele Punkte auf Platz 1, steht
-  unter der Tabelle ein Hinweis, dass sie sich den Platz teilen.
-- **Mindestzahl:** Hat eine Prüfung (Art und Leistungsklasse) weniger als 8 Teilnehmer, erscheint ein
-  Hinweis im Reiter „Übersicht“ und im Richter-Bedarf-PDF. Gesperrt wird nichts.
-- **Mindestalter:** Wäre ein Hund am Prüfungstag jünger als 15 Monate, fragt das Programm beim Speichern
-  nach. Die vorgewählte Antwort ist „Nein“.
-- **Hunde je Hundeführer:** Ein Hinweis erscheint, wenn ein Hundeführer mehr als zwei Hunde gemeldet hat
-  oder wenn derselbe Hund in mehr als einer Prüfung steht. Auch das sperrt nichts.
-- **Läufige Hündinnen:** Das Handbuch erklärt, wie man sie im Zeitplan ans Ende setzt.
+**Notizen in der Ergebniserfassung**
+- Hat ein Richter im Online-Bewertungsbogen eine Notiz geschrieben, zeigt die Ergebniserfassung sie
+  als kleines Symbol oben rechts in der Zelle der Disziplin. Fährt man mit der Maus darüber, erscheint
+  der Text.
+- Ein Doppelklick auf das Symbol oder ein Rechtsklick mit „Notiz zu …“ öffnet die Notiz zum Lesen
+  und Bearbeiten (höchstens 500 Zeichen). Ein Doppelklick neben das Symbol bearbeitet wie bisher
+  die Punkte.
+
+**Skizze und Verleitungs-Hinweis im Online-Bewertungsbogen**
+- Im Online-Bogen lässt sich die Lage des Fundes wie auf dem Papierbogen angeben: beim Trümmerfeld und
+  bei der Flächensuche ein Feld im 3×3-Raster, bei der Behältnisstrecke Behältnis-Nr. und Kammer-Nr.
+  passend zur Leistungsklasse.
+- Der Bogen zeigt den Verleitungs-Hinweis wie der Papierbogen.
+- Beim Zurückholen aus dem Web kommen die Angaben ins Programm, und der Bericht nennt ihre Zahl. Der
+  gedruckte Bewertungsbogen trägt sie ein: Kreuz im Raster, eingekreistes Behältnis, Kammer-Nr. auf
+  der Linie.
 
 **Verbesserungen und Korrekturen**
-- Ein „&“ in Checklistenpunkten und Richternamen wird jetzt richtig angezeigt und nicht mehr verschluckt.
-- **Formular-Import:** Nach einem Schreibfehler erscheint nur noch eine Fehlermeldung statt zwei.
-- **Demo:** Das Erklärfenster springt nach dem 01.01.2027 nicht mehr mehrfach in Schritt 13.
-- **Datumsanzeige:** Jahre unter 1000 erscheinen vierstellig, sodass der Wert wieder einlesbar ist
-  (CSV-Export und Teilnehmer-Dialog).
-- **Gegenstände:** Bei Dreikampf Leistungsklasse 3 gelten „Ball“ und „ball“ als derselbe Gegenstand.
-- **Anmeldeformular-PDF:** Sehr lange Angaben zu Verband und Ort laufen nicht mehr aus dem Kopfkasten,
-  sie werden mit „…“ gekürzt.
-- **Zurückholen aus dem Web:** Der Bericht auf der Web-Seite und in der Kommandozeile nennt jetzt auch
-  geänderte Disqualifikationen und Abbrüche sowie übernommene und gelöschte Notizen, wie im Programm.
-- **Web-Verbindung:** Die Upload-Grenze im Programm (100 MB) passt zum Server. Eine ungültige
-  Wartezeit-Angabe des Servers führt zu einer verständlichen Meldung. Unvollständige Antworten mit
-  fehlerhaften Einträgen brechen das Zurückholen nicht mehr ab.
-- **Handbuch:** ergänzt um den macOS-Erststart, die neuen Hinweise, den Anmeldeschutz und die
-  automatische Kopie.
-- **Sicherheit:** Weitere Absicherungen beim Öffnen und Wiederherstellen von Termin-Dateien und bei der
-  Web-Verwaltung.
+- **Web-Verbindung:** Eine Web-Adresse mit Leerzeichen oder Steuerzeichen im Servernamen wird mit einer
+  verständlichen Meldung abgelehnt.
+- **Etiketten-Ergebnisliste:** Ohne Teilnehmer entsteht eine leere Seite statt einer PDF ohne Seiten.
+- **CSV-Import:** Fehlermeldungen nennen auch bei Leerzeilen in der Datei die richtige Zeilennummer.
+- **Technik:** Das Programm läuft jetzt mit Python 3.14 (Installer, macOS- und Linux-Pakete,
+  Container-Image). An der Bedienung ändert sich dadurch nichts.

@@ -20,7 +20,7 @@ if _text:
 
         @classmethod
         def utcnow(cls):
-            return cls.utcfromtimestamp(_fest.timestamp())
+            return cls.fromtimestamp(_fest.timestamp(), _dt.timezone.utc).replace(tzinfo=None)
 
     class _FakeDate(_Date):
         @classmethod

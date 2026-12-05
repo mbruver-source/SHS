@@ -2,6 +2,20 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 05.12.2026: Version 1.0.65 (Build auf Marcos Anforderung)
+
+- Gebündelt seit 1.0.64: B20 (Notiz-Symbol und Notiz-Fenster in der Ergebniserfassung), B21 (Skizze und
+  Verleitungs-Hinweis im Online-Bogen, Übernahme beim Zurückholen, Eintrag im PDF-Bogen), Umstellung auf
+  Python 3.14, Web-Adresse mit Leer-/Steuerzeichen im Servernamen wird abgelehnt, Etiketten-Ergebnisliste
+  ohne Teilnehmer ergibt eine leere Seite, QS-Funde zum CSV-Import (Zeilennummern bei Leerzeilen).
+- Verifikation über alles seit 1.0.64: kein Hindernis. Zwei Kleinigkeiten, mit Marcos Go umgesetzt:
+  `tools/pruefung/sitecustomize.py` nutzt statt des veralteten `utcfromtimestamp` jetzt
+  `fromtimestamp(..., timezone.utc)`; der doppelte PySide6-Hinweis im Kopf von `requirements.txt` ist
+  zusammengefasst.
+- `RELEASE_NOTES.md` neu, Version 1.0.65, alle Screenshots (Desktop und Web) neu, `HANDBUCH.pdf` und
+  `INSTALLATION_KURZ.pdf` neu.
+- Offen nach dem CI-Lauf: Programm auf Windows, macOS und Linux einmal starten (erstes Release mit 3.14).
+
 ## 05.12.2026: Umstellung auf Python 3.14 (Marco)
 
 - **Frage:** Ist es sinnvoll, schon jetzt auf eine neuere Python-Version umzustellen? Laut B13 (19.10.2026) war der Wechsel für Mitte 2027 vorgesehen.
@@ -62,7 +76,7 @@ Kontextmenü-Eintrag.
   sonst bleibt die gespeicherte Angabe; `desktop_ergebnis_zellen` holt `NOTIZ_MAX` aus `db_verbindung`.
   Handtest in der echten Oberfläche: der erste Doppelklick auf das Symbol öffnet die Notiz, Speichern wirkt,
   Doppelklick daneben öffnet die Punkte, Kontextmenü „Notiz zu …“ auch ohne Notiz.
-- Noch nicht ausgeliefert (Commit f6aa702).
+- Ausgeliefert mit 1.0.65 (Commit f6aa702).
 
 ## 01.12.2026: November 2026 nach `historie/2026-11.md` verschoben
 

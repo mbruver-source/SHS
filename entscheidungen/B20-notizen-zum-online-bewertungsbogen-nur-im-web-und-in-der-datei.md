@@ -1,6 +1,6 @@
 # B20: Notizen zum Online-Bewertungsbogen nur im Web und in der Termin-Datei
 
-- **Status:** erledigt (05.12.2026, Marco; noch nicht ausgeliefert)
+- **Status:** erledigt (05.12.2026, Marco; ausgeliefert mit 1.0.65)
 - **Bereich:** Web | Daten | Desktop
 - **Datum:** 18.11.2026 (Marco)
 

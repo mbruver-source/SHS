@@ -3,8 +3,8 @@
 # inkompatiblen Änderungen nicht unbemerkt in CI/Installer landet - die derzeit genutzten
 # Versionen bleiben erlaubt, die Untergrenzen blieben damals unverändert. Bei einem neuen
 # Major-Release bewusst testen und die Grenze dann anheben.
-# Stand 22.09.2026: PySide6 6.11.x, reportlab 5.0.x (4.x weiterhin erlaubt), pyzipper 0.4.0.
-# Untergrenze PySide6 6.11 seit 05.12.2026 (Umstellung auf Python 3.14): die mit 3.14
+# Stand 22.09.2026: reportlab 5.0.x (4.x weiterhin erlaubt), pyzipper 0.4.0.
+# PySide6: Untergrenze 6.11 seit 05.12.2026 (Umstellung auf Python 3.14), die mit 3.14
 # getestete Version; 6.10.0 und älter lassen Python 3.14 nicht zu.
 PySide6>=6.11,<7
 reportlab>=4.0,<6

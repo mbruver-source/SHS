@@ -1,6 +1,6 @@
 # B21: Online-Bewertungsbogen ohne Skizzen und ohne Verleitungs-Hinweis
 
-- **Status:** erledigt (05.12.2026, Marco; noch nicht ausgeliefert)
+- **Status:** erledigt (05.12.2026, Marco; ausgeliefert mit 1.0.65)
 - **Bereich:** Web | Daten | PDF
 - **Datum:** 18.11.2026 (Marco)
 
