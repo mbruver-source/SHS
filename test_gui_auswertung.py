@@ -149,6 +149,68 @@ def test_uebersicht_zeigt_teilnehmerzahlen_und_leistungsrichter_bedarf(qtbot, co
     assert tab.behaeltnis_tabelle.item(3, 5).text() == "0"
 
 
+@pytest.mark.parametrize("datum, bezeichnung, verleitung, gesamt, hinweis_neu", [
+    ("2026-12-31", "LK 3 mit separatem Behältnis", "2", "13", False),
+    ("2027-01-01", "LK 3 mit separaten Behältnissen", "6", "17", True),
+])
+def test_uebersicht_behaeltnis_bedarf_nach_po_datum(qtbot, conn, datum, bezeichnung, verleitung, gesamt,
+                                                     hinweis_neu):
+    """PO6 (Marco 15.12.2026): ab 01.01.2027 je Teilnehmer drei Verleitungs-Behältnisse in LK 3
+    (mit separaten Behältnissen), sonst eines; der Hinweis unter der Tabelle passt sich an."""
+    set_veranstaltung(conn, verein="Testverein", datum=datum)
+    for startnummer in (1, 2):
+        _teilnehmer_anlegen(conn, art="DK", stufe=3, disziplin=None, startnummer=startnummer)
+    tab = TeilnehmerUebersichtTab(conn)
+    qtbot.addWidget(tab)
+    # 2 Teilnehmer LK 3: 9 leer + 2 mit Gegenstand + 2 bzw. 6 Verleitungen.
+    assert tab.behaeltnis_tabelle.item(2, 5).text() == "11"
+    assert tab.behaeltnis_tabelle.item(3, 0).text() == bezeichnung
+    assert tab.behaeltnis_tabelle.item(3, 4).text() == verleitung
+    assert tab.behaeltnis_tabelle.item(3, 5).text() == gesamt
+    assert ("materialähnlichen" in tab.behaeltnis_hinweis.text()) is hinweis_neu
+    kopf = tab.behaeltnis_tabelle.horizontalHeaderItem(4).text()
+    assert kopf == ("materialähnliche\nGegenstände" if hinweis_neu else "Material-Verleitung")
+    _kopf_passt_in_spalte(tab, 4)
+
+
+def _kopf_passt_in_spalte(tab, spalte):
+    """Die Spalte ist nach aktualisieren() mindestens so breit wie ihr Kopf (Kopf vor resizeColumnsToContents)."""
+    kopfzeile = tab.behaeltnis_tabelle.horizontalHeader()
+    assert tab.behaeltnis_tabelle.columnWidth(spalte) >= kopfzeile.sectionSizeFromContents(spalte).width()
+
+
+def test_uebersicht_behaeltnis_kopf_beim_wechsel_der_po(qtbot, conn):
+    """PO6: Wechselt das Veranstaltungsdatum über den Stichtag, passen Kopf und Spaltenbreite nach einem
+    einzigen aktualisieren()."""
+    set_veranstaltung(conn, verein="Testverein", datum="2026-12-31")
+    _teilnehmer_anlegen(conn, art="DK", stufe=3, disziplin=None, startnummer=1)
+    tab = TeilnehmerUebersichtTab(conn)
+    qtbot.addWidget(tab)
+    for datum, kopf in (("2027-01-01", "materialähnliche\nGegenstände"), ("2026-12-31", "Material-Verleitung"),
+                        ("2027-01-01", "materialähnliche\nGegenstände")):
+        set_veranstaltung(conn, verein="Testverein", datum=datum)
+        tab.aktualisieren()
+        assert tab.behaeltnis_tabelle.horizontalHeaderItem(4).text() == kopf
+        _kopf_passt_in_spalte(tab, 4)
+
+
+@pytest.mark.parametrize("datum", [None, "kein Datum"])
+def test_uebersicht_behaeltnis_ohne_lesbares_datum_alte_po(qtbot, conn, datum):
+    """PO6: ohne Veranstaltung oder mit unlesbarem Datum gelten Kopf, Zeilenname und Hinweis der alten PO."""
+    if datum is not None:
+        set_veranstaltung(conn, verein="Testverein", datum="2027-01-01")
+        conn.execute("UPDATE veranstaltung SET datum = ?", (datum,))
+        conn.commit()
+    _teilnehmer_anlegen(conn, art="DK", stufe=3, disziplin=None, startnummer=1)
+    tab = TeilnehmerUebersichtTab(conn)
+    qtbot.addWidget(tab)
+    assert tab.behaeltnis_tabelle.horizontalHeaderItem(4).text() == "Material-Verleitung"
+    assert tab.behaeltnis_tabelle.item(3, 0).text() == "LK 3 mit separatem Behältnis"
+    assert tab.behaeltnis_tabelle.item(3, 4).text() == "1"
+    assert "materialähnlichen" not in tab.behaeltnis_hinweis.text()
+    _kopf_passt_in_spalte(tab, 4)
+
+
 def test_stechen_gleiche_person_mit_zwei_hunden_und_vorgabe_offen(qtbot, conn, monkeypatch):
     """Desktop-Prüfung 14.10.2026, Teil 4 Nr. 2: Einträge unterscheidbar, gespeichert wird der
     gewählte Hund, und ohne Sieger ist „Stechen noch offen“ vorgewählt."""
@@ -217,13 +279,13 @@ def test_auswertung_stechen_hinweis_sieger_und_rueckfrage(qtbot, conn, monkeypat
 
 
 def test_auswertung_ab_neuer_po_ohne_stechen(qtbot, conn, monkeypatch):
-    """PO1 (PO_01012027.md): Veranstaltung ab 01.01.2027 -> geteilter Platz 1, kein Hinweis,
-    kein Knopf, keine Rückfrage vor der Rangliste."""
+    """PO1 (PO_01012027.md): Veranstaltung ab 01.01.2027 -> geteilter Platz 1 (nur bei gleichen
+    Punkten UND gleichen Suchpunkten), kein Hinweis, kein Knopf, keine Rückfrage vor der Rangliste."""
     set_veranstaltung(conn, verein="SGV Köppern e.V.", datum="2027-01-02")
     a = _teilnehmer_anlegen(conn, nachname="Anna", vorname="A", disziplin="Trümmerfeld", startnummer=1)
     b = _teilnehmer_anlegen(conn, nachname="Ben", vorname="B", disziplin="Trümmerfeld", startnummer=2)
     eintragen_ergebnis(conn, a, "Trümmerfeld", 58, 37)
-    eintragen_ergebnis(conn, b, "Trümmerfeld", 55, 40)
+    eintragen_ergebnis(conn, b, "Trümmerfeld", 58, 37)
     tab = AuswertungTab(conn)
     qtbot.addWidget(tab)
     tab.show()
@@ -235,8 +297,10 @@ def test_auswertung_ab_neuer_po_ohne_stechen(qtbot, conn, monkeypatch):
     assert "Stechen" not in tab.ausstehend_label.text()
     assert not tab.stechen_btn.isVisible()
     # R2 (Durchsicht 28.11.2026): ein Satz erklärt, warum beide „1. von 2“ tragen.
-    assert ("Gleichstand auf Platz 1 in Trümmer LK 1: A Anna mit Bello (Nr. 1), B Ben mit Bello (Nr. 2) (95 Punkte)"
-            " – nach der Prüfungsordnung ab 01.01.2027 teilen sie sich den Platz.") in tab.ausstehend_label.text()
+    assert ("Gleichstand auf Platz 1 in Trümmer LK 1: A Anna mit Bello (Nr. 1), B Ben mit Bello (Nr. 2) "
+            "(95 Punkte, Suche 58) – nach der Prüfungsordnung ab 01.01.2027 teilen sie sich den Platz."
+            ) in tab.ausstehend_label.text()
+    assert "entschied die Suchleistung" not in tab.ausstehend_label.text()
 
     # Keine Rückfrage zum Stechen: es geht direkt zur Dateiauswahl (hier abgebrochen).
     fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
@@ -250,6 +314,48 @@ def test_auswertung_ab_neuer_po_ohne_stechen(qtbot, conn, monkeypatch):
     tab.aktualisieren()
     assert tab.stechen_btn.isVisible() and tab.stechen_btn.isEnabled()
     assert "teilen sie sich den Platz" not in tab.ausstehend_label.text()
+
+
+def test_auswertung_ab_neuer_po_entscheidet_suchleistung(qtbot, conn):
+    """PO1 (neue PO 15.3): Bei gleicher Punktzahl entscheiden die Suchpunkte - ein Satz erklärt die
+    Reihenfolge; vor dem Stichtag gibt es ihn nicht (dort Stechen)."""
+    set_veranstaltung(conn, verein="SGV", datum="2027-01-02")
+    a = _teilnehmer_anlegen(conn, nachname="Anna", vorname="A", disziplin="Trümmerfeld", startnummer=1)
+    b = _teilnehmer_anlegen(conn, nachname="Ben", vorname="B", disziplin="Trümmerfeld", startnummer=2)
+    c = _teilnehmer_anlegen(conn, nachname="Carl", vorname="C", disziplin="Trümmerfeld", startnummer=3)
+    eintragen_ergebnis(conn, a, "Trümmerfeld", 55, 40)
+    eintragen_ergebnis(conn, b, "Trümmerfeld", 58, 37)
+    eintragen_ergebnis(conn, c, "Trümmerfeld", 55, 40)
+    tab = AuswertungTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.aktualisieren()
+
+    platz_spalte = tab.tabelle.columnCount() - 1
+    plaetze = {tab.tabelle.item(r, 2).text(): tab.tabelle.item(r, platz_spalte).text() for r in range(tab.tabelle.rowCount())}
+    assert plaetze == {"Ben, B": "1. von 3", "Anna, A": "2. von 3", "Carl, C": "2. von 3"}
+    assert ("Bei gleicher Punktzahl entschied die Suchleistung in Trümmer LK 1: B Ben (Suche 58) vor "
+            "A Anna und C Carl (Suche 55).") in tab.ausstehend_label.text()
+    assert "Gleichstand auf Platz 1" not in tab.ausstehend_label.text()
+
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
+    tab.aktualisieren()
+    assert "Suchleistung" not in tab.ausstehend_label.text()
+
+
+def test_auswertung_zeigt_grund_der_disqualifikation(qtbot, conn):
+    """PO5: Eine Disqualifikation mit Grund zeigt in der Spalte Wertnote den Eintrag laut PO."""
+    from shs_core import DQ_GRUENDE
+
+    a = _teilnehmer_anlegen(conn, nachname="Anna", vorname="A", disziplin="Trümmerfeld", startnummer=1)
+    b = _teilnehmer_anlegen(conn, nachname="Ben", vorname="B", disziplin="Trümmerfeld", startnummer=2)
+    setze_ergebnis_status(conn, a, True, False, dq_grund="fehlverhalten_hf")
+    setze_ergebnis_status(conn, b, True, False)
+    tab = AuswertungTab(conn)
+    qtbot.addWidget(tab)
+    tab.aktualisieren()
+    wertnoten = {tab.tabelle.item(r, 2).text(): tab.tabelle.item(r, 5).text() for r in range(tab.tabelle.rowCount())}
+    assert wertnoten == {"Anna, A": DQ_GRUENDE["fehlverhalten_hf"][1], "Ben, B": "Disqualifiziert"}
 
 
 def test_bewertungsbogen_dialog_je_disziplin_haekchen(qtbot):

@@ -375,7 +375,9 @@ Meldet jemand mehr als **zwei verschiedene Hunde**, erscheint darunter der Hinwe
 Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen“ mit Namen und Zahl (Hundeführer
 werden an Nachname und Vorname erkannt). Ist **ein Hund in mehr als einer Prüfung** gemeldet (der Dreikampf zählt
 als eine Prüfung, jede ED-Disziplin als eigene), steht dort „Jeder Hund startet nur in einer Prüfung“ mit dem
-Namen des Hundes. Das Programm sperrt nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
+Namen des Hundes. Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) darf ein Hund in **einem Dreikampf
+oder bis zu zwei verschiedenen Einzeldisziplinen** starten, aber nicht gemischt; sonst steht dort „Je Hund sind ein
+Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt“. Das Programm sperrt nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
 
 ### Nicht erschienene Teilnehmer („Keine Teilnahme“)
 
@@ -740,8 +742,10 @@ gesperrt.
 - Suche **und** Anzeige gehören zusammen. Ist nur eine der beiden Zellen ausgefüllt, wird die
   Zeile nicht gespeichert: „Bitte Suche UND Anzeige eintragen oder beide Felder leer lassen.“
 - **Ergebnis entfernen:** beide Zellen leeren und speichern.
-- **„Disqualifiziert“** ankreuzen leert und sperrt die Punktezellen (sie erscheinen dann als
-  abgesetzte Fläche ohne Rahmen).
+- **„Disqualifiziert“** ist eine Auswahlliste (Klick oder Leertaste klappt sie auf): **nicht
+  disqualifiziert**, **disqualifiziert (ohne Grund)** oder ein Grund laut PO (**Sozialverträglichkeit**,
+  **Fehlverhalten HF**). Jede Disqualifikation leert und sperrt die Punktezellen (sie erscheinen dann
+  als abgesetzte Fläche ohne Rahmen); **Entf** nimmt sie zurück.
 - **„Abbruch“** ist eine Auswahlliste mit dem Grund laut Prüfungsordnung: **Ungehorsam**,
   **Verletzung Hund**, **Krankheit** oder **Verletzung HF** (Hundeführer). Die Punktezellen bleiben
   dabei offen, denn es gilt eine **Teilbewertung**: Trag die Punkte der fertigen Disziplinen ein
@@ -751,7 +755,25 @@ gesperrt.
   eingetragenen Punkte mit dem Eintrag laut PO (z. B. „Abbruch wegen Verletzung des Hundes“), nie
   bestanden und ohne Platz. **„kein Abbruch“** oder **Entf** nimmt den Abbruch zurück. Ein
   Abbruch aus einer älteren Programmversion ohne Grund heißt dort nur „Abbruch“ und sperrt die
-  Punkte wie bisher, bis du einen Grund wählst.
+  Punkte wie bisher, bis du einen Grund wählst (ab dem 01.01.2027 nicht mehr, siehe unten).
+- **Neue Prüfungsordnung ab 01.01.2027** (nach dem Veranstaltungsdatum):
+  - Beim **Abbruch** kommt der Grund **Fehlverhalten** (des Hundes oder Hundeführers) hinzu. Die bis
+    zum Abbruch erreichten Punkte bleiben bei **jedem** Abbruch stehen, auch bei Ungehorsam und bei
+    einem Abbruch ohne Grund aus einer älteren Version (die Punkte sind dann nicht gesperrt): Trag also
+    auch die Punkte der abgebrochenen Disziplin bis zum Abbruch ein. Die Einträge folgen der neuen
+    PO („Abbruch wegen Krankheit des Hundes“ – auch bei Verletzung des Hundes –, „Abbruch wegen
+    Krankheit des Hundeführers“ bei Verletzung HF, „Abbruch wegen Ungehorsam“, „Abbruch wegen
+    Fehlverhalten des Hundes/Hundeführers“).
+  - Eine **Disqualifikation** gilt für **alle Starts des Hundes** an diesem Tag: Disqualifizierst du
+    einen Hund in einer Einzeldisziplin, wird seine zweite Meldung (gleicher Hundeführer, gleicher
+    Rufname) mit disqualifiziert (mit demselben Grund; ein schon disqualifizierter Start behält seinen
+    eigenen), und das Programm nennt sie. Zurücknehmen geht je Start und bleibt
+    so, auch wenn du danach am ersten Start noch etwas änderst; übertragen wird nur, wenn ein Start neu
+    disqualifiziert wird. Verlegst du das Datum nachträglich über den 01.01.2027 hinweg, ändert das
+    Programm bestehende Disqualifikationen nicht: Prüfe dann die Starts der betroffenen Hunde selbst.
+- **Grund der Disqualifikation** (unabhängig vom Datum): **mangelhafte Sozialverträglichkeit** oder
+  **unsportliches Verhalten des Hundeführers**, sonst ohne Grund. Mit Grund steht der Eintrag laut
+  PO in Auswertung, Ergebnisliste und Bewertungsbogen.
 - **Notizen** zum Bewertungsbogen (meist aus dem Online-Bewertungsbogen, siehe Kapitel 11): Hat eine
   Disziplin eine Notiz, zeigt ihre Zelle **Suche** oben rechts ein kleines **Notiz-Symbol**. Fährst du
   mit der Maus über die Zelle, steht der Text da. Ein **Doppelklick genau auf das Symbol** öffnet die
@@ -769,8 +791,8 @@ gesperrt.
   die Zahl und bleibt in der Zelle. **Entf** bzw. die **Rücktaste** leert die markierte Zelle.
 - Mit der **Tab-Taste** springst du zur nächsten Eingabe: Suche → Anzeige → nächste Disziplin →
   „Disqualifiziert“ → „Abbruch“ → nächste Zeile (Umschalt+Tab zurück). Gesperrte Zellen und
-  „–“ werden übersprungen. Die **Leertaste** (oder ein Klick) setzt bzw. entfernt das Häkchen bei
-  „Disqualifiziert“ und klappt bei „Abbruch“ (Feld mit Pfeil ▾) die Auswahlliste auf. Dort wählst du mit den
+  „–“ werden übersprungen. Die **Leertaste** (oder ein Klick) klappt bei „Disqualifiziert“ und bei
+  „Abbruch“ (Feld mit Pfeil ▾) die Auswahlliste auf. Dort wählst du mit den
   Pfeiltasten und übernimmst mit **Enter** (oder per Klick), **Esc** bricht ab. Ist die Liste
   aufgeklappt, schließt der erste Druck auf **Tab** nur die Liste, der zweite springt weiter.
 - Gelb bzw. der rote Rahmen bei zu hohen Punkten erscheinen, sobald du die Zelle verlässt oder
@@ -825,12 +847,14 @@ Startnummer wird dabei nicht berücksichtigt.
   die Wahl zurücknehmen. Ändern sich danach die Punkte und es gibt keinen Gleichstand mehr,
   zählt die Wahl nicht mehr. Solange ein Stechen offen ist, fragt das Programm vor der
   Ergebnisliste bzw. Rangliste nach.
-- **Ab 01.01.2027 kein Stechen mehr:** Für Prüfungen mit einem Veranstaltungsdatum ab dem
-  01.01.2027 gilt voraussichtlich eine neue Prüfungsordnung ohne Stechen. Das Programm richtet
-  sich dafür nach dem Veranstaltungsdatum: Punktgleiche teilen sich dann Platz 1 (1., 1., 3.),
-  der Knopf „Stechen-Sieger festlegen…“ und der Hinweis „Stechen nötig“ entfallen. Unter der Tabelle
-  steht dann der Hinweis „Gleichstand auf Platz 1 in …“, damit klar ist, warum zwei Teilnehmer „1. von N“
-  tragen. Ältere Prüfungen werden weiter mit Stechen ausgewertet.
+- **Ab 01.01.2027 entscheidet die Suchleistung statt eines Stechens:** Für Prüfungen mit einem
+  Veranstaltungsdatum ab dem 01.01.2027 gilt die neue Prüfungsordnung (VDH PO-SHS). Das Programm
+  richtet sich dafür nach dem Veranstaltungsdatum: Bei gleicher Endpunktzahl liegt vorn, wer die
+  höhere Suchleistung hat (im Dreikampf die Summe der drei Suchleistungen), und zwar auf jedem Platz.
+  Erst wenn auch die Suchpunkte gleich sind, teilen sich die Teams den Platz (1., 1., 3.). Der Knopf
+  „Stechen-Sieger festlegen…“ und der Hinweis „Stechen nötig“ entfallen. Unter der Tabelle nennt ein
+  Hinweis, wo die Suchleistung entschieden hat, und „Gleichstand auf Platz 1 in …“, wenn zwei
+  Teilnehmer „1. von N“ tragen. Ältere Prüfungen werden weiter mit Stechen ausgewertet.
 
 ### Übersicht
 
@@ -851,7 +875,11 @@ Behältnisstrecke laufen: ED Behältnisstrecke und alle DK.
 - **mit Gegenstand:** eines je Teilnehmer
 - **Material-Verleitung:** nur LK3. Die Zeile „mit separatem Behältnis“ rechnet ein eigenes
   Behältnis je Teilnehmer dazu. In der Zeile „ohne separates Behältnis“ liegt die Verleitung
-  in einem der leeren Behältnisse.
+  in einem der leeren Behältnisse. Ab dem Prüfungsdatum 01.01.2027 (neue Prüfungsordnung) liegen in
+  LK3 drei materialähnliche Gegenstände in drei Behältnissen: Die Spalte heißt dann „materialähnliche
+  Gegenstände“, die Zeile „mit separaten Behältnissen“ und rechnet zu den neun leeren **drei**
+  Behältnisse je Teilnehmer dazu. Ohne separate Behältnisse bleibt es bei den zehn Behältnissen der
+  Strecke.
 - **gesamt:** Summe der Zeile
 
 Eine LK ohne Teilnehmer zeigt überall 0. Eine Gesamtsumme über alle LK gibt es bewusst nicht,
@@ -944,7 +972,7 @@ anzuhängen. **„Ablageort öffnen“** zeigt den Ordner jederzeit im Dateimana
 | **Checkliste (PDF)…** | Die Checkliste aus dem Reiter „Verwaltung“ mit dem aktuellen Stand der Haken („[x]“ erledigt, „[ ]“ offen), eigene Kategorien und Punkte eingeschlossen |
 | **Richter-Bedarf (PDF)…** | Berechnete Zahl benötigter Richter, darunter die Behältnisse je LK (wie im Reiter „Übersicht“) |
 | **Zeitplan (PDF)…** | Eine Seite je Richter |
-| **Bewertungsbögen – alle Teilnehmer (PDF)…** | Sammel-PDF aller Bewertungsbögen; vorher Auswahl der Leistungsklassen/Disziplinen. Vorhandene Ergebnisse sind vorausgefüllt. Mit dem Häkchen **„Dreikampf: ein Blatt je Disziplin“** bekommt jeder Dreikampf-Teilnehmer drei Blätter (Trümmerfeld, Flächensuche, Behältnisstrecke) statt des 2-Seiten-Bogens, sortiert nach Disziplin: erst alle Trümmerfeld-Blätter, dann Fläche, dann Behältnis – jeder Richter bekommt seinen Stapel. Ohne Gesamtzeile, mit der Wertungsnoten-Tabelle unten auf jedem Blatt; Einzeldisziplinen bleiben unverändert und stehen vorweg. Die Startnummer steht auf jedem Blatt, beim 2-Seiten-Bogen auch auf Seite 2. Eine in der Datei gespeicherte Notiz zu einer Disziplin (aus dem Online-Bewertungsbogen) erscheint klein neben der Skizze, längere sind gekürzt; ohne Notiz bleibt der Bogen unverändert. |
+| **Bewertungsbögen – alle Teilnehmer (PDF)…** | Sammel-PDF aller Bewertungsbögen; vorher Auswahl der Leistungsklassen/Disziplinen. Vorhandene Ergebnisse sind vorausgefüllt. Mit dem Häkchen **„Dreikampf: ein Blatt je Disziplin“** bekommt jeder Dreikampf-Teilnehmer drei Blätter (Trümmerfeld, Flächensuche, Behältnisstrecke) statt des 2-Seiten-Bogens, sortiert nach Disziplin: erst alle Trümmerfeld-Blätter, dann Fläche, dann Behältnis – jeder Richter bekommt seinen Stapel. Ohne Gesamtzeile, mit der Wertungsnoten-Tabelle unten auf jedem Blatt; Einzeldisziplinen bleiben unverändert und stehen vorweg. Die Startnummer steht auf jedem Blatt, beim 2-Seiten-Bogen auch auf Seite 2. Eine in der Datei gespeicherte Notiz zu einer Disziplin (aus dem Online-Bewertungsbogen) erscheint klein neben der Skizze, längere sind gekürzt; ohne Notiz bleibt der Bogen unverändert. Ab LK 2 steht unter jeder Disziplin der Hinweis zu den Verleitungen; ab dem Prüfungsdatum 01.01.2027 im Wortlaut der neuen Prüfungsordnung (ohne Futterverleitungen, in LK 3 mit drei materialähnlichen Gegenständen, mit der Anleitung zur Eigengeruchsverleitung, bei der Behältnisstrecke gekürzt, damit der Dreikampf-Bogen bei zwei Seiten bleibt; vollständig im Online-Bogen) und in kleinerer Schrift. |
 | **Teilnehmerliste speichern (CSV, für Excel)…** | Alle Teilnehmer mit allen Stammdaten, Startnummer, Bezahlt und „Keine Teilnahme“ – öffnet sich per Doppelklick bzw. über **„In Excel öffnen“** in Excel und lässt sich auch wieder einlesen. Excel kürzt beim Speichern aber lange Nummern (Chip-Nr.) und entfernt führende Nullen; wer die Liste in Excel bearbeiten will, lädt sie über Daten → Aus Text/CSV und legt diese Spalten als Text fest. Telefonnummern wie „+43-1-5551234“ stehen mit vorangestelltem „'“ in der Datei, damit Excel sie nicht ausrechnet. |
 
 Den Bewertungsbogen eines **einzelnen** Teilnehmers erzeugst du schneller im Reiter
@@ -1076,6 +1104,11 @@ Browser nicht mehr. Die genauen Schritte je Browser stehen in
   die Seite geöffnet hast, wird deine Änderung daran nicht gespeichert; hat er den Teilnehmer
   inzwischen disqualifiziert, werden auch deine Punkte nicht gespeichert. Die Seite nennt dann den
   aktuellen Stand, prüfe ihn und trage bei Bedarf neu ein.
+- **Grund der Disqualifikation:** Neben dem Häkchen wählst du bei Bedarf **Sozialverträglichkeit**
+  oder **Fehlverhalten HF**; ein Grund ohne Häkchen wird abgelehnt. Bei Prüfungen ab dem 01.01.2027
+  gibt es beim Abbruch zusätzlich **Fehlverhalten**, und die Punkte bleiben bei jedem Abbruch stehen.
+  Eine Disqualifikation gilt dann für **alle Starts des Hundes**: Die Seite nennt danach einmal
+  „Auch disqualifiziert (gleicher Hund): …“.
 - **Notizen** trägst du im Online-Bewertungsbogen ein (siehe unten).
 
 ### Ergebnisse als Tabelle eintragen
@@ -1097,9 +1130,10 @@ antippen) meist bequemer.
    Zurücksetzen **„Alle anzeigen“**. Der Filter lädt die Seite neu – nicht gespeicherte Eingaben
    gehen dabei verloren, deshalb erst speichern, dann filtern.
 2. **Eintragen:** Suche und Anzeige je Disziplin eingeben. Beide Felder einer Disziplin leeren
-   löscht das Ergebnis. **Disqualifiziert** hakst du an; beim **Abbruch** wählst du den Grund
-   aus der Liste (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF). Ein Abbruch braucht immer
-   einen Grund.
+   löscht das Ergebnis. **Disqualifiziert** hakst du an und wählst daneben bei Bedarf den Grund
+   (Sozialverträglichkeit, Fehlverhalten HF); beim **Abbruch** wählst du den Grund aus der Liste
+   (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF, bei Prüfungen ab 01.01.2027 auch
+   Fehlverhalten). Ein Abbruch braucht immer einen Grund.
 3. **„Alle speichern“** tippen (oben oder unten). Gespeichert werden die Zeilen, die in der Tabelle
    stehen; Zeilen, die du nicht angefasst hast, bleiben unverändert. Danach springt die Seite zur
    Meldung, z. B. **„Gespeichert: 3 Teilnehmer.“**
@@ -1114,7 +1148,7 @@ Angabe nicht, und sie kommt beim Zurückholen nicht in die Termin-Datei.
 
 **Was die Tabelle für dich entscheidet:**
 
-- **Disqualifiziert** oder ein Abbruch ohne Grund sperren die Punkte der Zeile: Eingetragene Punkte
+- **Disqualifiziert** oder ein Abbruch ohne Grund (nur bei Prüfungen bis Ende 2026) sperren die Punkte der Zeile: Eingetragene Punkte
   werden nicht gewertet, bereits gespeicherte Punkte bleiben aber erhalten (Häkchen wieder
   entfernen, und sie gelten wieder). Ein **Abbruch mit Grund** lässt eine Teilbewertung zu; die
   Punkte darfst du eintragen.
@@ -1175,7 +1209,7 @@ Gegenstand** dieser Disziplin (die Zeile fehlt, wenn im Termin kein Gegenstand e
    Wert über dem Höchstwert (z. B. 84 bei Suche) färbt das Feld rot, darunter steht „Bitte eine ganze
    Zahl von 0 bis 60 eintragen.“; gespeichert wird erst nach der Korrektur.
 2. Bei Bedarf **Disqualifiziert** anhaken oder einen **Abbruch** mit Grund wählen. Es gelten dieselben
-   Regeln wie in der Tabelle (Sperre der Punkte bei Disqualifiziert oder Abbruch ohne Grund,
+   Regeln wie in der Tabelle (Sperre der Punkte bei Disqualifiziert oder, bis Ende 2026, Abbruch ohne Grund,
    Teilbewertung bei Abbruch mit Grund, ein Abbruch braucht einen Grund). Beides gilt für die ganze
    Prüfung des Teilnehmers, nicht nur für diese Disziplin.
 3. Unter **„Position Gegenstand“** gibst du an, wo der Gegenstand lag, wie in der Skizze des
@@ -1185,7 +1219,12 @@ Gegenstand** dieser Disziplin (die Zeile fehlt, wenn im Termin kein Gegenstand e
    **Kammer-Nr.** (LK 1: 1–3, LK 2: 1–4, LK 3: 1–5). **„keine Angabe“** löscht die Angabe wieder. Die
    Angabe erscheint auf dem PDF-Bewertungsbogen in der Skizze. Ab LK 2 steht unter der Überschrift
    außerdem der **Verleitungs-Hinweis** wie auf dem Papierbogen, z. B. „(Eigengeruchsverleitung,
-   5 Spielzeugverleitungen)“.
+   5 Spielzeugverleitungen)“. Ab dem Prüfungsdatum 01.01.2027 stehen dort die Aufzählungspunkte der
+   neuen Prüfungsordnung im Wortlaut, durch „•“ getrennt: Verleitungen, materialähnliche Gegenstände
+   (LK 3), die Anleitung zur Eigengeruchsverleitung (Trümmerfeld und Behältnisstrecke) und bei der
+   Behältnisstrecke, dass die Verleitungsbehältnisse variabel positioniert werden. Der PDF-Bogen zeigt
+   denselben Text, nur die Anleitung zur Eigengeruchsverleitung der Behältnisstrecke ist dort aus Platzgründen
+   gekürzt.
 4. Im Feld **„Notiz zum Bogen (Besonderheiten)“** kannst du bis zu 500 Zeichen festhalten.
 5. **„Speichern, nächster Start“** (der dunkle Hauptknopf, auch mit der Eingabetaste) speichert und
    öffnet gleich den Bogen derselben Disziplin für die **nächste Startnummer**, ob schon bewertet oder
@@ -1429,8 +1468,8 @@ Fehlermeldung anhängen (siehe unten).
 | Teilnehmer, Ergebniserfassung, Auswertung | **Rechtsklick** auf eine Zeile | Menü mit den Aktionen der Knöpfe |
 | Ergebniserfassung | Zahl tippen, **F2** (am Mac Enter) oder **Doppelklick**, **Enter**, **Esc** | Wert ersetzen, ändern, übernehmen, verwerfen |
 | Ergebniserfassung | **Tab** / **Umschalt+Tab** | nächste / vorige Eingabe |
-| Ergebniserfassung | **Leertaste** | Häkchen „Disqualifiziert“ setzen, Liste „Abbruch“ aufklappen |
-| Ergebniserfassung | **Entf** / **Rücktaste** | Zelle leeren bzw. Abbruch zurücknehmen |
+| Ergebniserfassung | **Leertaste** | Liste „Disqualifiziert“ bzw. „Abbruch“ aufklappen |
+| Ergebniserfassung | **Entf** / **Rücktaste** | Zelle leeren bzw. Disqualifikation oder Abbruch zurücknehmen |
 | Ergebniserfassung | **Strg+S** (am Mac Cmd+S) | alle Ergebnisse speichern |
 | Rückfragen | **Enter** / **Esc** | vorgegebene Antwort (bei Datenänderungen „Nein“) / abbrechen |
 
@@ -1567,7 +1606,7 @@ Im Reiter **„Teilnehmer“** siehst du alle Gemeldeten.
   **„Keine Teilnahme“**. Bitte **nicht löschen** – so bleibt alles nachvollziehbar.
 - **Ergebnisse eintragen:** Reiter **„Ergebniserfassung“**. In der Zeile des Teilnehmers je
   Disziplin bei **„Suche“** (0 bis 60) und **„Anzeige“** (0 bis 40) die Punkte eintippen.
-  Bei einer Disqualifikation den Haken **„Disqualifiziert“** setzen.
+  Bei einer Disqualifikation in der Spalte **„Disqualifiziert“** den Eintrag bzw. Grund wählen.
 - **Speichern:** Gelbe Zeilen sind noch nicht gespeichert. Klicke regelmäßig auf
   **„Alle Ergebnisse speichern“** (oder drücke **Strg+S**).
 
@@ -1592,13 +1631,13 @@ oder der Button **„Hilfe“** oben rechts im Programm (bzw. **F1**).
 
 | Wort | Bedeutung |
 |---|---|
-| **Abbruch (Abbr.)** | Die Prüfung wurde abgebrochen, mit Grund laut PO (Ungehorsam, Verletzung des Hundes, Krankheit, Verletzung des Hundeführers). Es zählen die bis dahin eingetragenen Punkte (Teilbewertung), aber kein Platz; das Team zählt bei „von x“ mit. |
+| **Abbruch (Abbr.)** | Die Prüfung wurde abgebrochen, mit Grund laut PO (Ungehorsam, Verletzung des Hundes, Krankheit, Verletzung des Hundeführers, ab 01.01.2027 auch Fehlverhalten). Es zählen die bis dahin eingetragenen Punkte (Teilbewertung), aber kein Platz; das Team zählt bei „von x“ mit. |
 | **Ablageort / Ordner „Ausdrucke“** | Der Ordner, in dem das Programm deine PDFs vorschlägt: `Termine\Ausdrucke\<Termin>`. |
 | **Anmerkungen** | Spalte im Reiter „Teilnehmer“, die zeigt, was bei einem Teilnehmer noch fehlt. |
 | **Behältnisstrecke, Flächensuche, Trümmerfeld** | Die drei Suchdisziplinen. |
 | **Chip-Nr.** | Die Nummer des Mikrochips des Hundes, um ihn am Prüfungstag eindeutig zu erkennen. |
 | **CSV-Datei** | Eine einfache Tabellendatei. Excel kann sie öffnen und speichern („Speichern unter“ → „CSV“). |
-| **Disqualifiziert (Disq./DISQ)** | Das Team wurde von der Prüfung ausgeschlossen. Kein Platz und keine Punkte, das Team zählt aber bei „von x“ mit. |
+| **Disqualifiziert (Disq./DISQ)** | Das Team wurde von der Prüfung ausgeschlossen, wahlweise mit Grund (mangelhafte Sozialverträglichkeit, unsportliches Verhalten des Hundeführers). Kein Platz und keine Punkte, das Team zählt aber bei „von x“ mit. Ab 01.01.2027 gilt eine Disqualifikation für alle Starts des Hundes an diesem Tag. |
 | **DK (Dreikampf)** | Der Hund wird in allen drei Disziplinen geprüft. |
 | **ED (Einzeldisziplin)** | Der Hund wird nur in einer Disziplin geprüft. |
 | **Gegenstand / „gesucht in“** | Der Gegenstand, den der Hund suchen soll, und die Disziplin, in der er versteckt wird. |
@@ -1613,7 +1652,7 @@ oder der Button **„Hilfe“** oben rechts im Programm (bzw. **F1**).
 | **Reiter** | Die Registerkarten oben im Programmfenster („Teilnehmer“, „Zeitplan“ …). |
 | **SH-R** | Spürhundesport-Richter. Das Feld „SH-R“ auf den Etiketten ist für seinen Stempel. |
 | **Sicherungsdatei** | Eine Datei (Endung `.zip`), in der alle Termine stecken – zum Aufbewahren, z. B. auf einem USB-Stick. |
-| **Stechen** | Entscheidet bei Punktgleichheit auf Platz 1, wer gewinnt. Den Sieger trägst du im Reiter „Auswertung“ ein. Entfällt für Prüfungen ab 01.01.2027. |
+| **Stechen** | Entscheidet bei Punktgleichheit auf Platz 1, wer gewinnt. Den Sieger trägst du im Reiter „Auswertung“ ein. Entfällt für Prüfungen ab 01.01.2027; dann entscheidet bei gleicher Endpunktzahl die höhere Suchleistung. |
 | **Starter / „1. von 2“** | „von 2“ zählt die Teams einer Leistungsklasse, deren Ergebnis schon vollständig eingetragen ist. |
 | **Startnummern-Bereich** | Welche Startnummern zu welcher Prüfung gehören, z. B. 1 bis 20 für DK LK 1. |
 | **Termin / Termin-Datei** | Eine Prüfung mit allen Teilnehmern und Ergebnissen. Jede Prüfung ist eine eigene Datei. |

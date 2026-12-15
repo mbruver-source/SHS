@@ -19,12 +19,20 @@ from shs_core import (
     berechne_wertnote_dk,
     berechne_wertnote_ed,
     stechen_gilt,
-    ABBRUCH_GRUENDE,
+    neue_po_gilt,
+    ABBRUCH_GRUENDE_NUR_NEU,
+    ALLE_ABBRUCH_CODES,
+    DQ_GRUENDE,
+    abbruch_code,
+    abbruch_eintrag,
+    abbruch_listentext,
+    dq_code,
 )
 
 from db_stamm import (
     datum_oder_none,
     get_veranstaltung,
+    hund_schluessel,
     lies_datum,
     list_teilnehmer,
     pruefungs_kuerzel,
@@ -103,12 +111,18 @@ def skizze_text(disziplin: str, position, kammer=None) -> str:
 ERGEBNIS_WERTE: dict[str, tuple[str, tuple[str, ...]]] = {
     **{d: (d, spalten) for d, spalten in DISZIPLIN_SPALTEN.items()},
     "disqualifiziert": ("Disqualifiziert", ("disqualifiziert",)),
-    "abbruch": ("Abbruch", ("abbruch", "abbruch_grund")),
+    "abbruch": ("Abbruch", ("abbruch", "abbruch_grund", "abbruch_grund_neu")),
+    "dq_grund": ("Grund der Disqualifikation", ("dq_grund",)),
     "stechen_sieger": ("Stechen-Sieger", ("stechen_sieger",)),
     # B20/B21 (Marco 05.12.2026): Notiz und Skizze je Disziplin lassen sich ebenfalls einzeln zurückholen.
     **{f"notiz:{d}": (f"Notiz {d}", (s,)) for d, s in NOTIZ_SPALTEN.items()},
     **{f"skizze:{d}": (f"Skizze {d}", skizzen_spalten(d)) for d in POSITION_SPALTEN},
 }
+
+
+#: Spalten, die einem bestehenden Wert später hinzugefügt wurden; fehlen sie in einer älteren Kopie,
+#: gelten sie dort als leer, statt den ganzen Wert zu überspringen.
+_NACHGETRAGENE_SPALTEN = frozenset({"abbruch_grund_neu"})
 
 
 def ergebnis_wert_text(schluessel: str, werte: tuple | None) -> str:
@@ -125,8 +139,11 @@ def ergebnis_wert_text(schluessel: str, werte: tuple | None) -> str:
     if schluessel == "abbruch":
         if not werte[0]:
             return "nein"
-        grund = ABBRUCH_GRUENDE.get(werte[1], (None,))[0] if len(werte) > 1 else None
+        code = next((w for w in werte[1:] if w in ALLE_ABBRUCH_CODES), None)
+        grund = abbruch_listentext(code)
         return f"ja ({grund})" if grund else "ja"
+    if schluessel == "dq_grund":
+        return DQ_GRUENDE[werte[0]][0] if werte[0] in DQ_GRUENDE else "kein Grund"
     return "ja" if werte[0] else "nein"
 
 
@@ -160,9 +177,10 @@ def ergebnis_unterschiede(quelle: sqlite3.Connection, conn: sqlite3.Connection) 
             continue
         werte = []
         for schluessel, (bezeichnung, spalten) in ERGEBNIS_WERTE.items():
-            if not all(s in alt and s in neu for s in spalten):
+            # abbruch_grund_neu (PO4) fehlt in älteren Kopien und gilt dort als leer.
+            if not all(s in alt for s in spalten if s not in _NACHGETRAGENE_SPALTEN) or not all(s in neu for s in spalten):
                 continue
-            wert_kopie = tuple(alt[s] for s in spalten)
+            wert_kopie = tuple(alt.get(s) for s in spalten)
             wert_aktuell = tuple(neu[s] for s in spalten)
             if wert_kopie != wert_aktuell:
                 werte.append({"schluessel": schluessel, "bezeichnung": bezeichnung,
@@ -204,11 +222,11 @@ def ergebnis_werte_wiederherstellen(
             continue
         spalten = ERGEBNIS_WERTE[schluessel][1]
         zeile = quelle.execute("SELECT * FROM ergebnisse WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchone()
-        if zeile is None or not all(s in zeile.keys() for s in spalten):
+        if zeile is None or not all(s in zeile.keys() for s in spalten if s not in _NACHGETRAGENE_SPALTEN):
             continue
         cursor = conn.execute(
             f"UPDATE ergebnisse SET {', '.join(f'{s} = ?' for s in spalten)} WHERE teilnehmer_id = ?",
-            [zeile[s] for s in spalten] + [teilnehmer_id],
+            [zeile[s] if s in zeile.keys() else None for s in spalten] + [teilnehmer_id],
         )
         zahl += 1 if cursor.rowcount else 0
     pruefe_werte_der_kopie(conn)  # D-6: keine Werte speichern, die beim Öffnen abgelehnt würden
@@ -357,8 +375,9 @@ def setze_notiz(
 @_mit_rollback
 def setze_ergebnis_status(
     conn: sqlite3.Connection, teilnehmer_id: int, disqualifiziert: bool, abbruch: bool,
-    *, abbruch_grund: str | None = None, commit: bool = True,
-) -> None:
+    *, abbruch_grund: str | None = None, dq_grund: str | None = None, commit: bool = True,
+    weitergeben: bool = True,
+) -> list[int]:
     """Setzt die beiden unabhängigen Status "Disqualifiziert"/"Abbruch" eines Teilnehmers
     (Nutzerwunsch 21.09., siehe ErgebnisTab in app.py). Bei Disqualifiziert und bei einem
     Abbruch ohne Grund bildet berechne_auswertung() unten KEINE Wertnote aus den Punktwerten -
@@ -367,16 +386,59 @@ def setze_ergebnis_status(
     ErgebnisTab._punkteeingabe_sperren, ein direkter DB-Zugriff könnte sie aber weiterhin
     enthalten). commit=False wie bei eintragen_ergebnis().
 
-    R7: `abbruch_grund` (Code aus shs_core.ABBRUCH_GRUENDE) gilt nur zusammen mit abbruch;
-    mit Grund bildet berechne_auswertung() eine Teilbewertung aus den eingetragenen Punkten."""
-    if abbruch_grund is not None and abbruch_grund not in ABBRUCH_GRUENDE:
+    R7: `abbruch_grund` (Code aus shs_core.ALLE_ABBRUCH_CODES) gilt nur zusammen mit abbruch;
+    mit Grund bildet berechne_auswertung() eine Teilbewertung aus den eingetragenen Punkten.
+
+    PO4 (Marco 15.12.2026): Codes der neuen PO, die abbruch_grund wegen seines CHECK nicht annimmt
+    (shs_core.ABBRUCH_GRUENDE_NUR_NEU), stehen in abbruch_grund_neu. PO5: `dq_grund` (Code aus
+    shs_core.DQ_GRUENDE) gilt nur zusammen mit disqualifiziert.
+
+    PO3 (neue PO 13, Marco 15.12.2026): Wird ein Hund in einer Prüfung ab der neuen PO
+    disqualifiziert, gilt das für alle seine Starts der Veranstaltung (gleicher Hundeführer und
+    Rufname, db_stamm.hund_schluessel): Sie werden mit demselben Grund mit disqualifiziert.
+    Übertragen wird nur, wenn der Start NEU disqualifiziert wird (vorher nicht disqualifiziert);
+    eine spätere Änderung an einem schon disqualifizierten Start (Grund, Abbruch) lässt die übrigen
+    Starts in Ruhe, damit eine Rücknahme je Start hält (Verifikation 15.12.2026, A2). Mit
+    weitergeben=False (Abgleich und Kopie zwischen Desktop und Web, die einen Stand 1:1 übertragen)
+    wird nie übertragen. Schon disqualifizierte weitere Starts bleiben unberührt (eigener Grund).
+    Rückgabe: IDs der so zusätzlich disqualifizierten Teilnehmer."""
+    if abbruch_grund is not None and abbruch_grund not in ALLE_ABBRUCH_CODES:
         raise ValueError(f"Unbekannter Abbruchgrund: {abbruch_grund!r}")
+    if dq_grund is not None and dq_grund not in DQ_GRUENDE:
+        raise ValueError(f"Unbekannter Grund der Disqualifikation: {dq_grund!r}")
+    grund = abbruch_grund if abbruch else None
+    dq_grund = dq_grund if disqualifiziert else None
+    vorher = conn.execute("SELECT disqualifiziert FROM ergebnisse WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchone()
+    neu_disqualifiziert = disqualifiziert and not (vorher is not None and vorher["disqualifiziert"])
     conn.execute(
-        "UPDATE ergebnisse SET disqualifiziert = ?, abbruch = ?, abbruch_grund = ? WHERE teilnehmer_id = ?",
-        (int(disqualifiziert), int(abbruch), abbruch_grund if abbruch else None, teilnehmer_id),
+        "UPDATE ergebnisse SET disqualifiziert = ?, abbruch = ?, abbruch_grund = ?, abbruch_grund_neu = ?, "
+        "dq_grund = ? WHERE teilnehmer_id = ?",
+        (int(disqualifiziert), int(abbruch),
+         grund if grund not in ABBRUCH_GRUENDE_NUR_NEU else None,
+         grund if grund in ABBRUCH_GRUENDE_NUR_NEU else None,
+         dq_grund, teilnehmer_id),
     )
+    weitere: list[int] = []
+    if weitergeben and neu_disqualifiziert and neue_po_gilt_fuer_veranstaltung(conn):
+        # Schon disqualifizierte Starts behalten ihren eigenen Grund (Marco 15.12.2026, Punkt 5).
+        weitere = [tid for tid in weitere_starts_des_hundes(conn, teilnehmer_id)
+                   if not (get_ergebnis(conn, tid) or {}).get("disqualifiziert")]
+        for tid in weitere:
+            conn.execute("UPDATE ergebnisse SET disqualifiziert = 1, dq_grund = ? WHERE teilnehmer_id = ?",
+                         (dq_grund, tid))
     if commit:
         conn.commit()
+    return weitere
+
+def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int) -> list[int]:
+    """PO3: IDs der übrigen teilnehmenden Meldungen desselben Hundes (db_stamm.hund_schluessel) in diesem
+    Termin; leer ohne Rufname."""
+    alle = list_teilnehmer(conn, nur_teilnehmende=True)
+    eigener = next((t for t in alle if t["id"] == teilnehmer_id), None)
+    schluessel = hund_schluessel(eigener) if eigener else None
+    if schluessel is None:
+        return []
+    return [t["id"] for t in alle if t["id"] != teilnehmer_id and hund_schluessel(t) == schluessel]
 
 @_mit_rollback
 def setze_stechen_sieger(conn: sqlite3.Connection, sieger_id: int | None, gruppe_ids: list[int]) -> None:
@@ -405,6 +467,12 @@ def _teilpunkte(teilnehmer: dict, ergebnis: dict) -> int:
     zählen 0) - für die Teilbewertung nach einem Abbruch mit Grund."""
     disziplinen = [teilnehmer["disziplin"]] if teilnehmer["art"] == "ED" else ALLE_DISZIPLINEN
     return sum(ergebnis.get(spalte) or 0 for d in disziplinen for spalte in DISZIPLIN_SPALTEN[d])
+
+def _suchpunkte(teilnehmer: dict, ergebnis: dict) -> int:
+    """PO1 (neue PO 15.3, Marco 15.12.2026): Suchpunkte für den Gleichstand - bei einer
+    Einzeldisziplin die Suchleistung, beim Dreikampf die Summe der drei Suchleistungen."""
+    disziplinen = [teilnehmer["disziplin"]] if teilnehmer["art"] == "ED" else ALLE_DISZIPLINEN
+    return sum(ergebnis.get(DISZIPLIN_SPALTEN[d][0]) or 0 for d in disziplinen)
 
 def wertnote_aus_punkten(teilnehmer: dict, ergebnis: dict):
     """Berechnet die Wertnote (inkl. Mindestpunktzahl-je-Disziplin-Prüfung, siehe
@@ -589,6 +657,35 @@ BEHAELTNIS_BEDARF_HINWEIS = (
     + "."
 )
 
+#: PO6 (Marco 15.12.2026): Material-Verleitungen je Teilnehmer in LK 3 mit separaten Behältnissen -
+#: bisher 1 Material-/baugleicher Gegenstand, ab der neuen PO drei materialähnliche Gegenstände in drei
+#: Behältnissen (VDH PO-SHS 12.3).
+MATERIAL_VERLEITUNGEN_JE_TEILNEHMER = 1
+MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027 = 3
+
+#: PO6: Spaltenköpfe ab der neuen PO - statt „Material-Verleitung“ die „materialähnlichen Gegenstände“
+#: der PO (zweizeilig, damit der Kopf in die Spalte der Richter-Bedarf-PDF passt).
+BEHAELTNIS_BEDARF_SPALTEN_2027 = [
+    "LK", "Teilnehmer", "leer", "mit Gegenstand", "materialähnliche\nGegenstände", "gesamt"]
+
+def behaeltnis_bedarf_spalten(neue_po: bool) -> list[str]:
+    """Spaltenköpfe der Behältnis-Tabelle (GUI-Reiter „Übersicht“ und Richter-Bedarf-PDF) je PO (PO6)."""
+    return BEHAELTNIS_BEDARF_SPALTEN_2027 if neue_po else BEHAELTNIS_BEDARF_SPALTEN
+
+def behaeltnis_bedarf_hinweis(neue_po: bool) -> str:
+    """Hinweis unter der Behältnis-Tabelle (GUI-Reiter „Übersicht“ und Richter-Bedarf-PDF): bis
+    zum Stichtag BEHAELTNIS_BEDARF_HINWEIS, ab der neuen PO (PO6) mit drei Verleitungs-Behältnissen
+    je Teilnehmer in LK 3."""
+    if not neue_po:
+        return BEHAELTNIS_BEDARF_HINWEIS
+    return (
+        "Leere Behältnisse einmal je LK, Behältnis mit Gegenstand je Teilnehmer. LK 3 mit separaten "
+        f"Behältnissen: je Teilnehmer {MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027} Behältnisse für die "
+        "materialähnlichen Gegenstände (neue PO). Positionen: "
+        + ", ".join(f"LK{stufe} {anzahl}" for stufe, anzahl in BEHAELTNIS_POSITIONEN.items())
+        + "."
+    )
+
 def behaeltnis_bedarf_zeilentexte(zeile: dict) -> list[str]:
     """Eine Zeile aus berechne_behaeltnis_bedarf() als Anzeigetexte in der Reihenfolge von
     BEHAELTNIS_BEDARF_SPALTEN ("–" für eine nicht vorhandene Material-Verleitung)."""
@@ -614,6 +711,10 @@ def berechne_behaeltnis_bedarf(conn) -> list[dict]:
     - Material-Verleitung = n, nur in LK3 und nur in der Variante mit separatem
       Behältnis (ohne separates Behältnis liegt sie in einem der leeren).
     Bei n == 0 ist alles 0. LK3 erscheint daher zweimal (ohne/mit separatem Behältnis).
+    PO6 (Marco 15.12.2026): Ab der neuen PO (Veranstaltungsdatum ab 01.01.2027) liegen in LK 3 drei
+    materialähnliche Gegenstände in drei Behältnissen; mit separaten Behältnissen kommen je
+    Teilnehmer 3 statt 1 Verleitungs-Behältnis hinzu (Material-Verleitung = 3 * n). Ohne separate
+    Behältnisse und in LK 1/2 bleibt alles wie bisher; auch "leer" bleibt Positionen - 1.
 
     Rückgabe: 4 Zeilen (LK1, LK2, LK3 ohne, LK3 mit) mit den Schlüsseln "bezeichnung",
     "stufe", "teilnehmer", "leer", "mit_gegenstand", "material_verleitung" (None = gibt
@@ -623,17 +724,19 @@ def berechne_behaeltnis_bedarf(conn) -> list[dict]:
         if t["art"] == "DK" or t["disziplin"] == "Behältnisstrecke":
             anzahl[t["stufe"]] += 1
 
+    neue_po = neue_po_gilt_fuer_veranstaltung(conn)
+    je_teilnehmer = MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027 if neue_po else MATERIAL_VERLEITUNGEN_JE_TEILNEHMER
     varianten = [
         (1, "LK 1", False),
         (2, "LK 2", False),
         (3, "LK 3 ohne separates Behältnis", False),
-        (3, "LK 3 mit separatem Behältnis", True),
+        (3, "LK 3 mit separaten Behältnissen" if neue_po else "LK 3 mit separatem Behältnis", True),
     ]
     zeilen = []
     for stufe, bezeichnung, separat in varianten:
         n = anzahl[stufe]
         leer = BEHAELTNIS_POSITIONEN[stufe] - 1 if n else 0
-        material_verleitung = n if separat else None
+        material_verleitung = n * je_teilnehmer if separat else None
         zeilen.append({
             "bezeichnung": bezeichnung,
             "stufe": stufe,
@@ -804,16 +907,24 @@ def ist_jugendlicher(geburtsdatum: str | None, stichtag: str | None) -> bool:
     alter = tag.year - geburt.year - ((tag.month, tag.day) < (geburt.month, geburt.day))
     return alter < JUGENDLICHE_ALTERSGRENZE
 
+def _veranstaltungsdatum(conn: sqlite3.Connection):
+    """Datum der Veranstaltung dieses Termins; None ohne Veranstaltung oder bei unlesbarem Datum."""
+    veranstaltung = get_veranstaltung(conn)
+    try:
+        return lies_datum(veranstaltung.get("datum") if veranstaltung else None)
+    except ValueError:
+        return None
+
 def stechen_gilt_fuer_veranstaltung(conn: sqlite3.Connection) -> bool:
     """PO1 (PO_01012027.md, Marco 01.11.2026): gilt für die Veranstaltung dieses Termins noch
     das Stechen um Platz 1? Entscheidet das Veranstaltungsdatum (shs_core.stechen_gilt). Ohne
     Veranstaltung oder mit unlesbarem Datum gilt weiter das Stechen."""
-    veranstaltung = get_veranstaltung(conn)
-    try:
-        datum = lies_datum(veranstaltung.get("datum") if veranstaltung else None)
-    except ValueError:
-        datum = None
-    return stechen_gilt(datum)
+    return stechen_gilt(_veranstaltungsdatum(conn))
+
+def neue_po_gilt_fuer_veranstaltung(conn: sqlite3.Connection) -> bool:
+    """PO1-PO5 (PO_01012027.md): gilt für die Veranstaltung dieses Termins die neue PO
+    (shs_core.neue_po_gilt)? Ohne Veranstaltung oder mit unlesbarem Datum: nein."""
+    return neue_po_gilt(_veranstaltungsdatum(conn))
 
 def berechne_auswertung(conn: sqlite3.Connection) -> tuple[list[Teilnehmerergebnis], list[dict]]:
     """Liefert (gerankte Teilnehmer mit Ergebnis, Teilnehmer ohne vollständiges Ergebnis)."""
@@ -823,6 +934,7 @@ def berechne_auswertung(conn: sqlite3.Connection) -> tuple[list[Teilnehmerergebn
     fertig: list[Teilnehmerergebnis] = []
     ausstehend: list[dict] = []
     stechen_sieger = {str(tid) for tid, e in ergebnis_rows.items() if e.get("stechen_sieger")}
+    neue_po = neue_po_gilt_fuer_veranstaltung(conn)
 
     for t in teilnehmer_rows:
         # add_teilnehmer() legt für jeden Teilnehmer sofort eine passende Zeile in
@@ -847,16 +959,23 @@ def berechne_auswertung(conn: sqlite3.Connection) -> tuple[list[Teilnehmerergebn
             # erscheint (keine Platzierung, zählt aber als Starter, siehe
             # berechne_rangliste()) statt fälschlich als "noch ausstehend" zu gelten.
             if ergebnis.get("disqualifiziert"):
-                wertnote = Wertnote(punkte=0, notentext=DISQUALIFIZIERT_TEXT,
+                # PO5: mit Grund steht der Eintrag laut PO statt „Disqualifiziert“.
+                dq = dq_code(ergebnis)
+                wertnote = Wertnote(punkte=0, notentext=DQ_GRUENDE[dq][1] if dq else DISQUALIFIZIERT_TEXT,
                                     abkuerzung=DISQUALIFIZIERT_ABK, bestanden=False)
-            elif ergebnis.get("abbruch_grund") in ABBRUCH_GRUENDE:
+            elif (code := abbruch_code(ergebnis)) is not None:
                 # R7 (Marco 01.11.2026): Teilbewertung - die eingetragenen Punkte zählen
-                # (leere Felder als 0), Text laut PO, nie bestanden.
+                # (leere Felder als 0), Text laut PO, nie bestanden. PO4: Text der neuen PO ab 2027.
                 wertnote = Wertnote(
                     punkte=_teilpunkte(t, ergebnis),
-                    notentext=ABBRUCH_GRUENDE[ergebnis["abbruch_grund"]][1],
+                    notentext=abbruch_eintrag(code, neue_po),
                     abkuerzung=ABBRUCH_ABK, bestanden=False, teilbewertung=True,
                 )
+            elif neue_po:
+                # PO4 (neue PO 14.1, Marco 15.12.2026): auch ohne Grund bleiben die Punkte bis zum
+                # Abbruch bestehen (Teilbewertung).
+                wertnote = Wertnote(punkte=_teilpunkte(t, ergebnis), notentext=ABBRUCH_TEXT,
+                                    abkuerzung=ABBRUCH_ABK, bestanden=False, teilbewertung=True)
             else:
                 wertnote = Wertnote(punkte=0, notentext=ABBRUCH_TEXT, abkuerzung=ABBRUCH_ABK, bestanden=False)
         else:
@@ -870,10 +989,11 @@ def berechne_auswertung(conn: sqlite3.Connection) -> tuple[list[Teilnehmerergebn
                 name=f"{t['nachname']}, {t['vorname']}",
                 leistungsklasse=leistungsklasse_label(t),
                 wertnote=wertnote,
+                suchpunkte=_suchpunkte(t, ergebnis),
             )
         )
 
     # PO1: ab der neuen PO (Veranstaltungsdatum ab 01.01.2027) kein Stechen mehr; ein früher
     # gespeicherter stechen_sieger bleibt in der Datenbank, wird dann aber nicht ausgewertet.
-    return berechne_rangliste(fertig, stechen_sieger, stechen_gilt_fuer_veranstaltung(conn),
+    return berechne_rangliste(fertig, stechen_sieger, not neue_po,
                               sortierschluessel=pruefung_sortierschluessel), ausstehend

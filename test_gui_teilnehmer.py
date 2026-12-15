@@ -1030,6 +1030,28 @@ def test_teilnehmerliste_hinweis_ab_dem_dritten_hund_eines_hundefuehrers(qtbot, 
     assert tab.hunde_label.isVisible() and "Berta (Ina Meier, 2 Prüfungen)" in tab.hunde_label.text()
 
 
+def test_teilnehmerliste_hundehinweis_nach_neuer_po(qtbot, termin):
+    """PO2 (neue PO 6.1): ab dem 01.01.2027 sind zwei verschiedene Einzeldisziplinen je Hund erlaubt,
+    dieselbe zweimal oder eine Mischung mit dem Dreikampf nicht."""
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="SGV", datum="2027-02-06")
+    _teilnehmer_anlegen(conn, nachname="Meier", vorname="Ina", rufname_hund="Berta", disziplin="Trümmerfeld", startnummer=1)
+    _teilnehmer_anlegen(conn, nachname="Meier", vorname="Ina", rufname_hund="Berta", disziplin="Flächensuche", startnummer=2)
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert not tab.hunde_label.isVisible()
+    _teilnehmer_anlegen(conn, nachname="Meier", vorname="Ina", rufname_hund="Berta", art="DK", disziplin=None, startnummer=3)
+    tab.aktualisieren()
+    assert tab.hunde_label.isVisible()
+    assert "Je Hund sind ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt" in tab.hunde_label.text()
+    assert "Berta (Ina Meier, 3 Meldungen)" in tab.hunde_label.text()
+
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-31")  # alte PO: jede Meldung zählt als Prüfung
+    tab.aktualisieren()
+    assert "Berta (Ina Meier, 3 Prüfungen)" in tab.hunde_label.text()
+
+
 @pytest.mark.parametrize("antwort", [QMessageBox.No, QMessageBox.Yes])
 def test_teilnehmer_hund_unter_15_monaten_fragt(qtbot, monkeypatch, antwort):
     """R10 (PO, Marco 28.11.2026): Rückfrage mit Vorgabe „Nein“, keine Sperre."""

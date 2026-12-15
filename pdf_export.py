@@ -65,8 +65,9 @@ from db import (
     ANMELDEFORMULAR_VOLLJAEHRIG_NEIN,
     angebotene_pruefungen,
     anmeldeformular_gegenstand_feld,
-    BEHAELTNIS_BEDARF_HINWEIS,
-    BEHAELTNIS_BEDARF_SPALTEN,
+    behaeltnis_bedarf_hinweis,
+    neue_po_gilt_fuer_veranstaltung,
+    behaeltnis_bedarf_spalten,
     BEHAELTNIS_BEDARF_TITEL,
     BEHAELTNIS_POSITIONEN,
     DISZIPLIN_SPALTEN,
@@ -76,7 +77,7 @@ from db import (
     NOTIZ_SPALTEN,
     KAMMER_SPALTE,
     POSITION_SPALTEN,
-    VERLEITUNGEN,
+    verleitungen,
     berechne_auswertung,
     behaeltnis_bedarf_zeilentexte,
     berechne_behaeltnis_bedarf,
@@ -109,12 +110,16 @@ from lr_abrechnung import (
 )
 from shs_core import (
     ABBRUCH_ABK,
-    ABBRUCH_GRUENDE,
     ABBRUCH_TEXT,
     DISQUALIFIZIERT_ABK,
     DISQUALIFIZIERT_TEXT,
+    DQ_GRUENDE,
     NICHT_BESTANDEN_ABK,
+    abbruch_code,
+    abbruch_eintrag,
     berechne_wertnote_dk,
+    dq_code,
+    neue_po_gilt,
     platz_text,
 )
 
@@ -172,6 +177,9 @@ _ABSCHNITT = ParagraphStyle("SHSAbschnitt", parent=_STYLES["Heading2"], fontSize
 _ABSCHNITT_MIT_FOLGE = ParagraphStyle("SHSAbschnittMitFolge", parent=_ABSCHNITT, keepWithNext=1)
 _ABSCHNITT_LINKS = ParagraphStyle("SHSAbschnittLinks", parent=_STYLES["Heading2"], fontSize=12, spaceBefore=4 * mm, spaceAfter=1 * mm)
 _HINWEIS = ParagraphStyle("SHSHinweis", parent=_STYLES["Normal"], fontSize=8, alignment=1, spaceAfter=2 * mm)
+# PO6 (Marco 15.12.2026): Die Verleitungs-Hinweise der neuen PO sind länger (LK 3 zwei Zeilen); in kleinerer
+# Schrift und mit weniger Abstand, damit der DK-Bogen bei genau zwei Seiten bleibt.
+_HINWEIS_PO6 = ParagraphStyle("SHSHinweisPO6", parent=_HINWEIS, fontSize=7, leading=8, spaceAfter=1 * mm)
 _TEXT = ParagraphStyle("SHSText", parent=_STYLES["Normal"], fontSize=9.5)
 _TEXT_FETT = ParagraphStyle("SHSTextFett", parent=_STYLES["Normal"], fontSize=9.5, fontName=_SCHRIFT_FETT)
 _STAT_TITEL = ParagraphStyle("SHSStatTitel", parent=_STYLES["Heading1"], fontSize=16, alignment=1, spaceAfter=0)
@@ -248,10 +256,12 @@ def _schriftgroesse_fuer_breite(
 # (_GEGENSTAND_FELDER) kommen aus db.py statt hier ein zweites Mal definiert zu werden
 # (Codeprüfung 22.09., G14).
 
-# "Verleitungen"-Hinweise und Anzahl Behältnis-Positionen je Leistungsklasse/Disziplin -
-# 1:1 aus den 12 Original-Vorlagen übernommen (siehe dortige Klammer-Hinweise).
-# Seit B21 (05.12.2026) zentral in db_verbindung.VERLEITUNGEN, weil der Online-Bogen sie ebenfalls zeigt.
-_VERLEITUNGEN = VERLEITUNGEN
+# "Verleitungen"-Hinweise je Leistungsklasse/Disziplin: für die alte PO 1:1 aus den 12 Original-Vorlagen
+# (Klammer-Hinweise, db_verbindung.VERLEITUNGEN), ab der neuen PO (Prüfungsdatum ab 01.01.2027) der Wortlaut
+# der VDH PO-SHS 12.1 bis 12.3 in der PDF-Fassung (db_verbindung.VERLEITUNGEN_2027_PDF, PO6: Eigengeruch-Anleitung
+# der Behältnisstrecke gekürzt, damit DK-Seite 2 reicht; der Online-Bogen zeigt VERLEITUNGEN_2027 vollständig).
+# Seit B21 (05.12.2026) zentral in db_verbindung; Auswahl nach dem Veranstaltungsdatum über
+# db.verleitungen(neue_po, pdf=True) in _bewertungsabschnitt. Anzahl Behältnis-Positionen ebenfalls aus den Vorlagen.
 _BEHAELTNIS_POSITIONEN = BEHAELTNIS_POSITIONEN  # zentral in db.py
 _SUCHGEGENSTAENDE_TEXT = {1: "ein Suchgegenstand", 2: "zwei Suchgegenstände", 3: "drei Suchgegenstände"}
 
@@ -277,13 +287,32 @@ def _status_abkuerzung(ergebnis: dict | None) -> str | None:
     return None
 
 
-def _abbruch_grund_text(ergebnis: dict | None) -> str | None:
+def _neue_po(veranstaltung: dict | None) -> bool:
+    """PO4 (PO_01012027.md): gilt für diese Veranstaltung die neue PO? Unlesbares Datum: nein."""
+    try:
+        return neue_po_gilt(lies_datum(veranstaltung.get("datum") if veranstaltung else None))
+    except ValueError:
+        return False
+
+
+def _abbruch_grund_text(ergebnis: dict | None, neue_po: bool = False) -> str | None:
     """R7 (Marco 01.11.2026): Eintrag laut PO ("Abbruch wegen …") bei einem Abbruch mit
-    Grund (Teilbewertung), sonst None - dann gilt _STATUS_TEXT wie bisher."""
+    Grund (Teilbewertung), sonst None - dann gilt _status_text wie bisher. PO4: ab der neuen PO
+    deren Einträge, auch für den neuen Grund „Fehlverhalten“ (abbruch_grund_neu)."""
     if not ergebnis or ergebnis.get("disqualifiziert") or not ergebnis.get("abbruch"):
         return None
-    grund = ABBRUCH_GRUENDE.get(ergebnis.get("abbruch_grund"))
-    return grund[1] if grund else None
+    code = abbruch_code(ergebnis)
+    if code is None:
+        # Ab der neuen PO zählt auch ein Abbruch ohne Grund als Teilbewertung (Marco 15.12.2026).
+        return ABBRUCH_TEXT if neue_po else None
+    return abbruch_eintrag(code, neue_po)
+
+
+def _status_text(ergebnis: dict | None, status_abk: str) -> str:
+    """Anzeigetext des Status: bei einer Disqualifikation mit Grund (PO5) der Eintrag laut PO,
+    sonst _STATUS_TEXT."""
+    dq = dq_code(ergebnis) if status_abk == DISQUALIFIZIERT_ABK else None
+    return DQ_GRUENDE[dq][1] if dq else _STATUS_TEXT[status_abk]
 
 
 def _teil_text(ergebnis: dict, disziplin: str) -> str:
@@ -544,18 +573,20 @@ def _spaltenhoehe(elemente: list, breite: float) -> float:
 
 def _bewertungsabschnitt(disziplin: str, stufe: int, suche: int | None, anzeige: int | None, gegenstand: str | None,
                          mit_wertungsnoten: bool = True, notiz: str | None = None,
-                         position: int | None = None, kammer: int | None = None) -> list:
+                         position: int | None = None, kammer: int | None = None, neue_po: bool = False) -> list:
     """Baut den kompletten "Bewertung <Disziplin>"-Block: Überschrift, ggf. Verleitungs-
     Hinweis, die beiden Bewertungsfelder (Suche/Anzeige) und die Positions-/Gesamtpunktzahl-
     Zeile mit der Positions-Skizze der Disziplin. `mit_wertungsnoten=False` lässt die
     Punkte-Band-Tabelle am Ende weg (DK-Seite 2: nur einmal unter der Behältnisstrecke,
     wie in der Vorlage). `notiz` (nur wenn vorhanden): kleiner Text „Notiz:“ in der rechten Spalte
     der Positionszeile, siehe _notiz_block; ohne Notiz bleibt der Abschnitt unverändert. `position`/`kammer`
-    (B21): Angabe der Skizze aus dem Online-Bogen, markiert in der Skizze; ohne Angabe unverändert."""
+    (B21): Angabe der Skizze aus dem Online-Bogen, markiert in der Skizze; ohne Angabe unverändert.
+    `neue_po` (PO6): Verleitungs-Hinweis nach der neuen PO in der PDF-Fassung (VERLEITUNGEN_2027_PDF über
+    verleitungen(neue_po, pdf=True)), in 7 Punkt (_HINWEIS_PO6)."""
     elemente: list = [Paragraph(f"Bewertung {_p_wert(disziplin)}", _ABSCHNITT)]
-    hinweis = _VERLEITUNGEN[(disziplin, stufe)]
+    hinweis = verleitungen(neue_po, pdf=True)[(disziplin, stufe)]
     if hinweis:
-        elemente.append(Paragraph(hinweis, _HINWEIS))
+        elemente.append(Paragraph(_xml_escape(hinweis), _HINWEIS_PO6 if neue_po else _HINWEIS))
 
     kopf = Table(
         [["Suchleistung des Hundes (max. 60 P.)", "Anzeigeleistung des Hundes (max. 40 P.)"]],
@@ -721,6 +752,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         story.extend(gegenstand_zeilen)
         story.append(Spacer(1, 2 * mm))
 
+    neue_po = _neue_po(veranstaltung)  # PO6: Verleitungs-Hinweise nach dem Veranstaltungsdatum
     einzelpunkte: dict[str, tuple[int | None, int | None]] = {}
     for disziplin in disziplinen:
         s_spalte, a_spalte = DISZIPLIN_SPALTEN[disziplin]
@@ -740,7 +772,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         kammer = ergebnis.get(KAMMER_SPALTE) if ergebnis and disziplin == "Behältnisstrecke" else None
         return KeepTogether(_bewertungsabschnitt(
             disziplin, t["stufe"], suche, anzeige, gegenstand_fuer_disziplin(t, disziplin), mit_wertungsnoten,
-            notiz=notiz, position=position, kammer=kammer,
+            notiz=notiz, position=position, kammer=kammer, neue_po=neue_po,
         ))
 
     verein = veranstaltung["verein"] if veranstaltung else ""
@@ -773,7 +805,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         werte_zeile = [
             _wert(sum(einzelpunkte[d]) if None not in einzelpunkte[d] else None) for d in ALLE_DISZIPLINEN
         ]
-        grund_text = _abbruch_grund_text(ergebnis)
+        grund_text = _abbruch_grund_text(ergebnis, _neue_po(veranstaltung))
         if grund_text is not None:
             # R7: Teilbewertung - Summe der eingetragenen Punkte und Eintrag laut PO.
             summe = sum(v or 0 for d in ALLE_DISZIPLINEN for v in einzelpunkte[d])
@@ -782,7 +814,8 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
             # Disqualifiziert/Abbruch (Codeprüfung 22.09., M3): keine aus Punkten berechnete
             # Wertnote - wie in berechne_auswertung(). Die Einzelpunkte oben bleiben als
             # Dokumentation der Richterbewertung bewusst stehen (Marcos Entscheidung).
-            werte_zeile.append(f"{_STATUS_TEXT[status_abk]} ({status_abk})")
+            werte_zeile.append(Paragraph(f"{_p_wert(_status_text(ergebnis, status_abk))} ({status_abk})",
+                                         _ZELLE_KLEIN_MITTIG))
         elif vollstaendig:
             gesamt = sum(sum(einzelpunkte[d]) for d in ALLE_DISZIPLINEN)
             wertnote = berechne_wertnote_dk(
@@ -811,12 +844,12 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         # stehen, darunter derselbe Status wie im DK-GESAMT-Feld - sonst sähe der Bogen
         # wie ein normal bewerteter aus.
         story.append(Spacer(1, 3 * mm))
-        grund_text = _abbruch_grund_text(ergebnis)
+        grund_text = _abbruch_grund_text(ergebnis, _neue_po(veranstaltung))
         if grund_text is not None:  # R7: Teilbewertung
             summe = sum(v or 0 for v in einzelpunkte[t["disziplin"]])
             status_inhalt = f"{summe} Punkte – {grund_text} ({status_abk})"
         else:
-            status_inhalt = f"{_STATUS_TEXT[status_abk]} ({status_abk})"
+            status_inhalt = f"{_status_text(ergebnis, status_abk)} ({status_abk})"
         status_tabelle = Table(
             [["ERGEBNIS", status_inhalt]],
             colWidths=[42.5 * mm, 127.5 * mm],
@@ -1086,7 +1119,8 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
                 wertnote_text = Paragraph(_p_wert(f"{t.wertnote.notentext} ({t.wertnote.abkuerzung})"), _TABELLE_ZELLE)
             else:
                 punkte = "–" if t.wertnote.abkuerzung in _STATUS_TEXT else str(t.gesamtpunkte)
-                wertnote_text = f"{t.wertnote.notentext} ({t.wertnote.abkuerzung})"
+                # PO5: der DQ-Grund laut PO kann lang sein - umbrechen wie bei der Teilbewertung.
+                wertnote_text = Paragraph(_p_wert(f"{t.wertnote.notentext} ({t.wertnote.abkuerzung})"), _TABELLE_ZELLE)
             daten.append([platz, _wert(startnummer_je_id.get(t.id)), Paragraph(_p_wert(t.name), _TABELLE_ZELLE), punkte, wertnote_text])
         if len(daten) > 1:
             tabelle = Table(daten, colWidths=[40 * mm, 18 * mm, 46 * mm, 27 * mm, 39 * mm], repeatRows=1)
@@ -1829,7 +1863,8 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
     story.append(Spacer(1, 8 * mm))
     story.append(Paragraph(BEHAELTNIS_BEDARF_TITEL, _TEXT_FETT))
     story.append(Spacer(1, 2 * mm))
-    behaeltnis_daten = [BEHAELTNIS_BEDARF_SPALTEN] + [
+    neue_po = neue_po_gilt_fuer_veranstaltung(conn)  # PO6: Spaltenkopf und Hinweis je PO
+    behaeltnis_daten = [behaeltnis_bedarf_spalten(neue_po)] + [
         behaeltnis_bedarf_zeilentexte(zeile) for zeile in berechne_behaeltnis_bedarf(conn)
     ]
     behaeltnis_tabelle = Table(
@@ -1849,7 +1884,7 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
     ]))
     story.append(behaeltnis_tabelle)
     story.append(Spacer(1, 2 * mm))
-    story.append(Paragraph(BEHAELTNIS_BEDARF_HINWEIS, _HINWEIS))
+    story.append(Paragraph(behaeltnis_bedarf_hinweis(neue_po), _HINWEIS))
 
     SimpleDocTemplate(
         pfad, pagesize=A4,

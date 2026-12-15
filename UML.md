@@ -157,9 +157,11 @@ classDiagram
         +setModelData()
         +paint()
     }
-    class _HakenDelegate {
+    class _DqDelegate {
         +paint()
-        +editorEvent()
+        +createEditor()
+        +setEditorData()
+        +setModelData()
     }
     class _AbbruchDelegate {
         +paint()
@@ -172,11 +174,15 @@ classDiagram
         +wheelEvent()
     }
     class _PunkteItem
-    class _HakenItem
-    class _AbbruchItem {
+    class _GrundItem {
         +grund()
         +setGrund()
     }
+    class _DqItem
+    class _AbbruchItem
+    _GrundItem <|-- _DqItem
+    _GrundItem <|-- _AbbruchItem
+    _AbbruchDelegate <|-- _DqDelegate
     _AbbruchDelegate ..> _AbbruchAuswahl : erzeugt
     class AuswertungTab
     class TeilnehmerUebersichtTab
@@ -271,10 +277,10 @@ classDiagram
 
     ErgebnisTab *-- _ErgebnisTabelle
     _ErgebnisTabelle o-- _PunkteItem
-    _ErgebnisTabelle o-- _HakenItem
+    _ErgebnisTabelle o-- _DqItem
     _ErgebnisTabelle o-- _AbbruchItem
     _ErgebnisTabelle --> _PunkteDelegate : Punktespalten
-    _ErgebnisTabelle --> _HakenDelegate : DQ
+    _ErgebnisTabelle --> _DqDelegate : DQ und Grund
     _ErgebnisTabelle --> _AbbruchDelegate : Abbruchgrund
 
     TeilnehmerTab ..> TeilnehmerDialog
@@ -531,21 +537,25 @@ sequenceDiagram
         TB->>E: itemChanged → _zelle_geaendert
     end
     E->>E: Zeile gelb „nicht gespeichert“,<br/>zu hoch → roter Rahmen + Hinweis (zu_hoch_label)
-    opt Haken DQ (Klick oder Leertaste)
-        N->>TB: Haken setzen (_HakenDelegate.editorEvent)
+    opt DQ (Auswahlliste mit Grund, ein Klick oder Leertaste klappt auf)
+        N->>TB: Eintrag wählen (_DqDelegate.setModelData)
         TB->>E: itemChanged → _zelle_geaendert → _status_umgeschaltet
         E->>E: Punktezellen leeren und sperren
     end
     opt Abbruchgrund (Auswahlliste, ein Klick oder Leertaste klappt auf)
         N->>TB: Grund wählen (_AbbruchDelegate.setModelData)
         TB->>E: itemChanged → _zelle_geaendert → _status_umgeschaltet
-        E->>E: Punktezellen bleiben offen (Teilbewertung),<br/>nur Abbruch ohne Grund sperrt
+        E->>E: Punktezellen bleiben offen (Teilbewertung),<br/>Abbruch ohne Grund sperrt nur vor 01.01.2027
     end
     N->>E: „Alle Ergebnisse speichern“ / Strg+S
     E->>TB: offenen_editor_beenden (übernehmen)
     loop je geänderte Zeile
         E->>E: Eingaben prüfen (beide Felder, Höchstwerte)
         E->>D: eintragen_ergebnis / setze_ergebnis_status
+        opt ab 01.01.2027 und Start neu disqualifiziert (PO3)
+            D-->>E: IDs der mit disqualifizierten Starts desselben Hundes
+            E->>E: deren Zeilen als disqualifiziert zeigen,<br/>Hinweis „Auch disqualifiziert …“ in der Statuszeile
+        end
     end
     Note over E,D: ab vielen Teilnehmern eine Transaktion,<br/>bei Fehler Rollback und alles bleibt gelb
     E-->>N: „n Teilnehmer gespeichert“ oder Liste der Fehler
@@ -576,7 +586,7 @@ sequenceDiagram
     N->>AT: Reiter öffnen / Filter
     AT->>D: berechne_auswertung(conn)
     D->>C: berechne_wertnote_ed / berechne_wertnote_dk
-    D->>C: berechne_rangliste (DQ/Abbruch ohne Platz, Stechen nur vor 01.01.2027)
+    D->>C: berechne_rangliste (DQ/Abbruch ohne Platz, Stechen nur vor 01.01.2027,<br/>ab dann Gleichstand über die Suchpunkte)
     C-->>D: Teilnehmerergebnisse
     D-->>AT: Ergebnisse + Stechen-Gruppen
     opt Gleichstand um Platz 1, Prüfung vor 01.01.2027

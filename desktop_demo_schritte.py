@@ -161,11 +161,17 @@ class _DemoSchritteMixin:
             ),
             DemoSchritt(
                 "9. Disqualifikation",
-                "Wird ein Team disqualifiziert, setzt man den Haken „Disqualifiziert“ (per "
-                "Klick oder mit der Leertaste). Die Punktezellen werden dann geleert und "
-                "gesperrt (abgesetzte Fläche).\n\n"
+                "Wird ein Team disqualifiziert, wählt man in der Spalte „Disqualifiziert“ "
+                "(per Klick oder mit der Leertaste) „ohne Grund“ oder den Grund "
+                "(Sozialverträglichkeit, Fehlverhalten HF). Die Punktezellen werden dann geleert "
+                "und gesperrt (abgesetzte Fläche)."
+                + ("" if self._mit_stechen else
+                   " Ab 01.01.2027 gilt die Disqualifikation für alle Starts des Hundes.")
+                + "\n\n"
                 "Bricht ein Team ab, wählt man in der Spalte „Abbruch“ den Grund "
-                "(Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF). Die bis dahin "
+                "(Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF"
+                + (")" if self._mit_stechen else ", Fehlverhalten)")
+                + ". Die bis dahin "
                 "erreichten Punkte bleiben eintragbar und zählen als Teilbewertung.\n\n"
                 "In beiden Fällen gibt es keine Wertnote und keinen Platz, das Team zählt "
                 "aber bei der Zahl der Starter mit.",
@@ -188,9 +194,11 @@ class _DemoSchritteMixin:
                 "ED (höchstens 100 Punkte): ab 96 Vorzüglich, ab 90 Sehr Gut, ab 80 Gut, ab "
                 "70 Befriedigend. Dreikampf (höchstens 300): ab 286, 270, 240 bzw. 210 – und "
                 "in jeder Disziplin mindestens 70 Punkte.\n\n"
-                "Darunter heißt es „nicht Bestanden“ (rot, ohne Platz). Anna Albers und Ben "
-                "Brandt sind mit je 96 Punkten gleichauf auf Platz 1"
-                + (" – dort steht „Stechen offen“." if self._mit_stechen else "."),
+                "Darunter heißt es „nicht Bestanden“ (rot, ohne Platz). "
+                + ("Anna Albers und Ben Brandt sind mit je 96 Punkten gleichauf auf Platz 1 – dort "
+                   "steht „Stechen offen“." if self._mit_stechen else
+                   "Anna Albers und Ben Brandt haben je 96 Punkte; Anna Albers hat die höhere "
+                   "Suchleistung (58 zu 57) und ist deshalb 1."),
                 self._aktionen_auswertung,
             ),
             DemoSchritt(
@@ -201,8 +209,10 @@ class _DemoSchritteMixin:
                     "die anderen werden 2.\n\n"
                     "In der Demo gewinnt Anna Albers."
                     if self._mit_stechen else
-                    "Für Prüfungen ab dem 01.01.2027 entfällt das Stechen. Punktgleiche "
-                    "teilen sich den Platz – Anna Albers und Ben Brandt sind beide 1."
+                    "Für Prüfungen ab dem 01.01.2027 entfällt das Stechen. Bei gleicher "
+                    "Endpunktzahl entscheidet die bessere Suchleistung (im Dreikampf die Summe "
+                    "der drei Suchleistungen), auf jedem Platz. Erst wenn auch sie gleich ist, "
+                    "teilen sich die Teams den Platz. Die Auswertung nennt das unter der Tabelle."
                 ),
                 self._aktionen_stechen,
             ),

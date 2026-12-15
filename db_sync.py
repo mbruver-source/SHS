@@ -21,7 +21,7 @@ from db_ergebnisse import (
     setze_skizze,
     skizzen_spalten,
 )
-from shs_core import ABBRUCH_GRUENDE
+from shs_core import ABBRUCH_GRUENDE_NUR_NEU, ALLE_ABBRUCH_CODES, DQ_GRUENDE, abbruch_code, abbruch_listentext, dq_code
 from db_stamm import (
     add_teilnehmer,
     get_veranstaltung,
@@ -147,7 +147,8 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
             if alte_ergebnisse.get("disqualifiziert") or alte_ergebnisse.get("abbruch"):
                 setze_ergebnis_status(
                     ziel_conn, neue_id, bool(alte_ergebnisse.get("disqualifiziert")),
-                    bool(alte_ergebnisse.get("abbruch")), abbruch_grund=alte_ergebnisse.get("abbruch_grund"),
+                    bool(alte_ergebnisse.get("abbruch")), abbruch_grund=abbruch_code(alte_ergebnisse),
+                    dq_grund=dq_code(alte_ergebnisse), weitergeben=False,  # Stand 1:1, ohne PO3-Weitergabe
                 )
             # Notizen zum Bewertungsbogen mitnehmen (Marco 18.11.2026), aus demselben Grund wie der Status.
             for disziplin, spalte in NOTIZ_SPALTEN.items():
@@ -263,18 +264,22 @@ class ImportBericht:
     # wurden, je "Nr. N Nachname, Vorname – Disziplin" (Marco 05.12.2026).
     skizzen_verworfen: list[str] = field(default_factory=list)
 
-def _status_text(disqualifiziert: bool, abbruch: bool, grund) -> str:
+def _status_text(disqualifiziert: bool, abbruch: bool, grund, dq_grund=None) -> str:
     teile = []
     if disqualifiziert:
-        teile.append("disqualifiziert")
+        teile.append("disqualifiziert" + (f" ({DQ_GRUENDE[dq_grund][0]})" if dq_grund in DQ_GRUENDE else ""))
     if abbruch:
-        teile.append("Abbruch" + (f" ({ABBRUCH_GRUENDE[grund][0]})" if grund in ABBRUCH_GRUENDE else ""))
+        text = abbruch_listentext(grund) if grund in ALLE_ABBRUCH_CODES else None
+        teile.append("Abbruch" + (f" ({text})" if text else ""))
     return " und ".join(teile) or "ohne Status"
 
 def _status_aus_ergebnis(ergebnis: dict):
-    """Liest (disqualifiziert, abbruch, abbruch_grund) aus einem Ergebnis-dict. Fehlen die Schlüssel
-    (ältere Server, kein Ergebnis), ist das Ergebnis None: der Status wird dann nicht angefasst.
-    Ungültige Werte (Netzdaten) lösen ValueError aus."""
+    """Liest (disqualifiziert, abbruch, abbruch_grund, dq_grund) aus einem Ergebnis-dict. Fehlen die
+    Schlüssel (ältere Server, kein Ergebnis), ist das Ergebnis None: der Status wird dann nicht angefasst.
+    Der Abbruchgrund steht in abbruch_grund oder (PO4, Codes der neuen PO) abbruch_grund_neu. Fehlt der
+    Schlüssel dq_grund (älterer Server), ist der vierte Wert DQ_GRUND_UNBEKANNT: der Grund der Datei
+    bleibt dann. Ebenso ist der dritte Wert ABBRUCH_GRUND_UNBEKANNT bei einem Abbruch ohne Grund von
+    einem Server ohne den Schlüssel abbruch_grund_neu. Ungültige Werte (Netzdaten) lösen ValueError aus."""
     if "disqualifiziert" not in ergebnis or "abbruch" not in ergebnis:
         return None
     werte = []
@@ -285,10 +290,26 @@ def _status_aus_ergebnis(ergebnis: dict):
         if not isinstance(wert, (bool, int)) or wert not in (0, 1):
             raise ValueError(f"Ungültiger Wert für {schluessel}")
         werte.append(bool(wert))
-    grund = ergebnis.get("abbruch_grund")
-    if grund is not None and (not isinstance(grund, str) or grund not in ABBRUCH_GRUENDE or not werte[1]):
+    gruende = [ergebnis.get(s) for s in ("abbruch_grund", "abbruch_grund_neu") if ergebnis.get(s) is not None]
+    if len(gruende) > 1 or any(not isinstance(g, str) or g not in ALLE_ABBRUCH_CODES or not werte[1] for g in gruende):
         raise ValueError("Ungültiger Abbruchgrund")
-    return werte[0], werte[1], grund
+    if not gruende and werte[1] and "abbruch_grund_neu" not in ergebnis:
+        # Älterer Server ohne abbruch_grund_neu: er kann einen Grund der neuen PO nicht kennen,
+        # der Grund der Datei bleibt dann (Verifikation 15.12.2026, B1).
+        gruende = [ABBRUCH_GRUND_UNBEKANNT]
+    if "dq_grund" not in ergebnis:
+        dq_grund = DQ_GRUND_UNBEKANNT
+    else:
+        dq_grund = ergebnis["dq_grund"]
+        if dq_grund is not None and (not isinstance(dq_grund, str) or dq_grund not in DQ_GRUENDE or not werte[0]):
+            raise ValueError("Ungültiger Grund der Disqualifikation")
+    return werte[0], werte[1], (gruende[0] if gruende else None), dq_grund
+
+#: Marker in _status_aus_ergebnis: der Server kennt dq_grund nicht (ältere Version).
+DQ_GRUND_UNBEKANNT = object()
+#: Marker in _status_aus_ergebnis: Abbruch ohne Grund von einem Server, der abbruch_grund_neu nicht
+#: kennt (ältere Version) - ein Grund der neuen PO in der Datei bleibt dann stehen.
+ABBRUCH_GRUND_UNBEKANNT = object()
 
 def _notizen_aus_ergebnis(ergebnis: dict) -> dict[str, str | None]:
     """Liest die Notizen (Disziplin -> geprüfter Text oder None) aus einem Ergebnis-dict. Nur Disziplinen,
@@ -444,15 +465,24 @@ def _ergebnisse_einarbeiten(quelle_paare, ziel_conn, quelle_conn=None) -> Import
             # Disqualifikation/Abbruch: der Web-Stand ersetzt den der Datei (setzen UND zurücknehmen),
             # nur bei einer Änderung wird geschrieben und gemeldet (Marco 18.11.2026).
             if status is not None:
-                neu_dq, neu_abbruch, neu_grund = status
+                neu_dq, neu_abbruch, neu_grund, neu_dq_grund = status
                 neu_grund = neu_grund if neu_abbruch else None
                 alt_dq, alt_abbruch = bool(ziel_ergebnis.get("disqualifiziert")), bool(ziel_ergebnis.get("abbruch"))
-                alt_grund = ziel_ergebnis.get("abbruch_grund") if alt_abbruch else None
-                if (alt_dq, alt_abbruch, alt_grund) != (neu_dq, neu_abbruch, neu_grund):
-                    setze_ergebnis_status(ziel_conn, ziel_id, neu_dq, neu_abbruch, abbruch_grund=neu_grund)
+                alt_grund = abbruch_code(ziel_ergebnis)
+                alt_dq_grund = dq_code(ziel_ergebnis)
+                if neu_grund is ABBRUCH_GRUND_UNBEKANNT:
+                    neu_grund = alt_grund if alt_abbruch and alt_grund in ABBRUCH_GRUENDE_NUR_NEU else None
+                if neu_dq_grund is DQ_GRUND_UNBEKANNT:
+                    neu_dq_grund = alt_dq_grund
+                neu_dq_grund = neu_dq_grund if neu_dq else None
+                if (alt_dq, alt_abbruch, alt_grund, alt_dq_grund) != (neu_dq, neu_abbruch, neu_grund, neu_dq_grund):
+                    # weitergeben=False: der Web-Stand gilt 1:1, auch eine dort je Start
+                    # zurückgenommene PO3-DQ (Verifikation 15.12.2026, A1).
+                    setze_ergebnis_status(ziel_conn, ziel_id, neu_dq, neu_abbruch, abbruch_grund=neu_grund,
+                                          dq_grund=neu_dq_grund, weitergeben=False)
                     status_geaendert.append(
-                        f"Nr. {startnummer} {name}: {_status_text(alt_dq, alt_abbruch, alt_grund)} → "
-                        f"{_status_text(neu_dq, neu_abbruch, neu_grund)}")
+                        f"Nr. {startnummer} {name}: {_status_text(alt_dq, alt_abbruch, alt_grund, alt_dq_grund)} → "
+                        f"{_status_text(neu_dq, neu_abbruch, neu_grund, neu_dq_grund)}")
                     hat_wert = True
             # Notizen zum Bewertungsbogen: der Web-Stand führt (auch leer = gelöscht); nur Änderungen
             # werden geschrieben, zählen in `aktualisiert` mit und (UX-Test Web 19.11.2026, E1) in

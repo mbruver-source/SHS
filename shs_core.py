@@ -92,6 +92,79 @@ ABBRUCH_GRUENDE: dict[str, tuple[str, str]] = {
     "verletzung_hf": ("Verletzung HF", "Abbruch wegen Verletzung des Hundeführers"),
 }
 
+#: PO4 (neue PO 14, Marco 15.12.2026): Abbruchgründe für Prüfungen ab PO_2027_STICHTAG - die
+#: bisherigen vier plus „Fehlverhalten“, Einträge für die Leistungsurkunde laut neuer PO (14.2,
+#: beim Hundeführer „…des Hundeführers“, Marco 15.12.2026). Die Punkte bis zum Abbruch bleiben in
+#: allen Fällen bestehen (Teilbewertung), ab der neuen PO auch bei einem Abbruch ohne Grund. „fehlverhalten“ steht wegen des
+#: CHECK in älteren Termin-Dateien in der Spalte ergebnisse.abbruch_grund_neu (siehe
+#: ABBRUCH_GRUENDE_NUR_NEU und abbruch_code()).
+ABBRUCH_GRUENDE_2027: dict[str, tuple[str, str]] = {
+    "ungehorsam": ("Ungehorsam", "Abbruch wegen Ungehorsam"),
+    "verletzung_hund": ("Verletzung Hund", "Abbruch wegen Krankheit des Hundes"),
+    "krankheit": ("Krankheit", "Abbruch wegen Krankheit des Hundes"),
+    "verletzung_hf": ("Verletzung HF", "Abbruch wegen Krankheit des Hundeführers"),
+    "fehlverhalten": ("Fehlverhalten", "Abbruch wegen Fehlverhalten des Hundes/Hundeführers"),
+}
+
+#: Codes, die die Spalte ergebnisse.abbruch_grund nicht annimmt (CHECK seit 1.0.55) und die deshalb
+#: in ergebnisse.abbruch_grund_neu gespeichert werden.
+ABBRUCH_GRUENDE_NUR_NEU = frozenset(ABBRUCH_GRUENDE_2027) - frozenset(ABBRUCH_GRUENDE)
+
+#: Alle gültigen Abbruch-Codes (alte und neue PO).
+ALLE_ABBRUCH_CODES = frozenset(ABBRUCH_GRUENDE) | frozenset(ABBRUCH_GRUENDE_2027)
+
+#: PO5 (neue PO 13.1/13.2, Marco 15.12.2026): Grund einer Disqualifikation - Code in
+#: ergebnisse.dq_grund -> (Text der Auswahlliste, Eintrag laut PO). NULL = ohne Grund.
+DQ_GRUENDE: dict[str, tuple[str, str]] = {
+    "sozialvertraeglichkeit": ("Sozialverträglichkeit",
+                               "Disqualifikation wegen mangelhafter Sozialverträglichkeit"),
+    "fehlverhalten_hf": ("Fehlverhalten HF",
+                         "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers"),
+}
+
+
+def abbruch_gruende(neue_po: bool) -> dict[str, tuple[str, str]]:
+    """Auswahlliste der Abbruchgründe (Code -> (Listentext, Eintrag)) für die alte bzw. neue PO."""
+    return ABBRUCH_GRUENDE_2027 if neue_po else ABBRUCH_GRUENDE
+
+
+def abbruch_code(ergebnis: dict | None) -> str | None:
+    """Gespeicherter Abbruchgrund einer Ergebniszeile (abbruch_grund oder, für Codes der neuen PO,
+    abbruch_grund_neu); None ohne Abbruch, ohne Grund oder bei unbekanntem Wert."""
+    if not ergebnis or not ergebnis.get("abbruch"):
+        return None
+    for spalte in ("abbruch_grund", "abbruch_grund_neu"):
+        code = ergebnis.get(spalte)
+        if code in ALLE_ABBRUCH_CODES:
+            return code
+    return None
+
+
+def abbruch_eintrag(code: str | None, neue_po: bool) -> str | None:
+    """Eintrag laut PO zu einem Abbruch-Code; ein Code der neuen PO in einer Prüfung nach alter PO
+    (Datum nachträglich vorverlegt) bekommt trotzdem seinen Text."""
+    if code is None:
+        return None
+    gruende = abbruch_gruende(neue_po)
+    if code in gruende:
+        return gruende[code][1]
+    return ABBRUCH_GRUENDE_2027.get(code, ABBRUCH_GRUENDE.get(code, (None, None)))[1]
+
+
+def abbruch_listentext(code: str | None) -> str | None:
+    """Kurzer Listentext zu einem Abbruch-Code (gleich in alter und neuer PO)."""
+    if code is None:
+        return None
+    return ABBRUCH_GRUENDE_2027.get(code, ABBRUCH_GRUENDE.get(code, (None, None)))[0]
+
+
+def dq_code(ergebnis: dict | None) -> str | None:
+    """Gespeicherter DQ-Grund einer Ergebniszeile; None ohne DQ, ohne Grund oder bei unbekanntem Wert."""
+    if not ergebnis or not ergebnis.get("disqualifiziert"):
+        return None
+    code = ergebnis.get("dq_grund")
+    return code if code in DQ_GRUENDE else None
+
 
 @dataclass(frozen=True)
 class Wertnote:
@@ -172,6 +245,9 @@ class Teilnehmerergebnis:
     name: str
     leistungsklasse: str
     wertnote: Wertnote
+    #: PO1 (neue PO 15.3, Marco 15.12.2026): Suchpunkte für den Gleichstand - bei einer
+    #: Einzeldisziplin die Suchleistung, beim Dreikampf die Summe der drei Suchleistungen.
+    suchpunkte: int = 0
     platzierung: int | None = field(init=False, default=None)
     von_startern: int = field(init=False, default=0)
     # S1 (Marco 03.10.2026): Gleichstand um Platz 1 entscheidet ein Stechen.
@@ -198,7 +274,13 @@ def stechen_gilt(veranstaltungsdatum: datetime.date | None) -> bool:
     """PO1: True, wenn für eine Prüfung an diesem Datum noch das Stechen um Platz 1 gilt (alte
     PO, vor PO_2027_STICHTAG). Ohne Datum gilt weiter das Stechen, damit sich ohne lesbares
     Datum nichts ändert."""
-    return veranstaltungsdatum is None or veranstaltungsdatum < PO_2027_STICHTAG
+    return not neue_po_gilt(veranstaltungsdatum)
+
+
+def neue_po_gilt(veranstaltungsdatum: datetime.date | None) -> bool:
+    """True, wenn für eine Prüfung an diesem Datum die neue PO gilt (ab PO_2027_STICHTAG). Ohne
+    Datum gilt die alte PO, damit sich ohne lesbares Datum nichts ändert."""
+    return veranstaltungsdatum is not None and veranstaltungsdatum >= PO_2027_STICHTAG
 
 
 def berechne_rangliste(
@@ -229,9 +311,10 @@ def berechne_rangliste(
     4.). Gleichstand auf anderen Plätzen: unverändert, kein Stechen.
 
     Ohne Stechen (`mit_stechen=False`, neue PO ab PO_2027_STICHTAG, siehe stechen_gilt()):
-    Punktgleiche auf Platz 1 teilen ihn wie jeden anderen Platz (1., 1., 3.), `stechen_sieger`
-    wird ignoriert. Die endgültige Gleichstandsregel der neuen PO ist noch offen
-    (PO_01012027.md, PO1) und käme an dieser Stelle hinzu.
+    Gleichstandsregel der neuen PO (15.3, PO_01012027.md PO1): Bei gleicher Endpunktzahl
+    entscheiden die höheren `suchpunkte` (Dreikampf: Summe der drei Suchleistungen), auf jedem
+    Platz. Sind auch sie gleich, teilen die Teams den Platz (1., 1., 3.). `stechen_sieger`
+    wird ignoriert.
     """
     ergebnis: list[Teilnehmerergebnis] = []
     leistungsklassen = sorted({t.leistungsklasse for t in teilnehmer}, key=sortierschluessel)
@@ -242,14 +325,17 @@ def berechne_rangliste(
 
         bestandene = [t for t in gruppe if t.bestanden]
         nicht_bestandene = [t for t in gruppe if not t.bestanden]
-        bestandene.sort(key=lambda t: t.gesamtpunkte, reverse=True)
+        def wertung(t: Teilnehmerergebnis) -> tuple[int, ...]:
+            return (t.gesamtpunkte,) if mit_stechen else (t.gesamtpunkte, t.suchpunkte)
+
+        bestandene.sort(key=wertung, reverse=True)
 
         rang = 0
-        letzte_punkte: int | None = None
+        letzte_wertung: tuple[int, ...] | None = None
         for position, t in enumerate(bestandene, start=1):
-            if t.gesamtpunkte != letzte_punkte:
+            if wertung(t) != letzte_wertung:
                 rang = position
-                letzte_punkte = t.gesamtpunkte
+                letzte_wertung = wertung(t)
             t.platzierung = rang
             t.von_startern = anzahl_starter
             ergebnis.append(t)
@@ -295,6 +381,22 @@ def geteilter_platz_1(ergebnisse: list[Teilnehmerergebnis],
         spitze = [t for t in ergebnisse if t.leistungsklasse == lk and t.bestanden and t.platzierung == 1]
         if len(spitze) > 1 and all(t.stechen is None for t in spitze):
             gruppen[lk] = spitze
+    return gruppen
+
+
+def suchpunkte_entschieden(ergebnisse: list[Teilnehmerergebnis],
+                           sortierschluessel: Callable[[str], object] | None = None,
+                           ) -> dict[str, list[list[Teilnehmerergebnis]]]:
+    """PO1 (neue PO 15.3): Gruppen Bestandener mit gleicher Endpunktzahl, deren Plätze die Suchpunkte
+    verschieden gemacht haben - je Leistungsklasse, für den erklärenden Hinweis in der Auswertung.
+    Jede Gruppe ist nach Platz sortiert. Erwartet berechne_rangliste(..., mit_stechen=False)."""
+    gruppen: dict[str, list[list[Teilnehmerergebnis]]] = {}
+    for lk in sorted({t.leistungsklasse for t in ergebnisse}, key=sortierschluessel):
+        bestandene = [t for t in ergebnisse if t.leistungsklasse == lk and t.bestanden]
+        for punkte in sorted({t.gesamtpunkte for t in bestandene}, reverse=True):
+            gruppe = sorted((t for t in bestandene if t.gesamtpunkte == punkte), key=lambda t: t.platzierung or 0)
+            if len({t.platzierung for t in gruppe}) > 1:
+                gruppen.setdefault(lk, []).append(gruppe)
     return gruppen
 
 

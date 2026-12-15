@@ -43,11 +43,15 @@
     <div class="status-auswahl">
       <label class="dq"><input type="checkbox" name="dq" value="1"{% if dq %} checked{% endif %}> Disqualifiziert</label>
       <div>
+        <label for="dq_grund">Grund der Disqualifikation</label>
+        <select id="dq_grund" name="dq_grund">{{ b.dq_optionen(dq_gruende, dq_grund) }}</select>
+      </div>
+      <div>
         <label for="abbruch">Abbruch</label>
         <select id="abbruch" name="abbruch">{{ b.abbruch_optionen(abbruch_gruende, abbruch, abbruch_ohne_grund) }}</select>
       </div>
     </div>
-    {{ b.status_erklaerung() }}
+    {{ b.status_erklaerung(neue_po=neue_po) }}
     {% if gesperrt %}<p><small>Die Punkte oben werden zurzeit nicht gewertet und beim Speichern nicht verändert.</small></p>{% endif %}
 
     <p><button type="submit">Speichern</button></p>

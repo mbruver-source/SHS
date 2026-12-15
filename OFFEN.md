@@ -34,7 +34,10 @@ Regelkatalog „aktuelle PO (01.07.2022) ↔ Programm“ (R1–R24; R7 Abbruchgr
 1.0.55). Seit 15.12.2026 liegt der Text der neuen PO vor (beschlossen 14.12.2026). Abgleich in
 `PO_01012027.md`: neue Punkte PO1 (Gleichstand über die Suchpunkte), PO2 (bis zu zwei Einzeldisziplinen
 je Hund), PO3 (DQ für alle Starts des Tages), PO4 (Abbruch immer mit Teilbewertung, neue Gründe) und PO5
-(DQ-Gründe), alle noch nicht umgesetzt; Rückfragen zu PO1, PO2, PO3 und PO5 offen. Marco 28.11.2026 entschieden: R10
+(DQ-Gründe); alle Rückfragen geklärt und alle fünf am 15.12.2026 umgesetzt, noch nicht ausgeliefert
+(nächster Build). PO6 (Verleitungen auf dem Bogen nach neuer PO, Behältnis-Bedarf LK 3) ebenfalls am 15.12.2026
+umgesetzt, alle Fragen geklärt (Marco 15.12.2026; im PDF-Bogen ist die Eigengeruch-Anleitung der Behältnisstrecke
+aus Platzgründen gekürzt, der Online-Bogen zeigt den vollständigen Wortlaut, siehe `PO_01012027.md`). Marco 28.11.2026 entschieden: R10
 als Rückfrage, R14 und R18 als Hinweis, R16 nur als Handbuch-Hinweis (alle ausgeliefert mit 1.0.64);
 über die übrigen „nicht abgebildeten“ Regeln (R8, R15, R19 bis R24) ist nicht entschieden. R14 (höchstens 2 Hunde je
 Hundeführer, jeder Hund nur in einer Prüfung) ist am 28.11.2026 so geklärt und umgesetzt.
@@ -133,3 +136,5 @@ Hundeführer, jeder Hund nur in einer Prüfung) ist am 28.11.2026 so geklärt un
 | [C43](entscheidungen/C43-null-mit-strich-in-der-schrift-bleibt.md) | Die Schrift der Oberfläche (Atkinson Hyperlegible Next) zeigt die Null überall durchgestrichen, auch in Datum, Uhrzeit und Version; bleibt so (Marco gefällt es, die Schrift hat keine Null ohne Strich) | 21.11.2026 | historie/2026-11.md „21.11.2026: Wünsche 3 und 5, Großansicht im Zeitplan …“; berichte/Design-Bewertung-2026-11-Heinz.md |
 | [C44](entscheidungen/K01-bekannte-kleinigkeiten.md) | Zeitplan bei Schrift „Sehr groß“ und drei oder mehr Richtern auf 1366 px: die Spalten bleiben bei der Mindestbreite von 300 px, die Knöpfe darin werden gequetscht; Abhilfe ist „Groß anzeigen“ je Spalte | 21.11.2026 | historie/2026-11.md „21.11.2026: Wünsche 3 und 5, Großansicht im Zeitplan …“ |
 | [C45](entscheidungen/C45-statuszeilen-ohne-plaintext.md) | Statuszeilen (`QLabel`) deuten echte HTML-Tags in Namen als HTML; kosmetisch, bleibt so | 28.11.2026 | historie/2026-11.md „28.11.2026: Zweite Durchsicht, Funde aufgenommen und abgearbeitet (Marco, lokal committet, kein Build)“ |
+| [C46](entscheidungen/C46-neue-po-spalten-in-fremden-terminen-ungeprueft.md) | `abbruch_grund_neu` und `dq_grund` (neue PO) werden in fremden Termin-Dateien und Kopien nicht geprüft; folgenlos, weil alle Leser nur bekannte Codes übernehmen | 15.12.2026 | Fortschritt.md „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“ |
+| [C47](entscheidungen/C47-po3-ruecknahme-und-neue-dq-im-selben-speichern.md) | Desktop: Rücknahme einer DQ und neue DQ desselben Hundes in einem „Alle speichern“ hängen von der Zeilenreihenfolge ab; selten, der Hinweis zeigt es | 15.12.2026 | Fortschritt.md „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“ |

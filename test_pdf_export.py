@@ -910,7 +910,7 @@ class TestPdfExport(unittest.TestCase):
         # Gegenstand 2 erscheint auf der Trümmerfeld-Seite, Gegenstand 3 auf keiner
         # Disziplin-Seite und ohne Disziplin-Zusatz in der Kopf-Auflistung.
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="Kleemann", vorname="Doris", rufname_hund="Dorie",
+            nachname="Musterfrau", vorname="Erika", rufname_hund="Bella",
             art="DK", stufe=1, startnummer=2, verein="RHV Musterstadt",
             gegenstand_1="Holzklotz", gegenstand_1_disziplin="Flächensuche",
             gegenstand_2="Lederhandschuh", gegenstand_2_disziplin="Trümmerfeld",
@@ -931,7 +931,7 @@ class TestPdfExport(unittest.TestCase):
 
     def test_bewertungsbogen_dk_lk3_verleitungen_und_behaeltnis_positionen(self):
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="Kleemann", vorname="Doris", rufname_hund="Dorie",
+            nachname="Musterfrau", vorname="Erika", rufname_hund="Bella",
             art="DK", stufe=3, startnummer=2, verein="RHV Musterstadt",
             gegenstand_1="Holzklotz", gegenstand_2="Lederhandschuh", gegenstand_3="Kunststoffdose",
         ))
@@ -953,6 +953,43 @@ class TestPdfExport(unittest.TestCase):
         # Gesamtpunktzahl (90+85+82=257) und Prädikat "G" (240-269 -> Gut)
         self.assertIn("257", text)
         self.assertIn("(G)", text)
+
+    def test_bewertungsbogen_verleitungen_nach_po_datum(self):
+        """PO6: bis 31.12.2026 die Hinweise der alten Vorlagen, ab 01.01.2027 der Wortlaut der neuen PO."""
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Musterfrau", vorname="Erika", rufname_hund="Bella", art="DK", stufe=3, startnummer=2))
+        for datum, neu in (("2026-12-31", False), ("2027-01-01", True)):
+            with self.subTest(datum=datum):
+                set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
+                pfad = self._pfad(f"bogen_verleitung_{datum}.pdf")
+                pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
+                text = " ".join(_text(pfad).split())
+                if neu:
+                    self.assertNotIn("Futterverleitung", text)
+                    self.assertNotIn("Material-/baugleicher", text)
+                    self.assertEqual(text.count("drei materialähnliche Gegenstände zur Differenzierung"), 3)
+                    self.assertIn("(5 Spielzeug und 5 Ausbildungsgegenstände)", text)
+                    self.assertIn("(5 Spielzeuge und 5 Ausbildungsgegenstände)", text)
+                    self.assertIn("die sich in drei Behältnissen befinden", text)
+                    self.assertIn("4 verschiedene Verleitungen", text)
+                    self.assertIn("die Verleitungsbehältnisse werden variabel in der Behältnisstrecke positioniert",
+                                  text)
+                    # Trümmerfeld vollständig, Behältnisstrecke gekürzt (VERLEITUNGEN_2027_PDF, Marco 15.12.2026).
+                    self.assertIn("welches Versteck durch den Hundeführer anzufassen ist", text)
+                    self.assertIn("Eigengeruchsverleitung (ca. 5 Sek.)", text)
+                    self.assertNotIn("welches Behältnis anzufassen ist", text)
+                else:
+                    self.assertIn("5 Futterverleitungen", text)
+                    self.assertIn("2 Futterverleitungen", text)
+                    self.assertNotIn("materialähnlich", text)
+        # Ohne lesbares Datum gilt die alte PO.
+        self.conn.execute("UPDATE veranstaltung SET datum = ?", ("kein Datum",))
+        self.conn.commit()
+        pfad = self._pfad("bogen_verleitung_ohne_datum.pdf")
+        pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
+        text = " ".join(_text(pfad).split())
+        self.assertIn("5 Futterverleitungen", text)
+        self.assertNotIn("materialähnlich", text)
 
     def test_bewertungsbogen_dk_nicht_bestanden_zeigt_trotzdem_summe(self):
         # Regressionsfall aus der Fehlerkorrektur: eine Disziplin unter 70 Punkten trotz
@@ -996,10 +1033,13 @@ class TestPdfExport(unittest.TestCase):
     def test_bewertungsbogen_dk_hat_immer_genau_zwei_seiten(self):
         # Seitenaufteilung wie in der Vorlage: Seite 1 = Stammdaten + Trümmerfeld +
         # Fußzeile, Seite 2 = Kopfzeile "LK x HF/Hund" + Fläche + Behältnis + Gesamt.
-        for stufe in (1, 2, 3):
-            with self.subTest(stufe=stufe):
+        # PO6: auch mit den längeren Verleitungs-Hinweisen der neuen PO (Datum ab 01.01.2027).
+        for datum, stufe in [(d, s) for d in ("2026-12-31", "2027-01-01") for s in (1, 2, 3)]:
+            with self.subTest(datum=datum, stufe=stufe):
+                set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
+                startnummer = stufe + (10 if datum.startswith("2027") else 0)
                 tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
-                    **self._LANGE_NAMEN, art="DK", stufe=stufe, startnummer=stufe,
+                    **self._LANGE_NAMEN, art="DK", stufe=stufe, startnummer=startnummer,
                     gegenstand_1="Schlüsselbund", gegenstand_1_disziplin="Trümmerfeld",
                     gegenstand_2="Futterbeutel mit Reißverschluss, blau gestreift",
                     gegenstand_2_disziplin="Flächensuche",
@@ -1007,7 +1047,7 @@ class TestPdfExport(unittest.TestCase):
                 ))
                 for disziplin in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke"):
                     eintragen_ergebnis(self.conn, tid, disziplin, suche=55, anzeige=36)
-                pfad = self._pfad(f"bogen_dk_seiten_{stufe}.pdf")
+                pfad = self._pfad(f"bogen_dk_seiten_{startnummer}.pdf")
                 pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
                 seiten = [s.extract_text() for s in PdfReader(pfad).pages]
 
@@ -1025,9 +1065,11 @@ class TestPdfExport(unittest.TestCase):
 
     def test_bewertungsbogen_ed_alle_varianten_einseitig(self):
         startnummer = 0
-        for stufe in (1, 2, 3):
+        # PO6: alte und neue PO (andere Verleitungs-Hinweise).
+        for datum, stufe in [(d, s) for d in ("2026-12-31", "2027-01-01") for s in (1, 2, 3)]:
+            set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
             for disziplin in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke"):
-                with self.subTest(stufe=stufe, disziplin=disziplin):
+                with self.subTest(datum=datum, stufe=stufe, disziplin=disziplin):
                     startnummer += 1
                     tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
                         **self._LANGE_NAMEN, art="ED", stufe=stufe, disziplin=disziplin,
@@ -1196,10 +1238,13 @@ class TestPdfExport(unittest.TestCase):
         """„DK-Seite 2 darf nicht überlaufen“: längste Notizen in allen drei Disziplinen, dazu lange
         Namen und Gegenstände sowie ein Abbruch mit Grund (mehrzeilige GESAMT-Zelle)."""
         lang = "Gegenstand im hohen Gras hinter dem linken Baum, Hund zeigte spät an.\n" * 8
-        for stufe in (1, 2, 3):
-            with self.subTest(art="DK", stufe=stufe):
+        # PO6: alte und neue PO (die Verleitungs-Hinweise der neuen PO sind länger).
+        for datum, stufe in [(d, s) for d in ("2026-12-31", "2027-01-01") for s in (1, 2, 3)]:
+            with self.subTest(art="DK", datum=datum, stufe=stufe):
+                set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
+                startnummer = stufe + (100 if datum.startswith("2027") else 0)
                 tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
-                    **self._LANGE_NAMEN, art="DK", stufe=stufe, startnummer=stufe,
+                    **self._LANGE_NAMEN, art="DK", stufe=stufe, startnummer=startnummer,
                     gegenstand_1="Schlüsselbund", gegenstand_1_disziplin="Trümmerfeld",
                     gegenstand_2="Futterbeutel mit Reißverschluss, blau gestreift",
                     gegenstand_2_disziplin="Flächensuche",
@@ -1211,20 +1256,21 @@ class TestPdfExport(unittest.TestCase):
                     "WHERE teilnehmer_id = ?", (lang[:500], lang[:500], "x" * 500, tid))
                 self.conn.commit()
                 setze_ergebnis_status(self.conn, tid, False, True, abbruch_grund="krankheit")
-                pfad = self._pfad(f"notiz_dk_{stufe}.pdf")
+                pfad = self._pfad(f"notiz_dk_{startnummer}.pdf")
                 pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
                 seiten = [s.extract_text() for s in PdfReader(pfad).pages]
                 self.assertEqual(len(seiten), 2)
                 self.assertEqual("".join(seiten).count("Notiz:"), 3)
                 self.assertIn("Bewertung Behältnisstrecke", seiten[1])
                 self.assertIn("von 300 P", seiten[1])
-                pfad = self._pfad(f"notiz_dk_blaetter_{stufe}.pdf")
+                pfad = self._pfad(f"notiz_dk_blaetter_{startnummer}.pdf")
                 pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad, je_disziplin=True)
                 self.assertEqual(len(PdfReader(pfad).pages), 3)
         nr = 10
-        for stufe in (1, 2, 3):
+        for datum, stufe in [(d, s) for d in ("2026-12-31", "2027-01-01") for s in (1, 2, 3)]:
+            set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
             for disziplin in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke"):
-                with self.subTest(art="ED", stufe=stufe, disziplin=disziplin):
+                with self.subTest(art="ED", datum=datum, stufe=stufe, disziplin=disziplin):
                     nr += 1
                     tid = self._notiz_ed(notiz=lang[:500], nr=nr, stufe=stufe, disziplin=disziplin, **{
                         k: v for k, v in self._LANGE_NAMEN.items() if k != "nachname"})
@@ -1232,6 +1278,58 @@ class TestPdfExport(unittest.TestCase):
                     pfad = self._pfad(f"notiz_ed_{nr}.pdf")
                     pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
                     self.assertEqual(len(PdfReader(pfad).pages), 1)
+
+    def test_neue_po_alle_gruende_sprengen_die_festen_seitenzahlen_nicht(self):
+        """PO6 mit PO4/PO5: ab 01.01.2027 jeder Abbruch- und DQ-Grund der neuen PO (Einträge in der GESAMT-Zelle)
+        zusammen mit den Verleitungs-Hinweisen der neuen PO und längsten Notizen - DK bleibt bei 2 Seiten."""
+        from shs_core import ABBRUCH_GRUENDE_2027, DQ_GRUENDE
+        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2027-01-01", ort="Köppern")
+        lang = "Gegenstand im hohen Gras hinter dem linken Baum, Hund zeigte spät an.\n" * 8
+        faelle = [(False, True, code) for code in ABBRUCH_GRUENDE_2027] + [(True, False, code) for code in DQ_GRUENDE]
+        nr = 200
+        for dq, abbruch, code in faelle:
+            for stufe in (2, 3):
+                with self.subTest(code=code, stufe=stufe):
+                    nr += 1
+                    tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+                        **self._LANGE_NAMEN, art="DK", stufe=stufe, startnummer=nr,
+                        gegenstand_1="Schlüsselbund", gegenstand_1_disziplin="Trümmerfeld",
+                        gegenstand_2="Futterbeutel mit Reißverschluss, blau gestreift",
+                        gegenstand_2_disziplin="Flächensuche",
+                        gegenstand_3="Dose", gegenstand_3_disziplin="Behältnisstrecke"))
+                    for disziplin in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke"):
+                        eintragen_ergebnis(self.conn, tid, disziplin, suche=55, anzeige=36)
+                    self.conn.execute(
+                        "UPDATE ergebnisse SET notiz_truemmerfeld = ?, notiz_flaechensuche = ?, notiz_behaeltnis = ? "
+                        "WHERE teilnehmer_id = ?", (lang[:500], lang[:500], "x" * 500, tid))
+                    self.conn.commit()
+                    if dq:
+                        setze_ergebnis_status(self.conn, tid, True, False, dq_grund=code)
+                    else:
+                        setze_ergebnis_status(self.conn, tid, False, True, abbruch_grund=code)
+                    pfad = self._pfad(f"neue_po_gruende_{nr}.pdf")
+                    pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
+                    seiten = [s.extract_text() for s in PdfReader(pfad).pages]
+                    self.assertEqual(len(seiten), 2)
+                    self.assertIn("drei materialähnliche" if stufe == 3 else "Eigengeruchsverleitung", seiten[1])
+                    eintrag = (DQ_GRUENDE if dq else ABBRUCH_GRUENDE_2027)[code][1]
+                    self.assertIn(eintrag.split()[-1], " ".join(seiten[1].split()))  # Eintrag steht auf Seite 2
+                    self.assertIn("von 300 P", seiten[1])
+                    pfad = self._pfad(f"neue_po_gruende_blaetter_{nr}.pdf")
+                    pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad, je_disziplin=True)
+                    self.assertEqual(len(PdfReader(pfad).pages), 3)
+        for dq, abbruch, code in faelle:
+            with self.subTest(art="ED", code=code):
+                nr += 1
+                tid = self._notiz_ed(notiz=lang[:500], nr=nr, stufe=3, disziplin="Behältnisstrecke", **{
+                    k: v for k, v in self._LANGE_NAMEN.items() if k != "nachname"})
+                if dq:
+                    setze_ergebnis_status(self.conn, tid, True, False, dq_grund=code)
+                else:
+                    setze_ergebnis_status(self.conn, tid, False, True, abbruch_grund=code)
+                pfad = self._pfad(f"neue_po_gruende_ed_{nr}.pdf")
+                pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
+                self.assertEqual(len(PdfReader(pfad).pages), 1)
 
     def test_sammel_pdf_teilnehmer_ids_waehlen_aus_und_behalten_die_reihenfolge(self):
         ids = {}
@@ -1420,7 +1518,7 @@ class TestPdfExport(unittest.TestCase):
             nachname="Holst", vorname="Katrin", rufname_hund="Freda", verein="SGV Köppern e.V.",
             art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=2))
         b = add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="Kleemann", vorname="Doris", rufname_hund="Dorie", verein="RHV Musterstadt",
+            nachname="Musterfrau", vorname="Erika", rufname_hund="Bella", verein="RHV Musterstadt",
             art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=1))
         # a hat bereits ein digitales Ergebnis - das leere Formular soll die Werte
         # trotzdem NICHT vorausfüllen (Sinn ist die papierbasierte Neu-Erfassung).
@@ -1433,7 +1531,7 @@ class TestPdfExport(unittest.TestCase):
 
         self.assertIn("Formular zum Ausfüllen", text)
         self.assertIn("Holst, Katrin", text)
-        self.assertIn("Kleemann, Doris", text)
+        self.assertIn("Musterfrau, Erika", text)
         self.assertIn("SGV Köppern e.V.", text)
         # Trotz bereits erfasstem Ergebnis für Katrin Holst: keine Punktzahl im Formular.
         self.assertNotIn("96", text)
@@ -1955,6 +2053,28 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("LK 3 ohne separates Behältnis 4 9 4 – 13", zeilen)
         self.assertIn("LK 3 mit separatem Behältnis 4 9 4 4 17", zeilen)
         self.assertIn("Positionen: LK1 6, LK2 8, LK3 10.", zeilen)
+        self.assertNotIn("materialähnlich", zeilen)
+
+        # PO6: ab 01.01.2027 je Teilnehmer drei Verleitungs-Behältnisse in LK 3 (mit separaten Behältnissen).
+        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2027-01-01", ort="Köppern")
+        pfad = self._pfad("leistungsrichter_behaeltnisse_neue_po.pdf")
+        pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
+        zeilen = " ".join(_text(pfad).split())
+        self.assertIn("LK 1 2 5 2 – 7", zeilen)
+        self.assertIn("LK 3 ohne separates Behältnis 4 9 4 – 13", zeilen)
+        self.assertIn("LK 3 mit separaten Behältnissen 4 9 4 12 25", zeilen)
+        self.assertIn("3 Behältnisse für die materialähnlichen Gegenstände", zeilen)
+        self.assertIn("materialähnliche Gegenstände gesamt", zeilen)  # Spaltenkopf ab der neuen PO
+        self.assertNotIn("Material-Verleitung", zeilen)
+
+        # Unlesbares Datum: alte PO.
+        self.conn.execute("UPDATE veranstaltung SET datum = ?", ("kein Datum",))
+        self.conn.commit()
+        pfad = self._pfad("leistungsrichter_behaeltnisse_ohne_datum.pdf")
+        pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
+        zeilen = " ".join(_text(pfad).split())
+        self.assertIn("Material-Verleitung", zeilen)
+        self.assertIn("LK 3 mit separatem Behältnis 4 9 4 4 17", zeilen)
 
     def test_zeitplan_pdf_zeigt_seite_je_richter_mit_start_und_endzeiten(self):
         set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2026-09-19", zeitplan_start="09:00")

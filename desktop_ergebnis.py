@@ -40,13 +40,16 @@ from db import (
     ergebnisse_je_teilnehmer,
     leistungsklasse_label,
     list_teilnehmer,
+    neue_po_gilt_fuer_veranstaltung,
     sortierschluessel_text,
     pruefung_sortierschluessel,
     termine_ordner,
 )
 from shs_core import (
     ABBRUCH_GRUENDE,
+    ABBRUCH_GRUENDE_2027,
     ANZEIGE_MAX,
+    DQ_GRUENDE,
     SUCHE_MAX,
 )
 from desktop_darstellung import (
@@ -69,9 +72,11 @@ from desktop_ergebnis_zellen import (
     _ablehnungsgrund,
     _AbbruchDelegate,
     _AbbruchItem,
+    _dq_bezeichnung,
+    _dq_grund_aus_db,
+    _DqDelegate,
+    _DqItem,
     _ErgebnisTabelle,
-    _HakenDelegate,
-    _HakenItem,
     _info_item,
     _PunkteDelegate,
     _PunkteFeld,
@@ -117,14 +122,18 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # bedeutet "noch nicht eingetragen" (None) - kein Platzhalterwert wie zuvor "-1",
         # damit die Felder ohne Vorbelegung wirklich leer erscheinen.
         self._teilnehmer_je_zeile: list[dict] = []
-        # Seit O8 (19.10.2026) Zellen statt Eingabefelder, siehe _PunkteItem/_HakenItem.
+        # Seit O8 (19.10.2026) Zellen statt Eingabefelder, siehe _PunkteItem.
         self._boxen_je_zeile: list[dict[str, tuple[_PunkteItem, _PunkteItem]]] = []
         self._geladen_je_zeile: list[dict[str, tuple[int | None, int | None]]] = []
         # Nutzerwunsch (21.09.): analog zu den Punktezellen oben, aber für "Disqualifiziert"
-        # (Häkchen) und "Abbruch" (Auswahlliste mit Grund, R7) je Zeile; geladen als
-        # (Disqualifiziert, Abbruchgrund oder None).
-        self._status_boxen_je_zeile: list[tuple[_HakenItem, _AbbruchItem]] = []
-        self._status_geladen_je_zeile: list[tuple[bool, str | None]] = []
+        # und "Abbruch" (je eine Auswahlliste mit Grund, R7/PO5) je Zeile; geladen als
+        # (DQ-Grund, Abbruchgrund) - je None, "ohne_grund" oder ein Code.
+        self._status_boxen_je_zeile: list[tuple[_DqItem, _AbbruchItem]] = []
+        self._status_geladen_je_zeile: list[tuple[str | None, str | None]] = []
+        # PO1-PO5: gilt für den geöffneten Termin die neue PO? Bei jedem Laden neu bestimmt.
+        self._neue_po = False
+        # PO3: Namen der beim letzten Speichern automatisch mit disqualifizierten Starts.
+        self._auch_disqualifiziert: list[str] = []
         # Zählt jeden Neuaufbau der Zeilen (offene Punkte O7): Tests prüfen damit „nicht neu
         # aufgebaut“, ohne sich auf einzelne Eingabe-Widgets zu verlassen.
         self.aufbau_kennung = 0
@@ -171,8 +180,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # ItemIsEditable). Bearbeiten (O8, Marco 18.10.2026): in einer markierten Zelle
         # lostippen, Doppelklick, zweiter Klick oder F2; Enter übernimmt und bleibt in der
         # Zelle, die Leertaste schaltet das Häkchen „Disqualifiziert“ bzw. klappt die
-        # Abbruch-Auswahlliste auf (R7). Tab springt durch die bedienbaren Zellen
-        # (siehe _ErgebnisTabelle.moveCursor).
+        # Abbruch-Auswahlliste auf (R7) - seit PO5 auch die Auswahl „Disqualifiziert“. Tab
+        # springt durch die bedienbaren Zellen (siehe _ErgebnisTabelle.moveCursor).
         self.tabelle.setEditTriggers(
             QAbstractItemView.AnyKeyPressed | QAbstractItemView.DoubleClicked
             | QAbstractItemView.SelectedClicked | QAbstractItemView.EditKeyPressed
@@ -183,11 +192,13 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         punkte_delegate = _PunkteDelegate(self)
         for spalte in sorted(_PUNKTESPALTEN):
             self.tabelle.setItemDelegateForColumn(spalte, punkte_delegate)
-        haken_delegate = _HakenDelegate(self.tabelle)
-        self.tabelle.setItemDelegateForColumn(_DQ_SPALTE, haken_delegate)
-        self.tabelle.setItemDelegateForColumn(_ABBRUCH_SPALTE, _AbbruchDelegate(self.tabelle))
+        # PO5 (Marco 15.12.2026): Disqualifiziert mit Grund - Auswahlliste wie beim Abbruch.
+        self.tabelle.setItemDelegateForColumn(_DQ_SPALTE, _DqDelegate(self.tabelle))
+        self.tabelle.setItemDelegateForColumn(
+            _ABBRUCH_SPALTE, _AbbruchDelegate(self.tabelle, neue_po=lambda: self._neue_po))
         # UX-Test 03.11.2026, X5: Die Abbruch-Auswahl öffnet schon beim ERSTEN Klick (vorher
-        # markierte der erste Klick nur, 5 von 6 Personas suchten danach).
+        # markierte der erste Klick nur, 5 von 6 Personas suchten danach). Seit PO5 auch die
+        # Auswahl „Disqualifiziert“.
         self.tabelle.clicked.connect(self._abbruch_mit_einem_klick)
         self.tabelle.itemChanged.connect(self._zelle_geaendert)
         # Sortierpfeil wie im Teilnehmer-Reiter (Teil 3 Nr. 7) - die Richtung setzt
@@ -389,33 +400,35 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         return dq_box.isChecked(), abbruch_box.isChecked()
 
     def abbruch_grund(self, zeile: int) -> str | None:
-        """R7: angezeigter Abbruchgrund (Code aus ABBRUCH_GRUENDE, "ohne_grund" oder None)."""
+        """R7: angezeigter Abbruchgrund (Code aus shs_core.ALLE_ABBRUCH_CODES, "ohne_grund" oder None)."""
         return self._status_boxen_je_zeile[zeile][1].grund()
 
-    def status_setzen(self, zeile: int, dq: bool | None = None, abbruch: bool | str | None = None) -> None:
-        """Setzt Disqualifiziert/Abbruch wie ein Klick des Anwenders (None = unverändert).
-        `abbruch` als Code aus ABBRUCH_GRUENDE wählt einen Grund (R7), True/False wie ein
-        Häkchen (True = Abbruch ohne Grund)."""
+    def dq_grund(self, zeile: int) -> str | None:
+        """PO5: angezeigter Grund der Disqualifikation (Code aus DQ_GRUENDE, "ohne_grund" oder None)."""
+        return self._status_boxen_je_zeile[zeile][0].grund()
+
+    def status_setzen(self, zeile: int, dq: bool | str | None = None, abbruch: bool | str | None = None) -> None:
+        """Setzt Disqualifiziert/Abbruch wie eine Auswahl des Anwenders (None = unverändert).
+        Ein Code (Abbruch: shs_core.ALLE_ABBRUCH_CODES, R7; Disqualifiziert: DQ_GRUENDE, PO5)
+        wählt einen Grund, True/False wie ein Häkchen (True = ohne Grund)."""
         self.tabelle.offenen_editor_beenden()
-        dq_box, abbruch_box = self._status_boxen_je_zeile[zeile]
-        if dq is not None:
-            dq_box.setChecked(dq)
-        if isinstance(abbruch, str):
-            abbruch_box.setGrund(abbruch)
-        elif abbruch is not None:
-            abbruch_box.setChecked(abbruch)
+        for box, wert in zip(self._status_boxen_je_zeile[zeile], (dq, abbruch)):
+            if isinstance(wert, str):
+                box.setGrund(wert)
+            elif wert is not None:
+                box.setChecked(wert)
 
-    def _status_der_zeile(self, row: int) -> tuple[bool, str | None]:
-        """(Disqualifiziert, Abbruchgrund) wie angezeigt - Vergleichsform zu
-        _status_geladen_je_zeile (R7)."""
+    def _status_der_zeile(self, row: int) -> tuple[str | None, str | None]:
+        """(DQ-Grund, Abbruchgrund) wie angezeigt - Vergleichsform zu
+        _status_geladen_je_zeile (R7, PO5); je None, "ohne_grund" oder ein Code."""
         dq_box, abbruch_box = self._status_boxen_je_zeile[row]
-        return dq_box.isChecked(), abbruch_box.grund()
+        return dq_box.grund(), abbruch_box.grund()
 
-    @staticmethod
-    def _punkte_gesperrt(status: tuple[bool, str | None]) -> bool:
-        """Punkte gesperrt bei Disqualifiziert und Abbruch ohne Grund; mit Grund gilt eine
-        Teilbewertung, die Punkte bleiben eingebbar (R7, Marco 01.11.2026)."""
-        return bool(status[0]) or status[1] == _ABBRUCH_OHNE_GRUND
+    def _punkte_gesperrt(self, status: tuple[str | bool | None, str | None]) -> bool:
+        """Punkte gesperrt bei Disqualifiziert und (nur nach der bisherigen PO) Abbruch ohne Grund;
+        mit Grund gilt eine Teilbewertung, die Punkte bleiben eingebbar (R7, Marco 01.11.2026).
+        Ab der neuen PO zählt auch ein Abbruch ohne Grund als Teilbewertung (Marco 15.12.2026)."""
+        return bool(status[0]) or (status[1] == _ABBRUCH_OHNE_GRUND and not self._neue_po)
 
     def zelle_gesperrt(self, zeile: int, disziplin: str) -> bool:
         """True, solange BEIDE Punktezellen der Disziplin wegen Disqualifiziert/Abbruch
@@ -490,6 +503,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # Vor dem Lesen merken, damit eine Änderung während des Aufbaus beim nächsten
         # Tabwechsel noch einen Neuaufbau auslöst.
         self._geladener_datenstand = self._datenstand()
+        # PO4: Abbruchgründe und ihre Einträge hängen vom Datum der Veranstaltung ab.
+        self._neue_po = neue_po_gilt_fuer_veranstaltung(self.conn)
         self._teilnehmer_je_zeile = list_teilnehmer(self.conn, nur_teilnehmende=True)
         if self._sortierspalte in _SORTIERSPALTEN_AUS_STAMMDATEN:
             # Sortierung nach Stammdaten: vor dem Aufbau sortieren, dann nur EIN Aufbau
@@ -528,7 +543,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
     def _zeilen_aufbauen(
         self,
         werte_override: dict[int, dict[str, tuple[int | None, int | None]]] | None = None,
-        status_override: dict[int, tuple[bool, str | None]] | None = None,
+        status_override: dict[int, tuple[str | None, str | None]] | None = None,
     ) -> list[str]:
         """Baut die Tabellenzeilen aus `self._teilnehmer_je_zeile` (in dessen aktueller
         Reihenfolge) komplett neu auf - gemeinsam genutzt von _neu_laden() (also
@@ -686,21 +701,21 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             geladen[disziplin] = (suche_wert, anzeige_wert)
         return boxen, geladen
 
-    def _statuszellen_fuellen(self, row: int, t: dict, aktuell: dict, status_override: dict) -> tuple[bool, str | None]:
+    def _statuszellen_fuellen(self, row: int, t: dict, aktuell: dict,
+                              status_override: dict) -> tuple[str | None, str | None]:
         """Zellen Disqualifiziert, Abbruch und Status einer Zeile; liefert die angezeigten Werte
-        (Disqualifiziert, Abbruchgrund)."""
-        # Disqualifiziert/Abbruch (Nutzerwunsch 21.09.): zwei unabhängige Status -
-        # Disqualifiziert als Häkchen (_HakenDelegate), Abbruch mit Grund (R7,
-        # _AbbruchItem/_AbbruchDelegate).
-        db_disqualifiziert = bool(aktuell.get("disqualifiziert"))
+        (DQ-Grund, Abbruchgrund)."""
+        # Disqualifiziert/Abbruch (Nutzerwunsch 21.09.): zwei unabhängige Status, beide mit
+        # Grund (Abbruch seit R7, Disqualifiziert seit PO5) - _DqItem/_AbbruchItem.
+        db_disqualifiziert = _dq_grund_aus_db(aktuell)
         db_abbruch = _abbruch_grund_aus_db(aktuell)  # R7: Grund statt Häkchen
         angezeigt_dq, angezeigt_abbruch = status_override.get(
             t["id"], (db_disqualifiziert, db_abbruch)
         )
 
-        dq_box = _HakenItem(angezeigt_dq)
+        dq_box = _DqItem(angezeigt_dq)
         self.tabelle.setItem(row, _DQ_SPALTE, dq_box)
-        abbruch_box = _AbbruchItem(angezeigt_abbruch)
+        abbruch_box = _AbbruchItem(angezeigt_abbruch, neue_po=self._neue_po)
         self.tabelle.setItem(row, _ABBRUCH_SPALTE, abbruch_box)
 
         self._status_boxen_je_zeile.append((dq_box, abbruch_box))
@@ -837,15 +852,23 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 minima.append(max(minimum_punkte, header_zeilen_breite(c)))
                 harte_minima.append(minimum_punkte)
             elif c == _DQ_SPALTE:
-                minima.append(max(44, header_zeilen_breite(c)))
-                harte_minima.append(44)
+                # PO5: Auswahlliste wie beim Abbruch. Mindestens „ja“ mit Pfeil; ein längerer
+                # Grund endet bei wenig Platz mit „…“ (voll im Tooltip), damit die Tabelle weiter
+                # ohne Querscrollen passt.
+                dq_breite = max(44, self.tabelle.fontMetrics().horizontalAdvance("ja") + 48)
+                natuerlich[c] = max(natuerlich[c], max(
+                    self.tabelle.fontMetrics().horizontalAdvance(text) for text, _ in DQ_GRUENDE.values()) + 48)
+                minima.append(max(dq_breite, header_zeilen_breite(c)))
+                harte_minima.append(dq_breite)
             elif c == _ABBRUCH_SPALTE:
                 # R7: Platz für den Grund ("Verletzung Hund").
                 # + Pfeil der offenen Auswahlliste (Verifikation R7, Befund 8).
                 # UX-Test 03.11.2026, X5: + Platz für den Pfeil der zugeklappten Zelle.
-                # UX-Test 2026-11, T3: längster Grund aus der Liste statt eines festen Textes.
+                # UX-Test 2026-11, T3: längster Grund aus der Liste statt eines festen Textes
+                # (PO4: aus der alten und der neuen PO).
                 abbruch_breite = max(
-                    self.tabelle.fontMetrics().horizontalAdvance(text) for text, _ in ABBRUCH_GRUENDE.values()
+                    self.tabelle.fontMetrics().horizontalAdvance(text)
+                    for text, _ in (*ABBRUCH_GRUENDE.values(), *ABBRUCH_GRUENDE_2027.values())
                 ) + 48
                 minima.append(max(abbruch_breite, header_zeilen_breite(c)))
                 harte_minima.append(abbruch_breite)
@@ -1105,7 +1128,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         return punkte_geaendert or status_geaendert
 
     def _status_umgeschaltet(self, row: int) -> None:
-        """Reagiert auf eine Änderung von Disqualifiziert (Häkchen) bzw. Abbruch
+        """Reagiert auf eine Änderung von Disqualifiziert (Auswahlliste, PO5) bzw. Abbruch
         (Auswahlliste, R7): sperrt/leert bei Bedarf die Punktezellen dieser Zeile und
         aktualisiert den Gespeichert-Status. Nur beim Übergang gesperrt -> entsperrt werden
         die Felder zuvor wieder mit dem zuletzt aus der DB geladenen Stand befüllt statt leer
@@ -1231,7 +1254,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self._zu_hoch_merken(row)
 
     def _abbruch_mit_einem_klick(self, index) -> None:
-        if index.column() != _ABBRUCH_SPALTE:
+        if index.column() not in (_ABBRUCH_SPALTE, _DQ_SPALTE):
             return
         flags = index.flags()
         if flags & Qt.ItemIsEnabled and flags & Qt.ItemIsEditable:
@@ -1337,7 +1360,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                     # in Tinte statt Grün (kein normales Ergebnis) und nur das kurze Wort, das auch in
                     # der schmalen Spalte ganz passt; der Grund steht in der Abbruch-Spalte daneben,
                     # alles zusammen im Tooltip („gespeichert: Abbruch: …“).
-                    kurz = "disqualifiziert" if text == "disqualifiziert" else "Abbruch"
+                    kurz = "disqualifiziert" if text.startswith("disqualifiziert") else "Abbruch"
                     status_item.setText(kurz)
                     status_item.setIcon(symbol("check", "TEXT"))
                     status_item.setForeground(_farbe("TEXT"))
@@ -1350,6 +1373,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         """UX-Test 2026-11, T3: Disqualifiziert und Abbruch stehen ausdrücklich im Status -
         vorher stand dort nur „gespeichert“, und die Zeile wirkte wie ein normales Ergebnis."""
         disqualifiziert, grund = self._status_geladen_je_zeile[row]
+        if disqualifiziert in DQ_GRUENDE:  # PO5: mit Grund
+            return f"disqualifiziert: {_dq_bezeichnung(disqualifiziert)}"
         if disqualifiziert:
             return "disqualifiziert"
         if grund == _ABBRUCH_OHNE_GRUND:

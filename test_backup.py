@@ -1135,6 +1135,33 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
         row = conn.execute("SELECT suche_truemmerfeld, abbruch FROM ergebnisse WHERE teilnehmer_id = ?", (tid,)).fetchone()
         self.assertEqual((row["suche_truemmerfeld"], row["abbruch"]), (40, 0))
 
+    def test_ergebnis_unterschiede_kopie_ohne_neue_po_spalten(self):
+        """PO4/PO5 (Marco 15.12.2026): Eine Kopie bis 1.0.65 hat abbruch_grund, aber weder abbruch_grund_neu noch
+        dq_grund. Der Abbruch wird trotzdem verglichen (fehlende abbruch_grund_neu gilt als leer) und lässt sich
+        zurückholen; dabei verschwindet ein Grund der neuen PO aus der aktuellen Datei."""
+        import sqlite3
+
+        from db import ergebnis_unterschiede, ergebnis_werte_wiederherstellen, setze_ergebnis_status
+
+        conn, _pfad = self._termin("Aktuell")
+        tid = add_teilnehmer(conn, NeuerTeilnehmer(
+            nachname="Muster", vorname="Ina", rufname_hund="Rex", art="ED", stufe=1, disziplin="Trümmerfeld"))
+        setze_ergebnis_status(conn, tid, False, True, abbruch_grund="fehlverhalten")
+        alt = sqlite3.connect(":memory:")
+        self.addCleanup(alt.close)
+        alt.row_factory = sqlite3.Row
+        alt.execute("CREATE TABLE ergebnisse (teilnehmer_id INTEGER PRIMARY KEY, suche_truemmerfeld INTEGER, "
+                    "anzeige_truemmerfeld INTEGER, disqualifiziert INTEGER, abbruch INTEGER, abbruch_grund TEXT)")
+        alt.execute("INSERT INTO ergebnisse VALUES (?, NULL, NULL, 0, 1, 'krankheit')", (tid,))
+        alt.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund)")
+        alt.execute("INSERT INTO teilnehmer VALUES (?, 'Muster', 'Ina', 'Rex')", (tid,))
+        werte = {w["schluessel"] for w in ergebnis_unterschiede(alt, conn)[0]["werte"]}
+        self.assertEqual(werte, {"abbruch"})  # dq_grund fehlt in der Kopie und wird übersprungen
+        self.assertEqual(ergebnis_werte_wiederherstellen(conn, alt, [(tid, "abbruch")]), 1)
+        row = conn.execute("SELECT abbruch, abbruch_grund, abbruch_grund_neu FROM ergebnisse WHERE teilnehmer_id = ?",
+                           (tid,)).fetchone()
+        self.assertEqual(tuple(row), (1, "krankheit", None))
+
     def test_ergebnisse_aus_kopie_nur_fuer_denselben_teilnehmer(self):
         """Sicherheitskorrektur D-5: Die ID allein genügt nicht; Name und Hund müssen übereinstimmen
         (ohne Groß-/Kleinschreibung und überzählige Leerzeichen). Sonst wird nichts angeboten und

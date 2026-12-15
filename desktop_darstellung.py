@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 from PySide6.QtCore import QPointF, QSettings, Qt
 from PySide6.QtGui import (
@@ -380,9 +381,29 @@ def _qss_url(pfad: str) -> str:
 _haken_geschrieben: set[str] = set()
 
 
+# Unter Windows hält ein anderer Prozess (Virenscanner, Suchindex) eine frisch geschriebene Datei
+# manchmal kurz offen; os.replace scheitert dann mit PermissionError. Einmaliger Testfehlschlag am
+# 15.12.2026, nicht nachstellbar (Marco: absichern). Wenige kurze Wiederholungen statt Aufgeben.
+_ERSETZEN_VERSUCHE = 3
+_ERSETZEN_PAUSE_S = 0.05
+
+
+def _ersetzen_mit_wiederholung(quelle: str, ziel: str) -> None:
+    """os.replace, bei PermissionError (Datei kurz gesperrt) bis zu _ERSETZEN_VERSUCHE Versuche mit
+    kurzer Pause. Andere Fehler und der letzte PermissionError gehen an den Aufrufer."""
+    for versuch in range(1, _ERSETZEN_VERSUCHE + 1):
+        try:
+            os.replace(quelle, ziel)
+            return
+        except PermissionError:
+            if versuch == _ERSETZEN_VERSUCHE:
+                raise
+            time.sleep(_ERSETZEN_PAUSE_S)
+
+
 def _bild_speichern(bild: QImage, pfad: str) -> bool:
-    """Speichert ein PNG erst in eine Temp-Datei und setzt es dann per os.replace an seinen
-    Platz; True bei Erfolg. Scheitert das (Ordner nicht beschreibbar), bleibt keine
+    """Speichert ein PNG erst in eine Temp-Datei und setzt es dann per os.replace (mit kurzer
+    Wiederholung bei Sperre, _ersetzen_mit_wiederholung) an seinen Platz; True bei Erfolg. Scheitert das (Ordner nicht beschreibbar), bleibt keine
     Zwischendatei liegen. Gemeinsam für Häkchen, Pfeile und desktop_gemeinsam.symbol_png."""
     try:
         os.makedirs(os.path.dirname(pfad), exist_ok=True)
@@ -391,7 +412,7 @@ def _bild_speichern(bild: QImage, pfad: str) -> bool:
     zwischen = f"{pfad}.{os.getpid()}.tmp"
     try:
         if bild.save(zwischen, "PNG"):
-            os.replace(zwischen, pfad)
+            _ersetzen_mit_wiederholung(zwischen, pfad)
             return True
     except OSError:
         pass
@@ -421,8 +442,8 @@ def _strich_bild(punkte: list[tuple[float, float]], farbe: str, groesse: int, br
 
 def _haken_bild_bereitstellen(farbe: str = "#FFFFFF") -> None:
     """Zeichnet das Häkchen für _QSS_CHECKBOX_ZUSATZ in der Schriftfarbe auf dem Akzent
-    einmal je Programmlauf neu als PNG (erst in eine Temp-Datei, dann per os.replace an
-    seinen Platz). Scheitert das (Ordner nicht beschreibbar), bleibt die angehakte Box nur
+    einmal je Programmlauf neu als PNG (erst in eine Temp-Datei, dann per os.replace mit
+    kurzer Wiederholung bei Sperre an seinen Platz). Scheitert das (Ordner nicht beschreibbar), bleibt die angehakte Box nur
     akzentfarbig gefüllt - kein Grund, den Programmstart oder den Designwechsel abzubrechen."""
     pfad = _haken_pfad_fuer(farbe)
     if pfad in _haken_geschrieben:

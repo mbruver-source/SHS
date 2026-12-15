@@ -710,11 +710,12 @@ def _ergebnis_tab_gezeigt(qtbot, conn):
     return tab
 
 
-def _abbruch_auswahl(qtbot, tab, zeile: int, text: str) -> None:
-    """Öffnet die Auswahlliste der Abbruch-Zelle per Leertaste und wählt `text` (R7)."""
+def _abbruch_auswahl(qtbot, tab, zeile: int, text: str, spalte: int = _ABBRUCH_SPALTE) -> None:
+    """Öffnet die Auswahlliste der Abbruch-Zelle (oder seit PO5 mit spalte=_DQ_SPALTE der Zelle
+    Disqualifiziert) per Leertaste und wählt `text` (R7)."""
     from PySide6.QtWidgets import QComboBox
 
-    tab.tabelle.setCurrentCell(zeile, _ABBRUCH_SPALTE)
+    tab.tabelle.setCurrentCell(zeile, spalte)
     qtbot.keyClick(tab.tabelle, Qt.Key_Space)
     # Ein zuvor geschlossener Editor kann noch auf deleteLater warten - nur der sichtbare zählt.
     editoren = [c for c in tab.tabelle.viewport().findChildren(QComboBox) if c.isVisible()]

@@ -1015,6 +1015,47 @@ def test_haken_bild_fehlschlag_hinterlaesst_keine_zwischendatei(darstellung_spei
     assert not darstellung._haken_geschrieben
 
 
+def test_haken_bild_kurz_gesperrte_datei_wird_trotzdem_ersetzt(darstellung_speicher, monkeypatch, tmp_path):
+    """15.12.2026 (Marco: absichern): Hält ein anderer Prozess die Datei kurz offen (PermissionError),
+    versucht _bild_speichern es erneut; bleibt sie gesperrt, gibt es nach drei Versuchen auf."""
+    import desktop_darstellung as darstellung
+    from PySide6.QtGui import QImage
+
+    ziel = tmp_path / "haken.png"
+    monkeypatch.setattr(darstellung, "_haken_pfad", lambda: str(ziel).replace("\\", "/"))
+    monkeypatch.setattr(darstellung, "_haken_geschrieben", set())
+    monkeypatch.setattr(darstellung, "_ERSETZEN_PAUSE_S", 0)
+    echtes_replace = darstellung.os.replace
+    versuche = []
+
+    def einmal_gesperrt(quelle, ziel_pfad):
+        versuche.append(1)
+        if len(versuche) == 1:
+            raise PermissionError(13, "gesperrt")
+        echtes_replace(quelle, ziel_pfad)
+
+    monkeypatch.setattr(darstellung.os, "replace", einmal_gesperrt)
+    darstellung._haken_bild_bereitstellen()
+    assert len(versuche) == 2
+    assert QImage(str(ziel)).width() == 32
+    assert list(tmp_path.iterdir()) == [ziel]
+
+    # Dauerhaft gesperrt: drei Versuche, kein Bild, keine Zwischendatei.
+    ziel.unlink()
+    monkeypatch.setattr(darstellung, "_haken_geschrieben", set())
+    versuche.clear()
+
+    def immer_gesperrt(_quelle, _ziel):
+        versuche.append(1)
+        raise PermissionError(13, "gesperrt")
+
+    monkeypatch.setattr(darstellung.os, "replace", immer_gesperrt)
+    darstellung._haken_bild_bereitstellen()
+    assert len(versuche) == 3
+    assert list(tmp_path.iterdir()) == []
+    assert not darstellung._haken_geschrieben
+
+
 def test_standardknoepfe_deutsch(qapp):
     """UX-Test 02.10.2026, U6: Standardknöpfe erscheinen deutsch (Ja/Nein/Abbrechen), auch
     ohne mitgelieferte qtbase_de.qm; andere Texte bleiben unverändert."""

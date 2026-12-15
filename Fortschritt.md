@@ -2,6 +2,15 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 15.12.2026: Testname ersetzt (Marco)
+
+- Anlass: Die Gegenprüfung zu PO6 nannte einen Personennamen in den Testdaten, der seit dem ersten Commit
+  in `test_db.py` (1×) und `test_pdf_export.py` (5×) stand. Marco: ersetzen (Regel „Keine echten Namen“).
+  Jetzt erfunden „Musterfrau, Erika“ mit Hund „Bella“; `git grep` findet den alten Namen nirgends mehr.
+  Betroffene Tests grün.
+- Der Vereins- und Ortsname der Testdaten (austragender Verein) bleibt auf Marcos Entscheidung unverändert.
+- Ältere Commits enthalten den Namen weiterhin (öffentliche Git-Historie); umgeschrieben wird sie nicht.
+
 ## 15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)
 
 - **Rückmeldung:** Marco hat die neue „VDH PO-SHS“ übergeben (gültig ab 01.01.2027, beschlossen
@@ -16,6 +25,103 @@
   über die Summe der Suchpunkte?), PO2 (Hinweisgrenze), PO3 (DQ auf die zweite ED übertragen?), PO5
   (Auswahlfeld für den DQ-Grund?).
 - Geändert: `PO_01012027.md`, `OFFEN.md` (Abschnitt PO). Kein Programmcode.
+- **Rückfragen geklärt (Marco, 15.12.2026):** PO1: im Dreikampf zählt die Summe der drei
+  Suchleistungen. PO2: je Hund zwei Meldungen in Einzeldisziplinen oder ein Dreikampf, keine Mischung.
+  PO3: ja, eine DQ trifft alle Starts des Hundes. PO4: umsetzen. PO5: ja, Auswahlfeld für den DQ-Grund.
+  Alle fünf werden umgesetzt, wirksam ab Prüfungsdatum 01.01.2027.
+- **Datenmodell (Marco, 15.12.2026):** Neue Spalten `abbruch_grund_neu` (Abbruchgründe der neuen PO; der
+  CHECK der Spalte `abbruch_grund` in Dateien ab 1.0.55 lässt keine neuen Werte zu, deshalb kein Umbau) und
+  `dq_grund`. Abbruchgründe ab 2027: die bisherigen vier plus „Fehlverhalten“, Einträge laut neuer PO; bei
+  „Verletzung HF“ abweichend „Abbruch wegen Krankheit des Hundeführers“. Ab 2027 gilt auch ein Abbruch ohne
+  Grund (Altdaten) als Teilbewertung. Der PO3-Hinweis steht nur in der Statuszeile, kein Meldungsfenster.
+- **Umsetzung (noch nicht ausgeliefert, kein Commit):**
+  - Kern/Daten (`shs_core.py`, `db_ergebnisse.py`, `db_stamm.py`, `db_verbindung.py`, `db.py`): Rangliste mit
+    Suchpunkten (`suchpunkte`, `suchpunkte_entschieden`), `neue_po_gilt`, Grundkataloge
+    (`ABBRUCH_GRUENDE_2027`, `DQ_GRUENDE`), `setze_ergebnis_status(..., dq_grund=)` überträgt eine DQ nach
+    neuer PO auf alle Starts des Hundes (`weitere_starts_des_hundes`, Schlüssel Nachname/Vorname/Rufname),
+    Mehrfachmelde-Hinweis nach neuer PO.
+  - Desktop: „Disqualifiziert“ ist jetzt eine Auswahlliste mit Grund (`_DqItem`/`_DqDelegate` statt
+    Häkchen), Abbruchliste je Datum, PO3-Hinweis in der Statuszeile, Auswertungs-Hinweis zur Suchleistung,
+    Hilfe und Demo-Schritte.
+  - Web: DQ-Grund-Auswahl in Einzelseite, Tabelle und Bogen, Abbruchgründe je Datum, PO3-Hinweis, neue
+    Spalten in der Ergebnis-API.
+  - PDF (Bewertungsbogen, Ergebnisliste) und Abgleich Desktop/Web (`db_sync.py`; ein älterer Server ohne
+    `dq_grund` lässt den Grund der Datei stehen).
+  - Handbuch, `Architektur.md`, `UML.md`, `Modulreferenz.md`, `PO_01012027.md`.
+  - Verträglichkeit: Ältere Versionen (bis 1.0.65) zeigen einen Abbruch mit „Fehlverhalten“ als Abbruch
+    ohne Grund und kennen den DQ-Grund nicht.
+- **Verifikation (15.12.2026):** Suite grün (1810), drei Fehler bei PO3 gefunden. Umgesetzt mit Marcos Go
+  (Punkte 1–4):
+  1. Abgleich und Veröffentlichen übertragen den Status 1:1 (`setze_ergebnis_status(..., weitergeben=False)`),
+     eine im Web je Start zurückgenommene DQ kommt nicht zurück.
+  2. Übertragen wird nur, wenn ein Start neu disqualifiziert wird; eine Rücknahme je Start hält. Am Desktop
+     geht eine ungespeicherte Rücknahme beim „Alle speichern“ nicht mehr verloren. Von Hand gesetzte
+     DQ-Gründe bleiben je Start.
+  3. Datumsverlegung über den Stichtag ändert bestehende DQs nicht; Hinweis im Handbuch.
+  4. Ein älterer Server ohne `abbruch_grund_neu` lässt einen Grund der neuen PO in der Datei stehen.
+  Gegenprüfung: behoben, keine neuen Fehler.
+- **Punkte 5 bis 9 (Marco 15.12.2026, „wie vorgeschlagen“):**
+  5. Schon disqualifizierte weitere Starts bleiben bei PO3 unberührt und behalten ihren Grund.
+  6. Web-Tabelle: Ändert dasselbe Formular einen Start, der eben mit disqualifiziert wurde, steht statt
+     „von jemand anderem geändert“ jetzt „eben mit disqualifiziert (gleicher Hund)“ (`_EBEN_MIT_DQ_TEXT`).
+  7. `OFFEN.md`, `PO_01012027.md`, `UML.md` (`_GrundItem`, PO3 im Ablauf, Suchpunkte), `Modulreferenz.md`
+     nachgezogen; ungenutzter Import entfernt; Test für Kopien bis 1.0.65 ohne die neuen Spalten.
+  8. Neue Spalten in fremden Termin-Dateien ungeprüft: bleibt so, [C46](entscheidungen/C46-neue-po-spalten-in-fremden-terminen-ungeprueft.md).
+  9. Rücknahme und neue DQ desselben Hundes in einem „Alle speichern“: bleibt so, [C47](entscheidungen/C47-po3-ruecknahme-und-neue-dq-im-selben-speichern.md).
+  Gegenprüfung: Punkt 6 hätte einen echten fremden Punktekonflikt verschluckt, wenn der mit
+  disqualifizierte Start in der Tabelle VOR dem auslösenden steht; korrigiert (ersetzt werden nur Zeilen,
+  die beim Bearbeiten schon mit disqualifiziert waren), mit Test. Neue Screenshots: Ergebniserfassung
+  Desktop (`handbuch_ergebniserfassung`, `ergebniserfassung`), Web-Tabelle und Online-Bogen. Suite grün
+  (1816); ein Lauf davor scheiterte einmalig an `test_gui_darstellung::test_haken_bild_wird_je_lauf_neu_geschrieben`
+  (nicht reproduzierbar, Datei unverändert).
+- **Häkchen-Bild bei kurz gesperrter Datei (Marco 15.12.2026: Ursache untersuchen, dann absichern):** Nicht
+  nachstellbar (über 14.000 Einzelläufe, auch vier parallel, und zehn volle Läufe der Testdatei fehlerfrei; Suite
+  läuft die Dateien nacheinander; Defender-Protokoll ohne Eintrag). Vermutete Ursache: ein anderer Prozess
+  (Virenscanner, Suchindex) hält die frisch geschriebene Datei kurz offen, `os.replace` scheitert, das Programm
+  fällt still auf die Box ohne Häkchen zurück. Abhilfe: `desktop_darstellung._ersetzen_mit_wiederholung` versucht
+  das Ersetzen bei `PermissionError` bis zu dreimal mit 50 ms Pause (gilt für Häkchen, Pfeile und Symbole aus
+  `_bild_speichern`); neuer Test `test_haken_bild_kurz_gesperrte_datei_wird_trotzdem_ersetzt`.
+- **PO6, Verleitungen auf dem Bewertungsbogen und Behältnis-Bedarf (Marco 15.12.2026):**
+  - **Entscheidung:** Ab Prüfungsdatum 01.01.2027 stehen auf dem Bogen (PDF und Online-Bogen) die
+    Aufzählungspunkte der neuen PO (12.1 bis 12.3) zu Verleitungen und materialähnlichen Gegenständen im
+    Wortlaut, bei Platzmangel kleiner. Bedarfsliste: Ohne separate Behältnisse bleibt es in LK 3 bei 10
+    Behältnissen; mit separaten Behältnissen kommen je Person 3 Verleitungs-Behältnisse hinzu statt 1 (leere
+    bleiben 9). Alte PO unverändert.
+  - **Umsetzung (noch nicht ausgeliefert, kein Commit):** `db_verbindung.VERLEITUNGEN_2027` und
+    `verleitungen(neue_po)` (über `db.py` exportiert), genutzt von `pdf_export._bewertungsabschnitt` (neue
+    Hinweise in 7 Punkt, `_HINWEIS_PO6`) und `app_web.bewertungsbogen`. `berechne_behaeltnis_bedarf` zählt ab der
+    neuen PO 3 Material-Verleitungen je Teilnehmer (Zeile „LK 3 mit separaten Behältnissen“),
+    `behaeltnis_bedarf_hinweis` und `behaeltnis_bedarf_spalten` liefern Hinweis und Spaltenköpfe für Reiter
+    „Übersicht“ und Richter-Bedarf-PDF. Hilfe, Handbuch und `PO_01012027.md` ergänzt. Tests für beide Seiten des
+    Stichtags (`test_db`, `test_pdf_export` inkl. der festen Seitenzahlen, `test_app_web`, `test_gui_auswertung`).
+    Beim Prüfen fiel auf: Schon der längere Abbruch-Eintrag der neuen PO (PO4) braucht auf DK-Seite 2 eine Zeile
+    mehr; neuer Grenzfalltest über alle Abbruch- und DQ-Gründe der neuen PO.
+  - Screenshot `handbuch_web_bewertungsbogen` nicht neu: Die Demo spielt am 14.11.2026 (alte PO), der Bogen ist
+    dort unverändert.
+  - **Rückfragen geklärt (Marco 15.12.2026):** (1) leere Behältnisse in LK 3 mit separaten Behältnissen bleiben 9
+    (Positionen − 1), dazu 3 Verleitungs-Behältnisse je Person; (2) Bogen mit dem vollständigen Wortlaut, auch der
+    Anleitung zur Eigengeruchsverleitung und „die Verleitungseimer/-behältnisse werden variabel positioniert“, LK 1
+    ohne Zeile; (3) Zeilenname „LK 3 mit separaten Behältnissen“ und `BEHAELTNIS_KAMMERN[3] = 5` bleiben;
+    (4) Schrift ab der neuen PO einheitlich 7 Punkt.
+  - **Nacharbeit nach Verifikation (Marco: alle Kleinigkeiten mitmachen):** vollständiger Wortlaut in
+    `VERLEITUNGEN_2027` (Trennzeichen „ • “), Spaltenkopf ab der neuen PO „materialähnliche Gegenstände“, Kommentar
+    in `pdf_export.py` und Anordnung in `db_verbindung.py` bereinigt, Test für den vollständigen Wortlaut und für
+    fehlendes/unlesbares Datum (alte PO). Die Zeilenenden von `test_gui_ergebnis.py` waren im Arbeitsstand gemischt
+    und sind jetzt einheitlich LF (Inhalt unverändert); Git normalisiert per autocrlf beim Auschecken, sonst wurde
+    nichts umgestellt.
+  - **Platz auf DK-Seite 2:** Mit dem vollständigen Wortlaut lief Seite 2 im Grenzfall (längste Notizen, Abbruch-
+    oder DQ-Grund) bei LK 2/3 um etwa 13 pt über. Vorgeschlagen: (a) Schreibfläche 27 mm, (b) 5 Punkt, (c) PDF-Text
+    kürzen. **Entscheidung (Marco 15.12.2026): (c).** Umsetzung: `VERLEITUNGEN_2027_PDF` (Auswahl über
+    `verleitungen(neue_po, pdf=True)`) kürzt nur die Eigengeruch-Anleitung der Behältnisstrecke (LK 2 „… an den
+    Seitenwänden eines Behältnisses anzubringen (ca. 3 Sek.)“, LK 3 „Eigengeruchsverleitung (ca. 5 Sek.)“), der
+    Online-Bogen bleibt vollständig; 7 Punkt und 30 mm bleiben. Reserve auf Seite 2 im Grenzfall jetzt etwa 3 pt
+    (alte PO etwa 6 pt); eine volle Zeile ist mit vollständigen übrigen Inhalten nicht erreichbar, weil der Hinweis
+    auch ohne Eigengeruch-Angabe zwei Zeilen braucht. Test für die PDF-Fassung, Seitentests wieder grün.
+  - **Gegenprüfung (Marco 15.12.2026):** Punkte 1–7 umgesetzt: Spaltenkopf der Behältnis-Tabelle vor der
+    Breitenanpassung gesetzt (mit Test, auch beim Wechsel der PO), Kommentar/Docstring in `pdf_export.py`,
+    `Architektur.md` (PDF-Fassung), Einsortierung in `Modulreferenz.md`, dieser Satz zu den Zeilenenden, Hilfe
+    (Spaltenkopf und Zeilenname ab 2027), GUI-Test ohne/mit unlesbarem Datum. Punkt 8 (nur etwa 3 pt Reserve auf
+    DK-Seite 2 im Grenzfall) bleibt so (Marco), ohne Entscheidungsdokument.
 
 ## 05.12.2026: Version 1.0.65 (Build auf Marcos Anforderung)
 

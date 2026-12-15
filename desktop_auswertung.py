@@ -34,15 +34,17 @@ from PySide6.QtWidgets import (
 import pdf_export
 from db import (
     alle_leistungsklassen,
-    BEHAELTNIS_BEDARF_HINWEIS,
     BEHAELTNIS_BEDARF_SPALTEN,
     BEHAELTNIS_BEDARF_TITEL,
+    behaeltnis_bedarf_hinweis,
+    behaeltnis_bedarf_spalten,
     behaeltnis_bedarf_zeilentexte,
     berechne_auswertung,
     berechne_behaeltnis_bedarf,
     berechne_teilnehmer_lk_uebersicht,
     leistungsklasse_label,
     mindestzahl_hinweis,
+    neue_po_gilt_fuer_veranstaltung,
     pruefung_sortierschluessel,
     sortiere_pruefungen,
     list_teilnehmer,
@@ -81,6 +83,7 @@ from shs_core import (
     geteilter_platz_1,
     platz_text,
     stechen_gruppen,
+    suchpunkte_entschieden,
 )
 
 
@@ -414,8 +417,11 @@ class AuswertungTab(QWidget):
         ist_abbruch = t.wertnote.abkuerzung == ABBRUCH_ABK
         if ist_disqualifiziert or ist_abbruch:
             status_text = DISQUALIFIZIERT_TEXT if ist_disqualifiziert else ABBRUCH_TEXT
-            # R7 (Marco 01.11.2026): Abbruch mit Grund -> Eintrag laut PO und Teilpunkte.
-            wertnote_text = t.wertnote.notentext if t.wertnote.teilbewertung else status_text
+            # R7 (Marco 01.11.2026): Abbruch mit Grund -> Eintrag laut PO und Teilpunkte. PO5
+            # (Marco 15.12.2026): eine Disqualifikation mit Grund zeigt ebenfalls den Eintrag laut PO
+            # (ohne Grund ist notentext „Disqualifiziert“).
+            wertnote_text = (t.wertnote.notentext if t.wertnote.teilbewertung
+                             or (ist_disqualifiziert and t.wertnote.notentext) else status_text)
             punkte_text = str(t.gesamtpunkte) if t.wertnote.teilbewertung else "–"
         else:
             # nicht bestanden (mind. eine Disziplin unter 70 Punkten) -> keine
@@ -457,6 +463,16 @@ class AuswertungTab(QWidget):
                 item.setToolTip(platz_tooltip)
             self.tabelle.setItem(row, col, item)
 
+    def _suchpunkte_reihenfolge(self, gruppe: list) -> str:
+        """PO1: „Anna A. (Suche 172) vor Ben B. (Suche 170)“ für eine Gruppe punktgleicher Teams
+        (nach Platz sortiert); Teams auf demselben Platz stehen mit „und“ zusammen."""
+        plaetze: dict[int | None, list] = {}
+        for t in gruppe:
+            plaetze.setdefault(t.platzierung, []).append(t)
+        return " vor ".join(
+            " und ".join(_vorname_nachname(t.name) for t in teams) + f" (Suche {teams[0].suchpunkte})"
+            for teams in plaetze.values())
+
     def _hinweise_setzen(self, fertig_gefiltert: list, ausstehend_gefiltert: list, offen_je_lk: dict[str, int]) -> None:
         """Hinweiszeilen unter der Tabelle: offene Starter, Stechen, Namen ohne Ergebnis."""
         von_je_lk = {t.leistungsklasse: t.von_startern for t in fertig_gefiltert}
@@ -482,10 +498,18 @@ class AuswertungTab(QWidget):
         ] + von_hinweise
         # R2 (Durchsicht 28.11.2026): ab der neuen PO erklärt ein Satz, warum zwei Teilnehmer „1. von N“ tragen.
         if not stechen_gilt_fuer_veranstaltung(self.conn):
+            # PO1 (neue PO 15.3, Marco 15.12.2026): bei gleicher Punktzahl entscheiden die Suchpunkte;
+            # Platz 1 teilen sich nur Teams, bei denen auch die gleich sind.
             von_hinweise = [
                 f"Gleichstand auf Platz 1 in {lk}: " + ", ".join(self._stechen_bezeichnung(t) for t in g)
-                + f" ({g[0].gesamtpunkte} Punkte) – nach der Prüfungsordnung ab 01.01.2027 teilen sie sich den Platz."
+                + f" ({g[0].gesamtpunkte} Punkte, Suche {g[0].suchpunkte}) – nach der Prüfungsordnung ab "
+                "01.01.2027 teilen sie sich den Platz."
                 for lk, g in geteilter_platz_1(self._fertig, pruefung_sortierschluessel).items() if lk in sichtbare_lk
+            ] + [
+                f"Bei gleicher Punktzahl entschied die Suchleistung in {lk}: "
+                + "; ".join(self._suchpunkte_reihenfolge(g) for g in gruppen_lk) + "."
+                for lk, gruppen_lk in suchpunkte_entschieden(self._fertig, pruefung_sortierschluessel).items()
+                if lk in sichtbare_lk
             ] + von_hinweise
 
         if ausstehend_gefiltert:
@@ -543,7 +567,7 @@ class TeilnehmerUebersichtTab(QWidget):
         self.richter_label.setStyleSheet("font-weight: bold;")
 
         self.behaeltnis_tabelle = QTableWidget(4, len(BEHAELTNIS_BEDARF_SPALTEN))
-        self.behaeltnis_tabelle.setHorizontalHeaderLabels(BEHAELTNIS_BEDARF_SPALTEN)
+        # Spaltenköpfe je PO (PO6), gesetzt in aktualisieren().
         zugaengliche_namen_setzen(self, {
             "tabelle": "Teilnehmerzahlen je Art und Leistungsklasse",
             "behaeltnis_tabelle": "Bedarf an Behältnissen",
@@ -551,8 +575,9 @@ class TeilnehmerUebersichtTab(QWidget):
         self.behaeltnis_tabelle.setEditTriggers(QTableWidget.NoEditTriggers)
         self.behaeltnis_tabelle.horizontalHeader().setStretchLastSection(True)
         self.behaeltnis_tabelle.verticalHeader().setVisible(False)
-        behaeltnis_hinweis = QLabel(BEHAELTNIS_BEDARF_HINWEIS)
-        behaeltnis_hinweis.setWordWrap(True)
+        # Text je nach PO (PO6), gesetzt in aktualisieren().
+        self.behaeltnis_hinweis = QLabel()
+        self.behaeltnis_hinweis.setWordWrap(True)
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Übersicht Teilnehmer und LK"))
@@ -567,7 +592,7 @@ class TeilnehmerUebersichtTab(QWidget):
         layout.addSpacing(12)
         layout.addWidget(QLabel(BEHAELTNIS_BEDARF_TITEL))
         layout.addWidget(self.behaeltnis_tabelle)
-        layout.addWidget(behaeltnis_hinweis)
+        layout.addWidget(self.behaeltnis_hinweis)
 
         # Marco 10.11.2026 (UI-Abgleich): den Richter-Bedarf gab es als PDF nur im Reiter
         # „Ausdrucke/Export“ - hier direkt unter der Übersicht.
@@ -632,10 +657,14 @@ class TeilnehmerUebersichtTab(QWidget):
         self.mindestzahl_label.setText(hinweis or "")
         self.mindestzahl_label.setVisible(hinweis is not None)
 
+        # Kopf (PO6, je PO) vor resizeColumnsToContents(), damit die Spaltenbreite den neuen Kopf berücksichtigt.
+        neue_po = neue_po_gilt_fuer_veranstaltung(self.conn)
+        self.behaeltnis_tabelle.setHorizontalHeaderLabels(behaeltnis_bedarf_spalten(neue_po))
         for row, zeile in enumerate(berechne_behaeltnis_bedarf(self.conn)):
             for col, wert in enumerate(behaeltnis_bedarf_zeilentexte(zeile)):
                 self.behaeltnis_tabelle.setItem(row, col, QTableWidgetItem(wert))
         self.behaeltnis_tabelle.resizeColumnsToContents()
+        self.behaeltnis_hinweis.setText(behaeltnis_bedarf_hinweis(neue_po))
 
 
 # Desktop-Prüfung 14.10.2026 (Teil 5 Nr. 1 / Teil 6, Marcos Entscheidung): Hinweis nach dem

@@ -12,13 +12,34 @@
   {% if ohne_grund_anbieten %}<option value="ohne_grund"{% if gewaehlt == 'ohne_grund' %} selected{% endif %}>Abbruch (ohne Grund, Altdaten)</option>{% endif %}
 {%- endmacro %}
 
+{# Optionen der Auswahl „Grund der Disqualifikation“ (PO5, Marco 15.12.2026): „ohne Grund“ und die Gründe. #}
+{% macro dq_optionen(gruende, gewaehlt) -%}
+  <option value="">ohne Grund</option>
+  {% for code, text in gruende %}
+    <option value="{{ code }}"{% if gewaehlt == code %} selected{% endif %}>{{ text }}</option>
+  {% endfor %}
+{%- endmacro %}
+
 {# Erklärung zu Disqualifiziert/Abbruch in einem Wortlaut (UX-Test Web D3: normale Größe, „HF“ erklärt).
-   je_disziplin: auf einer Seite nur einer Disziplin (Bogen) den Zusatz nennen. #}
-{% macro status_erklaerung(je_disziplin=false) -%}
+   je_disziplin: auf einer Seite nur einer Disziplin (Bogen) den Zusatz nennen. neue_po: Prüfung ab
+   01.01.2027 (PO_01012027.md, PO3-PO5): Teilbewertung bei jedem Abbruch, Grund „Fehlverhalten“, eine
+   Disqualifikation gilt für alle Starts des Hundes. #}
+{% macro status_erklaerung(je_disziplin=false, neue_po=false) -%}
+  {% if neue_po %}
+  <p class="status-erklaerung">Ein Abbruch braucht einen Grund („Verletzung HF“ = Verletzung des Hundeführers bzw.
+    der Hundeführerin, „Fehlverhalten“ = Fehlverhalten von Hund oder Hundeführer); die bis zum Abbruch
+    erreichten Punkte bleiben stehen (Teilbewertung). Bei „Disqualifiziert“ werden eingetragene Punkte
+    nicht gewertet und nicht verändert; der Grund der Disqualifikation ist freiwillig. Eine Disqualifikation
+    gilt für alle Starts desselben Hundes bei dieser Veranstaltung. Disqualifiziert und Abbruch gelten für die
+    ganze Prüfung des
+    Teilnehmers{% if je_disziplin %}, nicht nur für diese Disziplin{% endif %}.</p>
+  {% else %}
   <p class="status-erklaerung">Ein Abbruch braucht einen Grund („Verletzung HF“ = Verletzung des Hundeführers bzw.
     der Hundeführerin); mit Grund ist eine Teilbewertung möglich. Bei „Disqualifiziert“ werden eingetragene Punkte
-    nicht gewertet und nicht verändert. Disqualifiziert und Abbruch gelten für die ganze Prüfung des
+    nicht gewertet und nicht verändert; der Grund der Disqualifikation ist freiwillig.
+    Disqualifiziert und Abbruch gelten für die ganze Prüfung des
     Teilnehmers{% if je_disziplin %}, nicht nur für diese Disziplin{% endif %}.</p>
+  {% endif %}
 {%- endmacro %}
 
 {# Zahlenfeld mit Hinweis direkt dahinter (sichtbar per CSS bei :invalid, UX-Test Web B4) und

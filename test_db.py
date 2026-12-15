@@ -610,6 +610,110 @@ class TestDatenbank(unittest.TestCase):
                          ["LK 3 mit separatem Behältnis", "4", "9", "4", "4", "17"])
         self.assertEqual(behaeltnis_bedarf_zeilentexte(zeilen[0])[4], "–")
 
+    def test_behaeltnis_bedarf_nach_po_datum(self):
+        """PO6 (Marco 15.12.2026): ab 01.01.2027 in LK 3 mit separaten Behältnissen 3 Verleitungs-
+        Behältnisse je Teilnehmer statt 1; ohne separate Behältnisse und LK 1/2 unverändert."""
+        from db import behaeltnis_bedarf_hinweis, BEHAELTNIS_BEDARF_HINWEIS
+        self._behaeltnis_teilnehmer([
+            (1, "ED", "Behältnisstrecke"), (2, "DK", None),
+            (3, "ED", "Behältnisstrecke"), (3, "ED", "Behältnisstrecke"), (3, "DK", None), (3, "DK", None),
+        ])
+        for datum, erwartet in (
+            ("2026-12-31", [(1, 5, 1, None, 6), (1, 7, 1, None, 8), (4, 9, 4, None, 13), (4, 9, 4, 4, 17)]),
+            ("2027-01-01", [(1, 5, 1, None, 6), (1, 7, 1, None, 8), (4, 9, 4, None, 13), (4, 9, 4, 12, 25)]),
+        ):
+            with self.subTest(datum=datum):
+                set_veranstaltung(self.conn, verein="Testverein", datum=datum)
+                zeilen = berechne_behaeltnis_bedarf(self.conn)
+                self.assertEqual(
+                    [(z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["material_verleitung"], z["gesamt"])
+                     for z in zeilen], erwartet)
+                neu = datum.startswith("2027")
+                self.assertEqual(zeilen[3]["bezeichnung"],
+                                 "LK 3 mit separaten Behältnissen" if neu else "LK 3 mit separatem Behältnis")
+        self.assertEqual(behaeltnis_bedarf_hinweis(False), BEHAELTNIS_BEDARF_HINWEIS)
+        self.assertIn("3 Behältnisse für die materialähnlichen Gegenstände", behaeltnis_bedarf_hinweis(True))
+
+    def test_verleitungen_nach_po(self):
+        """PO6: Hinweise der alten Vorlagen bzw. Wortlaut der neuen PO (12.1 bis 12.3), gleiche Schlüssel."""
+        from db import VERLEITUNGEN, VERLEITUNGEN_2027, verleitungen
+        self.assertIs(verleitungen(False), VERLEITUNGEN)
+        self.assertIs(verleitungen(True), VERLEITUNGEN_2027)
+        self.assertEqual(set(VERLEITUNGEN_2027), set(VERLEITUNGEN))
+        for disziplin in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke"):
+            self.assertIsNone(VERLEITUNGEN_2027[(disziplin, 1)])
+            self.assertIn("drei materialähnliche Gegenstände", VERLEITUNGEN_2027[(disziplin, 3)])
+        self.assertTrue(all("Futter" not in (text or "") for text in VERLEITUNGEN_2027.values()))
+        # Vollständiger Wortlaut (VDH PO-SHS 12.1 bis 12.3, Marco 15.12.2026), damit jede Änderung auffällt.
+        eigengeruch_versteck = (
+            "Eigengeruchsverleitung, der SHS-R bestimmt, welches Versteck durch den Hundeführer anzufassen ist. "
+            "Mit beiden Händen (Handinnenflächen) muss das genannte Versteck ca. {} Sek. mit dem Eigengeruch des "
+            "Hundeführer{}")
+        eigengeruch_behaeltnis = (
+            "die Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen, wobei der SHS-R "
+            "bestimmt, welche{} {} anzufassen ist. Mit beiden Händen (Handinnenflächen) muss {} genannte {} ca. {} "
+            "Sek. mit dem Eigengeruch des Hundeführer bis zur Richtererwiderung kontaminiert werden.")
+        verleitungen_lk2 = "{} verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände)"
+        material = "drei materialähnliche Gegenstände zur Differenzierung"
+        self.assertEqual(VERLEITUNGEN_2027, {
+            ("Trümmerfeld", 1): None,
+            ("Trümmerfeld", 2): verleitungen_lk2.format(5) + " • " + eigengeruch_versteck.format(
+                3, " bis zur Richtererwiderung kontaminiert werden."),
+            ("Trümmerfeld", 3): "10 verschiedene Verleitungen (5 Spielzeug und 5 Ausbildungsgegenstände) • "
+                                + material + " • " + eigengeruch_versteck.format(
+                                    5, ", bis Richtererwiderung kontaminiert werden."),
+            ("Flächensuche", 1): None,
+            ("Flächensuche", 2): verleitungen_lk2.format(5),
+            ("Flächensuche", 3): material + " • 10 verschiedene Verleitungen (5 Spielzeuge und 5 Ausbildungsgegenstände)",
+            ("Behältnisstrecke", 1): None,
+            ("Behältnisstrecke", 2): verleitungen_lk2.format(2) + " • "
+                                     + eigengeruch_behaeltnis.format("r", "Eimer", "der", "Eimer", 3)
+                                     + " • die Verleitungseimer werden variabel in der Behältnisstrecke positioniert",
+            ("Behältnisstrecke", 3): material + ", die sich in drei Behältnissen befinden • "
+                                     + verleitungen_lk2.format(4) + " • "
+                                     + eigengeruch_behaeltnis.format("s", "Behältnis", "das", "Behältnis", 5)
+                                     + " • die Verleitungsbehältnisse werden variabel in der Behältnisstrecke "
+                                       "positioniert",
+        })
+
+    def test_verleitungen_pdf_fassung(self):
+        """PO6 (Marco 15.12.2026, Variante c): Im PDF ist nur die Anleitung zur Eigengeruchsverleitung der
+        Behältnisstrecke gekürzt, damit DK-Seite 2 im Grenzfall bei zwei Seiten bleibt; der Online-Bogen zeigt
+        den vollständigen Wortlaut."""
+        from db import VERLEITUNGEN, VERLEITUNGEN_2027, VERLEITUNGEN_2027_PDF, verleitungen
+        self.assertIs(verleitungen(True, pdf=True), VERLEITUNGEN_2027_PDF)
+        self.assertIs(verleitungen(False, pdf=True), VERLEITUNGEN)
+        abweichend = {k for k in VERLEITUNGEN_2027 if VERLEITUNGEN_2027_PDF[k] != VERLEITUNGEN_2027[k]}
+        self.assertEqual(abweichend, {("Behältnisstrecke", 2), ("Behältnisstrecke", 3)})
+        self.assertEqual(VERLEITUNGEN_2027_PDF[("Behältnisstrecke", 2)],
+                         "2 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • die "
+                         "Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen (ca. 3 Sek.) • "
+                         "die Verleitungseimer werden variabel in der Behältnisstrecke positioniert")
+        self.assertEqual(VERLEITUNGEN_2027_PDF[("Behältnisstrecke", 3)],
+                         "drei materialähnliche Gegenstände zur Differenzierung, die sich in drei Behältnissen "
+                         "befinden • 4 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
+                         "Eigengeruchsverleitung (ca. 5 Sek.) • die Verleitungsbehältnisse werden variabel in der "
+                         "Behältnisstrecke positioniert")
+
+    def test_po6_ohne_oder_mit_unlesbarem_datum_gilt_die_alte_po(self):
+        """PO6: ohne Veranstaltung oder mit unlesbarem Datum alte Bedarfsliste und alte Spaltenköpfe."""
+        from db import BEHAELTNIS_BEDARF_SPALTEN, behaeltnis_bedarf_spalten, neue_po_gilt_fuer_veranstaltung
+        self._behaeltnis_teilnehmer([(3, "DK", None)])
+        alt = [(1, 9, 1, None, 10), (1, 9, 1, 1, 11)]
+        self.assertFalse(neue_po_gilt_fuer_veranstaltung(self.conn))  # ohne Veranstaltung
+        self.assertEqual([(z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["material_verleitung"], z["gesamt"])
+                          for z in berechne_behaeltnis_bedarf(self.conn)][2:], alt)
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-01-01")
+        self.conn.execute("UPDATE veranstaltung SET datum = ?", ("kein Datum",))
+        self.conn.commit()
+        self.assertFalse(neue_po_gilt_fuer_veranstaltung(self.conn))
+        zeilen = berechne_behaeltnis_bedarf(self.conn)
+        self.assertEqual([(z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["material_verleitung"], z["gesamt"])
+                          for z in zeilen][2:], alt)
+        self.assertEqual(zeilen[3]["bezeichnung"], "LK 3 mit separatem Behältnis")
+        self.assertEqual(behaeltnis_bedarf_spalten(False), BEHAELTNIS_BEDARF_SPALTEN)
+        self.assertIn("materialähnliche", behaeltnis_bedarf_spalten(True)[4])
+
     def test_behaeltnis_bedarf_nur_lk2_belegt(self):
         # Unbelegte LK zeigen überall 0 (auch keine leeren Behältnisse).
         self._behaeltnis_teilnehmer([(2, "DK", None)])
@@ -705,7 +809,7 @@ class TestDatenbank(unittest.TestCase):
 
     def test_dk_teilnehmer_braucht_alle_drei_disziplinen(self):
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="Kleemann", vorname="Doris", rufname_hund="Dorie",
+            nachname="Musterfrau", vorname="Erika", rufname_hund="Bella",
             art="DK", stufe=1, startnummer=13,
         ))
         eintragen_ergebnis(self.conn, tid, "Trümmerfeld", suche=50, anzeige=30)
@@ -901,6 +1005,170 @@ class TestDatenbank(unittest.TestCase):
         self.assertIsNone(get_ergebnis(self.conn, ed)["abbruch_grund"])
         with self.assertRaises(ValueError):
             setze_ergebnis_status(self.conn, ed, False, True, abbruch_grund="unbekannt")
+
+    def _veranstaltung_am(self, datum: str) -> None:
+        from db import set_veranstaltung
+
+        set_veranstaltung(self.conn, verein="Testverein", datum=datum)
+
+    def test_neue_po_abbruch_ohne_grund_teilbewertung(self):
+        """Marco 15.12.2026: Ab der neuen PO zählt auch ein Abbruch ohne Grund (Altdaten) als
+        Teilbewertung mit den eingetragenen Punkten; nach der bisherigen PO 0 Punkte."""
+        a = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="A", vorname="A", rufname_hund="Ali", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=74))
+        eintragen_ergebnis(self.conn, a, "Trümmerfeld", 30, 10)
+        setze_ergebnis_status(self.conn, a, False, True)
+        self._veranstaltung_am("2027-03-06")
+        neu = {e.id: e for e in berechne_auswertung(self.conn)[0]}[str(a)]
+        self.assertEqual((neu.gesamtpunkte, neu.wertnote.teilbewertung, neu.wertnote.bestanden), (40, True, False))
+        self._veranstaltung_am("2026-12-31")
+        alt = {e.id: e for e in berechne_auswertung(self.conn)[0]}[str(a)]
+        self.assertEqual((alt.wertnote.punkte, alt.wertnote.teilbewertung), (0, False))
+
+    def test_neue_po_abbruch_und_dq_gruende(self):
+        """PO4/PO5 (Marco 15.12.2026): ab 2027 Einträge laut neuer PO, neuer Grund „Fehlverhalten“ in
+        abbruch_grund_neu, DQ mit Grund."""
+        self._veranstaltung_am("2027-03-06")
+        a = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="A", vorname="A", rufname_hund="Ali", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=71))
+        b = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="B", vorname="B", rufname_hund="Bo", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=72))
+        c = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="C", vorname="C", rufname_hund="Cid", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=73))
+        eintragen_ergebnis(self.conn, a, "Trümmerfeld", 30, 10)
+        setze_ergebnis_status(self.conn, a, False, True, abbruch_grund="fehlverhalten")
+        setze_ergebnis_status(self.conn, b, False, True, abbruch_grund="verletzung_hf")
+        setze_ergebnis_status(self.conn, c, True, False, dq_grund="sozialvertraeglichkeit")
+        zeile = get_ergebnis(self.conn, a)
+        self.assertEqual((zeile["abbruch_grund"], zeile["abbruch_grund_neu"]), (None, "fehlverhalten"))
+        je_id = {e.id: e for e in berechne_auswertung(self.conn)[0]}
+        self.assertEqual((je_id[str(a)].wertnote.notentext, je_id[str(a)].gesamtpunkte),
+                         ("Abbruch wegen Fehlverhalten des Hundes/Hundeführers", 40))
+        self.assertEqual(je_id[str(b)].wertnote.notentext, "Abbruch wegen Krankheit des Hundeführers")
+        self.assertEqual(je_id[str(c)].wertnote.notentext, "Disqualifikation wegen mangelhafter Sozialverträglichkeit")
+        # Vor dem Stichtag gelten für die alten Codes die alten Texte; ein neuer Code behält seinen.
+        self._veranstaltung_am("2026-12-31")
+        je_id = {e.id: e for e in berechne_auswertung(self.conn)[0]}
+        self.assertEqual(je_id[str(b)].wertnote.notentext, "Abbruch wegen Verletzung des Hundeführers")
+        self.assertEqual(je_id[str(a)].wertnote.notentext, "Abbruch wegen Fehlverhalten des Hundes/Hundeführers")
+        # Gründe gelten nur mit ihrem Status; unbekannte Codes werden abgelehnt.
+        setze_ergebnis_status(self.conn, a, False, False, abbruch_grund="fehlverhalten")
+        setze_ergebnis_status(self.conn, c, False, False, dq_grund="sozialvertraeglichkeit")
+        self.assertEqual((get_ergebnis(self.conn, a)["abbruch_grund_neu"], get_ergebnis(self.conn, c)["dq_grund"]),
+                         (None, None))
+        with self.assertRaises(ValueError):
+            setze_ergebnis_status(self.conn, c, True, False, dq_grund="unbekannt")
+
+    def test_neue_po_dq_gilt_fuer_alle_starts_des_hundes(self):
+        """PO3 (neue PO 13, Marco 15.12.2026): eine DQ trifft alle Starts desselben Hundes; vor dem
+        Stichtag nur den einen Start."""
+        def start(disziplin, nr, hund="Rex", vorname="Ina"):
+            return add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname="Meier", vorname=vorname, rufname_hund=hund, art="ED", stufe=1,
+                disziplin=disziplin, startnummer=nr))
+
+        erster, zweiter = start("Trümmerfeld", 81), start("Flächensuche", 82)
+        anderer_hund, andere_person = start("Flächensuche", 83, hund="Bea"), start("Flächensuche", 84, vorname="Jan")
+        self._veranstaltung_am("2026-12-31")
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False), [])
+        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
+
+        # Datumsverlegung: eine schon bestehende DQ wird nicht nachträglich übertragen (Marco 15.12.2026).
+        self._veranstaltung_am("2027-01-01")
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False), [])
+        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
+        setze_ergebnis_status(self.conn, erster, False, False)
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, dq_grund="fehlverhalten_hf"), [zweiter])
+        self.assertEqual((get_ergebnis(self.conn, zweiter)["disqualifiziert"], get_ergebnis(self.conn, zweiter)["dq_grund"]),
+                         (1, "fehlverhalten_hf"))
+        for tid in (anderer_hund, andere_person):
+            self.assertEqual(get_ergebnis(self.conn, tid)["disqualifiziert"], 0)
+        # Rücknahme je Start hält: eine spätere Änderung am schon disqualifizierten Start (Grund,
+        # Abbruch) überträgt nicht erneut (Verifikation 15.12.2026, A2).
+        setze_ergebnis_status(self.conn, zweiter, False, False)
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, dq_grund="sozialvertraeglichkeit"), [])
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, True, abbruch_grund="krankheit"), [])
+        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
+        # Abgleich/Kopie: weitergeben=False überträgt nie.
+        setze_ergebnis_status(self.conn, erster, False, False)
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, weitergeben=False), [])
+        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
+        # Zurückgenommen wird nur der eine Start.
+        setze_ergebnis_status(self.conn, erster, False, False)
+        setze_ergebnis_status(self.conn, erster, True, False)
+        setze_ergebnis_status(self.conn, erster, False, False)
+        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 1)
+        # Ein schon disqualifizierter Start behält seinen eigenen Grund (Marco 15.12.2026, Punkt 5).
+        setze_ergebnis_status(self.conn, zweiter, True, False, dq_grund="sozialvertraeglichkeit")
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, dq_grund="fehlverhalten_hf"), [])
+        self.assertEqual(get_ergebnis(self.conn, zweiter)["dq_grund"], "sozialvertraeglichkeit")
+
+    def test_neue_po_abgleich_uebertraegt_dq_eins_zu_eins(self):
+        """Verifikation 15.12.2026, A1: Abgleich und Veröffentlichen übertragen den Stand 1:1 - eine
+        im Web je Start zurückgenommene PO3-DQ kommt nicht zurück, unabhängig von der Reihenfolge."""
+        import tempfile
+
+        from db import importiere_ergebnisse_nach_startnummer, kopiere_termin_daten, set_veranstaltung
+
+        verzeichnis = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, verzeichnis, True)
+
+        def termin(name):
+            c = init_db(os.path.join(verzeichnis, name))
+            self.addCleanup(c.close)
+            set_veranstaltung(c, verein="Testverein", datum="2027-03-06")
+            ids = [add_teilnehmer(c, NeuerTeilnehmer(
+                nachname="Muster", vorname="Ina", rufname_hund="Rex", art="ED", stufe=1,
+                disziplin=d, startnummer=nr)) for d, nr in (("Trümmerfeld", 2), ("Flächensuche", 1))]
+            return c, ids
+
+        web, (wa, wb) = termin("web.sqlite")
+        setze_ergebnis_status(web, wa, True, False)
+        setze_ergebnis_status(web, wb, False, False)
+        datei, (da, db_) = termin("datei.sqlite")
+        importiere_ergebnisse_nach_startnummer(web, datei)
+        self.assertEqual((get_ergebnis(datei, da)["disqualifiziert"], get_ergebnis(datei, db_)["disqualifiziert"]), (1, 0))
+        ziel = init_db(os.path.join(verzeichnis, "ziel.sqlite"))
+        self.addCleanup(ziel.close)
+        zuordnung = kopiere_termin_daten(web, ziel)
+        self.assertEqual((get_ergebnis(ziel, zuordnung[wa])["disqualifiziert"],
+                          get_ergebnis(ziel, zuordnung[wb])["disqualifiziert"]), (1, 0))
+
+    def test_alter_server_ohne_abbruch_grund_neu_laesst_grund_stehen(self):
+        """Verifikation 15.12.2026, B1: Ein älterer Server kennt abbruch_grund_neu nicht - ein Grund der
+        neuen PO in der Datei bleibt beim Zurückholen stehen."""
+        from db import importiere_ergebnisse_aus_liste, list_teilnehmer
+
+        self._veranstaltung_am("2027-03-06")
+        a = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Muster", vorname="Ina", rufname_hund="Rex", art="ED", stufe=1,
+            disziplin="Trümmerfeld", startnummer=91))
+        setze_ergebnis_status(self.conn, a, False, True, abbruch_grund="fehlverhalten")
+        eintrag = dict(next(t for t in list_teilnehmer(self.conn) if t["id"] == a))
+        ergebnis = dict(get_ergebnis(self.conn, a))
+        for schluessel in ("abbruch_grund_neu", "dq_grund"):
+            ergebnis.pop(schluessel)
+        eintrag["ergebnis"] = ergebnis
+        bericht = importiere_ergebnisse_aus_liste(self.conn, [eintrag])
+        self.assertEqual(bericht.status_geaendert, [])
+        self.assertEqual(get_ergebnis(self.conn, a)["abbruch_grund_neu"], "fehlverhalten")
+
+    def test_sync_status_mit_neuen_gruenden(self):
+        """PO4/PO5: Der Abgleich mit dem Web liest den Grund aus abbruch_grund oder abbruch_grund_neu und
+        den DQ-Grund; ein älterer Server ohne dq_grund lässt den Grund der Datei stehen."""
+        from db import DQ_GRUND_UNBEKANNT, _status_aus_ergebnis
+
+        self.assertEqual(_status_aus_ergebnis({"disqualifiziert": 0, "abbruch": 1, "abbruch_grund_neu": "fehlverhalten",
+                                               "dq_grund": None}), (False, True, "fehlverhalten", None))
+        self.assertEqual(_status_aus_ergebnis({"disqualifiziert": 1, "abbruch": 0, "dq_grund": "fehlverhalten_hf"}),
+                         (True, False, None, "fehlverhalten_hf"))
+        self.assertIs(_status_aus_ergebnis({"disqualifiziert": 1, "abbruch": 0})[3], DQ_GRUND_UNBEKANNT)
+        for falsch in ({"disqualifiziert": 0, "abbruch": 0, "dq_grund": "sozialvertraeglichkeit"},
+                       {"disqualifiziert": 1, "abbruch": 0, "dq_grund": "quatsch"},
+                       {"disqualifiziert": 0, "abbruch": 1, "abbruch_grund": "krankheit",
+                        "abbruch_grund_neu": "fehlverhalten"}):
+            with self.subTest(falsch=falsch), self.assertRaises(ValueError):
+                _status_aus_ergebnis(falsch)
 
     def test_abbruch_grund_check_in_der_datenbank(self):
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
@@ -2760,6 +3028,33 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
             hunde_hinweis(beide),
             "Hinweis: Nach der Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen. Mehr gemeldet: "
             "Ina Meier (3 Hunde). Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).")
+
+    def test_neue_po_zwei_ed_oder_ein_dreikampf(self):
+        """PO2 (neue PO 6.1, Marco 15.12.2026): je Hund ein Dreikampf oder bis zu zwei verschiedene
+        Einzeldisziplinen, keine Mischung."""
+        from db import hunde_hinweis, hunde_in_mehreren_pruefungen
+
+        def ed(hund, disziplin, fuehrer="Ina"):
+            return {**self._t("Meier", fuehrer, hund, "ED"), "disziplin": disziplin}
+
+        erlaubt = [ed("Rex", "Trümmerfeld"), ed("Rex", "Flächensuche"), self._t("Meier", "Ina", "Bea", "DK")]
+        self.assertEqual(hunde_in_mehreren_pruefungen(erlaubt, neue_po=True), [])
+        self.assertIsNone(hunde_hinweis(erlaubt, neue_po=True))
+        # Alte PO: zwei ED sind schon zu viel.
+        self.assertEqual(hunde_in_mehreren_pruefungen(erlaubt), [("Rex", "Ina Meier", 2)])
+
+        for falsch, n in (
+            ([ed("Rex", "Trümmerfeld"), ed("Rex", "Flächensuche"), ed("Rex", "Behältnisstrecke")], 3),
+            ([ed("Rex", "Trümmerfeld"), ed("Rex", "Trümmerfeld")], 2),
+            ([ed("Rex", "Trümmerfeld"), self._t("Meier", "Ina", "Rex", "DK")], 2),
+            ([self._t("Meier", "Ina", "Rex", "DK"), self._t("Meier", "Ina", "Rex", "DK")], 2),
+        ):
+            with self.subTest(n=n, falsch=falsch):
+                self.assertEqual(hunde_in_mehreren_pruefungen(falsch, neue_po=True), [("Rex", "Ina Meier", n)])
+        self.assertEqual(
+            hunde_hinweis([ed("Rex", "Trümmerfeld"), self._t("Meier", "Ina", "Rex", "DK")], neue_po=True),
+            "Hinweis: Je Hund sind ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt, keine "
+            "Mischung. Anders gemeldet: Rex (Ina Meier, 2 Meldungen).")
 
     def test_hunde_ohne_rufname_werden_nicht_als_mehrfach_gemeldet(self):
         """QS Korrektheit 28.11.2026: Leere Rufnamen (Import, Altdaten) sind kein erkennbarer Hund."""
@@ -6345,28 +6640,28 @@ class TestDemoDaten(unittest.TestCase):
         self.assertIn(self.demo.STECHEN_SIEGER, offen)
 
     def test_ab_neuer_po_kein_stechen(self):
-        """PO1 (PO_01012027.md): Veranstaltung ab 01.01.2027 -> kein Stechen, Albers und Brandt
-        teilen Platz 1; ein früher gespeicherter Sieger zählt nicht."""
+        """PO1 (PO_01012027.md): Veranstaltung ab 01.01.2027 -> kein Stechen; bei je 96 Punkten
+        entscheidet die Suche (Albers 58, Brandt 57). Ein früher gespeicherter Sieger zählt nicht."""
         from db import setze_stechen_sieger, stechen_gilt_fuer_veranstaltung
 
         albers, brandt = self.ids["Albers"], self.ids["Brandt"]
-        setze_stechen_sieger(self.conn, albers, [albers, brandt])
+        setze_stechen_sieger(self.conn, brandt, [albers, brandt])
         self._datum_setzen("2026-12-31")
         self.assertTrue(stechen_gilt_fuer_veranstaltung(self.conn))
         fertig = {t.name.split(",")[0]: t for t in berechne_auswertung(self.conn)[0]}
-        self.assertEqual((fertig["Albers"].platzierung, fertig["Brandt"].platzierung), (1, 2))
+        self.assertEqual((fertig["Albers"].platzierung, fertig["Brandt"].platzierung), (2, 1))
 
         self._datum_setzen("2027-01-01")
         self.assertFalse(stechen_gilt_fuer_veranstaltung(self.conn))
         fertig = {t.name.split(",")[0]: t for t in berechne_auswertung(self.conn)[0]}
         self.assertEqual(
-            [(fertig[n].platzierung, fertig[n].stechen) for n in ("Albers", "Brandt")],
-            [(1, None), (1, None)],
+            [(fertig[n].platzierung, fertig[n].stechen, fertig[n].suchpunkte) for n in ("Albers", "Brandt")],
+            [(1, None, 58), (2, None, 57)],
         )
         # Die Spalte bleibt erhalten: zurück vor den Stichtag gilt der Sieger wieder.
         self._datum_setzen("2026-12-31")
         fertig = {t.name.split(",")[0]: t for t in berechne_auswertung(self.conn)[0]}
-        self.assertEqual(fertig["Albers"].stechen, "gewonnen")
+        self.assertEqual(fertig["Brandt"].stechen, "gewonnen")
 
     def test_stechen_gilt_ohne_veranstaltung(self):
         from db import stechen_gilt_fuer_veranstaltung

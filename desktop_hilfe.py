@@ -146,10 +146,17 @@ und Anzeigeleistung (0–40) eintragen. Noch nicht gespeicherte Zeilen werden ge
 ungespeicherte Eingaben gehen dabei nicht verloren. Um ein bereits gespeichertes Ergebnis
 wieder zu entfernen, beide Felder (Suche und Anzeige) leeren und anschließend speichern –
 ist nur eines der beiden Felder leer, gilt das als unvollständig und wird beim Speichern
-zurückgewiesen. "Disqualifiziert" ankreuzen leert und sperrt die Punktefelder. Bei "Abbruch"
+zurückgewiesen. Bei "Disqualifiziert" "disqualifiziert (ohne Grund)" oder einen Grund wählen
+(Sozialverträglichkeit, Fehlverhalten HF) - das leert und sperrt die Punktefelder; mit Grund
+steht in Auswertung und Urkunde der Eintrag laut Prüfungsordnung. Bei "Abbruch"
 den Grund wählen (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF): die Punktefelder
 bleiben offen für die Teilbewertung (bei Ungehorsam die abgebrochene Disziplin leer lassen,
 sonst einen fehlenden Teil mit 0 eintragen).
+Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) gilt: Bei jedem Abbruch bleiben die
+bis dahin erreichten Punkte stehen, auch bei Ungehorsam; als Grund kommt "Fehlverhalten" hinzu.
+Eine Disqualifikation gilt dann für alle Starts desselben Hundes (gleicher Hundeführer und
+Rufname): Beim Speichern werden seine übrigen Starts mit disqualifiziert, die Statuszeile nennt
+sie. Zurücknehmen lässt sich die Disqualifikation nur je Start.
 Beim Schließen des Programms werden ungespeicherte Ergebnisse automatisch gespeichert.
 Das Suchfeld "Suche" findet Teilnehmer nach Name oder Hund; "Bewertungsbogen (PDF)…" erzeugt den
 Bogen der aktuellen Zeile. Rechtsklick (auch unter den Zeilen) zeigt dazu "Alle Ergebnisse
@@ -165,9 +172,11 @@ Anzeige. "Rangliste drucken (PDF)…" speichert die Rangliste als PDF - ist im F
 Art/Leistungsklasse gewählt, nur diese, sonst alle (der Startnummer-Filter wird dabei nicht
 berücksichtigt). Sind mehrere punktgleich auf Platz 1, steht dort "Stechen offen": nach dem
 Stechen mit "Stechen-Sieger festlegen…" den Sieger wählen - er wird 1., die anderen 2.
-Für Prüfungen ab dem 01.01.2027 (voraussichtlich neue Prüfungsordnung) entfällt das Stechen:
-Punktgleiche teilen sich dann Platz 1 (ein Hinweis unter der Tabelle nennt sie), der Knopf
-"Stechen-Sieger festlegen…" fehlt.</p>
+Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) entfällt das Stechen: Bei gleicher
+Punktzahl entscheidet auf jedem Platz die höhere Suchleistung (beim Dreikampf die Summe der drei
+Suchleistungen), ein Hinweis unter der Tabelle erklärt die Reihenfolge. Sind auch die
+Suchpunkte gleich, teilen sich die Teams den Platz (der Hinweis nennt sie). Der Knopf
+"Stechen-Sieger festlegen…" fehlt dann.</p>
 
 <h3>Reiter "Übersicht"</h3>
 <p>Teilnehmerzahlen je Art/Leistungsklasse und Disziplin, die Zahl der Abteilungen und die
@@ -175,7 +184,11 @@ Anzahl benötigter Richter (1 ED = 1 Einheit, 1 DK = 3 Einheiten, höchstens 36 
 Richter). Hat eine Art mit Leistungsklasse weniger als 8 Teilnehmer (Prüfungsordnung), steht ein
 Hinweis darunter. Darunter die benötigten Behältnisse der Behältnisstrecke je LK (ED Behältnisstrecke
 + DK): leere einmal je LK, eines mit Gegenstand je Teilnehmer, in LK3 wahlweise zusätzlich ein
-separates Behältnis für die Material-Verleitung je Teilnehmer. Die gleiche Tabelle steht auch
+separates Behältnis für die Material-Verleitung je Teilnehmer. Ab der neuen Prüfungsordnung
+(Prüfungsdatum ab 01.01.2027) liegen in LK3 drei materialähnliche Gegenstände in drei Behältnissen: Die
+Spalte heißt dann "materialähnliche Gegenstände", die Zeile "LK 3 mit separaten Behältnissen" und rechnet
+zu den neun leeren drei Behältnisse je Teilnehmer dazu. Ohne separate Behältnisse bleibt es bei den zehn
+Behältnissen der Strecke. Die gleiche Tabelle steht auch
 in der Richter-Bedarf-PDF, die du mit "Richter-Bedarf (PDF)…" gleich hier erzeugst.</p>
 
 <h3>Reiter "Abrechnung Leistungsrichter"</h3>

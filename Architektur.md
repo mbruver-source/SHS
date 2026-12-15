@@ -242,7 +242,9 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   JavaScript: Trümmerfeld und Fläche als 3×3-Raster aus Radio-Knöpfen (`position_<id>`, Feld 1-9 zeilenweise
   von links oben), Behältnisstrecke mit Auswahl von Behältnis-Nr. (`position_<id>`, 1-6/8/10 je LK) und
   Kammer-Nr. (`kammer_<id>`, 1-3/4/5 je LK); dazu der Verleitungs-Hinweis aus `db.VERLEITUNGEN` (gemeinsam mit
-  dem Papierbogen). Spalten `ergebnisse.position_truemmerfeld/_flaechensuche/_behaeltnis`, `kammer_behaeltnis`
+  dem Papierbogen; ab der neuen PO `db.VERLEITUNGEN_2027` im Online-Bogen vollständig, im PDF-Bogen
+  die Fassung `db.VERLEITUNGEN_2027_PDF` mit gekürzter Eigengeruch-Anleitung der Behältnisstrecke; Auswahl über
+  `db.verleitungen(neue_po, pdf=False/True)`, PO6). Spalten `ergebnisse.position_truemmerfeld/_flaechensuche/_behaeltnis`, `kammer_behaeltnis`
   (`db.POSITION_SPALTEN`, `db.KAMMER_SPALTE`); Prüfung je LK in `db.pruefe_skizze`, Speichern über
   `db.setze_skizze` mit Lost-Update-Schutz über `geladen_skizze_<id>` (`_bogen_skizze_schreiben`). Gespeichert
   wird nur, wenn das Formular alle Felder der Skizze schickt. Veröffentlichen und Zurückholen nehmen die
@@ -274,7 +276,8 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   Ohne Notiz bleibt der Bogen unverändert, die feste 2-Seiten-Aufteilung des Dreikampfs bleibt erhalten.
 - **Ergebniserfassung bei großen Prüfungen (Lasttest 16.10.2026, Umbau O8 19.10.2026)**: Die
   Tabelle besteht aus Zellen (`QTableWidgetItem`) mit Delegates (`_PunkteDelegate`,
-  `_HakenDelegate` für „Disqualifiziert“, `_AbbruchDelegate` mit der Auswahlliste
+  `_DqDelegate` mit der Auswahlliste für „Disqualifiziert“ samt Grund (Zelle `_DqItem`, PO5 15.12.2026),
+  `_AbbruchDelegate` mit der Auswahlliste
   `_AbbruchAuswahl` für den Abbruchgrund, Zelle `_AbbruchItem`, R7 1.0.55); ein Eingabefeld
   entsteht nur beim Bearbeiten. Tab/Umschalt+Tab springen
   über `_ErgebnisTabelle.moveCursor` nur durch bedienbare Zellen; Tests und Demo nutzen die
@@ -376,8 +379,10 @@ aus der Quelle lesen. Der Desktop fährt diese Logik damit ohne zweite Datenbank
 `ergebnis`: `teilnehmer_id` (Web-seitige ID, für den Desktop ohne Bedeutung),
 `suche_truemmerfeld`, `anzeige_truemmerfeld`, `suche_flaechensuche`, `anzeige_flaechensuche`,
 `suche_behaeltnis`, `anzeige_behaeltnis` (je Zahl oder `null`; sie überträgt der Rückimport über
-`DISZIPLIN_SPALTEN`), dazu `disqualifiziert`, `abbruch` (0/1), `abbruch_grund` (Text oder `null`)
-`stechen_sieger` (0/1) und die Bogen-Notizen `notiz_truemmerfeld`, `notiz_flaechensuche`,
+`DISZIPLIN_SPALTEN`), dazu `disqualifiziert`, `abbruch` (0/1), `abbruch_grund` (Text oder `null`),
+`abbruch_grund_neu` (Abbruchgrund der neuen PO, den `abbruch_grund` wegen seines CHECK nicht annimmt; Text oder
+`null`), `dq_grund` (Grund der Disqualifikation; Text oder `null`; fehlt bei älteren Servern, dann bleibt der Grund
+der Datei), `stechen_sieger` (0/1) und die Bogen-Notizen `notiz_truemmerfeld`, `notiz_flaechensuche`,
 `notiz_behaeltnis` (Text oder `null`, Online-Bewertungsbogen). Kontaktdaten der Teilnehmer gehören bewusst nicht zur Antwort.
 
 ## 4. Test-Suite-Struktur

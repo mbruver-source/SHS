@@ -155,8 +155,9 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
                 assert [t.name for t in fertig if t.stechen == "gewonnen"] == ["Albers, Anna"]
             else:
                 assert all(t.stechen is None for t in fertig)
-                assert sorted(t.name for t in fertig if t.platzierung == 1 and t.wertnote.abkuerzung == "V") == [
-                    "Albers, Anna", "Brandt, Ben"]
+                # PO1 (neue PO 15.3): bei 96 Punkten entscheidet Annas höhere Suchleistung (58 zu 57).
+                assert {t.name: t.platzierung for t in fertig if t.wertnote.abkuerzung == "V"} == {
+                    "Albers, Anna": 1, "Brandt, Ben": 2}
             assert get_veranstaltung(demo_conn)["datum"] == heute.isoformat()
         elif titel.startswith("13."):
             assert tour.pdf_pfad and os.path.isfile(tour.pdf_pfad)

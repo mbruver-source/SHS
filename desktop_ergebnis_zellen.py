@@ -1,6 +1,6 @@
 """
 Zellen, Delegates und Tabelle der Ergebniserfassung (seit 11.11.2026 aus desktop_ergebnis.py
-ausgelagert, Code unverändert): Punkte-/Haken-/Abbruch-Zellen, ihre Delegates, das Punktefeld
+ausgelagert): Punkte-, Disqualifiziert- und Abbruch-Zellen, ihre Delegates, das Punktefeld
 und die Tabelle. Der Reiter selbst (ErgebnisTab) steht in desktop_ergebnis.py. Bewusst KEIN
 `import app` (siehe desktop_programm.py).
 """
@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import (
     QEvent,
     QModelIndex,
-    QPoint,
     QPointF,
     QRect,
     QRectF,
@@ -50,7 +49,13 @@ from PySide6.QtWidgets import (
 )
 
 from shs_core import (
-    ABBRUCH_GRUENDE,
+    ALLE_ABBRUCH_CODES,
+    DQ_GRUENDE,
+    abbruch_code,
+    abbruch_eintrag,
+    abbruch_gruende,
+    abbruch_listentext,
+    dq_code,
 )
 from db_verbindung import NOTIZ_MAX
 from desktop_darstellung import (
@@ -194,25 +199,12 @@ class _PunkteItem(QTableWidgetItem):
         self.setFlags(flags | Qt.ItemIsEnabled if an else flags & ~Qt.ItemIsEnabled)
 
 
-class _HakenItem(QTableWidgetItem):
-    """Disqualifiziert-Zelle mit Häkchen; isChecked/setChecked wie bei QCheckBox (Abbruch
-    seit R7: _AbbruchItem)."""
-
-    def __init__(self, an: bool):
-        super().__init__("")
-        self.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-        self.setChecked(an)
-
-    def isChecked(self) -> bool:  # noqa: N802
-        return self.checkState() == Qt.Checked
-
-    def setChecked(self, an: bool) -> None:  # noqa: N802
-        self.setCheckState(Qt.Checked if an else Qt.Unchecked)
-
-
 #: R7 (Marco 01.11.2026): Abbruch aus Daten vor R7, ohne Grund - verhält sich wie bisher
 #: (Punkte gesperrt, keine Teilbewertung) und wird in der Auswahlliste nur dann angeboten.
 _ABBRUCH_OHNE_GRUND = "ohne_grund"
+
+#: PO5 (Marco 15.12.2026): Disqualifiziert ohne Grund - anders als beim Abbruch immer wählbar.
+_DQ_OHNE_GRUND = "ohne_grund"
 
 
 def _abbruch_bezeichnung(grund: str | None) -> str:
@@ -220,39 +212,62 @@ def _abbruch_bezeichnung(grund: str | None) -> str:
         return ""
     if grund == _ABBRUCH_OHNE_GRUND:
         return "Abbruch"
-    return ABBRUCH_GRUENDE[grund][0]
+    return abbruch_listentext(grund) or grund
 
 
 def _abbruch_grund_aus_db(ergebnis: dict) -> str | None:
-    """Grund wie in der Tabelle: None (kein Abbruch), Code aus ABBRUCH_GRUENDE oder
-    _ABBRUCH_OHNE_GRUND für einen Abbruch ohne (gültigen) Grund."""
+    """Grund wie in der Tabelle: None (kein Abbruch), Code aus ALLE_ABBRUCH_CODES (über
+    shs_core.abbruch_code, auch „fehlverhalten“ der neuen PO) oder _ABBRUCH_OHNE_GRUND für einen
+    Abbruch ohne (gültigen) Grund."""
     if not ergebnis.get("abbruch"):
         return None
-    grund = ergebnis.get("abbruch_grund")
-    return grund if grund in ABBRUCH_GRUENDE else _ABBRUCH_OHNE_GRUND
+    return abbruch_code(ergebnis) or _ABBRUCH_OHNE_GRUND
 
 
-class _AbbruchItem(QTableWidgetItem):
-    """Abbruch-Zelle (R7, Marco 01.11.2026): leer oder ein Grund aus ABBRUCH_GRUENDE, gewählt
-    über eine Auswahlliste (_AbbruchDelegate). isChecked/setChecked wie bei _HakenItem:
-    irgendein Abbruch gesetzt bzw. Abbruch ohne Grund setzen/entfernen."""
+def _dq_bezeichnung(grund: str | None) -> str:
+    if not grund:
+        return ""
+    if grund in DQ_GRUENDE:
+        return DQ_GRUENDE[grund][0]
+    return "ja"
 
-    def __init__(self, grund: str | None):
+
+def _dq_grund_aus_db(ergebnis: dict) -> str | None:
+    """PO5: None (nicht disqualifiziert), Code aus DQ_GRUENDE oder _DQ_OHNE_GRUND."""
+    if not ergebnis.get("disqualifiziert"):
+        return None
+    return dq_code(ergebnis) or _DQ_OHNE_GRUND
+
+
+class _GrundItem(QTableWidgetItem):
+    """Zelle mit Auswahlliste für einen Status mit Grund (Abbruch seit R7, Disqualifiziert seit
+    PO5): leer, „ohne Grund“ oder ein Code. isChecked/setChecked wie bei einem Häkchen:
+    irgendein Wert gesetzt bzw. „ohne Grund“ setzen/entfernen."""
+
+    OHNE_GRUND = "ohne_grund"
+
+    def __init__(self, grund: str | None, neue_po: bool = False):
         super().__init__("")
+        self.neue_po = neue_po
         self.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable)
         self.setTextAlignment(Qt.AlignCenter)
         self.setGrund(grund)
+
+    def bezeichnung(self, grund: str | None) -> str:
+        raise NotImplementedError
+
+    def tooltip(self, grund: str | None) -> str:
+        raise NotImplementedError
 
     def grund(self) -> str | None:
         return self.data(Qt.UserRole) or None
 
     def setGrund(self, grund: str | None) -> None:  # noqa: N802
         self.setData(Qt.UserRole, grund or "")
-        self.setText(_abbruch_bezeichnung(grund))
+        self.setText(self.bezeichnung(grund))
         # UX-Test 03.11.2026, X5: voller Grund als Tooltip (die Spalte kann ihn abschneiden),
         # bei leerer Zelle der Hinweis, dass sich hier eine Auswahl öffnet.
-        self.setToolTip(ABBRUCH_GRUENDE[grund][1] if grund in ABBRUCH_GRUENDE
-                        else ("Abbruch ohne Grund" if grund else "Klicken: Abbruch mit Grund auswählen"))
+        self.setToolTip(self.tooltip(grund))
 
     def isChecked(self) -> bool:  # noqa: N802
         return self.grund() is not None
@@ -261,7 +276,38 @@ class _AbbruchItem(QTableWidgetItem):
         if not an:
             self.setGrund(None)
         elif self.grund() is None:
-            self.setGrund(_ABBRUCH_OHNE_GRUND)
+            self.setGrund(self.OHNE_GRUND)
+
+
+class _AbbruchItem(_GrundItem):
+    """Abbruch-Zelle (R7, Marco 01.11.2026): leer oder ein Grund aus shs_core.abbruch_gruende
+    (PO4: ab der neuen PO mit „Fehlverhalten“ und den Einträgen laut neuer PO), gewählt über
+    eine Auswahlliste (_AbbruchDelegate)."""
+
+    OHNE_GRUND = _ABBRUCH_OHNE_GRUND
+
+    def bezeichnung(self, grund: str | None) -> str:
+        return _abbruch_bezeichnung(grund)
+
+    def tooltip(self, grund: str | None) -> str:
+        if grund in ALLE_ABBRUCH_CODES:
+            return abbruch_eintrag(grund, self.neue_po)
+        return "Abbruch ohne Grund" if grund else "Klicken: Abbruch mit Grund auswählen"
+
+
+class _DqItem(_GrundItem):
+    """Disqualifiziert-Zelle (PO5, Marco 15.12.2026; vorher ein Häkchen): leer, „ja“ (ohne
+    Grund) oder ein Grund aus DQ_GRUENDE, gewählt über eine Auswahlliste (_DqDelegate)."""
+
+    OHNE_GRUND = _DQ_OHNE_GRUND
+
+    def bezeichnung(self, grund: str | None) -> str:
+        return _dq_bezeichnung(grund)
+
+    def tooltip(self, grund: str | None) -> str:
+        if grund in DQ_GRUENDE:
+            return DQ_GRUENDE[grund][1]
+        return "Disqualifiziert ohne Grund" if grund else "Klicken: Disqualifikation (mit Grund) auswählen"
 
 
 class _AbbruchAuswahl(QComboBox):
@@ -270,9 +316,9 @@ class _AbbruchAuswahl(QComboBox):
     sonst würde jede Zwischenstufe sofort übernommen. Sie klappen die Liste auf; übernommen
     wird erst die Wahl in der Liste (Klick oder Enter)."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, name: str = "Abbruchgrund", **kwargs):
         super().__init__(*args, **kwargs)
-        self.setAccessibleName("Abbruchgrund")  # entsteht nur beim Bearbeiten der Zelle, ohne Beschriftung
+        self.setAccessibleName(name)  # entsteht nur beim Bearbeiten der Zelle, ohne Beschriftung
 
     def keyPressEvent(self, event):  # noqa: N802
         # Durchreichen: Übernehmen/Abbrechen/Weiterspringen, reine Umschalt-/Strg-/Alt-Tasten
@@ -344,14 +390,32 @@ class _AbbruchDelegate(QStyledItemDelegate):
             painter.drawText(textfeld, int(Qt.AlignCenter), text)
         painter.restore()
 
+    #: Barrierefreier Name der Auswahlliste.
+    AUSWAHL_NAME = "Abbruchgrund"
+
+    def __init__(self, parent=None, neue_po=lambda: False):
+        super().__init__(parent)
+        # PO4: liefert, ob für den geöffneten Termin die neue PO gilt (Auswahl der Gründe).
+        self._neue_po = neue_po
+
+    def eintraege(self, aktuell: str) -> list[tuple[str, str, str | None]]:
+        """(Text, Code, Tooltip) der Auswahlliste; `aktuell` ist der Wert der Zelle."""
+        neue_po = self._neue_po()
+        liste: list[tuple[str, str, str | None]] = [("kein Abbruch", "", None)]
+        liste += [(text, code, abbruch_eintrag(code, neue_po)) for code, (text, _) in abbruch_gruende(neue_po).items()]
+        if aktuell == _ABBRUCH_OHNE_GRUND:
+            liste.append(("Abbruch (ohne Grund)", _ABBRUCH_OHNE_GRUND, None))
+        elif aktuell in ALLE_ABBRUCH_CODES and aktuell not in abbruch_gruende(neue_po):
+            # Gespeicherter Grund der neuen PO, obwohl das Datum inzwischen davor liegt: bleibt wählbar.
+            liste.append((abbruch_listentext(aktuell), aktuell, abbruch_eintrag(aktuell, neue_po)))
+        return liste
+
     def createEditor(self, parent, option, index):  # noqa: N802
-        combo = _AbbruchAuswahl(parent)
-        combo.addItem("kein Abbruch", "")
-        for code, (text, eintrag) in ABBRUCH_GRUENDE.items():
+        combo = _AbbruchAuswahl(parent, name=self.AUSWAHL_NAME)
+        for text, code, tooltip in self.eintraege(index.data(Qt.UserRole) or ""):
             combo.addItem(text, code)
-            combo.setItemData(combo.count() - 1, eintrag, Qt.ToolTipRole)
-        if index.data(Qt.UserRole) == _ABBRUCH_OHNE_GRUND:
-            combo.addItem("Abbruch (ohne Grund)", _ABBRUCH_OHNE_GRUND)
+            if tooltip:
+                combo.setItemData(combo.count() - 1, tooltip, Qt.ToolTipRole)
         combo.activated.connect(lambda _i: (self.commitData.emit(combo), self.closeEditor.emit(combo)))
         # Mit Kontextobjekt: Wird das Feld vorher geschlossen, entfällt der Aufruf (Befund 5).
         QTimer.singleShot(0, combo, lambda: combo.isVisible() and combo.showPopup())
@@ -364,8 +428,25 @@ class _AbbruchDelegate(QStyledItemDelegate):
         grund = editor.currentData() or ""
         if grund == (index.data(Qt.UserRole) or ""):
             return
+        tabelle = self.parent()
+        item = tabelle.itemFromIndex(index) if isinstance(tabelle, QTableWidget) else None
+        if isinstance(item, _GrundItem):
+            item.setGrund(grund or None)  # Text und Tooltip passend zum Grund
+            return
         model.setData(index, grund, Qt.UserRole)
         model.setData(index, _abbruch_bezeichnung(grund), Qt.DisplayRole)
+
+
+class _DqDelegate(_AbbruchDelegate):
+    """PO5 (Marco 15.12.2026): Auswahlliste für Disqualifiziert - ohne Grund oder mit einem Grund
+    aus DQ_GRUENDE; gezeichnet und bedient wie die Abbruch-Auswahl."""
+
+    AUSWAHL_NAME = "Disqualifikation"
+
+    def eintraege(self, aktuell: str) -> list[tuple[str, str, str | None]]:
+        return ([("nicht disqualifiziert", "", None),
+                 ("disqualifiziert (ohne Grund)", _DQ_OHNE_GRUND, "Disqualifiziert ohne Grund")]
+                + [(text, code, eintrag) for code, (text, eintrag) in DQ_GRUENDE.items()])
 
 
 #: Merker in _PunkteFeld.letzte_taste für Einfügen per Tastenkürzel (Verifikation B23).
@@ -563,46 +644,6 @@ class _PunkteDelegate(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
 
-class _HakenDelegate(QStyledItemDelegate):
-    """Häkchen mittig in der Zelle (Disqualifiziert). Umschalten per Klick in die
-    Zelle oder mit der Leertaste; gesperrt nur, wenn die Zelle nicht aktiv ist."""
-
-    def paint(self, painter, option, index):
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        widget = opt.widget
-        style = widget.style() if widget is not None else QApplication.style()
-        indikator = style.subElementRect(QStyle.SE_ItemViewItemCheckIndicator, opt, widget)
-        haken = QStyleOptionViewItem(opt)
-        opt.features &= ~QStyleOptionViewItem.HasCheckIndicator
-        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)
-        rechteck = QRect(QPoint(0, 0), indikator.size())
-        rechteck.moveCenter(option.rect.center())
-        haken.rect = rechteck
-        haken.state = (haken.state & ~QStyle.State_HasFocus) | (
-            QStyle.State_On if opt.checkState == Qt.Checked else QStyle.State_Off
-        )
-        style.drawPrimitive(QStyle.PE_IndicatorItemViewItemCheck, haken, painter, widget)
-
-    def editorEvent(self, event, model, option, index):  # noqa: N802
-        flags = index.flags()
-        if not (flags & Qt.ItemIsUserCheckable) or not (flags & Qt.ItemIsEnabled):
-            return False
-        typ = event.type()
-        if typ == QEvent.MouseButtonDblClick:
-            return event.button() == Qt.LeftButton
-        if typ == QEvent.MouseButtonRelease:
-            if event.button() != Qt.LeftButton or not option.rect.contains(event.position().toPoint()):
-                return False
-        elif typ == QEvent.KeyPress:
-            if event.key() not in (Qt.Key_Space, Qt.Key_Select):
-                return False
-        else:
-            return False
-        an = Qt.CheckState(index.data(Qt.CheckStateRole)) == Qt.Checked
-        return model.setData(index, (Qt.Unchecked if an else Qt.Checked).value, Qt.CheckStateRole)
-
-
 class _ErgebnisTabelle(QTableWidget):
     """Tabelle der Ergebniserfassung: Tab/Umschalt+Tab springen nur durch bedienbare Zellen
     (Punkte, Disqualifiziert, Abbruch) - Suche → Anzeige → nächste Disziplin → DQ →
@@ -627,8 +668,8 @@ class _ErgebnisTabelle(QTableWidget):
             # Entf/Rücktaste leeren eine markierte Punktezelle direkt - wie früher im
             # Eingabefeld (Verifikation O9).
             item = self.currentItem()
-            if isinstance(item, _AbbruchItem):
-                item.setGrund(None)  # R7: Entf nimmt den Abbruch zurück
+            if isinstance(item, _GrundItem):
+                item.setGrund(None)  # R7/PO5: Entf nimmt Abbruch bzw. Disqualifikation zurück
                 event.accept()
                 return
             if item is not None and item.flags() & Qt.ItemIsEditable and item.flags() & Qt.ItemIsEnabled:

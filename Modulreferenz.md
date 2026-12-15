@@ -51,7 +51,7 @@ Funktionen gehören langfristig in den Docstring des jeweiligen Moduls.
 
 Die Zeilen oben beschreiben die Module vor dieser Aufteilung; der Inhalt der folgenden Module stand dort jeweils in der Zeile des Ursprungsmoduls.
 
-- `desktop_ergebnis_zellen.py` (aus `desktop_ergebnis.py`): `_punkte_validator`, `_PunkteItem`, `_HakenItem`, `_AbbruchItem`, `_AbbruchAuswahl`, `_AbbruchDelegate`, `_PunkteFeld`, `_PunkteDelegate`, `_HakenDelegate`, `_ErgebnisTabelle` und die zugehörigen Konstanten.
+- `desktop_ergebnis_zellen.py` (aus `desktop_ergebnis.py`): `_punkte_validator`, `_PunkteItem`, `_GrundItem` (Basis von `_DqItem` und `_AbbruchItem`), `_DqItem`, `_AbbruchItem`, `_AbbruchAuswahl`, `_AbbruchDelegate`, `_PunkteFeld`, `_PunkteDelegate`, `_DqDelegate`, `_ErgebnisTabelle` und die zugehörigen Konstanten.
 - `desktop_import_meldungen.py` (aus `desktop_teilnehmer.py`): `_pruefung_bezeichnung`, `_fehlende_startnummern_vergeben_mit_meldung`, `_meldung_mit_listen`, `_letzten_import_zeigen`, `_import_ergebnis_melden`, `_startnummern_nach_import_anbieten`, `_import_db_fehler_melden`, `_teilnehmerliste_importieren`.
 - `desktop_demo_panel.py` (aus `desktop_demo.py`): `DemoMarkierung`, `DemoPanel`, `DemoSchritt`, `_lebt`.
 - `desktop_demo_schritte.py` (aus `desktop_demo.py`): `_DemoSchritteMixin` mit `_schritte_aufbauen` und allen `_aktionen_*`; `DemoTour` erbt davon. `DemoFehler` steht dort, `desktop_demo.py` importiert ihn.
@@ -82,3 +82,8 @@ Für Tests: `patch("db.NAME")` erreicht Aufrufe innerhalb der Datenschicht nicht
 - `pdf_export`: `_raster_markieren`; `_skizze_truemmerfeld`/`_skizze_flaeche(feld)`, `_skizze_behaeltnisse(anzahl, markiert)`, `_bewertungsabschnitt(..., position, kammer)`.
 - `desktop_ergebnis_zellen`: `_NOTIZ_ROLLE`, Notiz-Symbol im `_PunkteDelegate` (Doppelklick auf das Symbol öffnet die Notiz), `_NotizDialog`; `desktop_ergebnis`: `notiz`, `notiz_menue_eintraege`, `notiz_bearbeiten`; `desktop_gemeinsam._kontextmenue_aus_knoepfen(..., zusatz)` für zellenbezogene Menüeinträge.
 - `demo_daten.online_bogen_angaben_setzen` (Notiz und Skizze der Demo).
+
+## Nachtrag 15.12.2026 (PO6 Verleitungen nach neuer PO)
+
+- `db_verbindung`: `VERLEITUNGEN_2027` (Wortlaut der neuen PO 12.1 bis 12.3, Online-Bogen), `VERLEITUNGEN_2027_PDF` (PDF-Fassung, Eigengeruch-Anleitung der Behältnisstrecke gekürzt) und `verleitungen(neue_po, pdf=False)`; genutzt von `pdf_export._bewertungsabschnitt` (`pdf=True`, Stil `_HINWEIS_PO6`, 7 Punkt) und `app_web.bewertungsbogen`.
+- `db_ergebnisse`: `MATERIAL_VERLEITUNGEN_JE_TEILNEHMER(_2027)` (1 bzw. 3) in `berechne_behaeltnis_bedarf`, `behaeltnis_bedarf_hinweis(neue_po)` und `behaeltnis_bedarf_spalten(neue_po)` (`BEHAELTNIS_BEDARF_SPALTEN_2027`, Kopf „materialähnliche Gegenstände“) für Reiter „Übersicht“ (`desktop_auswertung.TeilnehmerUebersichtTab.behaeltnis_hinweis`) und Richter-Bedarf-PDF.

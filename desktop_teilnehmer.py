@@ -41,6 +41,7 @@ from db import (
     hunde_hinweis,
     leistungsklasse_label,
     list_teilnehmer,
+    neue_po_gilt_fuer_veranstaltung,
     nummern_ausserhalb_nach_tausch,
     pruefung_nach_bezeichnung,
     sortiere_pruefungen,
@@ -660,7 +661,10 @@ class TeilnehmerTab(QWidget):
             f"Ohne Startnummer: {', '.join(fehlend)}" if fehlend else ""
         )
         self.startnummern_hinweis.setVisible(bool(fehlend))
-        hinweis = hunde_hinweis([t for t in self._teilnehmer_je_zeile if not t.get("keine_teilnahme")])
+        # PO2 (neue PO 6.1): ab dem 01.01.2027 ein Dreikampf oder bis zu zwei Einzeldisziplinen je Hund
+        # (list_teilnehmer liefert art und disziplin mit).
+        hinweis = hunde_hinweis([t for t in self._teilnehmer_je_zeile if not t.get("keine_teilnahme")],
+                                neue_po=neue_po_gilt_fuer_veranstaltung(self.conn))
         self.hunde_label.setText(hinweis or "")
         self.hunde_label.setVisible(hinweis is not None)
 

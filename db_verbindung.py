@@ -156,6 +156,11 @@ CREATE TABLE IF NOT EXISTS ergebnisse (
     -- Grund (Daten vor R7). abbruch bleibt zusätzlich 1, damit ältere Versionen ihn erkennen.
     abbruch_grund TEXT CHECK (abbruch_grund IS NULL OR abbruch_grund IN
         ('ungehorsam', 'verletzung_hund', 'krankheit', 'verletzung_hf')),
+    -- PO4/PO5 (neue PO, Marco 15.12.2026): Abbruchgrund der neuen PO, den abbruch_grund wegen seines
+    -- CHECK nicht annimmt (shs_core.ABBRUCH_GRUENDE_NUR_NEU), und Grund einer Disqualifikation
+    -- (shs_core.DQ_GRUENDE). Ohne CHECK wie die Migration; gültige Werte prüft setze_ergebnis_status().
+    abbruch_grund_neu TEXT,
+    dq_grund TEXT,
     -- S1 (Marco 03.10.2026): Sieger eines Stechens bei Gleichstand um Platz 1 (0/1).
     -- Gilt nur, solange der Gleichstand besteht (siehe shs_core.berechne_rangliste).
     stechen_sieger INTEGER NOT NULL DEFAULT 0 CHECK (stechen_sieger IN (0, 1)),
@@ -345,6 +350,9 @@ RASTER_FELDER = 9
 BEHAELTNIS_POSITIONEN = {1: 6, 2: 8, 3: 10}
 #: Kammern je Behältnis und Leistungsklasse (Eimer mit 3 bzw. 4 Geruchskammern, Kiste mit 5 Gläsern).
 BEHAELTNIS_KAMMERN = {1: 3, 2: 4, 3: 5}
+#: Alle Skizzen-Spalten der Ergebniszeile.
+SKIZZEN_SPALTEN = (*POSITION_SPALTEN.values(), KAMMER_SPALTE)
+
 # "Verleitungen"-Hinweise je (Disziplin, LK) - 1:1 aus den 12 Original-Vorlagen der Bewertungsbögen.
 # Gemeinsam für den Papierbogen (pdf_export) und den Online-Bogen (B21, Marco 05.12.2026).
 VERLEITUNGEN = {
@@ -358,9 +366,67 @@ VERLEITUNGEN = {
     ("Behältnisstrecke", 2): "(Eigengeruchsverleitung, 2 Spielzeugverleitungen)",
     ("Behältnisstrecke", 3): "(Eigengeruchsverleitung, 2 Spielzeugverleitungen, 2 Futterverleitungen, 1 Material-/baugleicher Gegenstand)",
 }
+# PO6 (PO_01012027.md, Marco 15.12.2026): ab der neuen PO (Veranstaltungsdatum ab 01.01.2027) die
+# Aufzählungspunkte der VDH PO-SHS 12.1 bis 12.3 zu Verleitungen, materialähnlichen Gegenständen,
+# Eigengeruchsverleitung und (Behältnisstrecke) Position der Verleitungsbehältnisse im Wortlaut und in
+# deren Reihenfolge, getrennt durch " • " (Punkte enthalten selbst Satzzeichen). Keine Futterverleitungen
+# mehr; LK 1 weiter ohne Hinweis ("keine Verleitungen", Marco 15.12.2026).
+VERLEITUNGEN_2027 = {
+    ("Trümmerfeld", 1): None,
+    ("Trümmerfeld", 2): "5 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
+                        "Eigengeruchsverleitung, der SHS-R bestimmt, welches Versteck durch den Hundeführer "
+                        "anzufassen ist. Mit beiden Händen (Handinnenflächen) muss das genannte Versteck ca. 3 Sek. "
+                        "mit dem Eigengeruch des Hundeführer bis zur Richtererwiderung kontaminiert werden.",
+    ("Trümmerfeld", 3): "10 verschiedene Verleitungen (5 Spielzeug und 5 Ausbildungsgegenstände) • "
+                        "drei materialähnliche Gegenstände zur Differenzierung • "
+                        "Eigengeruchsverleitung, der SHS-R bestimmt, welches Versteck durch den Hundeführer "
+                        "anzufassen ist. Mit beiden Händen (Handinnenflächen) muss das genannte Versteck ca. 5 Sek. "
+                        "mit dem Eigengeruch des Hundeführer, bis Richtererwiderung kontaminiert werden.",
+    ("Flächensuche", 1): None,
+    ("Flächensuche", 2): "5 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände)",
+    ("Flächensuche", 3): "drei materialähnliche Gegenstände zur Differenzierung • "
+                         "10 verschiedene Verleitungen (5 Spielzeuge und 5 Ausbildungsgegenstände)",
+    ("Behältnisstrecke", 1): None,
+    ("Behältnisstrecke", 2): "2 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
+                             "die Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen, "
+                             "wobei der SHS-R bestimmt, welcher Eimer anzufassen ist. Mit beiden Händen "
+                             "(Handinnenflächen) muss der genannte Eimer ca. 3 Sek. mit dem Eigengeruch des "
+                             "Hundeführer bis zur Richtererwiderung kontaminiert werden. • "
+                             "die Verleitungseimer werden variabel in der Behältnisstrecke positioniert",
+    ("Behältnisstrecke", 3): "drei materialähnliche Gegenstände zur Differenzierung, die sich in drei Behältnissen "
+                             "befinden • 4 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
+                             "die Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen, "
+                             "wobei der SHS-R bestimmt, welches Behältnis anzufassen ist. Mit beiden Händen "
+                             "(Handinnenflächen) muss das genannte Behältnis ca. 5 Sek. mit dem Eigengeruch des "
+                             "Hundeführer bis zur Richtererwiderung kontaminiert werden. • "
+                             "die Verleitungsbehältnisse werden variabel in der Behältnisstrecke positioniert",
+}
 
-#: Alle Skizzen-Spalten der Ergebniszeile.
-SKIZZEN_SPALTEN = (*POSITION_SPALTEN.values(), KAMMER_SPALTE)
+
+# PO6, Platz auf dem PDF-Bogen (Marco 15.12.2026, Variante c): Auf DK-Seite 2 (Fläche + Behältnis + GESAMT)
+# passt der vollständige Wortlaut der Behältnisstrecke im Grenzfall (längste Notizen, Abbruch-/DQ-Grund) nicht.
+# Im PDF ist deshalb nur die Anleitung zur Eigengeruchsverleitung der Behältnisstrecke gekürzt, so weit, dass der
+# Hinweis zwei Zeilen hat; alles andere bleibt vollständig. Der Online-Bogen zeigt VERLEITUNGEN_2027.
+VERLEITUNGEN_2027_PDF = {
+    **VERLEITUNGEN_2027,
+    ("Behältnisstrecke", 2): "2 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
+                             "die Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen "
+                             "(ca. 3 Sek.) • die Verleitungseimer werden variabel in der Behältnisstrecke positioniert",
+    ("Behältnisstrecke", 3): "drei materialähnliche Gegenstände zur Differenzierung, die sich in drei Behältnissen "
+                             "befinden • 4 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
+                             "Eigengeruchsverleitung (ca. 5 Sek.) • "
+                             "die Verleitungsbehältnisse werden variabel in der Behältnisstrecke positioniert",
+}
+
+
+def verleitungen(neue_po: bool, pdf: bool = False) -> dict:
+    """PO6: Verleitungs-Hinweise je (Disziplin, LK) für den Bewertungsbogen - VERLEITUNGEN ohne die neue
+    PO; ab der neuen PO VERLEITUNGEN_2027 (Online-Bogen) bzw. mit `pdf=True` VERLEITUNGEN_2027_PDF (PDF-Bogen,
+    Behältnisstrecke gekürzt)."""
+    if not neue_po:
+        return VERLEITUNGEN
+    return VERLEITUNGEN_2027_PDF if pdf else VERLEITUNGEN_2027
+
 
 _VERANSTALTUNG_NEUE_SPALTEN = [
     "vereins_nr", "pruefungsnummer", "wertungsrichter_1", "wertungsrichter_2", "pruefungsleiter",
@@ -595,6 +661,9 @@ _ERGEBNISSE_NEUE_SPALTEN = [
     ("position_flaechensuche", "INTEGER"),
     ("position_behaeltnis", "INTEGER"),
     ("kammer_behaeltnis", "INTEGER"),
+    # PO4/PO5 (neue PO, Marco 15.12.2026); NULL = kein solcher Grund.
+    ("abbruch_grund_neu", "TEXT"),
+    ("dq_grund", "TEXT"),
 ]
 
 def _migriere_ergebnisse_spalten(conn) -> None:

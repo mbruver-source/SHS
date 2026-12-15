@@ -1297,18 +1297,61 @@ def test_ergebnis_entf_leert_die_markierte_punktezelle(qtbot, conn):
     assert tab.tabelle.item(0, 1).text() == name != ""
 
 
-def test_ergebnis_leertaste_schaltet_haekchen(qtbot, conn):
-    # Seit R7 (01.11.2026) ist nur noch „Disqualifiziert“ ein Häkchen.
+def test_ergebnis_dq_auswahl_per_leertaste(qtbot, conn):
+    # Seit PO5 (15.12.2026) ist auch „Disqualifiziert“ eine Auswahlliste (vorher ein Häkchen):
+    # die Leertaste klappt sie auf, „ohne Grund“ ist immer wählbar.
     _teilnehmer_anlegen(conn, disziplin="Flächensuche")
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.tabelle.setCurrentCell(0, _DQ_SPALTE)
 
-    qtbot.keyClick(tab.tabelle, Qt.Key_Space)
+    _abbruch_auswahl(qtbot, tab, 0, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
     assert tab.status(0) == (True, False)
+    assert tab.dq_grund(0) == "ohne_grund"
+    assert tab.tabelle.item(0, _DQ_SPALTE).text() == "ja"
     assert tab.zelle_gesperrt(0, "Flächensuche")
-    qtbot.keyClick(tab.tabelle, Qt.Key_Space)
+    _abbruch_auswahl(qtbot, tab, 0, "nicht disqualifiziert", spalte=_DQ_SPALTE)
     assert tab.status(0) == (False, False)
     assert not tab.zelle_gesperrt(0, "Flächensuche")
+
+
+def test_ergebnis_dq_mit_grund_speichert_grund(qtbot, conn):
+    """PO5 (Marco 15.12.2026): Grund der Disqualifikation wählen, speichern, neu laden; eine
+    Änderung nur des Grundes gilt als ungespeichert und wird gespeichert; Entf nimmt die DQ zurück."""
+    from db import berechne_auswertung, ergebnisse_je_teilnehmer
+    from shs_core import DQ_GRUENDE
+
+    tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    assert "auswählen" in tab.tabelle.item(0, _DQ_SPALTE).toolTip()
+    _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE["sozialvertraeglichkeit"][0], spalte=_DQ_SPALTE)
+    assert tab.dq_grund(0) == "sozialvertraeglichkeit"
+    assert tab.tabelle.item(0, _DQ_SPALTE).toolTip() == DQ_GRUENDE["sozialvertraeglichkeit"][1]
+    assert tab.zelle_gesperrt(0, "Flächensuche")
+    tab.alle_speichern(meldungen=False)
+    e = ergebnisse_je_teilnehmer(conn)[tid]
+    assert (e["disqualifiziert"], e["dq_grund"]) == (1, "sozialvertraeglichkeit")
+    (t,), _ = berechne_auswertung(conn)
+    assert t.wertnote.notentext == DQ_GRUENDE["sozialvertraeglichkeit"][1]
+    assert tab.tabelle.item(0, _STATUS_SPALTE).text() == "disqualifiziert"
+    assert "Sozialverträglichkeit" in tab.tabelle.item(0, _STATUS_SPALTE).toolTip()
+
+    tab.aktualisieren()
+    assert tab.dq_grund(0) == "sozialvertraeglichkeit"
+    assert not tab.zeile_ungespeichert(0)
+    tab.status_setzen(0, dq="fehlverhalten_hf")  # nur der Grund ändert sich
+    assert tab.zeile_ungespeichert(0)
+    tab.alle_speichern(meldungen=False)
+    assert ergebnisse_je_teilnehmer(conn)[tid]["dq_grund"] == "fehlverhalten_hf"
+    tab.status_setzen(0, dq=True)  # bleibt beim Grund, „ohne Grund“ nur über die Liste
+    assert tab.dq_grund(0) == "fehlverhalten_hf"
+    _abbruch_auswahl(qtbot, tab, 0, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
+    tab.alle_speichern(meldungen=False)
+    e = ergebnisse_je_teilnehmer(conn)[tid]
+    assert (e["disqualifiziert"], e["dq_grund"]) == (1, None)
+
+    tab.tabelle.setCurrentCell(0, _DQ_SPALTE)
+    qtbot.keyClick(tab.tabelle, Qt.Key_Delete)
+    assert tab.status(0) == (False, False)
+    assert tab.zeile_ungespeichert(0)
 
 
 def test_ergebnis_abbruch_mit_grund_laesst_punkte_offen_und_speichert(qtbot, conn):
@@ -1359,6 +1402,21 @@ def test_ergebnis_alter_abbruch_ohne_grund_bleibt_gesperrt(qtbot, conn):
     _abbruch_auswahl(qtbot, tab, 0, "Krankheit")
     assert not tab.zelle_gesperrt(0, "Flächensuche")
     assert tab.punkte(0, "Flächensuche") == ("40", "30")  # gespeicherte Punkte wieder da
+
+
+def test_ergebnis_abbruch_ohne_grund_neue_po_nicht_gesperrt(qtbot, conn):
+    """Marco 15.12.2026: Ab der neuen PO sperrt auch ein Abbruch ohne Grund die Punkte nicht
+    (Teilbewertung)."""
+    from db import set_veranstaltung
+
+    set_veranstaltung(conn, verein="Testverein", datum="2027-03-06")
+    tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche")
+    eintragen_ergebnis(conn, tid, "Flächensuche", 40, 30)
+    setze_ergebnis_status(conn, tid, False, True)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    assert tab.abbruch_grund(0) == "ohne_grund"
+    assert not tab.zelle_gesperrt(0, "Flächensuche")
+    assert tab.punkte(0, "Flächensuche") == ("40", "30")
 
 
 def test_ergebnis_abbruchgrund_nach_punkten_behaelt_eingaben(qtbot, conn):
@@ -1748,12 +1806,24 @@ def test_ergebnis_abbruch_spalte_zeigt_den_ganzen_grund(qtbot, termin):
             desktop_darstellung._schrift_faktor = 1.0
 
 
-def test_ergebnis_klick_in_die_haekchenzelle_schaltet(qtbot, conn):
+def test_ergebnis_klick_in_die_dq_zelle_oeffnet_auswahl(qtbot, conn):
+    """PO5: Der erste Klick in „Disqualifiziert“ öffnet die Auswahl (wie beim Abbruch), ohne
+    schon etwas zu setzen."""
+    from PySide6.QtWidgets import QComboBox
+
     _teilnehmer_anlegen(conn, disziplin="Flächensuche")
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.tabelle.setCurrentCell(0, 0)
     mitte = tab.zellrechteck(0, _DQ_SPALTE).center()
     qtbot.mouseClick(tab.tabelle.viewport(), Qt.LeftButton, pos=mitte)
-    assert tab.status(0) == (True, False)
+    qtbot.wait(50)
+    combos = [c for c in tab.tabelle.viewport().findChildren(QComboBox) if c.isVisible()]
+    assert len(combos) == 1
+    assert combos[0].accessibleName() == "Disqualifikation"
+    assert [combos[0].itemText(i) for i in range(combos[0].count())][:2] == [
+        "nicht disqualifiziert", "disqualifiziert (ohne Grund)"]
+    combos[0].hidePopup()
+    assert tab.status(0) == (False, False)
 
 
 def test_ergebnis_offenes_eingabefeld_geht_beim_speichern_nicht_verloren(qtbot, conn):
@@ -2049,3 +2119,136 @@ def test_notiz_doppelklick_auf_symbol_oeffnet_dialog_sonst_punktefeld(qtbot, ter
     QTest.mouseDClick(ansicht, Qt.LeftButton, Qt.NoModifier, rechteck.bottomLeft() + QPoint(6, -4))
     assert geoeffnet == [(0, spalte)]
     assert tab.tabelle.indexWidget(tab.tabelle.model().index(0, spalte)) is not None
+
+
+# --- Neue Prüfungsordnung ab 01.01.2027 (PO_01012027.md, PO3-PO5) -------------------------------
+
+
+def test_ergebnis_abbruchgruende_nach_datum(qtbot, conn):
+    """PO4: Ab dem 01.01.2027 bietet die Liste zusätzlich „Fehlverhalten“ an, Tooltips nennen den
+    Eintrag der neuen PO, gespeichert wird auch der neue Code; davor bleibt die alte Liste."""
+    from PySide6.QtWidgets import QComboBox
+    from db import ergebnisse_je_teilnehmer
+    from shs_core import ABBRUCH_GRUENDE, ABBRUCH_GRUENDE_2027
+
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
+    tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+
+    def angeboten():
+        tab.tabelle.setCurrentCell(0, _ABBRUCH_SPALTE)
+        qtbot.keyClick(tab.tabelle, Qt.Key_Space)
+        (combo,) = [c for c in tab.tabelle.viewport().findChildren(QComboBox) if c.isVisible()]
+        texte = [combo.itemText(i) for i in range(combo.count())]
+        combo.hidePopup()
+        tab.tabelle.offenen_editor_beenden(uebernehmen=False)
+        return texte
+
+    assert angeboten() == ["kein Abbruch", *(text for text, _ in ABBRUCH_GRUENDE.values())]
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-01-02")
+    tab.aktualisieren()
+    assert angeboten() == ["kein Abbruch", *(text for text, _ in ABBRUCH_GRUENDE_2027.values())]
+    _abbruch_auswahl(qtbot, tab, 0, "Fehlverhalten")
+    assert tab.abbruch_grund(0) == "fehlverhalten"
+    assert tab.tabelle.item(0, _ABBRUCH_SPALTE).toolTip() == ABBRUCH_GRUENDE_2027["fehlverhalten"][1]
+    tab.punkte_eintragen(0, "Flächensuche", suche=30, anzeige=10)
+    tab.alle_speichern(meldungen=False)
+    assert not tab.zeile_ungespeichert(0)
+    e = ergebnisse_je_teilnehmer(conn)[tid]
+    assert (e["abbruch"], e["abbruch_grund_neu"], e["suche_flaechensuche"]) == (1, "fehlverhalten", 30)
+
+    tab.aktualisieren()
+    assert tab.abbruch_grund(0) == "fehlverhalten"
+    assert tab.tabelle.item(0, _ABBRUCH_SPALTE).text() == "Fehlverhalten"
+    assert tab.tabelle.item(0, _STATUS_SPALTE).toolTip() == "gespeichert: Abbruch: Fehlverhalten"
+
+    # Datum nachträglich vor den Stichtag gelegt: der gespeicherte Grund bleibt sichtbar und wählbar.
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
+    tab.aktualisieren()
+    assert tab.abbruch_grund(0) == "fehlverhalten"
+    assert "Fehlverhalten" in angeboten()
+
+
+def test_ergebnis_dq_gilt_ab_neuer_po_fuer_alle_starts_des_hundes(qtbot, conn):
+    """PO3: Ab der neuen PO zeigt die Tabelle nach dem Speichern auch die übrigen Starts desselben
+    Hundes als disqualifiziert (ohne Neuaufbau), mit einem Hinweis; vorher nur den eigenen Start."""
+    from db import ergebnisse_je_teilnehmer
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    zeile_zweiter = tab.zeile_von(zweiter)
+    tab.punkte_eintragen(zeile_zweiter, "Trümmerfeld", suche=50)  # ungespeichert, verfällt mit der DQ
+    tab.status_setzen(tab.zeile_von(erster), dq="sozialvertraeglichkeit")
+    kennung = tab.aufbau_kennung
+    tab.alle_speichern(meldungen=False)
+
+    assert tab.aufbau_kennung == kennung
+    assert tab.dq_grund(zeile_zweiter) == "sozialvertraeglichkeit"
+    assert tab.zelle_gesperrt(zeile_zweiter, "Trümmerfeld")
+    assert not tab.zeile_ungespeichert(zeile_zweiter)
+    assert tab.dq_grund(tab.zeile_von(anderer)) is None
+    assert "Auch disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld)." in tab.status_label.text()
+    ergebnisse = ergebnisse_je_teilnehmer(conn)
+    assert (ergebnisse[zweiter]["disqualifiziert"], ergebnisse[zweiter]["dq_grund"]) == (1, "sozialvertraeglichkeit")
+    assert ergebnisse[zweiter]["suche_truemmerfeld"] is None
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+
+def test_ergebnis_dq_beide_starts_von_hand_ohne_hinweis(qtbot, conn):
+    """PO3: Sind beide Starts schon von Hand disqualifiziert, nennt der Hinweis niemanden; eine spätere
+    Änderung nur des Grundes löst ihn auch nicht aus. Übertragen wird nur beim Neu-Disqualifizieren
+    (Verifikation 15.12.2026, A2): von Hand gesetzte Gründe bleiben je Start bestehen."""
+    from db import ergebnisse_je_teilnehmer
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq="sozialvertraeglichkeit")
+    tab.status_setzen(tab.zeile_von(zweiter), dq="fehlverhalten_hf")
+    tab.alle_speichern(meldungen=False)
+    assert "Auch disqualifiziert" not in tab.status_label.text()
+    ergebnisse = ergebnisse_je_teilnehmer(conn)
+    assert (ergebnisse[erster]["dq_grund"], ergebnisse[zweiter]["dq_grund"]) == (
+        "sozialvertraeglichkeit", "fehlverhalten_hf")
+    assert tab.dq_grund(tab.zeile_von(erster)) == "sozialvertraeglichkeit"
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+    tab.status_setzen(tab.zeile_von(erster), dq="fehlverhalten_hf")
+    tab.alle_speichern(meldungen=False)
+    assert "Auch disqualifiziert" not in tab.status_label.text()
+    assert tab.dq_grund(tab.zeile_von(zweiter)) == "fehlverhalten_hf"
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+
+def test_ergebnis_dq_ruecknahme_im_selben_speichern_bleibt(qtbot, conn):
+    """Verifikation 15.12.2026, B2: Wird in einem Speichern ein Start neu disqualifiziert und beim
+    anderen Start desselben Hundes die DQ zurückgenommen, geht die Rücknahme nicht verloren."""
+    from db import ergebnisse_je_teilnehmer, setze_ergebnis_status
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    setze_ergebnis_status(conn, zweiter, True, False)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(zweiter), dq=False)
+    tab.status_setzen(tab.zeile_von(erster), dq=True)
+    tab.alle_speichern(meldungen=False)
+    assert tab.dq_grund(tab.zeile_von(zweiter)) is None
+    assert ergebnisse_je_teilnehmer(conn)[zweiter]["disqualifiziert"] == 0
+    assert ergebnisse_je_teilnehmer(conn)[erster]["disqualifiziert"] == 1
+
+
+def test_ergebnis_dq_vor_neuer_po_nur_fuer_den_eigenen_start(qtbot, conn):
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq=True)
+    tab.alle_speichern(meldungen=False)
+    assert tab.dq_grund(tab.zeile_von(zweiter)) is None
+    assert "Auch disqualifiziert" not in tab.status_label.text()

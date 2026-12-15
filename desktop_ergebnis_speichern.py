@@ -20,8 +20,9 @@ from db import (
     setze_ergebnis_status,
 )
 from shs_core import (
-    ABBRUCH_GRUENDE,
+    ALLE_ABBRUCH_CODES,
     ANZEIGE_MAX,
+    DQ_GRUENDE,
     SUCHE_MAX,
 )
 from desktop_ergebnis_zellen import (
@@ -48,6 +49,7 @@ class _ErgebnisSpeichernMixin:
         Stand davor: alle Eingaben gelten wieder als ungespeichert."""
         with contextlib.suppress(sqlite3.Error):
             self.conn.rollback()
+        self._auch_disqualifiziert = []  # PO3: zurückgerollt, die Zeilen bleiben ungespeichert stehen
         self._geladen_je_zeile = geladen_vorher
         self._status_geladen_je_zeile = status_geladen_vorher
         for zeile in range(len(self._teilnehmer_je_zeile)):
@@ -63,6 +65,7 @@ class _ErgebnisSpeichernMixin:
         gehen nur Anzahl und Art der Fehler, keine Teilnehmernamen (es landet in der kopierbaren
         Diagnose)."""
         self._verworfen_meldung = None
+        self._auch_disqualifiziert = []
         self.tabelle.offenen_editor_beenden()
         # UX-Test 2026-11, T3: gezählt werden Teilnehmer, nicht Disziplinen - „29 Ergebnis(se)“
         # bei 16 Teilnehmern wirkte wie doppelt gespeichert.
@@ -135,15 +138,58 @@ class _ErgebnisSpeichernMixin:
         # Felder als "geleert" erkannt und die echten Punkte dauerhaft gelöscht.
 
         if status_wert != self._status_geladen_je_zeile[row]:
-            setze_ergebnis_status(
-                self.conn, t["id"], status_wert[0], status_wert[1] is not None,
-                abbruch_grund=status_wert[1] if status_wert[1] in ABBRUCH_GRUENDE else None,
+            dq, abbruch = status_wert
+            weitere = setze_ergebnis_status(
+                self.conn, t["id"], dq is not None, abbruch is not None,
+                # PO4/PO5: Codes beider PO (auch „fehlverhalten“) und der DQ-Grund; „ohne_grund“ -> None.
+                abbruch_grund=abbruch if abbruch in ALLE_ABBRUCH_CODES else None,
+                dq_grund=dq if dq in DQ_GRUENDE else None,
                 commit=not gesammelt,
             )
             self._status_geladen_je_zeile[row] = status_wert
             gespeicherte_zeilen.add(row)
+            if weitere:
+                self._weitere_starts_disqualifiziert(weitere, dq)
 
         self._aktualisiere_zeilenstatus(row)
+
+    def _weitere_starts_disqualifiziert(self, teilnehmer_ids: list[int], dq: str | None) -> None:
+        """PO3 (neue PO 13, Marco 15.12.2026): setze_ergebnis_status hat weitere Starts desselben
+        Hundes mit disqualifiziert. Ihre Zeilen zeigen das sofort als gespeichert (eigene Commits
+        ändern data_version nicht, es folgt also kein Neuaufbau); ungespeicherte Punkte dieser
+        Zeilen verfallen wie bei jeder Disqualifikation. Eine spätere Zeile desselben Hundes
+        nimmt die DQ beim Weiterspeichern so nicht wieder zurück."""
+        for tid in teilnehmer_ids:
+            zeile = self.zeile_von(tid)
+            if zeile is None:
+                continue
+            dq_geladen, abbruch_geladen = self._status_geladen_je_zeile[zeile]
+            dq_angezeigt = self._status_boxen_je_zeile[zeile][0].grund()
+            self._status_geladen_je_zeile[zeile] = (dq, abbruch_geladen)
+            if dq_angezeigt is not None and dq_angezeigt != dq_geladen:
+                # Noch ungespeicherte eigene Disqualifikation dieser (späteren) Zeile: bleibt stehen,
+                # die Zeile speichert sie gleich selbst (und gibt ihren Grund an die übrigen Starts weiter).
+                self._status_umgeschaltet(zeile)
+                continue
+            if dq_angezeigt is None and dq_geladen is not None:
+                # Noch ungespeicherte Rücknahme dieser Zeile: bleibt stehen (Verifikation 15.12.2026,
+                # B2); die Zeile gilt als ungespeichert und nimmt die DQ beim Speichern selbst zurück.
+                self._status_umgeschaltet(zeile)
+                continue
+            if dq_angezeigt is None:
+                # Nur wer bisher nicht als disqualifiziert dastand, kommt in den Hinweis.
+                t = self._teilnehmer_je_zeile[zeile]
+                nummer = t.get("startnummer")
+                name = (f"Nr. {nummer} " if nummer is not None else "") + f"{t['vorname']} {t['nachname']}"
+                if t.get("art") == "DK":
+                    name += " (DK)"
+                elif t.get("disziplin"):
+                    name += f" ({t['disziplin']})"
+                self._auch_disqualifiziert.append(name)
+            # Der eben mit disqualifizierte Start hat den Grund des auslösenden Starts; die Zeile zeigt ihn.
+            with self._intern():
+                self._status_boxen_je_zeile[zeile][0].setGrund(dq)
+            self._status_umgeschaltet(zeile)
 
     def _punkte_der_zeile_speichern(
         self, row: int, t: dict, gesammelt: bool, gespeicherte_zeilen: set[int], fehler: list[str]
@@ -240,6 +286,11 @@ class _ErgebnisSpeichernMixin:
         if self._verworfen_meldung is not None:
             # N8 (Verifikation B14): beim Speichern mit offenem Feld ging die Meldung sonst unter.
             self.status_label.setText(f"{self._verworfen_meldung} {self.status_label.text()}")
+        if self._auch_disqualifiziert:
+            # PO3: Die DQ gilt ab der neuen PO für alle Starts des Hundes.
+            self.status_label.setText(
+                f"{self.status_label.text()} Auch disqualifiziert (gleicher Hund): "
+                + ", ".join(dict.fromkeys(self._auch_disqualifiziert)) + ".")
 
         if fehler and db_fehler is None:
             text = ("Folgende Zeilen konnten nicht gespeichert werden (übrige wurden gespeichert):\n\n"

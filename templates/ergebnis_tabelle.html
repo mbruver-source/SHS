@@ -32,6 +32,7 @@
   table.ergebnisse .leer { text-align: center; color: var(--gedaempft); }
   table.ergebnisse label.dq { display: flex; align-items: center; gap: 0.35em; margin: 0; font-weight: 400; white-space: nowrap; }
   table.ergebnisse label.dq input { width: 1.4em; height: 1.4em; }
+  table.ergebnisse select.dq-grund { margin-top: 0.3em; }
   tr.zeile-fehler th.erste, tr.zeile-fehler td { background: var(--fehler-hg); }
   tr.zeile-konflikt th.erste, tr.zeile-konflikt td { background: var(--warnung-hg); }
   tr.meldung td { padding: 0; }
@@ -170,10 +171,15 @@
             <td>
               <label class="dq"><input type="checkbox" name="dq_{{ z.id }}" value="1"{% if z.dq %} checked{% endif %}
                      aria-label="Disqualifiziert: {{ t.nachname }}, {{ t.rufname_hund }}"> ja</label>
+              {# PO5: Grund der Disqualifikation in derselben Spalte (keine neue Spalte nötig). #}
+              <select name="dq_grund_{{ z.id }}" class="dq-grund"
+                      aria-label="Grund der Disqualifikation: {{ t.nachname }}, {{ t.rufname_hund }}">
+                {{- b.dq_optionen(dq_gruende, z.dq_grund) -}}
+              </select>
             </td>
             <td>
               <select name="abbruch_{{ z.id }}" aria-label="Abbruch: {{ t.nachname }}, {{ t.rufname_hund }}">
-                {{- b.abbruch_optionen(abbruch_gruende, z.abbruch, z.abbruch_ohne_grund) -}}
+                {{- b.abbruch_optionen(z.abbruch_gruende, z.abbruch, z.abbruch_ohne_grund) -}}
               </select>
             </td>
             <td><span class="status {% if z.status == 'gespeichert' %}status-fertig{% else %}status-offen{% endif %}">{{ z.status }}</span>

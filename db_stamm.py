@@ -723,37 +723,64 @@ def hundefuehrer_mit_zu_vielen_hunden(teilnehmer: list[dict]) -> list[tuple[str,
     return sorted(((namen[k], len(h)) for k, h in hunde.items() if len(h) > MAX_HUNDE_JE_HUNDEFUEHRER),
                   key=lambda eintrag: eintrag[0].casefold())
 
-def hunde_in_mehreren_pruefungen(teilnehmer: list[dict]) -> list[tuple[str, str, int]]:
-    """Hunde (Hundeführer + Rufname, normalisiert wie bei hundefuehrer_mit_zu_vielen_hunden), die in mehr als einer
-    Prüfung gemeldet sind, als [("Rufname", "Vorname Nachname", n)]. Marco 28.11.2026: Ein Team startet an einem
-    Prüfungstag nur in einer Prüfung (ein Dreikampf zählt als eine Prüfung, jede ED-Disziplin als eigene). Übergeben
-    werden die teilnehmenden Teilnehmer; jeder Eintrag ist eine Meldung für eine Prüfung."""
+def hund_schluessel(t: dict) -> tuple[str, str, str] | None:
+    """Ein Hund (Hundeführer + Rufname) zum Wiedererkennen über mehrere Meldungen: ohne Groß-/Kleinschreibung,
+    Leerraum und Unicode-Schreibweise; None ohne Rufname (Import, Altdaten)."""
     def norm(text) -> str:
         return " ".join(unicodedata.normalize("NFC", text or "").split()).casefold()
 
-    anzahl: dict[tuple[str, str, str], int] = {}
+    if not norm(t.get("rufname_hund")):
+        return None
+    return norm(t.get("nachname")), norm(t.get("vorname")), norm(t.get("rufname_hund"))
+
+#: PO2 (neue PO 6.1, Marco 15.12.2026): je Hund höchstens zwei Meldungen in Einzeldisziplinen.
+MAX_ED_JE_HUND_2027 = 2
+
+def _meldungen_unzulaessig(meldungen: list[dict], neue_po: bool) -> bool:
+    """Sind diese Meldungen eines Hundes zu viele? Alte PO (Marco 28.11.2026): mehr als eine Prüfung. Neue PO
+    (6.1, Marco 15.12.2026): erlaubt sind ein Dreikampf ODER bis zu zwei verschiedene Einzeldisziplinen, keine
+    Mischung."""
+    if not neue_po:
+        return len(meldungen) > 1
+    if any(m.get("art") == "DK" for m in meldungen):
+        return len(meldungen) > 1
+    disziplinen = [m.get("disziplin") for m in meldungen]
+    return len(disziplinen) > MAX_ED_JE_HUND_2027 or len(set(disziplinen)) < len(disziplinen)
+
+def hunde_in_mehreren_pruefungen(teilnehmer: list[dict], neue_po: bool = False) -> list[tuple[str, str, int]]:
+    """Hunde (Hundeführer + Rufname, hund_schluessel), die öfter gemeldet sind als erlaubt, als
+    [("Rufname", "Vorname Nachname", n)]. Alte PO (Marco 28.11.2026): Ein Team startet an einem Prüfungstag nur in
+    einer Prüfung (ein Dreikampf zählt als eine Prüfung, jede ED-Disziplin als eigene). Neue PO (`neue_po`, 6.1,
+    Marco 15.12.2026): ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen, keine Mischung. Übergeben
+    werden die teilnehmenden Teilnehmer; jeder Eintrag ist eine Meldung für eine Prüfung."""
+    meldungen: dict[tuple[str, str, str], list[dict]] = {}
     anzeige: dict[tuple[str, str, str], tuple[str, str]] = {}
     for t in teilnehmer:
-        if not norm(t.get("rufname_hund")):
-            continue  # ohne Rufname lässt sich kein Hund wiedererkennen (Import, Altdaten)
-        schluessel = (norm(t.get("nachname")), norm(t.get("vorname")), norm(t.get("rufname_hund")))
-        anzahl[schluessel] = anzahl.get(schluessel, 0) + 1
+        schluessel = hund_schluessel(t)
+        if schluessel is None:
+            continue
+        meldungen.setdefault(schluessel, []).append(t)
         anzeige.setdefault(schluessel, (
             " ".join((t.get("rufname_hund") or "").split()),
             f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip()))
-    return sorted(((anzeige[k][0], anzeige[k][1], n) for k, n in anzahl.items() if n > 1),
+    return sorted(((anzeige[k][0], anzeige[k][1], len(m)) for k, m in meldungen.items()
+                   if _meldungen_unzulaessig(m, neue_po)),
                   key=lambda eintrag: (eintrag[1].casefold(), eintrag[0].casefold()))
 
-def hunde_hinweis(teilnehmer: list[dict]) -> str | None:
+def hunde_hinweis(teilnehmer: list[dict], neue_po: bool = False) -> str | None:
     """Hinweistext zu hundefuehrer_mit_zu_vielen_hunden und hunde_in_mehreren_pruefungen für die Teilnehmerliste
-    (R14, Marco 28.11.2026), sonst None. Nur ein Hinweis, nichts wird gesperrt."""
+    (R14, Marco 28.11.2026; PO2 ab neuer PO), sonst None. Nur ein Hinweis, nichts wird gesperrt."""
     sätze = []
     zu_viele = hundefuehrer_mit_zu_vielen_hunden(teilnehmer)
     if zu_viele:
         sätze.append(f"Nach der Prüfungsordnung darf ein Hundeführer höchstens {MAX_HUNDE_JE_HUNDEFUEHRER} Hunde je "
                      "Prüfung führen. Mehr gemeldet: " + ", ".join(f"{name} ({n} Hunde)" for name, n in zu_viele) + ".")
-    mehrfach = hunde_in_mehreren_pruefungen(teilnehmer)
-    if mehrfach:
+    mehrfach = hunde_in_mehreren_pruefungen(teilnehmer, neue_po)
+    if mehrfach and neue_po:
+        sätze.append("Je Hund sind ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt, keine "
+                     "Mischung. Anders gemeldet: "
+                     + ", ".join(f"{hund} ({fuehrer}, {n} Meldungen)" for hund, fuehrer, n in mehrfach) + ".")
+    elif mehrfach:
         sätze.append("Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: "
                      + ", ".join(f"{hund} ({fuehrer}, {n} Prüfungen)" for hund, fuehrer, n in mehrfach) + ".")
     return "Hinweis: " + " ".join(sätze) if sätze else None

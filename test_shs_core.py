@@ -313,6 +313,32 @@ class TestNeuePO2027OhneStechen(unittest.TestCase):
         # Nach entschiedenem Stechen bleibt die Gruppe erhalten (Auswahl wieder änderbar).
         self.assertEqual({t.name for t in stechen_gruppen(rangliste)["ED LK 1 Trümmerfeld"]}, {"A", "B"})
 
+    def test_neue_po_suchpunkte_entscheiden_auf_jedem_platz(self):
+        # PO1 (neue PO 15.3, Marco 15.12.2026): gleiche Endpunkte -> höhere Suchpunkte vorn,
+        # auch unterhalb von Platz 1; erst bei gleichen Suchpunkten geteilter Platz.
+        lk = "DK LK 1"
+        teilnehmer = [
+            Teilnehmerergebnis("1", "A", lk, _wn(280), suchpunkte=170),
+            Teilnehmerergebnis("2", "B", lk, _wn(280), suchpunkte=172),
+            Teilnehmerergebnis("3", "C", lk, _wn(250), suchpunkte=150),
+            Teilnehmerergebnis("4", "D", lk, _wn(250), suchpunkte=150),
+            Teilnehmerergebnis("5", "E", lk, _wn(250), suchpunkte=140),
+        ]
+        rangliste = berechne_rangliste(teilnehmer, mit_stechen=False)
+        self.assertEqual({t.name: t.platzierung for t in rangliste},
+                         {"B": 1, "A": 2, "C": 3, "D": 3, "E": 5})
+        self.assertEqual(geteilter_platz_1(rangliste), {})
+
+    def test_alte_po_ignoriert_suchpunkte(self):
+        teilnehmer = [
+            Teilnehmerergebnis("1", "A", "ED LK 1 Fläche", _wn(90), suchpunkte=50),
+            Teilnehmerergebnis("2", "B", "ED LK 1 Fläche", _wn(90), suchpunkte=55),
+            Teilnehmerergebnis("3", "C", "ED LK 1 Fläche", _wn(80), suchpunkte=50),
+            Teilnehmerergebnis("4", "D", "ED LK 1 Fläche", _wn(80), suchpunkte=44),
+        ]
+        rangliste = berechne_rangliste(teilnehmer)
+        self.assertEqual({t.name: t.platzierung for t in rangliste}, {"A": 1, "B": 1, "C": 3, "D": 3})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
