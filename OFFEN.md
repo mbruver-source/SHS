@@ -31,7 +31,10 @@ akzeptiert, hier eintragen bzw. streichen (mit Datum); bei B*/C* zusätzlich ein
 Eigene ToDo-Liste: `PO_01012027.md` (seit 01.11.2026). Dort stehen die Punkte (PO1: Stechen
 entfällt ab 01.01.2027, ausgeliefert mit 1.0.55) mit Status und offenen Fachfragen sowie der
 Regelkatalog „aktuelle PO (01.07.2022) ↔ Programm“ (R1–R24; R7 Abbruchgründe ausgeliefert mit
-1.0.55). Offen: Gleichstandsregel der neuen PO, sobald der Text vorliegt. Marco 28.11.2026 entschieden: R10
+1.0.55). Seit 15.12.2026 liegt der Text der neuen PO vor (beschlossen 14.12.2026). Abgleich in
+`PO_01012027.md`: neue Punkte PO1 (Gleichstand über die Suchpunkte), PO2 (bis zu zwei Einzeldisziplinen
+je Hund), PO3 (DQ für alle Starts des Tages), PO4 (Abbruch immer mit Teilbewertung, neue Gründe) und PO5
+(DQ-Gründe), alle noch nicht umgesetzt; Rückfragen zu PO1, PO2, PO3 und PO5 offen. Marco 28.11.2026 entschieden: R10
 als Rückfrage, R14 und R18 als Hinweis, R16 nur als Handbuch-Hinweis (alle ausgeliefert mit 1.0.64);
 über die übrigen „nicht abgebildeten“ Regeln (R8, R15, R19 bis R24) ist nicht entschieden. R14 (höchstens 2 Hunde je
 Hundeführer, jeder Hund nur in einer Prüfung) ist am 28.11.2026 so geklärt und umgesetzt.

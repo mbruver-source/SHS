@@ -2,6 +2,21 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)
+
+- **Rückmeldung:** Marco hat die neue „VDH PO-SHS“ übergeben (gültig ab 01.01.2027, beschlossen
+  14.12.2026). Abgelegt nur lokal in `_unveroeffentlicht/PO/vdh-po-shs-01.01.2027.pdf`.
+- **Abgleich (Claude):** mit `PO_01012027.md` und dem Code verglichen. Programmänderungen nötig bei PO1
+  (Gleichstand: bessere Suchpunkte entscheiden, auf allen Plätzen), PO2 (je Hund bis zu zwei
+  Einzeldisziplinen), PO3 (DQ trifft alle Starts des Tages), PO4 (Abbruch immer mit Teilbewertung, neuer
+  Grund „Fehlverhalten des Hundes/Hundeführers“, neue Einträge) und PO5 (feste DQ-Gründe). Der
+  Regelkatalog R1–R24 hat eine eigene Abgleichstabelle zur neuen PO bekommen; R19 und R24 entfallen, R20, R22 und R23
+  sind geändert, die Wertnoten (R3) unverändert.
+- **Entscheidung (Marco):** erst nur eintragen, noch nichts umsetzen. Offene Rückfragen: PO1 (Dreikampf
+  über die Summe der Suchpunkte?), PO2 (Hinweisgrenze), PO3 (DQ auf die zweite ED übertragen?), PO5
+  (Auswahlfeld für den DQ-Grund?).
+- Geändert: `PO_01012027.md`, `OFFEN.md` (Abschnitt PO). Kein Programmcode.
+
 ## 05.12.2026: Version 1.0.65 (Build auf Marcos Anforderung)
 
 - Gebündelt seit 1.0.64: B20 (Notiz-Symbol und Notiz-Fenster in der Ergebniserfassung), B21 (Skizze und
