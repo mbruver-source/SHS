@@ -1,6 +1,6 @@
 # Architekturüberblick: SHS-Prüfungsprogramm
 
-Stand: 20.09.2026 (Modul-/Testübersicht aktualisiert 22.09.2026, Modulaufteilung 27.09.2026, Anmeldeformular 28.09.2026, UX-Test-Umsetzung 03.10.2026). Ergänzt `Grobkonzept.md` (ursprünglicher Migrationsplan, Stand 10.09.) um den
+Stand: 20.09.2026 (Modul-/Testübersicht aktualisiert 22.09.2026, Modulaufteilung 27.09.2026, Anmeldeformular 28.09.2026, UX-Test-Umsetzung 03.10.2026, neue Prüfungsordnung ab 01.01.2027 am 15.12.2026). Ergänzt `Grobkonzept.md` (ursprünglicher Migrationsplan, Stand 10.09.) um den
 aktuellen, tatsächlich umgesetzten Stand inkl. der später hinzugekommenen Web/PostgreSQL-Variante.
 Gedacht als schneller Einstieg für neue Sitzungen/Subagents, die den Code noch nicht kennen -
 Details und Historie einzelner Entscheidungen stehen weiterhin in `Fortschritt.md`.
@@ -126,7 +126,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
 | `desktop_dialoge_teilnehmer.py` | `TeilnehmerDialog` und `StartnummerTauschenDialog` | `test_gui_teilnehmer.py` |
 | `desktop_dialoge_termin.py` | `VeranstaltungsDialog`, `TerminImportDialog`, `SicherungTeilnehmerDialog`, `SicherungErstellenDialog` | `test_gui_termin.py` |
 | `desktop_dialoge_planung.py` | Prüfungsblock, Pause, automatisch verteilen, Bewertungsbogen- und Etiketten-Auswahl | `test_gui_zeitplan.py`, `test_gui_auswertung.py` |
-| `desktop_hilfe.py` | `HilfeDialog` mit Suchfeld, Inhaltsverzeichnis und dem Hilfetext | `test_gui_darstellung.py` |
+| `desktop_hilfe.py` | `HilfeDialog` mit Suchfeld, Inhaltsverzeichnis und dem Hilfetext; oben der Abschnitt „PO Stand“ (welche Prüfungsordnung für den offenen Termin gilt, nach dessen Datum) | `test_gui_darstellung.py` |
 | `desktop_gemeinsam.py` | Gemeinsame GUI-Hilfen (Speichern, Meldungen, Klartext-Tooltips, Absturzprotokoll, Kopfbalken) | `test_gui_*.py` |
 | `desktop_darstellung.py` | Designs, Schrift der Oberfläche, Stylesheet | `test_theme.py`, `test_gui_darstellung.py` |
 | `desktop_demo.py` | Geführte Demoprüfung: `DemoTour` (Steuerung, Countdown, Beenden) | `test_gui_demo.py` |
@@ -148,7 +148,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
 | `db_testhilfen.py` | nur Tests: `patch_db` ersetzt einen Namen in der Fassade und allen Schichtmodulen | – |
 | `db_import.py` | Teilnehmer-Import (CSV, OMA, Formular-PDF) und CSV-Export | `test_db.py` |
 | `db_sicherung.py` | Datensicherung (ZIP, begrenztes Entpacken) und automatische Kopie | `test_backup.py` |
-| `shs_core.py` | Reine Fachlogik: Wertnoten, Rangliste, Punktgrenzen | `test_shs_core.py`, `test_bewertung_referenz.py` |
+| `shs_core.py` | Reine Fachlogik: Wertnoten, Rangliste, Punktgrenzen, Abbruch- und DQ-Gründe; Umschaltung auf die neue Prüfungsordnung über das Veranstaltungsdatum (`PO_2027_STICHTAG`, `neue_po_gilt`; bis 31.12.2026 PO vom 01.07.2022, ab 01.01.2027 VDH PO-SHS, siehe `PO_01012027.md`) | `test_shs_core.py`, `test_bewertung_referenz.py` |
 | `pdf_export.py` | Alle PDFs (Bewertungsbögen, Listen, Etiketten, Zeitplan, Formular) | `test_pdf_export.py` |
 | `sync_termin.py` | Kommandozeile zum Veröffentlichen/Zurückholen eines Termins (Web) | über `test_db.py` |
 | `selbsttest.py` | `--selbsttest` der Desktop-App (auch für die CI) | `test_gui_termin.py` |

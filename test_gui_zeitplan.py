@@ -320,6 +320,36 @@ def test_zeitplan_markiert_ueberschneidungen(qtbot, termin):
     assert get_veranstaltung(conn)["dk_mindestabstand"] == "25"
 
 
+@pytest.mark.parametrize("datum, erwartet_markiert", [("2026-12-31", 0), ("2027-01-01", 2)])
+def test_zeitplan_markiert_beide_einzelstarts_desselben_hundes_ab_neuer_po(qtbot, conn, datum, erwartet_markiert):
+    """QS-Befund 15.12.2026: Ab der neuen PO überschneiden sich auch zwei Einzeldisziplin-Starts
+    desselben Hundes. Die beiden Zeilen gehören zu verschiedenen Teilnehmer-Einträgen; beide
+    werden rot markiert und nennen im Tooltip den jeweils anderen Start."""
+    from PySide6.QtWidgets import QListWidget
+
+    set_veranstaltung(conn, verein="V", datum=datum, zeitplan_start="09:00")
+    _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=1)
+    _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=2)
+    erster = add_zeitplan_richter(conn, "Anna")
+    zweiter = add_zeitplan_richter(conn, "Bernd")
+    add_zeitplan_pruefungsblock(conn, erster, "ED", 1, "Trümmerfeld", 10)
+    add_zeitplan_pruefungsblock(conn, zweiter, "ED", 1, "Flächensuche", 10)
+    tab = ZeitplanTab(conn)
+    qtbot.addWidget(tab)
+    tab.aktualisieren()
+
+    spalten = [tab._spalten_layout.itemAt(i).widget() for i in range(tab._spalten_layout.count())]
+    listen = [lw for spalte in spalten if spalte is not None for lw in spalte.findChildren(QListWidget)]
+    zeilen = [lw.item(i) for lw in listen for i in range(lw.count())]
+    warnsymbol = symbol("alert-triangle", "fehler").cacheKey()
+    markiert = [z for z in zeilen if z.icon().cacheKey() == warnsymbol and not z.font().bold()]
+    assert len(markiert) == erwartet_markiert
+    tooltips = sorted(z.toolTip() for z in markiert)
+    if erwartet_markiert:
+        assert "auch bei Anna (Trümmerfeld)" in tooltips[0] + tooltips[1]
+        assert "auch bei Bernd (Flächensuche)" in tooltips[0] + tooltips[1]
+
+
 def test_zeitplan_pdf_fragt_bei_ueberschneidungen(qtbot, termin, monkeypatch):
     """UX-Test 02.10.2026, U2b: vor dem Zeitplan-PDF eine Rückfrage, wenn Teams doppelt
     eingeplant sind; bei "Nein" wird nichts gespeichert."""

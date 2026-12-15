@@ -3447,6 +3447,47 @@ class TestZeitplan(unittest.TestCase):
         self.assertTrue(all(k["gleichzeitig"] for k in konflikte))
         self.assertEqual({k["teilnehmer"]["nachname"] for k in konflikte}, {"DK1-0", "DK1-1", "DK1-2", "DK1-3"})
 
+    def test_ueberschneidung_gleicher_hund_in_zwei_einzeldisziplinen_ab_neuer_po(self):
+        """Neue PO 6.1 (Prüfung 15.12.2026): zwei Einzeldisziplin-Meldungen desselben Hundes sind zwei
+        Teilnehmer-Einträge; ab 01.01.2027 zählt der Hund (hund_schluessel), bis 2026 weiter der Eintrag."""
+        tf = self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1, nachname="Hundbach")
+        fs = self._teilnehmer("ED", 1, "Flächensuche", startnummer=2, nachname="hundbach ")  # gleicher Hund
+        self._teilnehmer("ED", 1, "Flächensuche", startnummer=3, nachname="Anderer")
+        # Beide Starts des Hundes um 09:00 (je Richter ein Block, Hundbach jeweils zuerst).
+        add_zeitplan_pruefungsblock(self.conn, add_zeitplan_richter(self.conn), "ED", 1, "Trümmerfeld", 10)
+        add_zeitplan_pruefungsblock(self.conn, add_zeitplan_richter(self.conn), "ED", 1, "Flächensuche", 10)
+        starts = {z["teilnehmer"]["id"]: z["start"].strftime("%H:%M")
+                  for r in berechne_zeitplan(self.conn) for z in r["zeilen"]}
+        self.assertEqual((starts[tf], starts[fs]), ("09:00", "09:00"))
+        for datum, erwartet in (("2026-12-31", 0), ("2027-01-01", 1), ("", 0)):
+            with self.subTest(datum=datum):
+                set_veranstaltung(self.conn, verein="HSV", datum=datum)
+                konflikte = zeitplan_ueberschneidungen(self.conn)
+                self.assertEqual(len(konflikte), erwartet)
+                for k in konflikte:
+                    self.assertTrue(k["gleichzeitig"])
+                    self.assertEqual({k["erste"]["teilnehmer"]["id"], k["zweite"]["teilnehmer"]["id"]}, {tf, fs})
+                    self.assertIn(k["teilnehmer"]["id"], {tf, fs})
+
+    def test_ueberschneidung_neue_po_ohne_rufname_bleibt_beim_eintrag(self):
+        """Ohne Rufname (Import, Altdaten) ist der Hund nicht erkennbar: auch ab der neuen PO zählt dann der
+        Teilnehmer-Eintrag - zwei solche Einträge gelten nicht als derselbe Hund."""
+        import datetime
+
+        from db import _ueberschneidungen_in_zeilen
+
+        basis = datetime.datetime(2027, 3, 6, 9, 0)
+
+        def zeile(tid, rufname):
+            return {"typ": "pruefung", "eintrag_id": tid, "start": basis, "ende": basis + datetime.timedelta(minutes=10),
+                    "teilnehmer": {"id": tid, "nachname": "Muster", "vorname": "Eva", "rufname_hund": rufname}}
+
+        ohne = [(1, [zeile(1, "")]), (2, [zeile(2, None)])]
+        self.assertEqual(_ueberschneidungen_in_zeilen(ohne, 10, neue_po=True), [])
+        mit = [(1, [zeile(1, "Fips")]), (2, [zeile(2, " fips")])]
+        self.assertEqual(len(_ueberschneidungen_in_zeilen(mit, 10, neue_po=True)), 1)
+        self.assertEqual(_ueberschneidungen_in_zeilen(mit, 10), [])  # Standard: alte PO
+
     def test_startversatz_rotiert_die_reihenfolge_im_block(self):
         self._dk_teams(1, 4)
         richter = add_zeitplan_richter(self.conn)
@@ -3482,6 +3523,73 @@ class TestZeitplan(unittest.TestCase):
                 self.assertEqual(starts["DK1-0"], 3)
                 self.assertEqual(starts["DK3-0"], 3)
                 self.assertEqual(starts["ED0"], 1)
+
+    def test_automatische_verteilung_entzerrt_zwei_einzeldisziplinen_eines_hundes_ab_neuer_po(self):
+        """Marco 15.12.2026: Ab der neuen PO zieht „Automatisch verteilen…“ auch die beiden
+        Einzeldisziplin-Starts eines Hundes auseinander (vorher war der Vorschlag sofort rot)."""
+        self._dk_teams(1, 2, start=1)
+        for i in range(3):  # drei Hunde mit je zwei Einzeldisziplinen in LK 1
+            self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=10 + 2 * i, nachname=f"Doppel{i}")
+            self._teilnehmer("ED", 1, "Flächensuche", startnummer=11 + 2 * i, nachname=f"Doppel{i}")
+        self._teilnehmer("ED", 1, "Flächensuche", startnummer=30, nachname="Einzeln")
+
+        def wartezeiten():
+            return [e["bezeichnung"] for r in list_zeitplan_richter(self.conn)
+                    for e in list_zeitplan_eintraege(self.conn, r["id"]) if e["typ"] == "pause"]
+
+        for richterzahl in (1, 2, 3):
+            for r in list_zeitplan_richter(self.conn):
+                self.conn.execute("DELETE FROM zeitplan_richter WHERE id = ?", (r["id"],))
+            self.conn.commit()
+            ids = [add_zeitplan_richter(self.conn) for _ in range(richterzahl)]
+            with self.subTest(richter=richterzahl, po="neu"):
+                set_veranstaltung(self.conn, verein="HSV", datum="2027-01-01")
+                automatische_zeitplan_verteilung(self.conn, ids, 10)
+                self.assertEqual(zeitplan_ueberschneidungen(self.conn), [])
+                # Jeder Start bleibt eingeplant.
+                anzahl = sum(1 for spur in berechne_zeitplan(self.conn) for z in spur["zeilen"]
+                             if z["typ"] == "pruefung" and z["teilnehmer"])
+                self.assertEqual(anzahl, 2 * 3 + 6 + 1)
+                self.assertTrue(set(wartezeiten()) <= {"Wartezeit (DK)", "Wartezeit"})
+            with self.subTest(richter=richterzahl, po="bisher"):
+                # Bis 2026 bleibt die Verteilung wie bisher: keine Wartezeit für Einzeldisziplinen.
+                set_veranstaltung(self.conn, verein="HSV", datum="2026-12-31")
+                automatische_zeitplan_verteilung(self.conn, ids, 10)
+                self.assertNotIn("Wartezeit", wartezeiten())
+                self.assertEqual(zeitplan_ueberschneidungen(self.conn), [])
+
+    def test_automatische_verteilung_wartezeit_zwischen_zwei_einzeldisziplinen_eines_hundes(self):
+        """Ein Hund mit zwei Einzeldisziplinen bei nur einem Richter: die Blöcke liegen direkt
+        hintereinander. Ab der neuen PO kommt eine Pause „Wartezeit“ (nicht „Wartezeit (DK)“) für den
+        Mindestabstand dazwischen; bis 2026 nicht."""
+        self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1, nachname="Doppel")
+        self._teilnehmer("ED", 1, "Flächensuche", startnummer=2, nachname="Doppel")
+        richter = add_zeitplan_richter(self.conn)
+        for datum, erwartet in (("2026-12-31", []), ("2027-01-01", ["Wartezeit"])):
+            with self.subTest(datum=datum):
+                set_veranstaltung(self.conn, verein="HSV", datum=datum)
+                automatische_zeitplan_verteilung(self.conn, [richter], 10)
+                pausen = [e["bezeichnung"] for e in list_zeitplan_eintraege(self.conn, richter) if e["typ"] == "pause"]
+                self.assertEqual(pausen, erwartet)
+                self.assertEqual(zeitplan_ueberschneidungen(self.conn), [])
+
+    def test_automatische_verteilung_neue_po_ohne_doppelte_hunde_wie_bisher(self):
+        """Ohne Hund mit zwei Einzeldisziplinen ändert die neue PO den Vorschlag nicht."""
+        self._dk_teams(1, 2, start=1)
+        for i, disziplin in enumerate(("Trümmerfeld", "Flächensuche", "Behältnisstrecke") * 2):
+            self._teilnehmer("ED", 1 + i % 2, disziplin, startnummer=20 + i, nachname=f"ED{i}")
+        ids = [add_zeitplan_richter(self.conn) for _ in range(2)]
+
+        def plan():
+            return [[(e["typ"], e["art"], e["stufe"], e["disziplin"], e["startversatz"], e["dauer_minuten"])
+                     for e in list_zeitplan_eintraege(self.conn, r)] for r in ids]
+
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-12-31")
+        automatische_zeitplan_verteilung(self.conn, ids, 10)
+        bisher = plan()
+        set_veranstaltung(self.conn, verein="HSV", datum="2027-01-01")
+        automatische_zeitplan_verteilung(self.conn, ids, 10)
+        self.assertEqual(plan(), bisher)
 
     def test_automatische_verteilung_einzelnes_dk_team_bei_einem_richter(self):
         # Verifikation U2a: ein einzelnes DK-Team bei nur einem Richter braucht
@@ -6698,6 +6806,175 @@ class TestDemoDaten(unittest.TestCase):
             chip = eintrag["daten"].get("chip_nr")
             if chip:
                 self.assertTrue(chip.startswith("999"))
+
+
+class TestNeuePoAuswertungGezielt(unittest.TestCase):
+    """Gezielte Tests zur neuen PO in db_ergebnisse (Testlücken aus einer Mutationsprüfung, 15.12.2026):
+    Stechen nur nach der bisherigen PO, Gleichstand nach Suchpunkten, PO3 nur für teilnehmende Starts
+    desselben Hundes, Einträge bei DQ/Abbruch ohne Grund und die Anzeige ergebnis_wert_text. Läuft per
+    TestNeuePoAuswertungGezieltPostgres auch gegen PostgreSQL."""
+
+    def setUp(self):
+        fd, self.pfad = tempfile.mkstemp(suffix=".sqlite")
+        os.close(fd)
+        os.remove(self.pfad)
+        self.conn = init_db(self.pfad)
+
+    def tearDown(self):
+        self.conn.close()
+        if os.path.exists(self.pfad):
+            os.remove(self.pfad)
+
+    def _start(self, nr, nachname="Muster", vorname="Ina", hund="Rex", art="ED", disziplin="Trümmerfeld"):
+        return add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname=nachname, vorname=vorname, rufname_hund=hund, art=art, stufe=1,
+            disziplin=disziplin if art == "ED" else None, startnummer=nr))
+
+    def _auswertung(self):
+        return {e.id: e for e in berechne_auswertung(self.conn)[0]}
+
+    def test_stechen_nur_nach_bisheriger_po_sonst_suchpunkte(self):
+        """PO1: Bis 31.12.2026 (und ohne Veranstaltung) entscheidet der gespeicherte Stechen-Sieger,
+        ab 01.01.2027 die höhere Suchleistung; der Stechen-Sieger wird dann ignoriert."""
+        from db import setze_stechen_sieger
+
+        a, b = self._start(1, nachname="Alt", hund="Ali"), self._start(2, nachname="Berg", hund="Bo")
+        eintragen_ergebnis(self.conn, a, "Trümmerfeld", 60, 25)  # 85, Suche 60
+        eintragen_ergebnis(self.conn, b, "Trümmerfeld", 55, 30)  # 85, Suche 55
+        setze_stechen_sieger(self.conn, b, [a, b])
+
+        for datum in (None, "2026-12-31"):
+            if datum:
+                set_veranstaltung(self.conn, verein="Testverein", datum=datum)
+            with self.subTest(datum=datum):
+                je_id = self._auswertung()
+                self.assertEqual((je_id[str(b)].platzierung, je_id[str(b)].stechen), (1, "gewonnen"))
+                self.assertEqual(je_id[str(a)].platzierung, 2)
+
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-01-01")
+        je_id = self._auswertung()
+        self.assertEqual((je_id[str(a)].platzierung, je_id[str(b)].platzierung), (1, 2))
+        self.assertEqual((je_id[str(a)].suchpunkte, je_id[str(b)].suchpunkte), (60, 55))
+        self.assertNotEqual(je_id[str(b)].stechen, "gewonnen")
+
+    def test_stechen_gilt_fuer_veranstaltung_nach_datum(self):
+        from db_ergebnisse import stechen_gilt_fuer_veranstaltung
+
+        self.assertTrue(stechen_gilt_fuer_veranstaltung(self.conn))  # ohne Veranstaltung
+        set_veranstaltung(self.conn, verein="Testverein", datum="2026-12-31")
+        self.assertTrue(stechen_gilt_fuer_veranstaltung(self.conn))
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-01-01")
+        self.assertFalse(stechen_gilt_fuer_veranstaltung(self.conn))
+
+    def test_suchpunkte_ed_dk_und_teilbewertung(self):
+        """_suchpunkte: ED die eine Suchleistung, DK die Summe der drei; leere Felder zählen 0."""
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        ed = self._start(1, nachname="Ed", hund="Ed")
+        dk = self._start(2, nachname="Dk", hund="Dk", art="DK")
+        abbruch_dk = self._start(3, nachname="Ab", hund="Ab", art="DK")
+        dq_ed = self._start(4, nachname="Dq", hund="Dq")
+        eintragen_ergebnis(self.conn, ed, "Trümmerfeld", 50, 30)
+        for disziplin, suche in (("Trümmerfeld", 50), ("Flächensuche", 55), ("Behältnisstrecke", 60)):
+            eintragen_ergebnis(self.conn, dk, disziplin, suche, 30)
+        eintragen_ergebnis(self.conn, abbruch_dk, "Trümmerfeld", 40, 10)
+        setze_ergebnis_status(self.conn, abbruch_dk, False, True)
+        setze_ergebnis_status(self.conn, dq_ed, True, False)
+        je_id = self._auswertung()
+        self.assertEqual(je_id[str(ed)].suchpunkte, 50)
+        self.assertEqual(je_id[str(dk)].suchpunkte, 165)
+        self.assertEqual((je_id[str(abbruch_dk)].suchpunkte, je_id[str(abbruch_dk)].gesamtpunkte), (40, 50))
+        self.assertEqual(je_id[str(dq_ed)].suchpunkte, 0)
+
+    def test_dq_und_abbruch_ohne_grund(self):
+        """DQ ohne Grund: „Disqualifiziert“ mit 0 Punkten (auch mit eingetragenen Punkten), in beiden POs;
+        Abbruch ohne Grund nach der bisherigen PO: „Abbruch“ mit 0 Punkten."""
+        from shs_core import ABBRUCH_TEXT, DISQUALIFIZIERT_TEXT
+
+        dq, ab = self._start(1, nachname="Dq", hund="Dq"), self._start(2, nachname="Ab", hund="Ab")
+        for tid in (dq, ab):
+            eintragen_ergebnis(self.conn, tid, "Trümmerfeld", 50, 30)
+        setze_ergebnis_status(self.conn, dq, True, False)
+        setze_ergebnis_status(self.conn, ab, False, True)
+        for datum in ("2026-12-31", "2027-01-01"):
+            set_veranstaltung(self.conn, verein="Testverein", datum=datum)
+            with self.subTest(datum=datum):
+                e = self._auswertung()[str(dq)]
+                self.assertEqual((e.wertnote.notentext, e.wertnote.punkte, e.wertnote.teilbewertung),
+                                 (DISQUALIFIZIERT_TEXT, 0, False))
+        set_veranstaltung(self.conn, verein="Testverein", datum="2026-12-31")
+        e = self._auswertung()[str(ab)]
+        self.assertEqual((e.wertnote.notentext, e.wertnote.punkte, e.wertnote.teilbewertung), (ABBRUCH_TEXT, 0, False))
+
+    def test_po3_trifft_keine_starts_mit_keine_teilnahme(self):
+        """PO3: Eine DQ überträgt sich nur auf teilnehmende Starts desselben Hundes."""
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        erster = self._start(1, disziplin="Trümmerfeld")
+        zweiter = self._start(2, disziplin="Flächensuche")
+        nicht_da = self._start(3, disziplin="Behältnisstrecke")
+        setze_keine_teilnahme(self.conn, nicht_da, True)
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False), [zweiter])
+        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 1)
+        self.assertEqual(get_ergebnis(self.conn, nicht_da)["disqualifiziert"], 0)
+
+    def test_po3_ohne_rufname_keine_uebertragung(self):
+        """PO3: Ohne Rufname ist der Hund nicht erkennbar - nichts wird übertragen, auch nicht auf andere
+        Starts derselben Person ohne Rufname."""
+        from db_ergebnisse import weitere_starts_des_hundes
+
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        erster = self._start(1, hund="", disziplin="Trümmerfeld")
+        zweiter = self._start(2, hund="", disziplin="Flächensuche")
+        mit_hund = self._start(3, hund="Rex", disziplin="Flächensuche")
+        self.assertEqual(weitere_starts_des_hundes(self.conn, erster), [])
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False), [])
+        for tid in (zweiter, mit_hund):
+            self.assertEqual(get_ergebnis(self.conn, tid)["disqualifiziert"], 0)
+        # Der eigene Start steht nie in der Liste.
+        dritter = self._start(4, hund="Rex", disziplin="Behältnisstrecke")
+        self.assertEqual(weitere_starts_des_hundes(self.conn, mit_hund), [dritter])
+
+    def test_ergebnis_wert_text(self):
+        from db_ergebnisse import ERGEBNIS_WERTE, ergebnis_wert_text
+
+        for schluessel in ("notiz:Trümmerfeld", "skizze:Behältnisstrecke", "skizze:Trümmerfeld", "Trümmerfeld",
+                           "abbruch", "dq_grund", "disqualifiziert", "stechen_sieger"):
+            self.assertIn(schluessel, ERGEBNIS_WERTE)
+        faelle = [
+            ("abbruch", None, "–"),
+            ("notiz:Trümmerfeld", ("Hund unruhig",), "Hund unruhig"),
+            ("notiz:Trümmerfeld", ("",), "keine Notiz"),
+            ("notiz:Trümmerfeld", (None,), "keine Notiz"),
+            ("skizze:Behältnisstrecke", (3, 2), "Behältnis 3, Kammer 2"),
+            ("skizze:Behältnisstrecke", (None, None), "keine Angabe"),
+            ("skizze:Trümmerfeld", (5,) + (None,) * (len(ERGEBNIS_WERTE["skizze:Trümmerfeld"][1]) - 1), "Feld 5"),
+            ("Trümmerfeld", (None, None), "nicht eingetragen"),
+            ("Trümmerfeld", (50, 30), "Suche 50 / Anzeige 30"),
+            ("Trümmerfeld", (0, 0), "Suche 0 / Anzeige 0"),
+            # Nur ein Wert eingetragen: der fehlende als Strich (Marco 15.12.2026).
+            ("Trümmerfeld", (50, None), "Suche 50 / Anzeige –"),
+            ("Trümmerfeld", (None, 30), "Suche – / Anzeige 30"),
+            ("Trümmerfeld", (None, 0), "Suche – / Anzeige 0"),
+            ("abbruch", (0, "krankheit", None), "nein"),
+            ("abbruch", (1, None, None), "ja"),
+            ("abbruch", (1, "krankheit", None), "ja (Krankheit)"),
+            ("abbruch", (1, None, "fehlverhalten"), "ja (Fehlverhalten)"),
+            ("abbruch", (1, "unbekannt", None), "ja"),
+            ("abbruch", (1, "unbekannt", "fehlverhalten"), "ja (Fehlverhalten)"),
+            ("dq_grund", ("fehlverhalten_hf",), "Fehlverhalten HF"),
+            ("dq_grund", (None,), "kein Grund"),
+            ("dq_grund", ("unbekannt",), "kein Grund"),
+            ("disqualifiziert", (1,), "ja"),
+            ("disqualifiziert", (0,), "nein"),
+            ("stechen_sieger", (1,), "ja"),
+            ("stechen_sieger", (None,), "nein"),
+        ]
+        for schluessel, werte, erwartet in faelle:
+            with self.subTest(schluessel=schluessel, werte=werte):
+                self.assertEqual(ergebnis_wert_text(schluessel, werte), erwartet)
+
+
+class TestNeuePoAuswertungGezieltPostgres(_PostgresBackendMixin, TestNeuePoAuswertungGezielt):
+    """Wiederholt TestNeuePoAuswertungGezielt gegen PostgreSQL - siehe _PostgresBackendMixin."""
 
 
 if __name__ == "__main__":

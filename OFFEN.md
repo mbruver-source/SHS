@@ -1,6 +1,6 @@
 # Offene, zurückgestellte und akzeptierte Punkte
 
-Stand: 11.11.2026 (Dokumentation umgestellt), davor 05.11.2026 (UX-Test 2026-11 eingearbeitet). Die Datei fasst zusammen, was in
+Stand: 15.12.2026 (Abschnitt PO zur neuen Prüfungsordnung nachgezogen), davor 11.11.2026 (Dokumentation umgestellt), davor 05.11.2026 (UX-Test 2026-11 eingearbeitet). Die Datei fasst zusammen, was in
 `Fortschritt.md` und `historie/` über viele Abschnitte verteilt steht. Bevor ein Punkt als neuer Befund
 gemeldet oder neu geplant wird, hier nachsehen. Jede Entscheidung (B*, C*) hat ein eigenes
 Dokument in `entscheidungen/` (Nummer in der ersten Spalte ist der Link); Schönheitsfehler und Randfälle
@@ -39,8 +39,10 @@ je Hund), PO3 (DQ für alle Starts des Tages), PO4 (Abbruch immer mit Teilbewert
 umgesetzt, alle Fragen geklärt (Marco 15.12.2026; im PDF-Bogen ist die Eigengeruch-Anleitung der Behältnisstrecke
 aus Platzgründen gekürzt, der Online-Bogen zeigt den vollständigen Wortlaut, siehe `PO_01012027.md`). Marco 28.11.2026 entschieden: R10
 als Rückfrage, R14 und R18 als Hinweis, R16 nur als Handbuch-Hinweis (alle ausgeliefert mit 1.0.64);
-über die übrigen „nicht abgebildeten“ Regeln (R8, R15, R19 bis R24) ist nicht entschieden. R14 (höchstens 2 Hunde je
-Hundeführer, jeder Hund nur in einer Prüfung) ist am 28.11.2026 so geklärt und umgesetzt.
+über die übrigen „nicht abgebildeten“ Regeln (R8, R15, R19, R20, R22, R23, R24) ist nicht entschieden; für Prüfungen
+ab 01.01.2027 entfallen R19 und R24 (neue PO). R14 (höchstens 2 Hunde je Hundeführer, jeder Hund nur in einer
+Prüfung) ist am 28.11.2026 so geklärt und umgesetzt und gilt so nur für Prüfungen bis 31.12.2026; ab 01.01.2027
+erlaubt PO2 je Hund einen Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen.
 
 ## B. Bewusst zurückgestellt (Marcos Entscheidung)
 
@@ -138,3 +140,4 @@ Hundeführer, jeder Hund nur in einer Prüfung) ist am 28.11.2026 so geklärt un
 | [C45](entscheidungen/C45-statuszeilen-ohne-plaintext.md) | Statuszeilen (`QLabel`) deuten echte HTML-Tags in Namen als HTML; kosmetisch, bleibt so | 28.11.2026 | historie/2026-11.md „28.11.2026: Zweite Durchsicht, Funde aufgenommen und abgearbeitet (Marco, lokal committet, kein Build)“ |
 | [C46](entscheidungen/C46-neue-po-spalten-in-fremden-terminen-ungeprueft.md) | `abbruch_grund_neu` und `dq_grund` (neue PO) werden in fremden Termin-Dateien und Kopien nicht geprüft; folgenlos, weil alle Leser nur bekannte Codes übernehmen | 15.12.2026 | Fortschritt.md „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“ |
 | [C47](entscheidungen/C47-po3-ruecknahme-und-neue-dq-im-selben-speichern.md) | Desktop: Rücknahme einer DQ und neue DQ desselben Hundes in einem „Alle speichern“ hängen von der Zeilenreihenfolge ab; selten, der Hinweis zeigt es | 15.12.2026 | Fortschritt.md „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“ |
+| [C48](entscheidungen/C48-verteilung-einzelne-ueberfluessige-wartezeit.md) | Zeitplan: „Automatisch verteilen…“ lässt ab der neuen PO selten eine überflüssige Wartezeit stehen (2 von 400 Zufallsfällen); Einzeldisziplin-Blöcke ohne Verschiebegrenze | 15.12.2026 | Fortschritt.md „15.12.2026: Gesamtprüfung der PO-Umsetzung, Befunde umgesetzt (Marco)“ |

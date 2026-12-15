@@ -113,12 +113,12 @@ from shs_core import (
     ABBRUCH_TEXT,
     DISQUALIFIZIERT_ABK,
     DISQUALIFIZIERT_TEXT,
-    DQ_GRUENDE,
     NICHT_BESTANDEN_ABK,
     abbruch_code,
     abbruch_eintrag,
     berechne_wertnote_dk,
     dq_code,
+    dq_eintrag,
     neue_po_gilt,
     platz_text,
 )
@@ -308,11 +308,11 @@ def _abbruch_grund_text(ergebnis: dict | None, neue_po: bool = False) -> str | N
     return abbruch_eintrag(code, neue_po)
 
 
-def _status_text(ergebnis: dict | None, status_abk: str) -> str:
-    """Anzeigetext des Status: bei einer Disqualifikation mit Grund (PO5) der Eintrag laut PO,
-    sonst _STATUS_TEXT."""
+def _status_text(ergebnis: dict | None, status_abk: str, neue_po: bool = False) -> str:
+    """Anzeigetext des Status: bei einer Disqualifikation mit Grund (PO5) der Eintrag laut der PO,
+    die am Prüfungsdatum gilt (shs_core.dq_eintrag), sonst _STATUS_TEXT."""
     dq = dq_code(ergebnis) if status_abk == DISQUALIFIZIERT_ABK else None
-    return DQ_GRUENDE[dq][1] if dq else _STATUS_TEXT[status_abk]
+    return dq_eintrag(dq, neue_po) if dq else _STATUS_TEXT[status_abk]
 
 
 def _teil_text(ergebnis: dict, disziplin: str) -> str:
@@ -814,7 +814,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
             # Disqualifiziert/Abbruch (Codeprüfung 22.09., M3): keine aus Punkten berechnete
             # Wertnote - wie in berechne_auswertung(). Die Einzelpunkte oben bleiben als
             # Dokumentation der Richterbewertung bewusst stehen (Marcos Entscheidung).
-            werte_zeile.append(Paragraph(f"{_p_wert(_status_text(ergebnis, status_abk))} ({status_abk})",
+            werte_zeile.append(Paragraph(f"{_p_wert(_status_text(ergebnis, status_abk, _neue_po(veranstaltung)))} ({status_abk})",
                                          _ZELLE_KLEIN_MITTIG))
         elif vollstaendig:
             gesamt = sum(sum(einzelpunkte[d]) for d in ALLE_DISZIPLINEN)
@@ -849,7 +849,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
             summe = sum(v or 0 for v in einzelpunkte[t["disziplin"]])
             status_inhalt = f"{summe} Punkte – {grund_text} ({status_abk})"
         else:
-            status_inhalt = f"{_status_text(ergebnis, status_abk)} ({status_abk})"
+            status_inhalt = f"{_status_text(ergebnis, status_abk, _neue_po(veranstaltung))} ({status_abk})"
         status_tabelle = Table(
             [["ERGEBNIS", status_inhalt]],
             colWidths=[42.5 * mm, 127.5 * mm],

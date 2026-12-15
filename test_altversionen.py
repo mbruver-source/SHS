@@ -243,6 +243,51 @@ class TestAltversionen(unittest.TestCase):
                 finally:
                     conn.close()
 
+    def test_auf_2027_umdatiert_gelten_abbruch_und_dq_gruende_der_neuen_po(self):
+        """PO4/PO5 (15.12.2026): Alte Termin-Dateien (ab 1.0.20) auf 2027 umdatiert speichern den neuen
+        Abbruchgrund „Fehlverhalten“ (Spalte abbruch_grund_neu aus der Migration) und einen DQ-Grund und
+        werten beide nach der neuen PO aus - auch nach erneutem Öffnen."""
+        for ordner in VERSIONEN:
+            if [int(x) for x in ordner.name.lstrip("v").split(".")] < [1, 0, 20]:
+                continue
+            with self.subTest(version=ordner.name):
+                conn, kopie = self._oeffnen(ordner)
+                try:
+                    kann = self._kann(ordner)
+                    conn.execute("UPDATE veranstaltung SET datum = '2027-03-06' WHERE id = 1")
+                    conn.commit()
+                    self.assertTrue(db.neue_po_gilt_fuer_veranstaltung(conn))
+                    ids = {t["nachname"]: t["id"] for t in db.list_teilnehmer(conn)}
+                    erg = {t.name.split(",")[0]: t for t in db.berechne_auswertung(conn)[0]}
+                    if kann.get("abbruchgrund"):
+                        # Gespeicherter alter Grund: Eintrag laut neuer PO, Punkte bleiben.
+                        self.assertEqual((erg["Emil"].wertnote.notentext, erg["Emil"].gesamtpunkte),
+                                         ("Abbruch wegen Krankheit des Hundes", 80))
+                    emil = db.get_ergebnis(conn, ids["Emil"])
+                    emil_punkte = (emil["suche_truemmerfeld"] or 0) + (emil["anzeige_truemmerfeld"] or 0)
+                    self.assertGreater(emil_punkte, 0)
+                    db.setze_ergebnis_status(conn, ids["Emil"], False, True, abbruch_grund="fehlverhalten")
+                    self.assertEqual(db.setze_ergebnis_status(conn, ids["Frieda"], True, False,
+                                                              dq_grund="sozialvertraeglichkeit"), [])
+                    conn.close()
+                    conn = db.init_db(str(kopie))
+                    emil = db.get_ergebnis(conn, ids["Emil"])
+                    self.assertEqual((emil["abbruch_grund"], emil["abbruch_grund_neu"]), (None, "fehlverhalten"))
+                    self.assertEqual(db.get_ergebnis(conn, ids["Frieda"])["dq_grund"], "sozialvertraeglichkeit")
+                    erg = {t.name.split(",")[0]: t for t in db.berechne_auswertung(conn)[0]}
+                    self.assertEqual(
+                        (erg["Emil"].wertnote.notentext, erg["Emil"].gesamtpunkte, erg["Emil"].wertnote.teilbewertung,
+                         erg["Emil"].platzierung),
+                        ("Abbruch wegen Fehlverhalten des Hundes/Hundeführers", emil_punkte, True, None))
+                    self.assertEqual(
+                        (erg["Frieda"].wertnote.notentext, erg["Frieda"].wertnote.abkuerzung, erg["Frieda"].gesamtpunkte),
+                        ("Disqualifikation wegen mangelhafter Sozialverträglichkeit", "DISQ", 0))
+                    # Die übrigen Ergebnisse bleiben unberührt.
+                    self.assertEqual((erg["Anna"].platzierung, erg["Ben"].platzierung), (1, 2))
+                    self.assertFalse(db.termin_werte_verletzt(conn))
+                finally:
+                    conn.close()
+
     def test_erneutes_oeffnen_ist_unschaedlich(self):
         for ordner in VERSIONEN:
             with self.subTest(version=ordner.name):

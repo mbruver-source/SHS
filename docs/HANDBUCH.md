@@ -13,7 +13,10 @@ Stand: Version 1.0.65. Alle Screenshots zeigen erfundene Testdaten.
 - Umstieg von der LibreOffice-Datei: [UMSTIEG.md](UMSTIEG.md)
 - Einrichtung der Web-Version (Server/Container): [README_CONTAINER.md](../README_CONTAINER.md)
 - Kurzhilfe im Programm: Button **„Hilfe“** oben rechts oder **F1** (am Mac Cmd+?) – beide öffnen sie gleich
-  beim Abschnitt des aktuellen Reiters. Oben im Hilfefenster lässt sich suchen: zuerst nach ganzen
+  beim Abschnitt des aktuellen Reiters. Der erste Abschnitt **„PO Stand“** nennt die Prüfungsordnung, die für
+  den geöffneten Termin gilt (nach seinem Prüfungsdatum: bis 31.12.2026 die bisherige Fassung vom
+  01.07.2022, ab 01.01.2027 die VDH PO-SHS); in der Terminübersicht stehen beide mit ihrem Zeitraum.
+  Oben im Hilfefenster lässt sich suchen: zuerst nach ganzen
   Wörtern und Wortanfängen, Treffer orange, Enter springt zum nächsten. Alle Tastenkürzel stehen
   in Kapitel 13 unter „Tastenkürzel“.
 - Programm vorher ausprobieren: Button **„Demoprüfung“** spielt einen kompletten
@@ -378,6 +381,9 @@ als eine Prüfung, jede ED-Disziplin als eigene), steht dort „Jeder Hund start
 Namen des Hundes. Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) darf ein Hund in **einem Dreikampf
 oder bis zu zwei verschiedenen Einzeldisziplinen** starten, aber nicht gemischt; sonst steht dort „Je Hund sind ein
 Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt“. Das Programm sperrt nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
+Ebenso prüft es nicht, dass ein Hund an einem Prüfungstag **nur von einem Hundeführer** vorgeführt wird
+(neue PO, 6.1): Es erkennt einen Hund an Hundeführer und Rufname, derselbe Hund mit zwei verschiedenen
+Hundeführern fällt ihm also nicht auf. Achte bei der Meldung selbst darauf.
 
 ### Nicht erschienene Teilnehmer („Keine Teilnahme“)
 
@@ -671,7 +677,10 @@ bei großer Schrift oder vielen Richtern); **„Alle Richter zeigen“** führt 
    **„Pause hinzufügen…“**. Der Vorschlag setzt Dreikampf-Teams nie gleichzeitig bei zwei
    Richtern an und hält zwischen ihren Disziplinen den **„Mindestabstand Team“** ein (Feld oben,
    Vorgabe 10 Min.). Dazu beginnen die Dreikampf-Blöcke einer Leistungsklasse mit verschiedenen
-   Teams; nur wenn es nicht anders geht, fügt er eine Pause **„Wartezeit (DK)“** ein.
+   Teams; nur wenn es nicht anders geht, fügt er eine Pause **„Wartezeit (DK)“** ein. Ab der
+   Prüfungsordnung 2027 gilt das ebenso für einen Hund, der in zwei Einzeldisziplinen gemeldet ist:
+   Seine beiden Starts liegen nicht gleichzeitig und halten den Mindestabstand ein, notfalls mit einer
+   Pause **„Wartezeit“**.
 4. Reihenfolge mit **„Hoch“** / **„Runter“** anpassen, Dauer mit **„Bearbeiten…“** ändern.
    Start- und Endzeiten rechnet das Programm selbst. Jeder Prüfungsblock hat in der Liste eine
    fette Kopfzeile (Teilnehmerzahl und Zeitraum), die Teams stehen eingerückt darunter –
@@ -700,12 +709,15 @@ Stellen – etwa nach dem Verschieben von Hand –, sind die betroffenen Zeilen 
 (der Tooltip nennt die andere Stelle), und oben in der Seitenleiste steht
 **„Überschneidungen“** (mit Warndreieck) mit allen betroffenen Teams. Vor dem Zeitplan-PDF fragt das Programm
 dann nach. Beheben lässt sich das durch Verschieben der Blöcke, eine Pause oder erneutes
-„Automatisch verteilen…“.
+„Automatisch verteilen…“. Ab der Prüfungsordnung 2027 gilt das auch für einen Hund, der in zwei
+Einzeldisziplinen gemeldet ist: Seine beiden Starts dürfen sich ebenfalls nicht überschneiden, und
+„Automatisch verteilen…“ zieht sie auseinander.
 
 > **Läufige Hündinnen:** Nach der Prüfungsordnung werden läufige Hündinnen am Ende des Prüfungstags geführt.
 > Das Programm kennt „läufig“ nicht und prüft es nicht. Innerhalb eines Blocks starten die Teams in der Reihenfolge
 > der Startnummern; läufigen Hündinnen daher die letzte Startnummer ihrer Prüfung geben (Startnummern lassen sich
-> im Reiter „Teilnehmer“ tauschen) oder die Reihenfolge mit den Richtern absprechen.
+> im Reiter „Teilnehmer“ tauschen) oder die Reihenfolge mit den Richtern absprechen. Ab dem 01.01.2027 muss die
+> Läufigkeit außerdem spätestens vor Beginn der Veranstaltung dem Prüfungsleiter gemeldet werden (neue PO, 6.5).
 
 > **Wichtig zu „Entfernen“:** Ein Prüfungsblock merkt sich nur Art, Leistungsklasse, Disziplin
 > und Dauer. Wer darin geprüft wird, ergibt sich jedes Mal neu aus der Teilnehmerliste.
@@ -751,7 +763,7 @@ gesperrt.
   dabei offen, denn es gilt eine **Teilbewertung**: Trag die Punkte der fertigen Disziplinen ein
   und bei Verletzung oder Krankheit auch die der abgebrochenen bis zum Abbruch (Suche und Anzeige
   gehören auch hier zusammen, fehlt ein Teil, trag 0 ein). Bei Ungehorsam
-  entfallen die Punkte der laufenden Disziplin, lass sie also leer. Ausgewertet wird die Summe der
+  entfallen bei Prüfungen bis Ende 2026 die Punkte der laufenden Disziplin, lass sie also leer. Ausgewertet wird die Summe der
   eingetragenen Punkte mit dem Eintrag laut PO (z. B. „Abbruch wegen Verletzung des Hundes“), nie
   bestanden und ohne Platz. **„kein Abbruch“** oder **Entf** nimmt den Abbruch zurück. Ein
   Abbruch aus einer älteren Programmversion ohne Grund heißt dort nur „Abbruch“ und sperrt die
@@ -763,7 +775,9 @@ gesperrt.
     auch die Punkte der abgebrochenen Disziplin bis zum Abbruch ein. Die Einträge folgen der neuen
     PO („Abbruch wegen Krankheit des Hundes“ – auch bei Verletzung des Hundes –, „Abbruch wegen
     Krankheit des Hundeführers“ bei Verletzung HF, „Abbruch wegen Ungehorsam“, „Abbruch wegen
-    Fehlverhalten des Hundes/Hundeführers“).
+    Fehlverhalten des Hundes/Hundeführers“). „Abbruch wegen Krankheit des Hundeführers“ ist eine bewusste
+    Abweichung: Die PO nennt auch bei Verletzung oder Krankheit des Hundeführers nur den Eintrag
+    „Abbruch wegen Krankheit des Hundes“; das Programm schreibt hier „des Hundeführers“.
   - Eine **Disqualifikation** gilt für **alle Starts des Hundes** an diesem Tag: Disqualifizierst du
     einen Hund in einer Einzeldisziplin, wird seine zweite Meldung (gleicher Hundeführer, gleicher
     Rufname) mit disqualifiziert (mit demselben Grund; ein schon disqualifizierter Start behält seinen
@@ -771,9 +785,11 @@ gesperrt.
     so, auch wenn du danach am ersten Start noch etwas änderst; übertragen wird nur, wenn ein Start neu
     disqualifiziert wird. Verlegst du das Datum nachträglich über den 01.01.2027 hinweg, ändert das
     Programm bestehende Disqualifikationen nicht: Prüfe dann die Starts der betroffenen Hunde selbst.
-- **Grund der Disqualifikation** (unabhängig vom Datum): **mangelhafte Sozialverträglichkeit** oder
+- **Grund der Disqualifikation** (Auswahl unabhängig vom Datum): **mangelhafte Sozialverträglichkeit** oder
   **unsportliches Verhalten des Hundeführers**, sonst ohne Grund. Mit Grund steht der Eintrag laut
-  PO in Auswertung, Ergebnisliste und Bewertungsbogen.
+  PO in Auswertung, Ergebnisliste und Bewertungsbogen, und zwar im Wortlaut der PO, die am
+  Prüfungsdatum gilt: bis 31.12.2026 „Disqualifikation wegen unsportlichen Verhaltens“, ab
+  01.01.2027 „Disqualifikation wegen unsportlichen Verhaltens des Hundeführers“.
 - **Notizen** zum Bewertungsbogen (meist aus dem Online-Bewertungsbogen, siehe Kapitel 11): Hat eine
   Disziplin eine Notiz, zeigt ihre Zelle **Suche** oben rechts ein kleines **Notiz-Symbol**. Fährst du
   mit der Maus über die Zelle, steht der Text da. Ein **Doppelklick genau auf das Symbol** öffnet die
@@ -837,7 +853,8 @@ Startnummer wird dabei nicht berücksichtigt.
 - **Bestanden** ist nur, wer in **jeder** Disziplin mindestens 70 Punkte hat – sonst
   „nicht Bestanden (nB)“, unabhängig von der Gesamtpunktzahl. In der Platzierung steht dann
   „nB (von N Startern)“.
-- Punktgleiche erhalten denselben Platz, der nächste Platz wird übersprungen (1., 2., 2., 4.).
+- Bei Prüfungen bis Ende 2026 erhalten Punktgleiche denselben Platz, der nächste Platz wird
+  übersprungen (1., 2., 2., 4.; ab dem 01.01.2027 entscheidet vorher die Suchleistung, siehe unten).
   Nicht bestanden, Disqualifiziert und Abbruch erhalten keinen Platz, zählen aber bei den
   Startern mit und erscheinen rot.
 - **Stechen:** Sind mehrere punktgleich auf **Platz 1**, entscheidet ein Stechen. Bis es
@@ -1098,8 +1115,9 @@ Browser nicht mehr. Die genauen Schritte je Browser stehen in
 - Beim Dreikampf können mehrere Richter **gleichzeitig** denselben Hund bearbeiten – gespeichert
   wird nur die Disziplin, die du tatsächlich geändert hast.
 - **Disqualifikation und Abbruch** stehen unter den Punkten: **„Disqualifiziert“** anhaken oder
-  beim **„Abbruch“** den Grund wählen (ein Abbruch braucht immer einen Grund; mit Grund darfst du
-  Punkte für eine Teilbewertung eintragen). Bei „Disqualifiziert“ werden die Punkte nicht gewertet
+  beim **„Abbruch“** den Grund wählen (ein neuer Abbruch braucht einen Grund; mit Grund darfst du
+  Punkte für eine Teilbewertung eintragen, ab dem 01.01.2027 auch bei einem Abbruch ohne Grund aus
+  einer älteren Version). Bei „Disqualifiziert“ werden die Punkte nicht gewertet
   und beim Speichern nicht verändert. Hat jemand anderes Disqualifiziert/Abbruch geändert, seit du
   die Seite geöffnet hast, wird deine Änderung daran nicht gespeichert; hat er den Teilnehmer
   inzwischen disqualifiziert, werden auch deine Punkte nicht gespeichert. Die Seite nennt dann den
@@ -1133,7 +1151,7 @@ antippen) meist bequemer.
    löscht das Ergebnis. **Disqualifiziert** hakst du an und wählst daneben bei Bedarf den Grund
    (Sozialverträglichkeit, Fehlverhalten HF); beim **Abbruch** wählst du den Grund aus der Liste
    (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF, bei Prüfungen ab 01.01.2027 auch
-   Fehlverhalten). Ein Abbruch braucht immer einen Grund.
+   Fehlverhalten). Ein neuer Abbruch braucht einen Grund.
 3. **„Alle speichern“** tippen (oben oder unten). Gespeichert werden die Zeilen, die in der Tabelle
    stehen; Zeilen, die du nicht angefasst hast, bleiben unverändert. Danach springt die Seite zur
    Meldung, z. B. **„Gespeichert: 3 Teilnehmer.“**

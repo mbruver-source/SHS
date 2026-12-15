@@ -75,6 +75,7 @@ from db import (
     init_db,
     liste_termine,
     list_teilnehmer,
+    neue_po_gilt_fuer_veranstaltung,
     termin_oeffnen,
     TerminNichtOeffenbar,
     TerminUngewoehnlichGross,
@@ -450,7 +451,8 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
 
     def _hilfe_zum_reiter(self) -> None:
         reiter = self._tabs.tabText(self._tabs.currentIndex()).replace("&", "")
-        _ausfuehren(HilfeDialog(self, abschnitt=f'Reiter "{reiter}"'))
+        _ausfuehren(HilfeDialog(self, abschnitt=f'Reiter "{reiter}"',
+                                neue_po=neue_po_gilt_fuer_veranstaltung(self.conn)))
 
     def _zur_checkliste(self) -> None:
         """Wechselt zum Reiter „Verwaltung“ und zeigt dort die Checkliste (klappt die erste

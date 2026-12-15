@@ -122,6 +122,15 @@ DQ_GRUENDE: dict[str, tuple[str, str]] = {
                          "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers"),
 }
 
+#: Einträge laut bisheriger PO für Prüfungen vor PO_2027_STICHTAG (QS-Befund 15.12.2026): die bisherige
+#: PO sieht „Disqualifikation wegen unsportlichen Verhaltens“ vor. Fehlt ein Code hier, gilt der Text aus
+#: DQ_GRUENDE. Für „sozialvertraeglichkeit“ beginnen beide Fassungen gleich („Disqualifikation wegen
+#: mangelhafter Sozialverträglichkeit“, bisherige PO II.6.3, neue PO 13); die bisherige PO hängt nur den
+#: Hinweis auf die Begleithundeprüfung an.
+DQ_EINTRAG_ALT: dict[str, str] = {
+    "fehlverhalten_hf": "Disqualifikation wegen unsportlichen Verhaltens",
+}
+
 
 def abbruch_gruende(neue_po: bool) -> dict[str, tuple[str, str]]:
     """Auswahlliste der Abbruchgründe (Code -> (Listentext, Eintrag)) für die alte bzw. neue PO."""
@@ -164,6 +173,16 @@ def dq_code(ergebnis: dict | None) -> str | None:
         return None
     code = ergebnis.get("dq_grund")
     return code if code in DQ_GRUENDE else None
+
+
+def dq_eintrag(code: str | None, neue_po: bool) -> str | None:
+    """Eintrag laut PO zu einem DQ-Code: ab der neuen PO der Text aus DQ_GRUENDE, davor der der bisherigen
+    PO (DQ_EINTRAG_ALT, sonst ebenfalls DQ_GRUENDE). None ohne oder mit unbekanntem Code."""
+    if code not in DQ_GRUENDE:
+        return None
+    if not neue_po and code in DQ_EINTRAG_ALT:
+        return DQ_EINTRAG_ALT[code]
+    return DQ_GRUENDE[code][1]
 
 
 @dataclass(frozen=True)
@@ -264,9 +283,9 @@ class Teilnehmerergebnis:
         return self.wertnote.bestanden
 
 
-#: PO1 (PO_01012027.md, Marco 01.11.2026): Ab diesem Veranstaltungsdatum gilt voraussichtlich
-#: die neue Prüfungsordnung - das Stechen um Platz 1 entfällt. Verschiebt sich die PO, nur hier
-#: ändern.
+#: PO1 (PO_01012027.md, Marco 01.11.2026): Ab diesem Veranstaltungsdatum gilt die neue
+#: Prüfungsordnung (PO1 bis PO6, umgesetzt 15.12.2026) - unter anderem entfällt das Stechen um
+#: Platz 1. Alle Umschaltungen hängen an neue_po_gilt(); verschiebt sich die PO, nur hier ändern.
 PO_2027_STICHTAG = datetime.date(2027, 1, 1)
 
 

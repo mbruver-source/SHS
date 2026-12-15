@@ -19,16 +19,24 @@ import os
 import unittest
 
 from shs_core import (
+    ABBRUCH_GRUENDE,
+    ABBRUCH_GRUENDE_2027,
+    DQ_GRUENDE,
     MINDESTPUNKTE_JE_DISZIPLIN,
     PO_2027_STICHTAG,
     Teilnehmerergebnis,
+    abbruch_code,
+    abbruch_listentext,
     berechne_rangliste,
     berechne_wertnote_dk,
     berechne_wertnote_ed,
+    dq_code,
+    dq_eintrag,
     platz_text,
     geteilter_platz_1,
     stechen_gilt,
     stechen_gruppen,
+    suchpunkte_entschieden,
 )
 
 ODS_PATH = os.environ.get(
@@ -338,6 +346,79 @@ class TestNeuePO2027OhneStechen(unittest.TestCase):
         ]
         rangliste = berechne_rangliste(teilnehmer)
         self.assertEqual({t.name: t.platzierung for t in rangliste}, {"A": 1, "B": 1, "C": 3, "D": 3})
+
+    def test_suchpunkte_entschieden_gruppen_je_lk(self):
+        """PO1 (neue PO 15.3): nur Bestandene mit gleicher Endpunktzahl und verschiedenen Plätzen bilden eine
+        Gruppe; Gruppen nach Punkten absteigend, innerhalb nach Platz, Leistungsklassen nach dem Schlüssel."""
+        lk1, lk2 = "ED LK 1 Fläche", "ED LK 2 Fläche"
+        teilnehmer = [
+            # LK 1 in umgekehrter Reihenfolge eingegeben, damit die Sortierung nach Platz greift.
+            Teilnehmerergebnis("4", "D", lk1, _wn(80), suchpunkte=40),
+            Teilnehmerergebnis("3", "C", lk1, _wn(80), suchpunkte=45),
+            Teilnehmerergebnis("2", "B", lk1, _wn(90), suchpunkte=50),
+            Teilnehmerergebnis("1", "A", lk1, _wn(90), suchpunkte=55),
+            # Gleiche Punkte UND gleiche Suchpunkte: geteilter Platz, keine Gruppe.
+            Teilnehmerergebnis("5", "E", lk1, _wn(70), suchpunkte=30),
+            Teilnehmerergebnis("6", "F", lk1, _wn(70), suchpunkte=30),
+            # Einzelner Bestandener mit 75 Punkten neben einem Nichtbestandenen mit 75: keine Gruppe.
+            Teilnehmerergebnis("7", "G", lk1, _wn(75), suchpunkte=35),
+            Teilnehmerergebnis("8", "H", lk1, _wn(75, bestanden=False), suchpunkte=20),
+            Teilnehmerergebnis("9", "I", lk2, _wn(85), suchpunkte=50),
+            Teilnehmerergebnis("10", "J", lk2, _wn(85), suchpunkte=40),
+            # LK 2 mit einem Einzelnen: keine Gruppe.
+            Teilnehmerergebnis("11", "K", lk2, _wn(95), suchpunkte=40),
+        ]
+        rangliste = berechne_rangliste(teilnehmer, mit_stechen=False)
+        gruppen = suchpunkte_entschieden(rangliste)
+        namen = {lk: [[t.name for t in g] for g in gs] for lk, gs in gruppen.items()}
+        self.assertEqual(namen, {lk1: [["A", "B"], ["C", "D"]], lk2: [["I", "J"]]})
+        self.assertEqual(list(gruppen), [lk1, lk2])
+        # Der Sortierschlüssel bestimmt die Reihenfolge der Leistungsklassen.
+        umgekehrt = suchpunkte_entschieden(rangliste, sortierschluessel=lambda lk: -int(lk.split()[2]))
+        self.assertEqual(list(umgekehrt), [lk2, lk1])
+        self.assertEqual(suchpunkte_entschieden([]), {})
+
+
+class TestGruendeAbbruchDq(unittest.TestCase):
+    """R7/PO4/PO5: gespeicherte Abbruch- und DQ-Gründe einer Ergebniszeile und ihre Texte."""
+
+    def test_abbruch_code_nur_mit_abbruch(self):
+        self.assertIsNone(abbruch_code(None))
+        self.assertIsNone(abbruch_code({}))
+        # Grund gespeichert, aber kein Abbruch (mehr): kein Code.
+        self.assertIsNone(abbruch_code({"abbruch": 0, "abbruch_grund": "ungehorsam"}))
+        self.assertIsNone(abbruch_code({"abbruch": 0, "abbruch_grund_neu": "fehlverhalten"}))
+        self.assertEqual(abbruch_code({"abbruch": 1, "abbruch_grund": "ungehorsam"}), "ungehorsam")
+        self.assertEqual(abbruch_code({"abbruch": 1, "abbruch_grund_neu": "fehlverhalten"}), "fehlverhalten")
+        self.assertIsNone(abbruch_code({"abbruch": 1, "abbruch_grund": "unbekannt"}))
+
+    def test_dq_code_nur_mit_disqualifikation(self):
+        self.assertIsNone(dq_code(None))
+        self.assertIsNone(dq_code({}))
+        self.assertIsNone(dq_code({"disqualifiziert": 0, "dq_grund": "fehlverhalten_hf"}))
+        self.assertEqual(dq_code({"disqualifiziert": 1, "dq_grund": "fehlverhalten_hf"}), "fehlverhalten_hf")
+        self.assertIsNone(dq_code({"disqualifiziert": 1, "dq_grund": "unbekannt"}))
+        self.assertIsNone(dq_code({"disqualifiziert": 1}))
+
+    def test_abbruch_listentext(self):
+        self.assertIsNone(abbruch_listentext(None))
+        self.assertIsNone(abbruch_listentext("unbekannt"))
+        self.assertEqual(abbruch_listentext("fehlverhalten"), "Fehlverhalten")
+        for code, (text, _eintrag) in ABBRUCH_GRUENDE.items():
+            self.assertEqual(abbruch_listentext(code), text)
+        for code, (text, _eintrag) in ABBRUCH_GRUENDE_2027.items():
+            self.assertEqual(abbruch_listentext(code), text)
+
+    def test_dq_eintrag_nach_po(self):
+        """QS-Befund 15.12.2026: vor dem Stichtag der Eintrag der bisherigen PO, ab dann der neuen."""
+        self.assertEqual(dq_eintrag("fehlverhalten_hf", neue_po=False), "Disqualifikation wegen unsportlichen Verhaltens")
+        self.assertEqual(dq_eintrag("fehlverhalten_hf", neue_po=True),
+                         "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers")
+        for neue_po in (False, True):
+            self.assertEqual(dq_eintrag("sozialvertraeglichkeit", neue_po),
+                             DQ_GRUENDE["sozialvertraeglichkeit"][1])
+            self.assertIsNone(dq_eintrag(None, neue_po))
+            self.assertIsNone(dq_eintrag("unbekannt", neue_po))
 
 
 if __name__ == "__main__":

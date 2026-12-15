@@ -56,6 +56,7 @@ from shs_core import (
     abbruch_gruende,
     abbruch_listentext,
     dq_code,
+    dq_eintrag,
 )
 from db_verbindung import NOTIZ_MAX
 from desktop_darstellung import (
@@ -306,7 +307,8 @@ class _DqItem(_GrundItem):
 
     def tooltip(self, grund: str | None) -> str:
         if grund in DQ_GRUENDE:
-            return DQ_GRUENDE[grund][1]
+            # Eintrag im Wortlaut der PO, die am Prüfungsdatum gilt (QS-Befund 15.12.2026).
+            return dq_eintrag(grund, self.neue_po)
         return "Disqualifiziert ohne Grund" if grund else "Klicken: Disqualifikation (mit Grund) auswählen"
 
 
@@ -446,7 +448,7 @@ class _DqDelegate(_AbbruchDelegate):
     def eintraege(self, aktuell: str) -> list[tuple[str, str, str | None]]:
         return ([("nicht disqualifiziert", "", None),
                  ("disqualifiziert (ohne Grund)", _DQ_OHNE_GRUND, "Disqualifiziert ohne Grund")]
-                + [(text, code, eintrag) for code, (text, eintrag) in DQ_GRUENDE.items()])
+                + [(text, code, dq_eintrag(code, self._neue_po())) for code, (text, _) in DQ_GRUENDE.items()])
 
 
 #: Merker in _PunkteFeld.letzte_taste für Einfügen per Tastenkürzel (Verifikation B23).

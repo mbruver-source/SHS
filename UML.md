@@ -557,7 +557,7 @@ sequenceDiagram
             E->>E: deren Zeilen als disqualifiziert zeigen,<br/>Hinweis „Auch disqualifiziert …“ in der Statuszeile
         end
     end
-    Note over E,D: ab vielen Teilnehmern eine Transaktion,<br/>bei Fehler Rollback und alles bleibt gelb
+    Note over E,D: ab vielen Teilnehmern eine Transaktion,<br/>bei Fehler Rollback und alles bleibt gelb;<br/>von PO3 mit disqualifizierte Zellen zurückgesetzt
     E-->>N: „n Teilnehmer gespeichert“ oder Liste der Fehler
 
     alt Reiterwechsel mit ungespeicherten Ergebnissen
@@ -908,7 +908,7 @@ stateDiagram-v2
         1 Termin anlegen, 2 gespeichert, 3–4 Teilnehmer,
         5 Startnummern, 6 Bezahlt, 7 Zeitplan,
         8 Ergebnisse, 9 Disqualifikation, 10 Speichern,
-        11 Auswertung, 12 Stechen, 13 Ergebnisliste als PDF,
+        11 Auswertung, 12 Stechen bzw. Gleichstand, 13 Ergebnisliste als PDF,
         14 Richter am Tablet, 15 Demo-Termin löschen
     end note
     Schritt --> Fehler : DemoFehler

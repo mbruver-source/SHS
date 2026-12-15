@@ -1714,12 +1714,29 @@ _EBEN_MIT_DQ_TEXT = ("Dieser Start wurde eben beim Speichern mit disqualifiziert
                      "Prüfungsordnung) - die übrigen Änderungen dieser Zeile wurden nicht gespeichert, bitte prüfen.")
 
 
+def _status_nach_weitergabe(neu: tuple, geladen: tuple, aktuell: tuple) -> tuple[tuple, tuple]:
+    """Status-Einheit einer Zeile, deren Start eben in DIESEM Speichern über PO3 mit disqualifiziert
+    wurde (Prüfung 15.12.2026): Unterscheidet sich der aktuelle Stand vom geladenen nur durch diese
+    DQ, gilt sie als Teil des geladenen Stands. Ein eingegebener Abbruch wird mit ihr gespeichert; hat
+    die Zeile selbst „Disqualifiziert“ (mit eigenem Grund) gesetzt, gilt ihre Eingabe. So wie im
+    Desktop und unabhängig davon, ob die Zeile vor oder nach dem auslösenden Start steht. Sonst bleibt
+    alles wie es ist (Konflikt, _EBEN_MIT_DQ_TEXT). Liefert (neuer Status, Vergleichsbasis statt `geladen`)."""
+    dq_neu, abbruch_neu, _grund_neu = neu
+    dq_geladen, abbruch_geladen, _grund_geladen = geladen
+    dq_aktuell, abbruch_aktuell, grund_aktuell = aktuell
+    if dq_aktuell and not dq_geladen and abbruch_aktuell == abbruch_geladen:
+        basis = (True, abbruch_geladen, grund_aktuell)
+        return (neu if dq_neu else (True, abbruch_neu, grund_aktuell)), basis
+    return neu, geladen
+
+
 def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_id: dict) -> tuple[set, dict]:
     """Phase 2: Konfliktprüfung gegen den aktuellen DB-Stand und Schreiben. Liefert (IDs der
     Zeilen mit geschriebenen Werten, {id: [Konflikttexte]}). Ab _TABELLE_SAMMELSPEICHERN_UEBER
     Zeilen in EINER Transaktion (ganz oder gar nicht), sonst mit einem Commit je Wert. Konflikte einer
     Zeile, die eben in diesem Speichern über PO3 mit disqualifiziert wurde, stehen als
-    [_EBEN_MIT_DQ_TEXT] da."""
+    [_EBEN_MIT_DQ_TEXT] da; ihr Status wird gegen den Stand mit dieser DQ geprüft
+    (_status_nach_weitergabe), ein eingegebener Abbruch bleibt also erhalten."""
     gesammelt = len(plaene) > _TABELLE_SAMMELSPEICHERN_UEBER
     neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
     gespeichert: set[int] = set()
@@ -1738,8 +1755,11 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
         meldungen = konflikte.setdefault(tid, [])
 
         geladen_status = None if geladen is None else _zustand_status(geladen)
+        status_neu, status_basis = plan["status"], geladen_status
+        if tid in eben_mit_dq and geladen_status is not None:
+            status_neu, status_basis = _status_nach_weitergabe(status_neu, geladen_status, _status_tupel(aktuell_ergebnis))
         status_geschrieben, status_konflikt, weitere = _status_einheit_schreiben(
-            conn, tid, plan["status"], geladen_status, aktuell_ergebnis, commit=not gesammelt)
+            conn, tid, status_neu, status_basis, aktuell_ergebnis, commit=not gesammelt)
         if status_geschrieben:
             gespeichert.add(tid)
         if status_konflikt:

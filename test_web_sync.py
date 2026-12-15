@@ -525,5 +525,79 @@ class TestVerbindungsfehler(unittest.TestCase):
         self.assertIn("nicht gelesen", web_sync._uebersetze_fehler(ValueError("x")).meldung)
 
 
+class TestRueckholStatus(unittest.TestCase):
+    """db_sync beim Zurückholen der Web-Ergebnisse (PO4/PO5): Status-Kurztext im Bericht und der Zweig für
+    ältere Server ohne die Schlüssel abbruch_grund_neu und dq_grund. Ohne Netz, nur die Termin-Datei."""
+
+    def setUp(self):
+        import db
+
+        self.db = db
+        ordner = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, ordner, ignore_errors=True)
+        self.conn = db.init_db(os.path.join(ordner, "termin.sqlite"))
+        self.addCleanup(self.conn.close)
+        db.set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06", ort="Testort")
+        self.nr = 0
+
+    def _teilnehmer(self):
+        self.nr += 1
+        return self.db.add_teilnehmer(self.conn, self.db.NeuerTeilnehmer(
+            nachname="Muster", vorname="Ina", rufname_hund="Rex", art="ED", stufe=1,
+            disziplin="Trümmerfeld", startnummer=self.nr))
+
+    def _web_eintrag(self, tid, **ergebnis):
+        """Eintrag der Web-Liste: Teilnehmer wie in der Datei, das Ergebnis der Datei mit den Änderungen;
+        ein Wert ... entfernt den Schlüssel (älterer Server)."""
+        eintrag = dict(next(t for t in self.db.list_teilnehmer(self.conn) if t["id"] == tid))
+        neu = dict(self.db.get_ergebnis(self.conn, tid))
+        for schluessel, wert in ergebnis.items():
+            if wert is ...:
+                neu.pop(schluessel, None)
+            else:
+                neu[schluessel] = wert
+        eintrag["ergebnis"] = neu
+        return eintrag
+
+    def test_bericht_nennt_dq_grund(self):
+        tid = self._teilnehmer()
+        self.db.setze_ergebnis_status(self.conn, tid, True, False)
+        bericht = self.db.importiere_ergebnisse_aus_liste(
+            self.conn, [self._web_eintrag(tid, dq_grund="fehlverhalten_hf")])
+        self.assertEqual(bericht.status_geaendert,
+                         ["Nr. 1 Muster, Ina: disqualifiziert → disqualifiziert (Fehlverhalten HF)"])
+        self.assertEqual(self.db.get_ergebnis(self.conn, tid)["dq_grund"], "fehlverhalten_hf")
+
+    def test_status_kurztext(self):
+        from db_sync import _status_text
+
+        self.assertEqual(_status_text(True, False, None, "sozialvertraeglichkeit"),
+                         "disqualifiziert (Sozialverträglichkeit)")
+        self.assertEqual(_status_text(True, False, None, None), "disqualifiziert")
+        self.assertEqual(_status_text(True, False, None, "unbekannt"), "disqualifiziert")
+        self.assertEqual(_status_text(False, True, "fehlverhalten"), "Abbruch (Fehlverhalten)")
+        self.assertEqual(_status_text(False, False, None), "ohne Status")
+
+    def test_aelterer_server_abbruch_ohne_grund(self):
+        """Ein Server ohne abbruch_grund_neu meldet einen Abbruch ohne Grund: ein Grund der neuen PO in der
+        Datei bleibt (der Server kann ihn nicht kennen), ein Grund der bisherigen PO wird entfernt."""
+        neu_po = self._teilnehmer()
+        self.db.setze_ergebnis_status(self.conn, neu_po, False, True, abbruch_grund="fehlverhalten")
+        alt_po = self._teilnehmer()
+        self.db.setze_ergebnis_status(self.conn, alt_po, False, True, abbruch_grund="ungehorsam")
+        liste = [self._web_eintrag(tid, abbruch_grund=None, abbruch_grund_neu=..., dq_grund=...)
+                 for tid in (neu_po, alt_po)]
+        bericht = self.db.importiere_ergebnisse_aus_liste(self.conn, liste)
+        self.assertEqual(bericht.status_geaendert, ["Nr. 2 Muster, Ina: Abbruch (Ungehorsam) → Abbruch"])
+        self.assertEqual(self.db.abbruch_code(self.db.get_ergebnis(self.conn, neu_po)), "fehlverhalten")
+        self.assertIsNone(self.db.abbruch_code(self.db.get_ergebnis(self.conn, alt_po)))
+        # Der DQ-Grund der Datei bleibt ebenso, wenn der Server dq_grund nicht kennt.
+        dq = self._teilnehmer()
+        self.db.setze_ergebnis_status(self.conn, dq, True, False, dq_grund="sozialvertraeglichkeit")
+        bericht = self.db.importiere_ergebnisse_aus_liste(self.conn, [self._web_eintrag(dq, dq_grund=...)])
+        self.assertEqual(bericht.status_geaendert, [])
+        self.assertEqual(self.db.get_ergebnis(self.conn, dq)["dq_grund"], "sozialvertraeglichkeit")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,6 +27,7 @@ from shs_core import (
     abbruch_eintrag,
     abbruch_listentext,
     dq_code,
+    dq_eintrag,
 )
 
 from db_stamm import (
@@ -135,7 +136,10 @@ def ergebnis_wert_text(schluessel: str, werte: tuple | None) -> str:
         return skizze_text(schluessel.split(":", 1)[1], *werte)
     if schluessel in DISZIPLIN_SPALTEN:
         suche, anzeige = werte
-        return "nicht eingetragen" if suche is None and anzeige is None else f"Suche {suche} / Anzeige {anzeige}"
+        if suche is None and anzeige is None:
+            return "nicht eingetragen"
+        # Nur ein Wert eingetragen (Import/Web): der fehlende als Strich statt „None“ (Marco 15.12.2026).
+        return f"Suche {'–' if suche is None else suche} / Anzeige {'–' if anzeige is None else anzeige}"
     if schluessel == "abbruch":
         if not werte[0]:
             return "nein"
@@ -961,7 +965,7 @@ def berechne_auswertung(conn: sqlite3.Connection) -> tuple[list[Teilnehmerergebn
             if ergebnis.get("disqualifiziert"):
                 # PO5: mit Grund steht der Eintrag laut PO statt „Disqualifiziert“.
                 dq = dq_code(ergebnis)
-                wertnote = Wertnote(punkte=0, notentext=DQ_GRUENDE[dq][1] if dq else DISQUALIFIZIERT_TEXT,
+                wertnote = Wertnote(punkte=0, notentext=dq_eintrag(dq, neue_po) if dq else DISQUALIFIZIERT_TEXT,
                                     abkuerzung=DISQUALIFIZIERT_ABK, bestanden=False)
             elif (code := abbruch_code(ergebnis)) is not None:
                 # R7 (Marco 01.11.2026): Teilbewertung - die eingetragenen Punkte zählen

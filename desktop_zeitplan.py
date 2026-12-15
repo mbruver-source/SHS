@@ -223,14 +223,16 @@ class ZeitplanTab(QWidget):
         self.standard_dauer.setSuffix(" Min.")
 
         # UX-Test 02.10.2026, U2: Mindestabstand zwischen zwei Starts desselben Teams
-        # (DK-Disziplinen); gilt für "Automatisch verteilen…" und die Überschneidungs-
-        # Markierung, je Termin gespeichert.
+        # (DK-Disziplinen, ab der neuen PO auch zwei Einzeldisziplinen eines Hundes, Marco
+        # 15.12.2026); gilt für "Automatisch verteilen…" und die Überschneidungs-Markierung,
+        # je Termin gespeichert.
         self.mindestabstand = QSpinBox()
         self.mindestabstand.setRange(0, 240)
         self.mindestabstand.setSuffix(" Min.")
         self.mindestabstand.setToolTip(
             "Mindestabstand zwischen zwei Starts desselben Teams (z. B. Dreikampf: Pause für "
-            "den Hund und Wegezeit zwischen den Disziplinen)."
+            "den Hund und Wegezeit zwischen den Disziplinen; ab der Prüfungsordnung 2027 auch "
+            "zwischen zwei Einzeldisziplinen eines Hundes)."
         )
         self.mindestabstand.setValue(dk_mindestabstand(veranstaltung))
         # Erst nach Abschluss der Eingabe speichern, nicht bei jedem Tastendruck
@@ -397,7 +399,9 @@ class ZeitplanTab(QWidget):
         for k in konflikte:
             for eigene, andere in ((k["erste"], k["zweite"]), (k["zweite"], k["erste"])):
                 art = "gleichzeitig" if k["gleichzeitig"] else f"weniger als {abstand} Min. Abstand"
-                self._konflikt_hinweise[(eigene["eintrag_id"], k["teilnehmer"]["id"])] = (
+                # Ab der neuen PO können die beiden Zeilen verschiedene Teilnehmer-Einträge desselben
+                # Hundes sein (zwei Einzeldisziplinen): jede Zeile unter ihrem eigenen Eintrag ablegen.
+                self._konflikt_hinweise[(eigene["eintrag_id"], eigene["teilnehmer"]["id"])] = (
                     f"Überschneidung ({art}): steht um {andere['start'].strftime('%H:%M')} auch bei "
                     f"{namen_je_richter.get(andere['richter_id'], '?')} ({andere['disziplin']})."
                 )

@@ -2,6 +2,70 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 15.12.2026: „PO Stand“ in der Hilfe (Marco)
+
+- Wunsch: oben in der Hilfe ein Punkt „PO Stand“ mit der gültigen PO. Geklärt (Marco): erster Abschnitt im
+  Hilfe-Fenster (F1), nach dem Datum des geöffneten Termins, nur Desktop.
+- Umsetzung: `desktop_hilfe._po_stand_html`/`_hilfe_mit_po_stand` setzen den Abschnitt vor „Erste Schritte“
+  (erster Eintrag im Inhaltsverzeichnis); `HilfeDialog(..., neue_po=...)`, das Hauptfenster gibt
+  `neue_po_gilt_fuer_veranstaltung(conn)` mit. Bis 31.12.2026: bisherige Fassung, gültig ab 01.07.2022
+  (`PO_BISHER_GUELTIG_AB`); ab 01.01.2027: VDH PO-SHS; ohne Termin (Terminübersicht) beide mit Zeitraum.
+  `_hilfe_anker` rechnet mit dem tatsächlich angezeigten HTML, damit der Sprung zum Reiter-Abschnitt stimmt.
+  Test `test_hilfe_po_stand_oben_nach_termin_datum` (drei Fälle), Handbuch Abschnitt Kurzhilfe ergänzt.
+- Anschließend Gesamtprüfung der neuen PO gegen Programm und Dokumente (drei Prüfer: fachlich, technisch,
+  Dokumente), Ergebnis im folgenden Abschnitt.
+
+## 15.12.2026: Gesamtprüfung der PO-Umsetzung, Befunde umgesetzt (Marco)
+
+- **Prüfung:** drei Prüfer (fachlich mit Versuchen gegen die PO, technisch mit simulierter Uhr, Fuzzing,
+  Altdateien und Mutationen, Dokumente). Kernregeln PO1–PO6 und die Umschaltung zum 01.01.2027 stimmen.
+- **Entscheidung (Marco):** alle Befunde wie vorgeschlagen umsetzen, parallel in fünf Sitzungen.
+- **Umgesetzt:**
+  - Zeitplan: ab der neuen PO zählen zwei Einzeldisziplin-Starts desselben Hundes als Überschneidung
+    (`db_zeitplan._team_schluessel` nach `hund_schluessel`); beide Zeilen werden rot markiert
+    (`desktop_zeitplan`, vorher hätte nur eine Zeile den Hinweis bekommen).
+  - DQ-Eintrag nach Prüfungsdatum (`shs_core.dq_eintrag`, `DQ_EINTRAG_ALT`): bis 31.12.2026
+    „Disqualifikation wegen unsportlichen Verhaltens“ (bisherige PO II.3.3), ab 2027 „…des Hundeführers“;
+    in Auswertung, Bewertungsbogen, Tooltip und Auswahlliste der Ergebniserfassung. Sozialverträglichkeit
+    beginnt in beiden Fassungen gleich.
+  - PO3 Desktop: scheitert „Alle speichern“, setzt der Rollback die von PO3 im Lauf mit disqualifizierten
+    Zellen samt Punkten zurück (`_po3_ueberschrieben`).
+  - PO3 Web: ein im selben Speichervorgang eingegebener Abbruch beim zweiten Start bleibt unabhängig von
+    der Zeilenreihenfolge erhalten (`app_web._status_nach_weitergabe`); wählt diese Zeile selbst eine DQ mit
+    Grund, gilt ihre Eingabe.
+  - Testlücken geschlossen (gezielte Tests mit Mutationsgegenprobe in `test_db`, `test_shs_core`,
+    `test_pdf_export`, `test_web_sync`, `test_app_web`, `test_gui_ergebnis`, `test_altversionen`,
+    `test_gui_darstellung`, `test_gui_zeitplan`, `test_gui_auswertung`); `_team_schluessel` in der Fassade.
+  - Dokumente berichtigt: `PO_01012027.md` (falsch eingeordnete Punkte, 6.1 als nicht geprüft), Handbuch
+    (Läufigkeit melden, Gleichstand-Beispiel und Ungehorsam mit Datum, Abweichung „Krankheit des
+    Hundeführers“, Abbruch ohne Grund ab 2027, Hinweis 6.1, DQ-Text nach Datum, Überschneidung je Hund),
+    Hilfe, `UMSTIEG.md` (geht erst mit dem Release online), `Modulreferenz.md`, `Architektur.md`, `UML.md`,
+    `OFFEN.md`, C8 (neue Anzeige-Bänder der PO notiert, Programm unverändert).
+  - Abweichung: Im Handbuch bleibt „ein neuer Abbruch braucht einen Grund“ (das Web verlangt ihn weiter).
+- **Verifikation:** fand eine fehlende Eintragung in der Fassade `db.py` (`_team_schluessel`, behoben),
+  eine Testlücke bei der DQ-Auswahlliste (Test ergänzt) und Doku-Lücken (nachgezogen).
+- **Automatisch verteilen (Marco: „soll auseinanderziehen“):** Ab der neuen PO setzt die Entzerrung
+  (`_DkEntzerrer`, `neue_po`) auch Einzeldisziplin-Blöcke; Überschneidungen zählen je Hund, notfalls
+  kommt eine Pause „Wartezeit“ (`WARTEZEIT_BEZEICHNUNG_ED`). Ohne Hund mit zwei Einzeldisziplinen bleibt
+  der Vorschlag gleich (Test), bis 2026 unverändert. Tests mit Gegenprobe; Handbuch, Hilfe nachgezogen.
+  Nach der Verifikation: Erst wird wie bisher verteilt; nur wenn danach ein Hund noch doppelt steht,
+  wird mit den Einzeldisziplin-Blöcken neu entzerrt (`_ueberschneidungen_im_plan`). Vorher wurde ein schon
+  passender Vorschlag in 4 von 400 Zufallsfällen unnötig länger, jetzt in keinem. Zufallstest (400 Fälle):
+  0 Überschneidungen, 0 fehlende Starts, ohne Doppel-Hunde identisch; Laufzeit bei 100 Teilnehmern 0,1 s.
+  Neuer Test mit einem Hund und einem Richter belegt die Pause „Wartezeit“ (Gegenprobe mit falscher
+  Bezeichnung schlägt fehl). Tooltip „Mindestabstand Team“ ergänzt. Rest (Marco: so lassen): selten eine
+  überflüssige Wartezeit, keine Verschiebegrenze für Einzeldisziplin-Blöcke, siehe C48. Gesamte
+  Test-Suite grün (1873 bestanden).
+- **Mindestabstand (Marco: ja):** Der „Mindestabstand Team“ gilt auch zwischen den beiden
+  Einzeldisziplinen eines Hundes (so umgesetzt in Markierung und Verteilung).
+- **„Anzeige None“ (Marco: Strich):** Ist bei einer Disziplin nur ein Wert eingetragen, zeigt
+  `ergebnis_wert_text` (Vergleich mit der automatischen Kopie) den fehlenden als „–“; Test ergänzt.
+- **Hypothesen, nicht belegt (nur notiert):** Zuordnung „gleicher Hund“ über HF+Rufname ungenau; Etikett
+  der Leistungsurkunde nur „ABBR“; „Pkt. Fläche“ bei Teilbewertung leer; geteilte Plätze 1./1./3. ohne
+  Erklärung; Formular-Import weist zwei Einzeldisziplinen ab; kein DQ-Grund für Tierschutzverstöße;
+  Web-Hinweis nach gescheitertem Sammelspeichern; Mit-DQ ohne Ergebniszeile bei fremden Dateien.
+- Kein Commit, kein Build.
+
 ## 15.12.2026: Testname ersetzt (Marco)
 
 - Anlass: Die Gegenprüfung zu PO6 nannte einen Personennamen in den Testdaten, der seit dem ersten Commit

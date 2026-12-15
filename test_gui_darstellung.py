@@ -127,6 +127,31 @@ def test_hilfe_suche_markiert_und_springt_weiter(qtbot):
     assert dialog.treffer_label.text() == ""
 
 
+@pytest.mark.parametrize("neue_po, erwartet, nicht", [
+    (True, "Für diesen Termin gilt die VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab 01.01.2027.",
+     "01.07.2022"),
+    (False, "Für diesen Termin gilt die VDH-Prüfungsordnung Spürhundesport, gültig ab 01.07.2022 bis 31.12.2026.",
+     "PO-SHS"),
+    (None, "Maßgeblich ist das Prüfungsdatum des Termins.", "Für diesen Termin"),
+])
+def test_hilfe_po_stand_oben_nach_termin_datum(qtbot, neue_po, erwartet, nicht):
+    """Marco 15.12.2026: Abschnitt „PO Stand“ als erster Punkt der Hilfe mit der für den Termin gültigen PO;
+    ohne Termin beide Fassungen. Der Sprung zum Abschnitt des Reiters stimmt trotz des neuen Abschnitts."""
+    from desktop_hilfe import _hilfe_anker, _hilfe_mit_po_stand
+
+    dialog = HilfeDialog(abschnitt='Reiter "Teilnehmer"', neue_po=neue_po)
+    qtbot.addWidget(dialog)
+    text = " ".join(dialog.anzeige.toPlainText().split())
+    assert erwartet in text and nicht not in text
+    assert text.index("Inhalt: PO Stand ·") < text.index("Erste Schritte")
+    html = _hilfe_mit_po_stand(neue_po)
+    import re
+    titel = re.findall(r"<h3>(.*?)</h3>", html)
+    assert titel[0] == "PO Stand"
+    anker = _hilfe_anker('Reiter "Teilnehmer"', html)
+    assert 'Reiter "Teilnehmer"' in titel[int(anker.removeprefix("abschnitt"))]
+
+
 def test_hilfe_suche_bevorzugt_wortanfaenge_und_kennt_tastenkuerzel(qtbot):
     """Nachtest 2, N6: „USB“ findet „USB-Stick“, nicht „ausbalancierten“; erst ohne solche
     Treffer zählen Wortteile. Abschnitt „Tastenkürzel“ und USB-Stick bei der Sicherung."""
@@ -176,15 +201,49 @@ def test_hilfe_knopf_oeffnet_beim_aktuellen_reiter(qtbot, termin, monkeypatch):
     abschnitte = []
     echt = HilfeDialog.__init__
 
-    def _init(self, parent=None, abschnitt=None):
+    def _init(self, parent=None, abschnitt=None, neue_po=None):
         abschnitte.append(abschnitt)
-        echt(self, parent, abschnitt)
+        assert neue_po is False  # „PO Stand“: Testtermin ohne Datum, gilt als bisherige PO
+        echt(self, parent, abschnitt, neue_po)
 
     monkeypatch.setattr(HilfeDialog, "__init__", _init)
     monkeypatch.setattr(HilfeDialog, "exec", lambda self: 0)
     fenster._tabs.setCurrentWidget(fenster.zeitplan_tab)
     next(b for b in fenster.findChildren(QPushButton) if b.text() == "Hilfe").click()
     assert abschnitte == ['Reiter "Zeitplan"']
+
+
+_PO_NEU = "Für diesen Termin gilt die VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab 01.01.2027."
+_PO_ALT = "Für diesen Termin gilt die VDH-Prüfungsordnung Spürhundesport, gültig ab 01.07.2022 bis 31.12.2026."
+
+
+@pytest.mark.parametrize("datum, neue_po, erwartet, nicht", [
+    ("2027-01-01", True, _PO_NEU, _PO_ALT),
+    ("2026-12-31", False, _PO_ALT, _PO_NEU),
+])
+def test_hilfe_knopf_zeigt_po_stand_nach_termin_datum(qtbot, termin, monkeypatch, datum, neue_po, erwartet, nicht):
+    """„PO Stand“ (Marco 15.12.2026): Der Knopf „Hilfe“ liest beim Klick das Prüfungsdatum des offenen
+    Termins; ab 01.01.2027 zeigt die Hilfe die neue PO, am 31.12.2026 noch die bisherige."""
+    from db import set_veranstaltung
+
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    set_veranstaltung(conn, verein="Testverein", datum=datum)  # erst nach dem Öffnen: zählt beim Klick
+    gesehen = []
+    echt = HilfeDialog.__init__
+
+    def _init(self, parent=None, abschnitt=None, neue_po=None):
+        echt(self, parent, abschnitt, neue_po)
+        gesehen.append((neue_po, " ".join(self.anzeige.toPlainText().split())))
+
+    monkeypatch.setattr(HilfeDialog, "__init__", _init)
+    monkeypatch.setattr(HilfeDialog, "exec", lambda self: 0)
+    next(b for b in fenster.findChildren(QPushButton) if b.text() == "Hilfe").click()
+    assert len(gesehen) == 1
+    po, text = gesehen[0]
+    assert po is neue_po
+    assert erwartet in text and nicht not in text
 
 
 def test_f1_oeffnet_hilfe_beim_aktuellen_reiter(qtbot, termin, monkeypatch):

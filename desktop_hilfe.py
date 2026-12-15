@@ -6,6 +6,7 @@ Fassade. Bewusst KEIN `import app` (siehe desktop_programm.py).
 """
 
 from __future__ import annotations
+import datetime
 import re
 from PySide6.QtCore import QRegularExpression, QTimer
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (
     QTextBrowser,
     QVBoxLayout,
 )
+
+from shs_core import PO_2027_STICHTAG
 
 
 # Allgemeine Bedienungshilfe (ein Abschnitt je Reiter) - Inhalt mit dem Nutzer vorab
@@ -123,7 +126,8 @@ davor bleibt eine Lücke – auch bei "Automatisch verteilen…" wählbar). Reih
 zeigt je Art/Leistungsklasse/Disziplin, ob dafür schon ein Prüfungsblock angelegt wurde
 (grün) oder noch fehlt (rot, "noch offen") – bleibt auch beim seitlichen Scrollen durch
 viele Richter-Spalten sichtbar. Dreikampf-Teams setzt der Vorschlag nie gleichzeitig an und
-hält den "Mindestabstand Team" ein; steht ein Team doch doppelt (z. B. nach dem Verschieben),
+hält den "Mindestabstand Team" ein, ab der Prüfungsordnung 2027 ebenso bei einem Hund mit zwei
+Einzeldisziplinen; steht ein Team doch doppelt (z. B. nach dem Verschieben),
 sind die Zeilen rot mit einem Warndreieck markiert und oben in der Seitenleiste aufgeführt.
 "Zeitplan (PDF)…" exportiert eine Seite je Richter.</p>
 <p>Bei wenigen Richtern werden die Spalten breiter. "Groß anzeigen" oben rechts in einer Spalte
@@ -150,8 +154,8 @@ zurückgewiesen. Bei "Disqualifiziert" "disqualifiziert (ohne Grund)" oder einen
 (Sozialverträglichkeit, Fehlverhalten HF) - das leert und sperrt die Punktefelder; mit Grund
 steht in Auswertung und Urkunde der Eintrag laut Prüfungsordnung. Bei "Abbruch"
 den Grund wählen (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF): die Punktefelder
-bleiben offen für die Teilbewertung (bei Ungehorsam die abgebrochene Disziplin leer lassen,
-sonst einen fehlenden Teil mit 0 eintragen).
+bleiben offen für die Teilbewertung (bei Prüfungen bis 31.12.2026 und Ungehorsam die
+abgebrochene Disziplin leer lassen, sonst einen fehlenden Teil mit 0 eintragen).
 Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) gilt: Bei jedem Abbruch bleiben die
 bis dahin erreichten Punkte stehen, auch bei Ungehorsam; als Grund kommt "Fehlverhalten" hinzu.
 Eine Disqualifikation gilt dann für alle Starts desselben Hundes (gleicher Hundeführer und
@@ -291,9 +295,9 @@ sichtbaren. Entf löscht die markierten Teilnehmer (nach Rückfrage), Strg+Z mac
 zurücksetzen…") rückgängig. Doppelklick auf eine Zeile öffnet "Bearbeiten…".</p>
 <p><b>Reiter "Ergebniserfassung":</b> Zelle markieren und die Zahl tippen – sie ersetzt den
 Wert; F2 (am Mac Enter) oder Doppelklick ändert ihn. Enter übernimmt, Esc verwirft die Eingabe.
-Tab bzw. Umschalt+Tab springt zur nächsten bzw. vorigen Eingabe. Die Leertaste setzt das
-Häkchen bei "Disqualifiziert" und klappt bei "Abbruch" die Liste auf. Entf bzw. die Rücktaste
-leert die Zelle oder nimmt den Abbruch zurück. Strg+S (am Mac Cmd+S) speichert alle
+Tab bzw. Umschalt+Tab springt zur nächsten bzw. vorigen Eingabe. Die Leertaste klappt
+bei "Disqualifiziert" und bei "Abbruch" die Auswahlliste auf. Entf bzw. die Rücktaste
+leert die Zelle oder nimmt die Disqualifikation bzw. den Abbruch zurück. Strg+S (am Mac Cmd+S) speichert alle
 Ergebnisse.</p>
 <p>In Rückfragen wählt Enter die vorgegebene Antwort (bei allem, was Daten ändert, "Nein"),
 Esc bricht ab.</p>
@@ -331,6 +335,36 @@ Diagnose aus dem Fenster "Version" (siehe oben).</p>
 """
 
 
+#: Beginn der bisherigen VDH-Prüfungsordnung Spürhundesport (gilt bis zum Tag vor PO_2027_STICHTAG).
+PO_BISHER_GUELTIG_AB = datetime.date(2022, 7, 1)
+
+
+def _po_stand_html(neue_po: bool | None) -> str:
+    """Abschnitt „PO Stand“ ganz oben in der Hilfe (Marco 15.12.2026): die Prüfungsordnung, die für den
+    geöffneten Termin gilt (maßgeblich ist sein Prüfungsdatum). Ohne Termin (None) stehen beide Fassungen
+    mit ihrem Gültigkeitszeitraum da."""
+    ab_neu = PO_2027_STICHTAG.strftime("%d.%m.%Y")
+    bis_alt = (PO_2027_STICHTAG - datetime.timedelta(days=1)).strftime("%d.%m.%Y")
+    neu = f"VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab {ab_neu}"
+    alt = (f"VDH-Prüfungsordnung Spürhundesport, gültig ab {PO_BISHER_GUELTIG_AB.strftime('%d.%m.%Y')} "
+           f"bis {bis_alt}")
+    if neue_po is None:
+        text = (f"Prüfungen bis {bis_alt}: {alt}.<br>Prüfungen ab {ab_neu}: {neu}.<br>"
+                "Maßgeblich ist das Prüfungsdatum des Termins.")
+    elif neue_po:
+        text = f"Für diesen Termin gilt die {neu}."
+    else:
+        text = (f"Für diesen Termin gilt die {alt}. Termine ohne lesbares Datum werden nach dieser "
+                "Fassung gewertet.")
+    return f"<h3>PO Stand</h3>\n<p>{text}</p>\n\n"
+
+
+def _hilfe_mit_po_stand(neue_po: bool | None) -> str:
+    """_HILFE_HTML mit dem Abschnitt „PO Stand“ vor der ersten Zwischenüberschrift."""
+    erster = _HILFE_HTML.index("<h3>")
+    return _HILFE_HTML[:erster] + _po_stand_html(neue_po) + _HILFE_HTML[erster:]
+
+
 def _hilfe_mit_inhaltsverzeichnis(html: str) -> str:
     """UX-Test 03.11.2026, X14: Die Hilfe war eine lange Textwand. Vor den ersten Abschnitt
     kommt ein Inhaltsverzeichnis mit Sprungmarken auf jede Zwischenüberschrift (h3)."""
@@ -347,10 +381,10 @@ def _hilfe_mit_inhaltsverzeichnis(html: str) -> str:
     return html[:erster] + verzeichnis + html[erster:]
 
 
-def _hilfe_anker(abschnitt: str) -> str | None:
+def _hilfe_anker(abschnitt: str, html: str = _HILFE_HTML) -> str | None:
     """Sprungmarke („abschnittN“, siehe _hilfe_mit_inhaltsverzeichnis) der ersten
-    Zwischenüberschrift, die `abschnitt` enthält - oder None."""
-    for nummer, titel in enumerate(re.findall(r"<h3>(.*?)</h3>", _HILFE_HTML)):
+    Zwischenüberschrift in `html`, die `abschnitt` enthält - oder None."""
+    for nummer, titel in enumerate(re.findall(r"<h3>(.*?)</h3>", html)):
         if abschnitt in titel:
             return f"abschnitt{nummer}"
     return None
@@ -364,13 +398,15 @@ class HilfeDialog(QDialog):
     Enter bzw. „Weiter“ zum nächsten (T8). Gesucht wird zuerst nach ganzen Wörtern und
     Wortanfängen („USB“ fand sonst „ausbalancierten“, N6)."""
 
-    def __init__(self, parent=None, abschnitt: str | None = None):
+    def __init__(self, parent=None, abschnitt: str | None = None, neue_po: bool | None = None):
         super().__init__(parent)
         self.setWindowTitle("Hilfe")
         self.resize(560, 520)
 
+        # „PO Stand“ (Marco 15.12.2026): neue_po aus dem Datum des offenen Termins, None ohne Termin.
+        html = _hilfe_mit_po_stand(neue_po)
         self.anzeige = anzeige = QTextBrowser()
-        anzeige.setHtml(_hilfe_mit_inhaltsverzeichnis(_HILFE_HTML))
+        anzeige.setHtml(_hilfe_mit_inhaltsverzeichnis(html))
         anzeige.setOpenExternalLinks(False)
 
         self._muster: QRegularExpression | None = None  # Suchmuster der aktuellen Treffer
@@ -404,7 +440,7 @@ class HilfeDialog(QDialog):
         layout.addWidget(anzeige)
         layout.addLayout(schliessen_zeile)
 
-        anker = _hilfe_anker(abschnitt) if abschnitt else None
+        anker = _hilfe_anker(abschnitt, html) if abschnitt else None
         if anker is not None:
             # Erst nach dem Layout springen - vorher kennt der Browser seine Höhe nicht.
             QTimer.singleShot(0, self, lambda: anzeige.scrollToAnchor(anker))

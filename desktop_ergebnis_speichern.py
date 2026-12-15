@@ -52,6 +52,20 @@ class _ErgebnisSpeichernMixin:
         self._auch_disqualifiziert = []  # PO3: zurückgerollt, die Zeilen bleiben ungespeichert stehen
         self._geladen_je_zeile = geladen_vorher
         self._status_geladen_je_zeile = status_geladen_vorher
+        # PO3: Zellen, in die dieser Lauf die DQ eines anderen Starts geschrieben hat, wieder auf den
+        # Stand davor (sonst stünde dort eine DQ als ungespeicherte Eingabe, die niemand gemacht hat).
+        # Rückwärts, falls eine Zeile mehrfach überschrieben wurde; der älteste Stand gilt.
+        for zeile, grund_vorher, punkte_vorher in reversed(self._po3_ueberschrieben):
+            with self._intern():
+                self._status_boxen_je_zeile[zeile][0].setGrund(grund_vorher)
+                sperren = self._punkte_gesperrt(self._status_der_zeile(zeile))
+                self._punkteeingabe_sperren(zeile, sperren)
+                if not sperren:
+                    for disziplin, (suche_text, anzeige_text) in punkte_vorher.items():
+                        suche_feld, anzeige_feld = self._boxen_je_zeile[zeile][disziplin]
+                        suche_feld.setText(suche_text)
+                        anzeige_feld.setText(anzeige_text)
+        self._po3_ueberschrieben = []
         for zeile in range(len(self._teilnehmer_je_zeile)):
             self._aktualisiere_zeilenstatus(zeile)
 
@@ -66,6 +80,9 @@ class _ErgebnisSpeichernMixin:
         Diagnose)."""
         self._verworfen_meldung = None
         self._auch_disqualifiziert = []
+        # PO3: (Zeile, DQ-Grund vorher, Punktetexte vorher) je von _weitere_starts_disqualifiziert
+        # überschriebener Zelle - für das Zurücknehmen eines gescheiterten Sammelspeicherns.
+        self._po3_ueberschrieben: list[tuple[int, str | None, dict[str, tuple[str, str]]]] = []
         self.tabelle.offenen_editor_beenden()
         # UX-Test 2026-11, T3: gezählt werden Teilnehmer, nicht Disziplinen - „29 Ergebnis(se)“
         # bei 16 Teilnehmern wirkte wie doppelt gespeichert.
@@ -187,6 +204,10 @@ class _ErgebnisSpeichernMixin:
                     name += f" ({t['disziplin']})"
                 self._auch_disqualifiziert.append(name)
             # Der eben mit disqualifizierte Start hat den Grund des auslösenden Starts; die Zeile zeigt ihn.
+            self._po3_ueberschrieben.append((zeile, dq_angezeigt, {
+                disziplin: (suche_feld.text(), anzeige_feld.text())
+                for disziplin, (suche_feld, anzeige_feld) in self._boxen_je_zeile[zeile].items()
+            }))
             with self._intern():
                 self._status_boxen_je_zeile[zeile][0].setGrund(dq)
             self._status_umgeschaltet(zeile)

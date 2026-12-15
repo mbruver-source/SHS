@@ -1313,6 +1313,27 @@ def test_ergebnis_dq_auswahl_per_leertaste(qtbot, conn):
     assert not tab.zelle_gesperrt(0, "Flächensuche")
 
 
+@pytest.mark.parametrize("datum, erwartet", [
+    (None, "Disqualifikation wegen unsportlichen Verhaltens"),
+    ("2026-12-31", "Disqualifikation wegen unsportlichen Verhaltens"),
+    ("2027-01-01", "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers"),
+])
+def test_ergebnis_dq_tooltip_nach_pruefungsdatum(qtbot, conn, datum, erwartet):
+    """QS-Befund 15.12.2026: Tooltip der Disqualifiziert-Zelle zeigt den Eintrag im Wortlaut der PO,
+    die am Prüfungsdatum gilt (ohne Datum die bisherige PO)."""
+    from db import set_veranstaltung
+
+    if datum:
+        set_veranstaltung(conn, verein="V", datum=datum)
+    _teilnehmer_anlegen(conn, disziplin="Flächensuche")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(0, dq="fehlverhalten_hf")
+    assert tab.tabelle.item(0, _DQ_SPALTE).toolTip() == erwartet
+    # Die Auswahlliste nennt denselben Eintrag (dritter Wert je Eintrag).
+    eintraege = tab.tabelle.itemDelegateForColumn(_DQ_SPALTE).eintraege("")
+    assert ("Fehlverhalten HF", "fehlverhalten_hf", erwartet) in eintraege
+
+
 def test_ergebnis_dq_mit_grund_speichert_grund(qtbot, conn):
     """PO5 (Marco 15.12.2026): Grund der Disqualifikation wählen, speichern, neu laden; eine
     Änderung nur des Grundes gilt als ungespeichert und wird gespeichert; Entf nimmt die DQ zurück."""
@@ -2241,6 +2262,63 @@ def test_ergebnis_dq_ruecknahme_im_selben_speichern_bleibt(qtbot, conn):
     assert tab.dq_grund(tab.zeile_von(zweiter)) is None
     assert ergebnisse_je_teilnehmer(conn)[zweiter]["disqualifiziert"] == 0
     assert ergebnisse_je_teilnehmer(conn)[erster]["disqualifiziert"] == 1
+
+
+def test_ergebnis_dq_gescheitertes_sammelspeichern_setzt_mit_disqualifizierte_zeile_zurueck(
+    qtbot, conn, monkeypatch
+):
+    """Prüfung 15.12.2026: Scheitert „Alle speichern“ im Sammelmodus, nachdem PO3 die DQ von A in die
+    Zeile von B (gleicher Hund) geschrieben hat, steht B wieder wie vorher da (keine DQ, die
+    ungespeicherten Punkte zurück) - sonst speicherte das nächste Speichern bei B eine DQ, die niemand
+    eingegeben hat, auch wenn die DQ bei A inzwischen zurückgenommen ist."""
+    from db import ergebnisse_je_teilnehmer
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    a = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    b = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    c = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 1)
+    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *a_, **k_: None)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    zeile_a, zeile_b, zeile_c = tab.zeile_von(a), tab.zeile_von(b), tab.zeile_von(c)
+    assert (zeile_a, zeile_b, zeile_c) == (0, 1, 2)
+    tab.punkte_eintragen(zeile_b, "Trümmerfeld", suche=50, anzeige=20)
+    tab.status_setzen(zeile_a, dq=True)
+    tab.status_setzen(zeile_c, abbruch=True)
+    echt = desktop_ergebnis_speichern.setze_ergebnis_status
+
+    def c_scheitert(conn_, tid, *a_, **k_):
+        if tid == c:
+            _schreibfehler()
+        return echt(conn_, tid, *a_, **k_)
+
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", c_scheitert)
+    tab.alle_speichern()  # Fehlerfenster oben ersetzt
+
+    assert not conn.in_transaction
+    assert tab.status_label.text() == "Speichern abgebrochen – nichts gespeichert."
+    assert tab.dq_grund(zeile_b) is None
+    assert not tab.zelle_gesperrt(zeile_b, "Trümmerfeld")
+    assert tab.punkte(zeile_b, "Trümmerfeld") == ("50", "20")
+    assert tab.dq_grund(zeile_a) == "ohne_grund"  # die eigene Eingabe bleibt stehen
+    assert all(tab.zeile_ungespeichert(z) for z in (zeile_a, zeile_b, zeile_c))
+
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", echt)
+    tab.status_setzen(zeile_a, dq=False)
+    tab.alle_speichern(meldungen=False)
+    ergebnisse = ergebnisse_je_teilnehmer(conn)
+    assert (ergebnisse[a]["disqualifiziert"], ergebnisse[b]["disqualifiziert"]) == (0, 0)
+    assert ergebnisse[b]["suche_truemmerfeld"] == 50
+    assert ergebnisse[c]["abbruch"] == 1
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+
+def test_dq_bezeichnung_zeigt_den_kurzen_namen_des_grundes():
+    """Mutationsprüfung 15.12.2026: die Zelle zeigt den kurzen Namen, nicht die Erklärung (Tooltip)."""
+    assert desktop_ergebnis_zellen._dq_bezeichnung("sozialvertraeglichkeit") == "Sozialverträglichkeit"
+    assert desktop_ergebnis_zellen._dq_bezeichnung("fehlverhalten_hf") == "Fehlverhalten HF"
+    assert desktop_ergebnis_zellen._dq_bezeichnung("ohne_grund") == "ja"
+    assert desktop_ergebnis_zellen._dq_bezeichnung(None) == ""
 
 
 def test_ergebnis_dq_vor_neuer_po_nur_fuer_den_eigenen_start(qtbot, conn):

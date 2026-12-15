@@ -2162,6 +2162,37 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("Trümmer LK 1", text)  # Nachtest 2 (N5): Bezeichnung wie im Anmeldeformular
         self.assertIn("noch keine Teilnehmer gemeldet", text)
 
+    def test_dq_eintrag_auf_dem_bogen_nach_pruefungsdatum(self):
+        """QS-Befund 15.12.2026: bis 31.12.2026 der Eintrag der bisherigen PO („…unsportlichen Verhaltens“),
+        ab 01.01.2027 der der neuen PO („…des Hundeführers“) - auf dem DK- und dem ED-Bogen."""
+        nr = 300
+        for datum, mit_hf in (("2026-12-31", False), ("2027-01-01", True)):
+            set_veranstaltung(self.conn, verein="Testverein", datum=datum, ort="Testort")
+            for art in ("DK", "ED"):
+                with self.subTest(datum=datum, art=art):
+                    nr += 1
+                    tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+                        nachname="Muster", vorname="Ina", rufname_hund="Rex", art=art, stufe=1, startnummer=nr,
+                        disziplin=None if art == "DK" else "Trümmerfeld"))
+                    setze_ergebnis_status(self.conn, tid, True, False, dq_grund="fehlverhalten_hf")
+                    pfad = self._pfad(f"dq_eintrag_{nr}.pdf")
+                    pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
+                    text = " ".join(" ".join(s.extract_text() for s in PdfReader(pfad).pages).split())
+                    self.assertIn("unsportlichen Verhaltens", text)
+                    self.assertEqual("Hundeführers" in text, mit_hf)
+
+    def test_abbruch_ohne_grund_nach_po(self):
+        """PO4 (Marco 15.12.2026): ab der neuen PO ist auch ein Abbruch ohne Grund eine Teilbewertung (Eintrag
+        „Abbruch“), nach der bisherigen PO bleibt es beim Status ohne Punkte (kein Eintrag)."""
+        ergebnis = {"abbruch": 1, "disqualifiziert": 0}
+        self.assertEqual(pdf_export._abbruch_grund_text(ergebnis, neue_po=True), pdf_export.ABBRUCH_TEXT)
+        self.assertIsNone(pdf_export._abbruch_grund_text(ergebnis, neue_po=False))
+        self.assertIsNone(pdf_export._abbruch_grund_text(ergebnis))
+        self.assertEqual(pdf_export._abbruch_grund_text(dict(ergebnis, abbruch_grund="krankheit"), neue_po=True),
+                         "Abbruch wegen Krankheit des Hundes")
+        self.assertIsNone(pdf_export._abbruch_grund_text({"abbruch": 1, "disqualifiziert": 1}, neue_po=True))
+        self.assertIsNone(pdf_export._abbruch_grund_text({"abbruch": 0}, neue_po=True))
+
 
 # --- Ausfüllbares Anmeldeformular (Nutzerwunsch 28.09.2026) ------------------------
 

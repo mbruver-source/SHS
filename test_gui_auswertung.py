@@ -344,18 +344,27 @@ def test_auswertung_ab_neuer_po_entscheidet_suchleistung(qtbot, conn):
 
 
 def test_auswertung_zeigt_grund_der_disqualifikation(qtbot, conn):
-    """PO5: Eine Disqualifikation mit Grund zeigt in der Spalte Wertnote den Eintrag laut PO."""
-    from shs_core import DQ_GRUENDE
-
+    """PO5: Eine Disqualifikation mit Grund zeigt in der Spalte Wertnote den Eintrag laut der PO, die am
+    Prüfungsdatum gilt (QS-Befund 15.12.2026: bis 31.12.2026 der Wortlaut der bisherigen PO)."""
     a = _teilnehmer_anlegen(conn, nachname="Anna", vorname="A", disziplin="Trümmerfeld", startnummer=1)
     b = _teilnehmer_anlegen(conn, nachname="Ben", vorname="B", disziplin="Trümmerfeld", startnummer=2)
     setze_ergebnis_status(conn, a, True, False, dq_grund="fehlverhalten_hf")
     setze_ergebnis_status(conn, b, True, False)
     tab = AuswertungTab(conn)
     qtbot.addWidget(tab)
-    tab.aktualisieren()
-    wertnoten = {tab.tabelle.item(r, 2).text(): tab.tabelle.item(r, 5).text() for r in range(tab.tabelle.rowCount())}
-    assert wertnoten == {"Anna, A": DQ_GRUENDE["fehlverhalten_hf"][1], "Ben, B": "Disqualifiziert"}
+
+    def wertnoten():
+        tab.aktualisieren()
+        return {tab.tabelle.item(r, 2).text(): tab.tabelle.item(r, 5).text() for r in range(tab.tabelle.rowCount())}
+
+    for datum, erwartet in (
+        (None, "Disqualifikation wegen unsportlichen Verhaltens"),
+        ("2026-12-31", "Disqualifikation wegen unsportlichen Verhaltens"),
+        ("2027-01-01", "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers"),
+    ):
+        if datum:
+            set_veranstaltung(conn, verein="SGV", datum=datum)
+        assert wertnoten() == {"Anna, A": erwartet, "Ben, B": "Disqualifiziert"}, datum
 
 
 def test_bewertungsbogen_dialog_je_disziplin_haekchen(qtbot):

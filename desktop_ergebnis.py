@@ -179,8 +179,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # Infospalten (Start-Nr., Name, Hund, Prüfung) sind nur Anzeige (Flags ohne
         # ItemIsEditable). Bearbeiten (O8, Marco 18.10.2026): in einer markierten Zelle
         # lostippen, Doppelklick, zweiter Klick oder F2; Enter übernimmt und bleibt in der
-        # Zelle, die Leertaste schaltet das Häkchen „Disqualifiziert“ bzw. klappt die
-        # Abbruch-Auswahlliste auf (R7) - seit PO5 auch die Auswahl „Disqualifiziert“. Tab
+        # Zelle, die Leertaste klappt die Auswahlliste „Abbruch“ (R7) bzw. „Disqualifiziert“
+        # auf (seit PO5 eine Auswahlliste statt eines Häkchens). Tab
         # springt durch die bedienbaren Zellen (siehe _ErgebnisTabelle.moveCursor).
         self.tabelle.setEditTriggers(
             QAbstractItemView.AnyKeyPressed | QAbstractItemView.DoubleClicked
@@ -193,7 +193,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         for spalte in sorted(_PUNKTESPALTEN):
             self.tabelle.setItemDelegateForColumn(spalte, punkte_delegate)
         # PO5 (Marco 15.12.2026): Disqualifiziert mit Grund - Auswahlliste wie beim Abbruch.
-        self.tabelle.setItemDelegateForColumn(_DQ_SPALTE, _DqDelegate(self.tabelle))
+        self.tabelle.setItemDelegateForColumn(_DQ_SPALTE, _DqDelegate(self.tabelle, neue_po=lambda: self._neue_po))
         self.tabelle.setItemDelegateForColumn(
             _ABBRUCH_SPALTE, _AbbruchDelegate(self.tabelle, neue_po=lambda: self._neue_po))
         # UX-Test 03.11.2026, X5: Die Abbruch-Auswahl öffnet schon beim ERSTEN Klick (vorher
@@ -713,7 +713,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             t["id"], (db_disqualifiziert, db_abbruch)
         )
 
-        dq_box = _DqItem(angezeigt_dq)
+        dq_box = _DqItem(angezeigt_dq, neue_po=self._neue_po)
         self.tabelle.setItem(row, _DQ_SPALTE, dq_box)
         abbruch_box = _AbbruchItem(angezeigt_abbruch, neue_po=self._neue_po)
         self.tabelle.setItem(row, _ABBRUCH_SPALTE, abbruch_box)

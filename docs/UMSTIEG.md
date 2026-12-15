@@ -119,9 +119,13 @@ Im Ordner `SHS-Pruefungsprogramm\Termine` in deinem Benutzerprofil
 Programms lassen diesen Ordner unberührt.
 
 **Was, wenn sich die Prüfungsordnung ändert?**
-Die Punktgrenzen sind zentral an einer Stelle im Programm hinterlegt und lassen sich bei
-Bedarf mit einem Update anpassen. Melde Änderungen bitte über die
-[Issues](https://github.com/mbruver-source/SHS/issues).
+Das Programm richtet sich nach dem Datum der Prüfung: Bis 31.12.2026 gilt die bisherige
+Prüfungsordnung vom 01.07.2022, für Prüfungen ab dem 01.01.2027 die neue VDH PO-SHS (z. B.
+Gleichstand über die Suchleistung statt Stechen, bis zu zwei Einzeldisziplinen je Hund,
+Abbruch immer mit Teilbewertung). Du musst dafür nichts umstellen. Welche Fassung gilt, steht
+oben im Hilfe-Fenster unter „PO Stand“; die Änderungen beschreibt das
+[Benutzerhandbuch](HANDBUCH.md). Kommen weitere Änderungen, passt sie ein Update an. Fragen
+und Hinweise bitte über die [Issues](https://github.com/mbruver-source/SHS/issues).
 
 **Wo finde ich Hilfe zur Bedienung?**
 Ausführlich im [Benutzerhandbuch](HANDBUCH.md) (auch als [PDF](HANDBUCH.pdf)), kurz im Programm

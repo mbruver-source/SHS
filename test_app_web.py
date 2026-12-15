@@ -4092,14 +4092,54 @@ class TestNeuePoWeb(_AppWebTestBasis):
         zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
         self._anmelden()
         daten = self._formular("/ergebnisse")
+        # Punkte des mit disqualifizierten Starts verfallen (ein Abbruch dagegen bleibt, Test unten).
         daten.update({f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "sozialvertraeglichkeit",
-                      f"abbruch_{zweiter}": "krankheit"})
+                      f"suche_{self.T}_{zweiter}": "50", f"anzeige_{self.T}_{zweiter}": "20"})
         seite = self.client.post("/ergebnisse", data=daten).data.decode()
         self.assertNotIn("wurde inzwischen von jemand anderem", seite)
         self.assertIn("1 Start wurde eben mit disqualifiziert (gleicher Hund)", seite)
         self.assertIn(app_web._EBEN_MIT_DQ_TEXT.split(" - ")[0], seite)
         ergebnis = db.get_ergebnis(self.conn, zweiter)
-        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"]), (1, 0))
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_truemmerfeld"]), (1, None))
+
+    def _dq_und_abbruch_gleicher_hund(self, dq_bei_erstem: bool, **abbruch_zeile) -> dict:
+        """Prüfung 15.12.2026: Ein Formular disqualifiziert einen Start und wählt beim anderen Start
+        desselben Hundes „Abbruch wegen Krankheit“ (dazu `abbruch_zeile`: weitere Felder dieser Zeile,
+        z. B. dq="1"). Liefert das Ergebnis des Starts mit dem Abbruch."""
+        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)  # self.ed hat Start-Nr. 1
+        mit_dq, mit_abbruch = (self.ed, zweiter) if dq_bei_erstem else (zweiter, self.ed)
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        daten.update({f"dq_{mit_dq}": "1", f"dq_grund_{mit_dq}": "sozialvertraeglichkeit",
+                      f"abbruch_{mit_abbruch}": "krankheit"})
+        daten.update({f"{feld}_{mit_abbruch}": wert for feld, wert in abbruch_zeile.items()})
+        antwort = self.client.post("/ergebnisse", data=daten)
+        self.assertEqual(antwort.status_code, 302)  # kein Konflikt
+        self.assertTrue(db.get_ergebnis(self.conn, mit_dq)["disqualifiziert"])
+        return db.get_ergebnis(self.conn, mit_abbruch)
+
+    def test_tabelle_behaelt_abbruch_wenn_dq_vorne_steht(self):
+        ergebnis = self._dq_und_abbruch_gleicher_hund(dq_bei_erstem=True)
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"], ergebnis["abbruch_grund"]),
+                         (1, 1, "krankheit"))
+        self.assertEqual(ergebnis["dq_grund"], "sozialvertraeglichkeit")
+
+    def test_tabelle_behaelt_abbruch_wenn_dq_hinten_steht(self):
+        ergebnis = self._dq_und_abbruch_gleicher_hund(dq_bei_erstem=False)
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"], ergebnis["abbruch_grund"]),
+                         (1, 1, "krankheit"))
+        self.assertEqual(ergebnis["dq_grund"], "sozialvertraeglichkeit")
+
+    def test_tabelle_behaelt_eigene_dq_und_abbruch_in_beiden_reihenfolgen(self):
+        """Setzt die Zeile mit dem Abbruch selbst „Disqualifiziert“ mit eigenem Grund, gilt ihre Eingabe
+        - wie im Desktop, egal welcher Start vorne steht."""
+        for dq_bei_erstem in (True, False):
+            with self.subTest(dq_bei_erstem=dq_bei_erstem):
+                self.tearDown()
+                self.setUp()
+                ergebnis = self._dq_und_abbruch_gleicher_hund(dq_bei_erstem, dq="1", dq_grund="fehlverhalten_hf")
+                self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"], ergebnis["abbruch_grund"],
+                                  ergebnis["dq_grund"]), (1, 1, "krankheit", "fehlverhalten_hf"))
 
     def test_tabelle_behaelt_fremden_konflikt_einer_frueheren_zeile(self):
         """Gegenprüfung 15.12.2026: Steht der mit disqualifizierte Start VOR dem auslösenden, bleibt ein
@@ -4115,6 +4155,69 @@ class TestNeuePoWeb(_AppWebTestBasis):
         self.assertNotIn("eben mit disqualifiziert (gleicher Hund);", seite)
         ergebnis = db.get_ergebnis(self.conn, self.ed)
         self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["disqualifiziert"]), (50, 1))
+
+    # --- Gezielte Tests aus der Mutationsprüfung 15.12.2026 -----------------------------------
+
+    def test_auch_dq_merken_sammelt_nur_im_selben_termin(self):
+        with app_web.app.test_request_context():
+            app_web.session["schema_name"] = "termin_a"
+            app_web._auch_dq_merken([11])
+            app_web._auch_dq_merken([12, 11])
+            self.assertEqual(app_web.session[app_web._AUCH_DQ_SCHLUESSEL], {"termin": "termin_a", "ids": [11, 12]})
+            app_web.session["schema_name"] = "termin_b"  # anderer Termin: das Gemerkte gilt nicht mehr
+            app_web._auch_dq_merken([13])
+            self.assertEqual(app_web.session[app_web._AUCH_DQ_SCHLUESSEL], {"termin": "termin_b", "ids": [13]})
+
+    def test_auch_dq_hinweis_uebergeht_geloeschte_und_nicht_teilnehmende_starts(self):
+        keine = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
+        db.setze_keine_teilnahme(self.conn, keine, True)
+        geloescht = self._teilnehmer("Muster", "Anna", "Rex", 3, self.T)
+        db.delete_teilnehmer(self.conn, geloescht)
+        with app_web.app.test_request_context():
+            app_web.session["schema_name"] = "termin_a"
+            app_web._auch_dq_merken([geloescht, keine])
+            self.assertEqual(app_web._mit_auch_dq_hinweis(self.conn, "Gespeichert."), "Gespeichert.")
+            self.assertNotIn(app_web._AUCH_DQ_SCHLUESSEL, app_web.session)
+            app_web._auch_dq_merken([geloescht, keine, self.ed])
+            self.assertEqual(app_web._mit_auch_dq_hinweis(self.conn, None),
+                             "Auch disqualifiziert (gleicher Hund): Start-Nr. 1, Muster, Anna (Fläche LK 1).")
+
+    def test_einzelseite_kaputtes_geladen_status_gilt_als_unbekannt(self):
+        for roh in ("kaputt|", "0", "1|gibtsnicht"):
+            status = app_web._einzelseite_status_lesen({"geladen_status": roh, "dq": "1"})
+            self.assertIsNone(status["geladen"], roh)
+            self.assertTrue(status["dq"])
+        self.assertEqual(app_web._einzelseite_status_lesen({"geladen_status": "fehlverhalten_hf|krankheit"})["geladen"],
+                         (True, "krankheit", "fehlverhalten_hf"))
+
+    def test_einheit_entscheiden_ueberspringt_unveraendertes(self):
+        for unveraendert, schon_gleich in ((True, False), (False, True), (True, True)):
+            self.assertEqual(app_web._einheit_entscheiden(unveraendert, schon_gleich, True, False),
+                             app_web._UEBERSPRINGEN)
+        self.assertEqual(app_web._einheit_entscheiden(False, False, True, False), app_web._KONFLIKT)
+        self.assertEqual(app_web._einheit_entscheiden(False, False, True, True), app_web._SCHREIBEN)
+
+    def test_status_einheit_und_aenderung_committen_standardmaessig(self):
+        self.assertFalse(self.conn.in_transaction)
+        with app_web.app.test_request_context():
+            app_web.session["benutzername"] = "richter"
+            app_web._aenderung_merken(self.conn, self.ed, db.BEREICH_STATUS)
+            self.assertFalse(self.conn.in_transaction)
+            self.assertEqual(
+                app_web._status_einheit_schreiben(self.conn, self.ed, (False, "krankheit", ""), (False, "", ""), {}),
+                (True, None, []))
+            self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["abbruch"], 1)
+
+    def test_status_einheit_meldet_konflikt_als_nicht_geschrieben(self):
+        db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")  # jemand anderes
+        with app_web.app.test_request_context():
+            geschrieben, text, weitere = app_web._status_einheit_schreiben(
+                self.conn, self.ed, (True, "", ""), (False, "", ""), db.get_ergebnis(self.conn, self.ed))
+        self.assertIs(geschrieben, False)
+        self.assertIn("inzwischen von jemand anderem geändert", text)
+        self.assertEqual(weitere, [])
+        self.assertFalse(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"])
 
     def test_dq_im_bogen_mit_naechster_start_zeigt_hinweis(self):
         zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
