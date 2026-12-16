@@ -16,6 +16,8 @@
   `HANDBUCH.pdf` und `INSTALLATION_KURZ.pdf` neu.
 - Tests: Unittest-Liste 1439 OK (251 übersprungen), gesamte Suite grün (2165 bestanden, 254 übersprungen).
 - Commits erst mit dem Release pushen (Website nennt „ab Version 1.0.66“, Sicherheitskorrektur).
+- Build-Commit 66d8e1b, Altdaten 62991a1. Quellcode-Spiegel nachgezogen: 557 Dateien (Workflows auch in die
+  Wurzel), Byte-Abgleich ohne Abweichung; nur im Spiegel liegen die lokalen Zugangsdaten (`.env`, `secrets/`).
 
 ## 16.12.2026: UX- und Lasttest der neuen PO (Marco)
 
