@@ -44,3 +44,4 @@ für einen Termin gilt, zeigt **„Hilfe → PO Stand“**, beim Anlegen auch di
 - Web: Suche nach Startnummer, Zählstand „bewertet/offen“, Fehlermeldungen springen zur betroffenen
   Zeile, am Handy bleibt die Tabelle lesbar.
 - Bei großen Prüfungen sind Import, Ansichtswechsel und Web-Export spürbar schneller.
+- **Sicherheit:** weitere Absicherung bei der Anzeige importierter Namen.

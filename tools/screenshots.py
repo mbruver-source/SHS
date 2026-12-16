@@ -273,8 +273,14 @@ def _bild_start(termine: _Termine, ziel: Path) -> list[Path]:
 
 
 def _bild_termin_anlegen(_termine: _Termine, ziel: Path) -> list[Path]:
+    import datetime
+
+    import desktop_dialoge_termin
     from desktop_dialoge import VeranstaltungsDialog
 
+    # Build 1.0.66: Seit B8 färbt der Dialog ein vergangenes Datum rot. Die festen Testdaten (14.11.2026)
+    # lägen dann in der Vergangenheit - "heute" ist für das Bild deshalb ein fester Tag davor.
+    desktop_dialoge_termin._heute = lambda: datetime.date(2026, 10, 1)
     dialog = VeranstaltungsDialog(vorbelegung={
         "verein": "Musterverein", "ort": "Musterstadt", "verband": "HSVRM",
         "angebotene_pruefungen": "DK1,DK2,ED1-Trümmerfeld",

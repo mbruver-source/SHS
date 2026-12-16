@@ -2,6 +2,21 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 16.12.2026: Version 1.0.66 (Build auf Marcos Anforderung)
+
+- Gebündelt seit 1.0.65: neue Prüfungsordnung ab 01.01.2027 mit Umschaltung über das Prüfungsdatum (PO1 bis
+  PO6: Gleichstand über die Suchleistung, zwei Einzeldisziplinen je Hund, Disqualifikation für alle Starts des
+  Tages, Teilbewertung bei jedem Abbruch, Gründe für DQ und Abbruch, Verleitungen auf dem Bogen, Behältnis-Bedarf
+  LK 3), Erkennung desselben Hundes über Chip oder Tätowierung, Ummeldefrist, Freitagsprüfungen, „PO Stand“ im
+  Menü Hilfe, Demoprüfung nach der neuen PO, Befunde aus Funktions-, UX- und Lasttest, QS-Prüfung und
+  Mutationstests, eine allgemein beschriebene Sicherheitskorrektur.
+- Verifikation über alles seit 1.0.65 und Entscheidungen dazu: siehe „Verifikation vor dem Build 1.0.66“ oben.
+  Beim Nachziehen der Screenshots gefundene Spaltenbreiten in der Ergebniserfassung behoben (dort beschrieben).
+- `RELEASE_NOTES.md` für 1.0.66, alle Screenshots (Desktop und Web) neu, Beispielbild des Bewertungsbogens neu,
+  `HANDBUCH.pdf` und `INSTALLATION_KURZ.pdf` neu.
+- Tests: Unittest-Liste 1439 OK (251 übersprungen), gesamte Suite grün (2165 bestanden, 254 übersprungen).
+- Commits erst mit dem Release pushen (Website nennt „ab Version 1.0.66“, Sicherheitskorrektur).
+
 ## 16.12.2026: UX- und Lasttest der neuen PO (Marco)
 
 Marco wollte vor dem Build einen ausführlichen UX- und Lasttest (Arbeitsstand 7f68648). Umfang mit ihm
@@ -110,6 +125,41 @@ PO (`1f9f55f..c421d81`), Mutationstests der PO-Kernfunktionen.
   Prüfungsdatum) nehmen `_heute()` statt des echten Datums, wie die rote PO-Zeile und die Ummeldefrist. Neue Tests
   mit festgelegtem Tag; Gegenprobe gegen den alten Stand schlägt fehl.
 
+### 16.12.2026: Verifikation vor dem Build 1.0.66 (Marco)
+
+Verifikation über `v1.0.65..HEAD`: kein Fehler im Programmverhalten (Versuche auf Kopien vor/ab Stichtag und mit
+unlesbarem Datum, 1439 Tests grün). Entscheidungen Marco, alles umgesetzt:
+- Website-Handbuch: Das Inhaltsverzeichnis entfernte nur eine direkt folgende nummerierte Liste; mit dem neuen
+  Eintrag zur PO blieben Listen stehen. `docs/assets/anleitung.js` entfernt jetzt alles bis zum nächsten Kapitel.
+- Handbuch (DQ-Weitergabe mit Chip), Hilfe (Fenster und Statuszeile), README (Satz zu beiden PO-Fassungen),
+  vier veraltete Kommentare zu „Abbruch ohne Grund“ (nur nach der bisherigen PO), `OFFEN.md`-Stand, alter
+  Funktionsname in einem Eintrag vom 16.12.
+- Fachlich: Nach der dritten Fehlanzeige bzw. dem dritten deutlichen Verlassen des Mittelwegs gilt der Abbruchgrund
+  „Fehlverhalten des Hundes/Hundeführers“ (14.3); im Abzugskatalog steht der Wortlaut der PO („Verlassen des
+  Mittelweges des Hundeführers“).
+- Sicherheitskorrektur: allgemeine Zeile in den Release-Notes; die Commits gehen erst mit dem Release online.
+- Offener Punkt aus 1.0.65 (Start auf Windows, macOS und Linux mit Python 3.14): laut Marco erledigt.
+
+Beim Nachziehen der Screenshots aufgefallen: In der Ergebniserfassung bei 1400 px (Laptop, nicht maximiert) waren
+die Köpfe der Punktespalten unlesbar („ımmerfe che (0-6“), weil „Disqualifiziert“ seit B9e den längsten Grund fasst.
+Entscheidungen Marco, umgesetzt:
+- Wird es eng, schrumpfen zuerst „Disqualifiziert“ und „Abbruch“ auf ihre Kurzform, erst danach die Punktespalten.
+  Neue Kurzformen: Abbruch „Fehlverhalten“, DQ bei sehr wenig Platz „Unsportlich“ (Liste und Tooltip mit vollem
+  Wortlaut). Köpfe der Punktespalten dreizeilig („Trümmerfeld / Suche / (0-60)“); die Kopfbreite wird halbfett
+  gemessen wie im Stylesheet, Platz für den Sortierpfeil nur in der sortierten Spalte.
+- Folge: Den vollen DQ-Grund zeigt die Zelle bei normaler Schrift erst ab etwa 1750 px (maximiert auf Full HD),
+  bisher ab 1600 px; der Test prüft das jetzt bei 1920 px.
+- Ergebnis im Handbuchbild (1400 px): alle Köpfe lesbar, an den Rändern fehlen höchstens ein bis zwei Pixel. Mit
+  längeren Namen in der Spalte „Name“ wird es entsprechend knapper.
+- Tests: neuer Test für lesbare Köpfe bei 1360 px (schlägt gegen den alten Stand fehl), Kurzform-Tests für
+  „Fehlverhalten“ und „Unsportlich“; das Screenshot-Skript legt für den Termin-Dialog ein festes „heute“ fest
+  (sonst wäre die PO-Zeile im Bild rot).
+- Verifikation der Änderung: kein Fehler. Kleinigkeiten auf Marcos Go erledigt: Testkommentar, neuer Test für den
+  Platz des Sortierpfeils, Modulreferenz (`DQ_KURZTEXTE_ENG`, `ABBRUCH_KURZTEXTE`, `kurzformen`), zwei
+  Handbuchstellen; das Mindestmaß der DQ-Spalte zählt jetzt alle DQ-Gründe (ohne Kurzform mit vollem Text).
+- Beispielbild `docs/bilder/bewertungsbogen.png` (Website, README) neu: Bogen nach der neuen PO, erfundene Daten,
+  Termin 16.01.2027.
+
 ## 16.12.2026: Demoprüfung nach der neuen PO (Marco)
 
 Marco möchte vor dem Build alles selbst testen und hat zuerst eine aktualisierte Demo gewünscht. Entscheidungen
@@ -198,7 +248,7 @@ CSV und Version 1.0.65 kommen mit den neuen Terminen zurecht. Marco hat alle Vor
 - **Zweite Runde nach der Verifikation (Marco):**
   - Zurückgezogener Start bleibt still disqualifiziert: Nach einer DQ-Rücknahme nennt der Desktop eine
     zurückgezogene Meldung desselben Hundes, die disqualifiziert bleibt („Weiter disqualifiziert (zurückgezogene
-    Meldung desselben Hundes): …“, `_zurueckgezogene_noch_disqualifiziert`); das Web nennt sie im Hinweis nach
+    Meldung desselben Hundes): …“, heute `_zurueckgezogen_noch_dq` in `desktop_ergebnis_speichern.py`); das Web nennt sie im Hinweis nach
     der Rücknahme mit „keine Teilnahme“. Tests im Desktop und Web, Gegenprobe schlägt an.
   - Altform des Datums auch bei „Datum in der Zukunft“ im Teilnehmer-Dialog und bei der roten Impfmarkierung im
     PDF; GUI-Tests für Freitag-Hinweis und Ummeldung-Rückfrage mit Altform-Datum.
@@ -548,6 +598,7 @@ Selbsttest der EXE (`--selbsttest`): alles OK. Der offizielle Build bleibt bei d
   Marcos Ja gelöscht.
 - Release 1.0.65 veröffentlicht, alle CI-Jobs grün (Marco 05.12.2026).
 - Offen nach dem CI-Lauf: Programm auf Windows, macOS und Linux einmal starten (erstes Release mit 3.14).
+  Laut Marco erledigt (16.12.2026).
 
 ## 05.12.2026: Umstellung auf Python 3.14 (Marco)
 

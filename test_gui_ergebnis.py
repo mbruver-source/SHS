@@ -1831,8 +1831,9 @@ def test_ergebnis_abbruch_spalte_zeigt_den_ganzen_grund(qtbot, termin):
 def test_ergebnis_dq_spalte_zeigt_den_grund_ganz(qtbot, termin):
     """B9e (UX-Test 12/2026): In der Spalte „Disqualifiziert“ stand „Sozialverträglichk…“, auch bei großer
     Schrift. Mit der Programmschrift zeigt die Zelle jetzt den Grund im PO-Wortlaut oder, wenn er nicht passt,
-    die Kurzform - nie mit „…“; die Tabelle passt weiter ohne Querscrollen. Ab 1600 px bei normaler Schrift
-    passt jeder Grund ganz."""
+    die Kurzform - nie mit „…“; die Tabelle passt weiter ohne Querscrollen. Ab 1920 px bei normaler Schrift
+    passt jeder Grund ganz (Build 1.0.66, Marco 16.12.2026: bis dahin gehen lesbare Kopfzeilen vor, vorher galt
+    das schon ab 1600 px)."""
     from PySide6.QtGui import QFontMetrics
     from PySide6.QtWidgets import QStyleOptionViewItem
 
@@ -1856,7 +1857,7 @@ def test_ergebnis_dq_spalte_zeigt_den_grund_ganz(qtbot, termin):
     tab.isMaximized = lambda: True  # „Sehr groß“ wirkt voll nur maximiert (R6)
     platz = desktop_ergebnis_zellen._AbbruchDelegate.PLATZ_NEBEN_TEXT
     try:
-        for breite, faktor in [(b, f) for b in (1280, 1366, 1600) for f in (1.0, 1.15, 1.3)]:
+        for breite, faktor in [(b, f) for b in (1280, 1366, 1600, 1920) for f in (1.0, 1.15, 1.3)]:
             desktop_darstellung._schrift_faktor = faktor  # Normal, Groß, Sehr groß
             tab.resize(breite, 700)
             tab.show()
@@ -1869,19 +1870,71 @@ def test_ergebnis_dq_spalte_zeigt_den_grund_ganz(qtbot, termin):
             metrik = QFontMetrics(opt.font)
             text_breite = t.columnWidth(desktop_gemeinsam._DQ_SPALTE) - platz
             for code, (text, _) in DQ_GRUENDE.items():
-                kurz = desktop_ergebnis_zellen.DQ_KURZTEXTE[code]
+                # Build 1.0.66: die kürzeste Form (bei Enge „Unsportlich“) passt immer.
+                kurz = desktop_ergebnis_zellen.DQ_KURZTEXTE_ENG.get(code, desktop_ergebnis_zellen.DQ_KURZTEXTE[code])
                 assert metrik.horizontalAdvance(kurz) <= text_breite, (breite, faktor, kurz)
-                if (breite, faktor) == (1600, 1.0):
+                if (breite, faktor) == (1920, 1.0):
                     assert metrik.horizontalAdvance(text) <= text_breite, text
-            # Abbruch: der Grund ohne „(Teilbewertung)“ (Kurzform der Zelle) passt immer.
+            # Abbruch: die kürzeste Form der Zelle (ohne „(Teilbewertung)“, zuletzt ABBRUCH_KURZTEXTE) passt immer.
             abbruch_breite = t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) - platz
-            for text, _ in ABBRUCH_GRUENDE_2027.values():
-                kurz = text.removesuffix(TEILBEWERTUNG_ZUSATZ)
+            for code, (text, _) in ABBRUCH_GRUENDE_2027.items():
+                kurz = desktop_ergebnis_zellen.ABBRUCH_KURZTEXTE.get(code, text.removesuffix(TEILBEWERTUNG_ZUSATZ))
                 assert metrik.horizontalAdvance(kurz) <= abbruch_breite, (breite, faktor, kurz)
             summe = sum(t.columnWidth(c) for c in range(t.columnCount()))
             assert summe <= t.viewport().width(), (breite, faktor, summe, t.viewport().width())
     finally:
         desktop_darstellung._schrift_faktor = 1.0
+        app.setFont(schrift_vorher)
+        app.setStyleSheet(stil_vorher)
+
+
+def test_ergebnis_kopfzeilen_bleiben_lesbar_wenn_es_eng_wird(qtbot, termin):
+    """Build 1.0.66 (Marco 16.12.2026): Bei 1400 px (Laptop, nicht maximiert) waren die Kopfzeilen der
+    Punktespalten unlesbar, weil „Disqualifiziert“ seit B9e den längsten Grund fasst. Jetzt schrumpfen zuerst
+    Disqualifiziert und Abbruch auf ihre Kurzform; die Punktespalten behalten die Breite ihrer Kopfzeile."""
+    import desktop_darstellung
+    import desktop_gemeinsam
+
+    conn, _pfad = termin
+    for nr in range(1, 5):
+        _teilnehmer_anlegen(conn, nachname=f"T{nr}", startnummer=nr, art="DK", disziplin=None)
+    app = QApplication.instance()
+    schrift_vorher, stil_vorher = app.font(), app.styleSheet()
+    desktop_darstellung._programmschrift_anwenden(app)
+    app.setStyleSheet(desktop_darstellung._erzeuge_qss())
+    tab = ErgebnisTab(conn)
+    qtbot.addWidget(tab)
+    try:
+        tab.resize(1360, 700)  # Reiterinhalt im Hauptfenster mit 1400 px
+        tab.show()
+        qtbot.waitExposed(tab)
+        tab._tabelle_pt = None
+        tab._spaltenbreiten_anpassen()
+        t = tab.tabelle
+        from PySide6.QtGui import QFont, QFontMetrics
+
+        kopf_schrift = QFont(t.font())
+        kopf_schrift.setWeight(QFont.Weight.DemiBold)  # wie im Stylesheet (font-weight: 600)
+        kopf = QFontMetrics(kopf_schrift)
+        punktespalten = sorted(c for paar in _ERGEBNIS_SPALTEN_JE_DISZIPLIN.values() for c in paar)
+        for c in punktespalten:
+            text = t.horizontalHeaderItem(c).text()
+            # Der Text selbst passt samt Rand (padding 6 px je Seite); die Spalte plant 16 px Reserve ein,
+            # in der sortierten Spalte 12 px mehr für den Pfeil.
+            noetig = max(kopf.horizontalAdvance(zeile) for zeile in text.split("\n")) + 12
+            assert t.columnWidth(c) >= noetig, (text, t.columnWidth(c), noetig)
+        # Die Kurzformen passen weiter, und die Tabelle scrollt nicht quer.
+        platz = desktop_ergebnis_zellen._AbbruchDelegate.PLATZ_NEBEN_TEXT
+        metrik = t.fontMetrics()
+        dq_text = t.columnWidth(desktop_gemeinsam._DQ_SPALTE) - platz
+        for code, kurz in desktop_ergebnis_zellen.DQ_KURZTEXTE.items():
+            kurz = desktop_ergebnis_zellen.DQ_KURZTEXTE_ENG.get(code, kurz)
+            assert metrik.horizontalAdvance(kurz) <= dq_text, kurz
+        abbruch_text = t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) - platz
+        for kurz in (*desktop_ergebnis_zellen.ABBRUCH_KURZTEXTE.values(), "Verletzung Hund"):
+            assert metrik.horizontalAdvance(kurz) <= abbruch_text, kurz
+        assert sum(t.columnWidth(c) for c in range(t.columnCount())) <= t.viewport().width()
+    finally:
         app.setFont(schrift_vorher)
         app.setStyleSheet(stil_vorher)
 
@@ -1919,6 +1972,53 @@ def test_dq_zelle_zeigt_kurzform_wenn_der_grund_nicht_passt(qtbot):
     assert gezeichnet == [DQ_GRUENDE["sozialvertraeglichkeit"][0], "Sozialverträglichkeit"]
 
 
+def test_ergebnis_sortierte_spalte_bekommt_platz_fuer_den_pfeil(qtbot, conn):
+    """Build 1.0.66: Nur die Spalte, nach der sortiert ist, plant 12 px mehr für den Sortierpfeil ein."""
+    _teilnehmer_anlegen(conn, disziplin="Flächensuche")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    suche, anzeige = _ERGEBNIS_SPALTEN_JE_DISZIPLIN["Trümmerfeld"]
+    _nat, vorher, _harte = tab._spaltenminima()
+    tab.tabelle.horizontalHeader().sectionClicked.emit(suche)
+    assert tab._sortierspalte == suche
+    _nat, nachher, _harte = tab._spaltenminima()
+    assert nachher[suche] == vorher[suche] + 12
+    assert nachher[anzeige] == vorher[anzeige]
+
+
+def test_dq_zelle_zeigt_bei_enge_unsportlich(qtbot):
+    """Build 1.0.66 (Marco 16.12.2026): Passt auch „Unsportliches Verhalten“ nicht, zeigt die Zelle „Unsportlich“."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QStyleOptionViewItem, QTableWidget
+
+    tabelle = QTableWidget(1, 1)
+    qtbot.addWidget(tabelle)
+    delegate = desktop_ergebnis_zellen._DqDelegate(tabelle)
+    tabelle.setItem(0, 0, desktop_ergebnis_zellen._DqItem("fehlverhalten_hf"))
+    gezeichnet = []
+    echt = QPainter.drawText
+
+    def merken(painter, *args):
+        gezeichnet.append(args[-1])
+        return echt(painter, *args)
+
+    metrik = tabelle.fontMetrics()
+    for kurz in ("Unsportliches Verhalten", "Unsportlich"):
+        breite = 10 + delegate.PLATZ_NEBEN_TEXT + metrik.horizontalAdvance(kurz)
+        bild = QImage(breite, 30, QImage.Format_ARGB32)
+        painter = QPainter(bild)
+        opt = QStyleOptionViewItem()
+        opt.rect = QRect(0, 0, breite, 30)
+        opt.font = tabelle.font()
+        QPainter.drawText = merken
+        try:
+            delegate.paint(painter, opt, tabelle.model().index(0, 0))
+        finally:
+            QPainter.drawText = echt
+            painter.end()
+    assert gezeichnet == ["Unsportliches Verhalten", "Unsportlich"]
+
+
 def test_abbruch_zelle_laesst_teilbewertung_weg_wenn_der_grund_nicht_passt(qtbot):
     """A6 (16.12.2026): Passt der Abbruchgrund mit „(Teilbewertung)“ nicht, zeichnet die Zelle ihn ohne den
     Zusatz statt mit „…“ (die Spalte darf dafür schmaler werden, siehe test_ergebnis_dq_spalte_zeigt_den_grund_ganz)."""
@@ -1943,7 +2043,10 @@ def test_abbruch_zelle_laesst_teilbewertung_weg_wenn_der_grund_nicht_passt(qtbot
         gezeichnet.append(args[-1])
         return echt(painter, *args)
 
-    for breite in (900, 10 + delegate.PLATZ_NEBEN_TEXT + tabelle.fontMetrics().horizontalAdvance(kurz)):
+    # Build 1.0.66: Passt auch das nicht, steht nur noch „Fehlverhalten“ in der Zelle.
+    kuerzeste = desktop_ergebnis_zellen.ABBRUCH_KURZTEXTE["fehlverhalten"]
+    for breite in (900, 10 + delegate.PLATZ_NEBEN_TEXT + tabelle.fontMetrics().horizontalAdvance(kurz),
+                   10 + delegate.PLATZ_NEBEN_TEXT + tabelle.fontMetrics().horizontalAdvance(kuerzeste)):
         bild = QImage(breite, 30, QImage.Format_ARGB32)
         painter = QPainter(bild)
         opt = QStyleOptionViewItem()
@@ -1955,7 +2058,7 @@ def test_abbruch_zelle_laesst_teilbewertung_weg_wenn_der_grund_nicht_passt(qtbot
         finally:
             QPainter.drawText = echt
             painter.end()
-    assert gezeichnet == [voll, kurz]
+    assert gezeichnet == [voll, kurz, kuerzeste]
 
 
 def test_ergebnis_klick_in_die_dq_zelle_oeffnet_auswahl(qtbot, conn):

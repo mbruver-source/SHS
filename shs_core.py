@@ -84,7 +84,7 @@ ABBRUCH_ABK = "ABBR"
 #: ergebnisse.abbruch_grund -> (Text der Auswahlliste, Eintrag laut PO). Mit Grund gilt eine
 #: Teilbewertung: die eingetragenen Punkte (bei Ungehorsam nur die der fertigen Disziplinen)
 #: werden samt Summe gezeigt, nie bestanden, kein Platz. Ein Abbruch ohne Grund (Daten vor
-#: R7) bleibt wie bisher ohne Punkte.
+#: R7) bleibt nach der bisherigen PO ohne Punkte; ab der neuen PO gilt auch er als Teilbewertung.
 ABBRUCH_GRUENDE: dict[str, tuple[str, str]] = {
     "ungehorsam": ("Ungehorsam", "Abbruch wegen Ungehorsams des Hundes"),
     "verletzung_hund": ("Verletzung Hund", "Abbruch wegen Verletzung des Hundes"),

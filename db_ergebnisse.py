@@ -397,8 +397,9 @@ def setze_ergebnis_status(
     weitergeben: bool = True,
 ) -> list[int]:
     """Setzt die beiden unabhängigen Status "Disqualifiziert"/"Abbruch" eines Teilnehmers
-    (Nutzerwunsch 21.09., siehe ErgebnisTab in app.py). Bei Disqualifiziert und bei einem
-    Abbruch ohne Grund bildet berechne_auswertung() unten KEINE Wertnote aus den Punktwerten -
+    (Nutzerwunsch 21.09., siehe ErgebnisTab in app.py). Bei Disqualifiziert und (nur nach der
+    bisherigen PO) bei einem Abbruch ohne Grund bildet berechne_auswertung() unten KEINE Wertnote
+    aus den Punktwerten -
     eine ggf. weiterhin in suche_*/anzeige_*-Spalten stehende Punktzahl bleibt dabei
     unangetastet (die GUI leert/sperrt in diesen Fällen die Eingabe, siehe
     ErgebnisTab._punkteeingabe_sperren, ein direkter DB-Zugriff könnte sie aber weiterhin
@@ -1049,8 +1050,9 @@ def berechne_auswertung(conn: sqlite3.Connection) -> tuple[list[Teilnehmerergebn
             continue
         if ergebnis.get("disqualifiziert") or ergebnis.get("abbruch"):
             # Disqualifiziert/Abbruch (Nutzerwunsch 21.09.): keine Wertnote aus den Punkten
-            # (bei Disqualifiziert und Abbruch ohne Grund werden auch hinterlegte Punkte
-            # ignoriert; ein Abbruch mit Grund zählt sie als Teilbewertung, R7) -
+            # (bei Disqualifiziert und - nur nach der bisherigen PO - bei einem Abbruch ohne Grund
+            # werden auch hinterlegte Punkte ignoriert; ein Abbruch mit Grund, ab der neuen PO jeder
+            # Abbruch, zählt sie als Teilbewertung, R7/PO4) -
             # stattdessen eine Platzhalter-Wertnote mit dem jeweiligen Status-Text, damit
             # der Teilnehmer wie ein "nicht bestanden"-Teilnehmer in der Rangliste
             # erscheint (keine Platzierung, zählt aber als Starter, siehe

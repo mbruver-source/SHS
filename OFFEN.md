@@ -1,6 +1,6 @@
 # Offene, zurückgestellte und akzeptierte Punkte
 
-Stand: 15.12.2026 (Abschnitt PO zur neuen Prüfungsordnung nachgezogen), davor 11.11.2026 (Dokumentation umgestellt), davor 05.11.2026 (UX-Test 2026-11 eingearbeitet). Die Datei fasst zusammen, was in
+Stand: 16.12.2026 (UX- und Lasttest der neuen PO: B25, C49, C50, C25 neu bewertet), davor 15.12.2026 (Abschnitt PO zur neuen Prüfungsordnung nachgezogen), davor 11.11.2026 (Dokumentation umgestellt), davor 05.11.2026 (UX-Test 2026-11 eingearbeitet). Die Datei fasst zusammen, was in
 `Fortschritt.md` und `historie/` über viele Abschnitte verteilt steht. Bevor ein Punkt als neuer Befund
 gemeldet oder neu geplant wird, hier nachsehen. Jede Entscheidung (B*, C*) hat ein eigenes
 Dokument in `entscheidungen/` (Nummer in der ersten Spalte ist der Link); Schönheitsfehler und Randfälle

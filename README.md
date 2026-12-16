@@ -8,7 +8,9 @@ Prüfungstermins ab: von der Meldung der Teilnehmer über Zeitplan und Bewertung
 Rangliste, Etiketten und Statistik.
 
 Es ersetzt die bisherige LibreOffice-Datei „SHS Prüfungsprogramm“ samt Serienbrief-Vorlagen.
-Wertnoten und Rangliste werden nach denselben Regeln berechnet wie dort.
+Wertnoten und Rangliste werden nach der VDH-Prüfungsordnung berechnet: für Prüfungen bis 31.12.2026 nach der
+Fassung vom 01.07.2022 (wie in der LibreOffice-Datei), ab 01.01.2027 nach der neuen VDH PO-SHS. Das Programm
+richtet sich dabei nach dem Prüfungsdatum des Termins.
 **Du nutzt bisher die LibreOffice-Datei?** → [Umstiegsanleitung](docs/UMSTIEG.md)
 
 🌐 **Website mit Handbuch:** [mbruver-source.github.io/SHS](https://mbruver-source.github.io/SHS/)

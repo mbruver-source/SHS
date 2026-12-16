@@ -89,8 +89,14 @@
       var h2s = Array.prototype.slice.call(doku.querySelectorAll("h2"));
       var inhalt = h2s.filter(function (h) { return h.textContent.trim() === "Inhalt"; })[0];
       if (inhalt) {
+        // Alles bis zum nächsten Kapitel entfernen (Listen, Trennlinie), nicht nur eine Liste:
+        // seit 16.12.2026 steht vor der nummerierten Liste der Eintrag zur neuen PO.
         var naechstes = inhalt.nextElementSibling;
-        if (naechstes && naechstes.tagName === "OL") { naechstes.remove(); }
+        while (naechstes && naechstes.tagName !== "H2") {
+          var weg = naechstes;
+          naechstes = naechstes.nextElementSibling;
+          weg.remove();
+        }
         inhalt.remove();
         h2s.splice(h2s.indexOf(inhalt), 1);
       }

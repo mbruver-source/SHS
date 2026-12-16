@@ -186,8 +186,8 @@ Hundes/Hundeführers (Teilbewertung)" hinzu (nicht zu verwechseln mit der Disqua
 unsportlichen Verhaltens des Hundeführers). In der Auswertung stehen die Punkte dann als
 "… (Teilbewertung)".
 Eine Disqualifikation gilt dann für alle Starts desselben Hundes (gleiche Chip-Nr., sonst gleicher
-Hundeführer und Rufname): Beim Speichern werden seine übrigen Starts mit disqualifiziert, die Statuszeile nennt
-sie. Zurücknehmen lässt sich die Disqualifikation nur je Start.
+Hundeführer und Rufname): Beim Speichern werden seine übrigen Starts mit disqualifiziert, ein Fenster und die
+Statuszeile nennen sie. Zurücknehmen lässt sich die Disqualifikation nur je Start.
 Beim Schließen des Programms werden ungespeicherte Ergebnisse automatisch gespeichert.
 Das Suchfeld "Suche" findet Teilnehmer nach Name oder Hund; "Bewertungsbogen (PDF)…" erzeugt den
 Bogen der aktuellen Zeile. Rechtsklick (auch unter den Zeilen) zeigt dazu "Alle Ergebnisse

@@ -216,6 +216,19 @@ DQ_KURZTEXTE: dict[str, str] = {
     "fehlverhalten_hf": "Unsportliches Verhalten",
 }
 
+#: Build 1.0.66 (Marco 16.12.2026): noch kürzere Form, wenn auch DQ_KURZTEXTE nicht passt (bei 1400 px fehlten
+#: sonst rund 50 px für die Köpfe der Punktespalten).
+DQ_KURZTEXTE_ENG: dict[str, str] = {
+    "fehlverhalten_hf": "Unsportlich",
+}
+
+#: Build 1.0.66 (Marco 16.12.2026): Kurzform des Abbruchgrunds, wenn auch der Grund ohne „(Teilbewertung)“
+#: nicht passt - sonst waren bei 1400 px die Köpfe der Punktespalten unlesbar. Liste und Tooltip nennen
+#: weiter den vollen Wortlaut.
+ABBRUCH_KURZTEXTE: dict[str, str] = {
+    "fehlverhalten": "Fehlverhalten",
+}
+
 
 def _abbruch_bezeichnung(grund: str | None) -> str:
     if not grund:
@@ -395,9 +408,11 @@ class _AbbruchDelegate(QStyledItemDelegate):
             painter.setFont(opt.font)
             painter.setPen(textfarbe)
             textfeld = feld.adjusted(self.TEXT_LINKS, 0, -self.TEXT_RECHTS, 0)
-            kurz = self.kurztext(index.data(Qt.UserRole) or "", text)
-            if kurz and painter.fontMetrics().horizontalAdvance(text) > int(textfeld.width()):
-                text = kurz  # B9e (UX-Test 12/2026): Kurzform statt „Sozialverträglichk…“
+            # B9e (UX-Test 12/2026): Kurzform statt „Sozialverträglichk…“; die erste, die passt.
+            for kurz in self.kurzformen(index.data(Qt.UserRole) or "", text):
+                if painter.fontMetrics().horizontalAdvance(text) <= int(textfeld.width()):
+                    break
+                text = kurz
             # UX-Test 2026-11, T3: reicht der Platz nicht, endet der Grund mit „…“ statt
             # beidseitig abgeschnitten („letzung H“); der Tooltip nennt ihn vollständig.
             text = painter.fontMetrics().elidedText(text, Qt.ElideRight, int(textfeld.width()))
@@ -412,12 +427,18 @@ class _AbbruchDelegate(QStyledItemDelegate):
         # PO4: liefert, ob für den geöffneten Termin die neue PO gilt (Auswahl der Gründe).
         self._neue_po = neue_po
 
-    def kurztext(self, _code: str, text: str) -> str | None:
-        """Kürzere Beschriftung der Zelle, wenn der Listentext `text` nicht hineinpasst (None: keine). Beim
+    def kurzformen(self, code: str, text: str) -> list[str]:
+        """Kürzere Beschriftungen der Zelle, längste zuerst, wenn der Listentext `text` nicht hineinpasst. Beim
         Abbruch der Grund ohne „(Teilbewertung)“ (A6): mit dem Zusatz war die Spalte bei 1280 px und „Sehr groß“
-        so breit, dass die Tabelle querscrollte; der Tooltip nennt den Eintrag vollständig."""
-        kurz = text.removesuffix(TEILBEWERTUNG_ZUSATZ)
-        return kurz if kurz != text else None
+        so breit, dass die Tabelle querscrollte; danach ABBRUCH_KURZTEXTE (Build 1.0.66). Der Tooltip nennt den
+        Eintrag vollständig."""
+        formen = []
+        ohne_zusatz = text.removesuffix(TEILBEWERTUNG_ZUSATZ)
+        if ohne_zusatz != text:
+            formen.append(ohne_zusatz)
+        if code in ABBRUCH_KURZTEXTE:
+            formen.append(ABBRUCH_KURZTEXTE[code])
+        return formen
 
     def eintraege(self, aktuell: str) -> list[tuple[str, str, str | None]]:
         """(Text, Code, Tooltip) der Auswahlliste; `aktuell` ist der Wert der Zelle."""
@@ -471,8 +492,8 @@ class _DqDelegate(_AbbruchDelegate):
         self._disqualifizieren_bestaetigen = disqualifizieren_bestaetigen
         self._fragt = False
 
-    def kurztext(self, code: str, _text: str) -> str | None:
-        return DQ_KURZTEXTE.get(code)
+    def kurzformen(self, code: str, _text: str) -> list[str]:
+        return [kurz for kurz in (DQ_KURZTEXTE.get(code), DQ_KURZTEXTE_ENG.get(code)) if kurz]
 
     def setModelData(self, editor, model, index):  # noqa: N802
         neu = editor.currentData() or ""

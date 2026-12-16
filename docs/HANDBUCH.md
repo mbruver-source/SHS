@@ -5,7 +5,7 @@ Prüfungstag bis zur Datensicherung. Es richtet sich an die **Prüfungsleitung**
 und in [Kapitel 11](#11-für-richter-ergebnisse-im-browser-eintragen) an **Richter**, die Ergebnisse
 über die optionale Web-Version eintragen.
 
-Stand: Version 1.0.65. Alle Screenshots zeigen erfundene Testdaten.
+Stand: Version 1.0.66. Alle Screenshots zeigen erfundene Testdaten.
 
 - **Zum ersten Mal dabei?** Dann fang mit
   [Kapitel 14: Die erste Prüfung Schritt für Schritt](#14-die-erste-prüfung-schritt-für-schritt)
@@ -152,7 +152,7 @@ Anzeige** und rechnet keine Abzüge selbst. Zum Nachschlagen hier der Katalog de
 | Suche | Hund löst sich | −15 |
 | Suche | Verlassen des Suchbereichs (ganze Körperlänge) | −1 |
 | Suche | Verlassen des Suchbereichs, mit Führerhilfe zurück | −2 |
-| Suche | Verlassen des Mittelwegs durch den Hundeführer; dreimal deutliches Verlassen führt zum Abbruch | −1 bis −5 |
+| Suche | Verlassen des Mittelweges des Hundeführers; dreimal deutliches Verlassen führt zum Abbruch | −1 bis −5 |
 | Suche | Führerhilfe zur Weitersuche (Hör- und/oder Sichtzeichen) | −1 bis −2 |
 | Suche | Führerhilfe Leine | −1 bis −3 |
 | Suche | Suchunterbrechung, Ablenkung | −1 |
@@ -198,8 +198,9 @@ Anzeige** und rechnet keine Abzüge selbst. Zum Nachschlagen hier der Katalog de
 | Hund geht vorzeitig aus der Anzeige zum Hundeführer | −10 |
 
 **Im Programm:** Nach der dritten Fehlanzeige oder dem dritten deutlichen Verlassen des Mittelwegs trägst du
-die bis dahin erreichten Punkte ein und wählst „Abbruch“; das Programm zählt Fehlanzeigen nicht selbst. Bestanden ist eine Einzeldisziplin wie
-bisher ab 70 von 100 Punkten; die Wertnoten rechnet das Programm.
+die bis dahin erreichten Punkte ein und wählst „Abbruch“ mit dem Grund „Fehlverhalten des Hundes/Hundeführers“
+(14.3: technische Anforderungen nicht erbracht); das Programm zählt Fehlanzeigen nicht selbst. Bestanden ist eine
+Einzeldisziplin wie bisher ab 70 von 100 Punkten; die Wertnoten rechnet das Programm.
 
 ---
 
@@ -1064,8 +1065,11 @@ gesperrt.
 - **„Disqualifiziert“** ist eine Auswahlliste (Klick oder Leertaste klappt sie auf): **nicht
   disqualifiziert**, **disqualifiziert (ohne Grund)** oder ein Grund laut PO (**Mangelhafte
   Sozialverträglichkeit**, **Unsportliches Verhalten des Hundeführers**). Ist die Spalte zu schmal für den
-  ganzen Grund, zeigt die Zelle die Kurzform „Sozialverträglichkeit“ bzw. „Unsportliches Verhalten“; der
-  volle Grund steht im Tooltip. Jede Disqualifikation leert und sperrt die Punktezellen (sie erscheinen dann
+  ganzen Grund, zeigt die Zelle die Kurzform „Sozialverträglichkeit“ bzw. „Unsportliches Verhalten“ (bei sehr
+  wenig Platz „Unsportlich“); der
+  volle Grund steht im Tooltip. Bei schmalem Fenster gehen dabei die Spaltenköpfe der Punkte vor: Die Zellen
+  „Disqualifiziert“ und „Abbruch“ zeigen dann die Kurzform; den vollen Wortlaut zeigen sie erst bei großem
+  Fenster (etwa Full HD, maximiert). Jede Disqualifikation leert und sperrt die Punktezellen (sie erscheinen dann
   als abgesetzte Fläche ohne Rahmen); **Entf** nimmt sie zurück. Stehen in der Zeile schon Punkte, fragt
   das Programm vorher (Vorgabe „Nein“): „Die eingetragenen Punkte (…) werden bei einer Disqualifikation
   nicht gewertet. Nimmst du die Disqualifikation zurück, zählen sie wieder. Disqualifizieren?“
@@ -1082,7 +1086,8 @@ gesperrt.
 - **Neue Prüfungsordnung ab 01.01.2027** (nach dem Veranstaltungsdatum):
   - Beim **Abbruch** kommt der Grund **Fehlverhalten des Hundes/Hundeführers (Teilbewertung)** hinzu (nicht zu
     verwechseln mit der Disqualifikation wegen unsportlichen Verhaltens des Hundeführers; in Status- und
-    Berichtstexten steht er ohne den Zusatz „(Teilbewertung)“). Die bis
+    Berichtstexten steht er ohne den Zusatz „(Teilbewertung)“; ist die Spalte schmal, zeigt die Zelle nur
+    „Fehlverhalten“, der volle Grund steht im Tooltip). Die bis
     zum Abbruch erreichten Punkte bleiben bei **jedem** Abbruch stehen, auch bei Ungehorsam und bei
     einem Abbruch ohne Grund aus einer älteren Version (die Punkte sind dann nicht gesperrt): Trag also
     auch die Punkte der abgebrochenen Disziplin bis zum Abbruch ein. Die Einträge folgen der neuen
@@ -1092,8 +1097,8 @@ gesperrt.
     Abweichung: Die PO nennt auch bei Verletzung oder Krankheit des Hundeführers nur den Eintrag
     „Abbruch wegen Krankheit des Hundes“; das Programm schreibt hier „des Hundeführers“.
   - Eine **Disqualifikation** gilt für **alle Starts des Hundes** an diesem Tag: Disqualifizierst du
-    einen Hund in einer Einzeldisziplin, wird seine zweite Meldung (gleicher Hundeführer, gleicher
-    Rufname) mit disqualifiziert (mit demselben Grund; ein schon disqualifizierter Start behält seinen
+    einen Hund in einer Einzeldisziplin, wird seine zweite Meldung (gleiche Chip-Nr., sonst gleicher
+    Hundeführer und Rufname) mit disqualifiziert (mit demselben Grund; ein schon disqualifizierter Start behält seinen
     eigenen; das gilt auch für eine Meldung mit „keine Teilnahme“), und das Programm nennt sie nach dem
     Speichern in einem Fenster **„Disqualifikation“** („Auch disqualifiziert (gleicher Hund): …“) und in der
     Statuszeile. Nimmst du eine Disqualifikation zurück, bleiben die übrigen Starts disqualifiziert; das Fenster
@@ -1508,7 +1513,7 @@ Browser nicht mehr. Die genauen Schritte je Browser stehen in
 Bei vielen Teilnehmern ist die Tabelle schneller: Auf der Teilnehmerliste **„Ergebnisse als Tabelle
 erfassen“** antippen (oder oben in der Leiste **„Ergebnistabelle“**). Sie sieht aus wie der Reiter
 „Ergebniserfassung“ im Desktop-Programm: eine Zeile je Teilnehmer mit **Start-Nr., Name, Hund**,
-**Art/LK**, je Disziplin **„Suche (0-60)“** und **„Anzeige (0-40)“**, **Disqualifiziert**,
+**Art/LK**, je Disziplin **Suche (0-60)** und **Anzeige (0-40)** (im Kopf dreizeilig, z. B. „Trümmerfeld / Suche / (0-60)“), **Disqualifiziert**,
 **Abbruch** und **Status**. Beim Einzelstarter gibt es nur Felder für seine Disziplin, die übrigen
 zeigen „–“. Die Zeilen stehen nach **Start-Nr.** sortiert. Die Tabelle lässt sich in ihrem Rahmen
 seitlich und nach unten wischen; die erste Spalte mit Nummer und Namen und die Kopfzeile mit den

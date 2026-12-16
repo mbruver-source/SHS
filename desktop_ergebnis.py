@@ -13,6 +13,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QBrush,
+    QFont,
+    QFontMetrics,
     QIcon,
     QKeySequence,
     QShortcut,
@@ -61,7 +63,9 @@ from desktop_darstellung import (
 )
 from desktop_ergebnis_speichern import _ErgebnisSpeichernMixin
 from desktop_ergebnis_zellen import (
+    ABBRUCH_KURZTEXTE,
     DQ_KURZTEXTE,
+    DQ_KURZTEXTE_ENG,
     _ABBRUCH_OHNE_GRUND,
     _NOTIZ_ROLLE,
     _NotizDialog,
@@ -169,7 +173,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
     def _tabelle_aufbauen(self) -> None:
         spalten = ["Start-Nr.", "Name", "Hund", "Art/LK"]
         for disziplin in ALLE_DISZIPLINEN:
-            spalten += [f"{disziplin}\nSuche (0-{SUCHE_MAX})", f"{disziplin}\nAnzeige (0-{ANZEIGE_MAX})"]
+            # Build 1.0.66 (Marco 16.12.2026): dreizeilig, damit die Spalten bei 1400 px lesbar bleiben.
+            spalten += [f"{disziplin}\nSuche\n(0-{SUCHE_MAX})", f"{disziplin}\nAnzeige\n(0-{ANZEIGE_MAX})"]
         spalten += ["Disqualifiziert", "Abbruch", "Status"]
 
         self.tabelle = _ErgebnisTabelle(0, len(spalten))
@@ -784,6 +789,14 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # Nachtest 2 (N1): Ist die Zelle leer, misst resizeColumnsToContents nur die Kopfzeile -
         # die Abbruch-Spalte blieb dann so schmal („Verletzu…“), solange der Platz ohnehin reichte.
         natuerlich = [max(n, m) for n, m in zip(natuerlich, minima)]
+        # Build 1.0.66 (Marco 16.12.2026): Seit B9e ist „Disqualifiziert“ mindestens so breit wie der längste
+        # Grund. Bei 1400 px (Laptop, nicht maximiert) reichte der Platz dann nicht, und die Punktespalten fielen
+        # auf ihr hartes Minimum - die Kopfzeilen waren unlesbar („ımmerfe che (0-6“). Wird es eng, gehen deshalb
+        # zuerst Disqualifiziert und Abbruch auf ihre Kurzform (voller Grund im Tooltip), erst danach schrumpfen
+        # die Punktespalten unter ihre Kopfzeile.
+        if sum(minima) > breite_fuer_fixspalten:
+            minima = [harte_minima[c] if c in (_DQ_SPALTE, _ABBRUCH_SPALTE) else m
+                      for c, m in enumerate(minima)]
         ziel = _ergebnis_spaltenbreiten_verteilen(
             natuerlich, minima, breite_fuer_fixspalten, harte_minima
         )
@@ -843,11 +856,18 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # bei einzeiligen wie "Disqualifiziert"/"Abbruch" die volle Textbreite, da dort
         # mangels Leerzeichen kein Umbruch möglich ist) und als zusätzliche Untergrenze
         # verwenden.
-        header_metriken = self.tabelle.horizontalHeader().fontMetrics()
+        # Build 1.0.66: Die Kopfzeilen stehen laut Programm-Stylesheet halbfett (font-weight: 600); die
+        # fontMetrics() des Kopfes kennt das nicht und maß zu schmal - im Bild waren die Köpfe angeschnitten.
+        kopf_schrift = QFont(self.tabelle.font())
+        kopf_schrift.setWeight(QFont.Weight.DemiBold)
+        header_metriken = QFontMetrics(kopf_schrift)
 
         def header_zeilen_breite(spalte: int) -> int:
             text = self.tabelle.horizontalHeaderItem(spalte).text()
-            return max(header_metriken.horizontalAdvance(zeile) for zeile in text.split("\n")) + 24
+            # Build 1.0.66: Rand (padding 6px je Seite) plus Luft; Platz für den Sortierpfeil nur in der
+            # Spalte, nach der gerade sortiert ist - pauschal 24 px je Spalte reichten bei 1400 px nicht.
+            reserve = 16 + (12 if spalte == self._sortierspalte else 0)
+            return max(header_metriken.horizontalAdvance(zeile) for zeile in text.split("\n")) + reserve
 
         natuerlich = [self.tabelle.columnWidth(c) for c in range(_STATUS_SPALTE)]
         minima = []
@@ -871,7 +891,11 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 # Spalten nicht, bleibt die längste Kurzform (harte_minima; die Zelle zeigt dann DQ_KURZTEXTE).
                 metrik = self.tabelle.fontMetrics()
                 grund_breite = max(metrik.horizontalAdvance(text) for text, _ in DQ_GRUENDE.values()) + 48
-                kurz_breite = max(metrik.horizontalAdvance(text) for text in DQ_KURZTEXTE.values()) + 48
+                # Build 1.0.66: je Grund die kürzeste Form (DQ_KURZTEXTE_ENG vor DQ_KURZTEXTE).
+                # Über alle Gründe: ein Grund ohne Kurzform zählt mit seinem vollen Text.
+                kuerzeste_dq = [DQ_KURZTEXTE_ENG.get(code, DQ_KURZTEXTE.get(code, text))
+                                for code, (text, _) in DQ_GRUENDE.items()]
+                kurz_breite = max(metrik.horizontalAdvance(text) for text in kuerzeste_dq) + 48
                 natuerlich[c] = max(natuerlich[c], grund_breite)
                 minima.append(max(grund_breite, header_zeilen_breite(c)))
                 harte_minima.append(kurz_breite)
@@ -886,10 +910,12 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 abbruch_breite = max(metrik.horizontalAdvance(text) for text in texte) + 48
                 minima.append(max(abbruch_breite, header_zeilen_breite(c)))
                 # A6 (16.12.2026): Mit „(Teilbewertung)“ querscrollte die Tabelle bei 1280 px und „Sehr groß“
-                # (mit dem Programm-Stylesheet). Wird es eng, zeigt die Zelle den Grund ohne den Zusatz
-                # (_AbbruchDelegate.kurztext) - das harte Minimum ist deshalb der längste Grund ohne ihn.
-                harte_minima.append(max(
-                    metrik.horizontalAdvance(text.removesuffix(TEILBEWERTUNG_ZUSATZ)) for text in texte) + 48)
+                # (mit dem Programm-Stylesheet). Wird es eng, zeigt die Zelle den Grund ohne den Zusatz und
+                # zuletzt die Kurzform (_AbbruchDelegate.kurzformen, Build 1.0.66) - das harte Minimum ist
+                # deshalb die längste dieser kürzesten Formen.
+                kuerzeste = [ABBRUCH_KURZTEXTE.get(code, text.removesuffix(TEILBEWERTUNG_ZUSATZ))
+                             for code, (text, _) in (*ABBRUCH_GRUENDE.items(), *ABBRUCH_GRUENDE_2027.items())]
+                harte_minima.append(max(metrik.horizontalAdvance(text) for text in kuerzeste) + 48)
             else:
                 # Start-Nr./Name/Hund/Art-LK: reiner Text ohne Eingabefeld, schrumpft nicht
                 # unter die eigene natürliche Breite (soll nicht abgeschnitten werden).
@@ -1199,7 +1225,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
 
     def _punkteeingabe_sperren(self, row: int, sperren: bool) -> None:
         """Sperrt (und leert) die Punktezellen einer Zeile, solange Disqualifiziert
-        oder ein Abbruch ohne Grund gesetzt ist (mit Grund gilt die Teilbewertung, R7) -
+        oder (nur nach der bisherigen PO) ein Abbruch ohne Grund gesetzt ist (mit Grund und ab der
+        neuen PO immer gilt die Teilbewertung, R7/PO4) -
         eine Punkteeingabe wäre dann ohnehin irrelevant, da
         berechne_auswertung() für einen solchen Teilnehmer keine aus Punkten berechnete
         Wertnote mehr bildet (siehe db.py). Rührt beim Entsperren den Feldinhalt bewusst
