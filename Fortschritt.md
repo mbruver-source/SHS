@@ -2,6 +2,15 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 16.12.2026: Kurzvorstellung für die neue PO (Marco)
+
+Die Kurzvorstellung vom 23.11.2026 (PDF, 6 Folien, ohne Skript erzeugt) neu als
+`tools/vorstellung_pdf.py` (ReportLab, gleiches Aussehen, Schrift und Bilder aus `docs/`). Neu: Stand
+1.0.66, Hinweis zur PO ab 01.01.2027 auf der Titelseite, eigene Folie „Neue Prüfungsordnung ab
+01.01.2027“ mit Schild „Im Programm ab Version 1.0.66“ (Texte aus den Release-Notes), Link zum
+Handbuchabschnitt. Datei: `SHS-Pruefungsprogramm-Vorstellung_PO-2027.pdf` (außerhalb des Repos in
+`Documents\SHS-Vorstellung`). Skript noch nicht committet.
+
 ## 16.12.2026: Version 1.0.66 (Build auf Marcos Anforderung)
 
 - Gebündelt seit 1.0.65: neue Prüfungsordnung ab 01.01.2027 mit Umschaltung über das Prüfungsdatum (PO1 bis
