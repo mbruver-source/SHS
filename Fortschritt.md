@@ -25,6 +25,11 @@ Handbuchabschnitt. Datei: `SHS-Pruefungsprogramm-Vorstellung_PO-2027.pdf` (auße
   `HANDBUCH.pdf` und `INSTALLATION_KURZ.pdf` neu.
 - Tests: Unittest-Liste 1439 OK (251 übersprungen), gesamte Suite grün (2165 bestanden, 254 übersprungen).
 - Commits erst mit dem Release pushen (Website nennt „ab Version 1.0.66“, Sicherheitskorrektur).
+- Release 1.0.66 veröffentlicht (Marco 16.12.2026): Installer und Container grün, alle Dateien im Release
+  (Setup, macOS AppleSilicon/Intel, AppImage, .deb); EXE-Selbsttest der installierten Version grün (20
+  bestanden, Version geprüft). CI-Tests auf dem Tag grün (Linux mit PostgreSQL, Windows).
+- QS-Bericht der neuen PO (alle Befunde behoben) nach dem Release aus `_unveroeffentlicht/` nach
+  `berichte/QS-Pruefung-2026-12/` verschoben (Marco 16.12.2026).
 - Build-Commit 66d8e1b, Altdaten 62991a1. Quellcode-Spiegel nachgezogen: 557 Dateien (Workflows auch in die
   Wurzel), Byte-Abgleich ohne Abweichung; nur im Spiegel liegen die lokalen Zugangsdaten (`.env`, `secrets/`).
 
