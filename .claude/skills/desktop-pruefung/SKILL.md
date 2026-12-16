@@ -26,12 +26,12 @@ veröffentlicht mit 1.0.48) liegt im Repo unter `berichte/Desktop-Pruefung-2026-
 
 ## Teilekatalog
 
-Zeilenangaben sind ungefähr (Stand 19.10.2026, nach der Aufteilung von `app.py`). Maßgeblich sind die Klassen- und Funktionsnamen.
+Der Katalog nennt Module, Klassen und Funktionen, keine Zeilen; maßgeblich sind die Namen.
 Abkürzungen: `dlg` = `desktop_dialoge.py` (Fassade; Code in `desktop_dialoge_*.py` und `desktop_hilfe.py`), `gem` = `desktop_gemeinsam.py`.
 
 | Teil | Bereich | Code | Bezug und Tests |
 |---|---|---|---|
-| 1 | Teilnehmerliste | `desktop_import_meldungen.py` Hilfen (`_pruefung_bezeichnung`, `_fehlende_startnummern_vergeben_mit_meldung`, `_startnummern_nach_import_anbieten`, `_teilnehmerliste_importieren`), `TeilnehmerTab`; dlg `StartnummerTauschenDialog`, `TerminImportDialog` | db Teilnehmer- und Startnummernfunktionen, `db_import.importiere_teilnehmer_stammdaten`; `test_gui_*.py`, `test_db.py` (`TestDatenbank`, `TestTerminImportStammdaten`) |
+| 1 | Teilnehmerliste | `desktop_import_meldungen.py` Hilfen (`_pruefung_bezeichnung`, `_fehlende_startnummern_vergeben_mit_meldung`, `_startnummern_nach_import_anbieten`, `_teilnehmerliste_importieren`), `desktop_teilnehmer.py` `TeilnehmerTab`; dlg `StartnummerTauschenDialog`, `TerminImportDialog` | db Teilnehmer- und Startnummernfunktionen, `db_import.importiere_teilnehmer_stammdaten`; `test_gui_*.py`, `test_db.py` (`TestDatenbank`, `TestTerminImportStammdaten`) |
 | 2 | Teilnehmer-Dialog und Veranstaltung | dlg `TeilnehmerDialog`, `VeranstaltungsDialog`; `desktop_verwaltung.py` `VerwaltungTab`; gem `_aktualisiere_veranstaltung_feld`, Feld- und Tabellenhelfer (ohne die Ergebnis-Spaltenkonstanten) | db Veranstaltung, Startnummernbereiche, Datumsfunktionen; `test_db.py` (`TestPruefungsangebote`, `TestDatumsfelder`) |
 | 3 | Ergebniserfassung | `desktop_ergebnis_zellen.py` (`_punkte_validator`, Zellen, Delegates), `desktop_ergebnis.py` `ErgebnisTab`; gem `_responsive_schriftgroesse`, `_ergebnis_spaltenbreiten_verteilen`, `ResponsiveSchriftMixin`, Ergebnis-Spaltenkonstanten (`_ERGEBNIS_SPALTEN_JE_DISZIPLIN`, `_DQ_SPALTE`, `_ABBRUCH_SPALTE`, `_STATUS_SPALTE`) | db Ergebnisfunktionen, `shs_core.py`; `test_gui_*.py`, `test_shs_core.py` |
 | 4 | Auswertung, Übersicht und Zeitplan | `app.py` `_fremdobjekte_melden`; `desktop_zeitplan.py` `ZeitplanTab`, `_klartext_tooltip`; `desktop_auswertung.py` `_vorname_nachname`, `_stechen_offen_bestaetigen`, `AuswertungTab`, `TeilnehmerUebersichtTab`; dlg `PruefungsblockDialog`, `PauseDialog`; gem `_zeitplan_pdf_exportieren` | db Auswertung und Zeitplan, `shs_core.py`; `test_db.py` (`TestZeitplan`), `test_bewertung_referenz.py` |
@@ -75,8 +75,7 @@ Lege eine kurze Aufgabenliste an und arbeite sie ab.
 
 - Bricht ein Agent wegen eines Limits ab, fortsetzen (SendMessage an denselben Agenten)
   statt neu starten.
-- Liegt zwischen zwei Teilen ein neuer Release, gilt der Katalog weiter. Zeilenangaben können
-  sich verschieben, die Namen bleiben maßgeblich. Wird ein Bereich umgebaut, den Katalog hier
-  nachziehen.
+- Liegt zwischen zwei Teilen ein neuer Release, gilt der Katalog weiter. Wird ein Bereich
+  umgebaut oder eine Klasse verschoben, den Katalog hier nachziehen.
 - Teile, die schon geprüft sind, nur nach Rückfrage bei Marco erneut prüfen und den alten
   Bericht dann nicht überschreiben, sondern mit Datum ergänzen.

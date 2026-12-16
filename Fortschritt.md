@@ -2,6 +2,27 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 16.12.2026: Prompt-Audit der Claude-Konfiguration (Marco)
+
+Prüfung von `CLAUDE.md`, Agenten-Typen und Skills auf veraltete Angaben und auf Text für ältere Modelle
+(Zielmodell Opus 5.5). Auf Marcos Wunsch übernommen:
+- `qs-korrektheit`, `qs-wartbarkeit`, `desktop-pruefer`: lesen akzeptierte und abgelehnte Punkte jetzt in
+  `OFFEN.md` Teil C (die „Noch offen“-Abschnitte in `Fortschritt.md` gibt es nicht mehr); Python-Hinweis an
+  `CLAUDE.md` angeglichen (`python3` im PATH ist die Store-Variante).
+- `desktop-pruefer`: Modulaufteilung korrigiert (Reiter in `desktop_teilnehmer.py`, `desktop_formular.py`,
+  `desktop_ergebnis.py` usw.); `desktop-pruefung`: `TeilnehmerTab` mit Modul, Hinweis auf Zeilenangaben entfernt.
+- `CLAUDE.md`: Explore- und Bereichs-Subagents nur noch, wenn die Suche bzw. die Teile groß und unabhängig sind
+  (die Explore-Schritte in `aufgaben-abarbeitung` und bei geplanten Aufgaben bleiben); Verweis der akzeptierten
+  QS-Funde auf `OFFEN.md` C1/C2. `AGENTS.md` neu erzeugt.
+- Benutzerweiter Skill `senior-python-entwickler` (beide Kopien): Musterkatalog gekürzt, Nachdruck im Plan-Modus
+  entfernt. Die Quelle in claude.ai muss Marco nachziehen, sonst überschreibt der Abgleich die Kopie.
+
+Noch zu entscheiden (nicht geändert): Testlisten in `verifikation` und `shs-build` (11 statt 19 Module), Befehl
+mit `python3` in `CLAUDE.md` gegen „immer Anaconda“, Ersetzungsskripte in `aufgaben-abarbeitung` gegen das
+Edit-Werkzeug, `qs-sicherheit` liest noch die „Noch offen“-Abschnitte, Cowork-Skills `shs-projekt-workflow` und
+`shs-grill` gegen `CLAUDE.md`, `verifikation` meldet erlaubte Doku-Commits, Befunde der Verifikation ohne Go in
+`aufgaben-abarbeitung`, Codex-Plugin startet proaktiv schreibende Läufe.
+
 ## 16.12.2026: Kurzvorstellung für die neue PO (Marco)
 
 Die Kurzvorstellung vom 23.11.2026 (PDF, 6 Folien, ohne Skript erzeugt) neu als

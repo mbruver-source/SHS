@@ -32,15 +32,15 @@ Verwaltungssoftware für Spürhundsport-Prüfungen (SHS) eines Vereins. Bevor du
 
 ## Arbeitsweise mit Subagents (mit dem Nutzer am 20.09.2026 abgestimmt)
 
-1. **Explore-Subagent vor neuen, nicht-trivialen Aufgaben.** Statt `app.py` oder `db.py`
-   komplett selbst zu lesen, zuerst einen schnellen Such-Subagent die relevante Stelle
-   lokalisieren lassen.
-2. **Bereichs-Subagents bei bereichsübergreifenden Änderungen.** Betrifft eine Änderung
-   mehrere der drei Bereiche Desktop (`app.py`, `desktop_*.py`, `test_gui_*.py`,
-   `gui_hilfen.py`, `test_theme.py`), Web (`app_web.py`, `templates/`, `test_app_web.py`) und Daten (`db.py` und die
+1. **Große Module nicht komplett lesen.** In `app.py`, `db.py` und `desktop_dialoge.py` die
+   relevante Stelle gezielt suchen. Ein Explore-Subagent lohnt sich, wenn die Suche viele
+   Dateien oder Namensmuster umfasst; ein paar Such- und Leseaufrufe erledigt die Sitzung selbst.
+2. **Bereichs-Subagents für große, unabhängige Teile.** Betrifft eine Änderung mehrere der drei
+   Bereiche Desktop (`app.py`, `desktop_*.py`, `test_gui_*.py`, `gui_hilfen.py`, `test_theme.py`),
+   Web (`app_web.py`, `templates/`, `test_app_web.py`) und Daten (`db.py` und die
    Schichtmodule `db_*.py`, `db_import.py`, `db_sicherung.py`, `shs_core.py`, `test_db.py`, `test_backup.py`,
-   `test_db_postgres_wrapper.py`), parallele Subagents je Bereich statt sequenziell
-   nacheinander.
+   `test_db_postgres_wrapper.py`) und ist der Anteil je Bereich groß und unabhängig, parallele
+   Subagents je Bereich. Kleine bereichsübergreifende Änderungen setzt die Sitzung selbst um.
 3. **QS-Prüfungen mit differenzierten Rollen statt identischer Aufträge.** Bei einer
    Mehr-Subagent-Codeprüfung jedem Subagent einen anderen Schwerpunkt geben (Sicherheit /
    Korrektheit & Edge-Cases / Wartbarkeit & Stil). Dafür gibt es die Agenten-Typen in
@@ -133,7 +133,8 @@ UX-Tests ersetzen diese Abnahme nicht.
 ## Bereits bewusst akzeptierte, nicht zu wiederholende QS-Funde
 
 Diese zwei Punkte sind vom Nutzer als akzeptables Restrisiko eingestuft (Entscheidung
-20.09.2026, siehe `Fortschritt.md`) - nicht erneut als neue Befunde melden:
+20.09.2026, siehe `OFFEN.md` C1/C2 und `entscheidungen/`) - nicht erneut als neue Befunde
+melden:
 
 - Kein Upload-Größenlimit beim Web-Login.
 - Kein Brute-Force-Schutz beim Web-Login.
