@@ -1581,7 +1581,7 @@ def _abbruch_fehler(abbruch: str, geladen_abbruch: str | None, neue_po: bool) ->
     if (abbruch and abbruch != _ABBRUCH_OHNE_GRUND and abbruch not in db.abbruch_gruende(neue_po)
             and abbruch != geladen_abbruch):
         return (f"Den Abbruchgrund „{db.abbruch_listentext(abbruch)}“ gibt es erst nach der neuen "
-                "Prüfungsordnung (Prüfungen ab 01.01.2027) - bitte einen anderen Grund wählen.")
+                f"Prüfungsordnung (Prüfungen ab {db.po_stichtag_text()}) - bitte einen anderen Grund wählen.")
     return None
 
 

@@ -405,6 +405,11 @@ class TestNeuePO2027OhneStechen(unittest.TestCase):
         umgekehrt = suchpunkte_entschieden(rangliste, sortierschluessel=lambda lk: -int(lk.split()[2]))
         self.assertEqual(list(umgekehrt), [lk2, lk1])
         self.assertEqual(suchpunkte_entschieden([]), {})
+        # Mutationstest 16.12.2026: Die Rangliste kommt schon nach Platz sortiert an; auch eine umgekehrte Eingabe
+        # ergibt Gruppen in Platzreihenfolge.
+        rueckwaerts = suchpunkte_entschieden(list(reversed(rangliste)))
+        self.assertEqual({lk: [[t.name for t in g] for g in gs] for lk, gs in rueckwaerts.items()},
+                         {lk1: [["A", "B"], ["C", "D"]], lk2: [["I", "J"]]})
 
 
 class TestGruendeAbbruchDq(unittest.TestCase):

@@ -59,6 +59,7 @@ from shs_core import (
     berechne_wertnote_ed,
     stechen_gilt,
     neue_po_gilt,
+    po_stichtag_text,
     ABBRUCH_GRUENDE,
     ABBRUCH_GRUENDE_2027,
     ALLE_ABBRUCH_CODES,

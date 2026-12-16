@@ -34,6 +34,8 @@ Stand: Version 1.0.65. Alle Screenshots zeigen erfundene Testdaten.
 
 ## Inhalt
 
+- [Neue Prüfungsordnung ab 01.01.2027](#neue-prüfungsordnung-ab-01012027) – Übersicht vorab
+
 1. [Ablauf eines Prüfungstermins](#1-ablauf-eines-prüfungstermins)
 2. [Installation und Updates](#2-installation-und-updates)
 3. [Termine](#3-termine)
@@ -49,6 +51,155 @@ Stand: Version 1.0.65. Alle Screenshots zeigen erfundene Testdaten.
 13. [Häufige Fragen und Probleme](#13-häufige-fragen-und-probleme)
 14. [Die erste Prüfung Schritt für Schritt](#14-die-erste-prüfung-schritt-für-schritt)
 15. [Glossar: Wörter kurz erklärt](#15-glossar-wörter-kurz-erklärt)
+
+---
+
+## Neue Prüfungsordnung ab 01.01.2027
+
+Für Prüfungen ab dem **01.01.2027** gilt die neue VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), für
+Prüfungen bis zum **31.12.2026** die bisherige Fassung vom 01.07.2022. Das Programm kennt beide **ab Version
+1.0.66** und richtet sich nach dem **Prüfungsdatum des Termins**. Umstellen musst du nichts. Welche Fassung
+für einen Termin gilt, zeigen „Hilfe → PO Stand“ und beim Anlegen die Zeile unter dem Datum.
+
+Dieser Abschnitt ist eine Übersicht zum Nachschlagen. Maßgeblich ist der Text der PO selbst (Abschnittsnummern
+in Klammern); wie du im Programm vorgehst, steht in den verlinkten Kapiteln. Mit der Suche nach „2027“ findest
+du alle Stellen im Handbuch.
+
+### Vor der ersten Prüfung 2027
+
+- **Alle PCs aktualisieren**, auf denen ihr dieselben Termine bearbeitet (mindestens Version 1.0.66).
+  Ältere Versionen werten auch Termine ab 2027 nach der bisherigen PO und kennen die neuen Abbruch- und
+  Disqualifikationsgründe nicht.
+- **Den Web-Server aktualisieren**, falls Richter die Ergebnisse im Browser eintragen.
+- **Anmeldeformulare neu erzeugen** für Prüfungen ab 2027 ([Kapitel 5](#5-formular-import)): Sie erlauben
+  zwei Einzeldisziplinen je Hund.
+- **Chipnummer bei jeder Meldung eintragen.** Daran erkennt das Programm, dass zwei Meldungen denselben
+  Hund betreffen (Chip- oder Tätowiernummer ab 8 Ziffern, sonst Hundeführer und Rufname).
+
+### Die Änderungen und was das Programm tut
+
+- **Meldungen je Hund (6.1):** bis zu zwei verschiedene Einzeldisziplinen **oder** ein Dreikampf, keine
+  Mischung. Die Teilnehmerliste zeigt unzulässige Meldungen mit dem Warndreieck, beim Speichern von Hand
+  kommt eine Rückfrage (keine Sperre). Für die zweite Disziplin gibt es „Weitere Disziplin für diesen
+  Hund…“; Formular- und CSV-Import nehmen zwei Einzeldisziplinen an. → [Kapitel 4](#4-teilnehmer),
+  [Kapitel 5](#5-formular-import)
+- **Ummeldung (6.1):** in eine andere Leistungsklasse bis spätestens 6 Tage vor der Prüfung. Später fragt
+  das Programm nach; ob die Ummeldung angenommen wird, entscheidet die Prüfungsleitung.
+  → [Kapitel 4](#4-teilnehmer)
+- **Freitagsprüfungen (8.2):** nur zusammen mit Samstag, Beginn frühestens 12:00 Uhr, halbe Teilnehmerzahl.
+  Der Zeitplan warnt, wenn ein Freitagstermin vor 12:00 Uhr beginnt; Samstag und Teilnehmerzahl prüft das
+  Programm nicht. → [Kapitel 6](#6-zeitplan)
+- **Zeitplan:** Startet ein Hund in zwei Einzeldisziplinen, legt „Automatisch verteilen…“ die beiden Starts
+  nicht übereinander. → [Kapitel 6](#6-zeitplan)
+- **Verleitungen (12):** neu je Disziplin und Leistungsklasse, keine Futterverleitungen mehr. Der
+  Bewertungsbogen (Papier und Web) zeigt den Wortlaut der neuen PO; der Behältnis-Bedarf rechnet in LK 3
+  mit separaten Behältnissen drei Verleitungs-Behältnisse je Teilnehmer dazu. → [Kapitel 8](#8-auswertung-und-übersicht),
+  [Kapitel 9](#9-verwaltung-und-export)
+- **Disqualifikation (13)** und **Abbruch (14):** siehe die beiden Abschnitte unten.
+- **Platzierung (15.3):** kein Stechen mehr. Bei gleicher Endpunktzahl liegt vorn, wer die höhere
+  Suchleistung hat (im Dreikampf die Summe der drei Suchleistungen); sind auch die gleich, teilen sich die
+  Teams den Platz (1., 1., 3.). Das Programm rechnet das selbst und nennt es unter der Auswertung und in der
+  Ergebnisliste. → [Kapitel 8](#8-auswertung-und-übersicht)
+
+### Disqualifikation (PO 13)
+
+Eine Disqualifikation schließt das Team sofort aus und **nimmt alle Punkte aller Starts des Hundes an diesem
+Prüfungstag**. Das Programm überträgt sie beim Disqualifizieren auf die weiteren Starts desselben Hundes im
+Termin und nennt sie in einem Fenster. Eine Rücknahme überträgt es nicht: Ein Hinweis nennt die Starts, die
+weiter disqualifiziert bleiben; dort nimmst du die Disqualifikation bei Bedarf einzeln zurück. → [Kapitel 7](#7-ergebniserfassung)
+
+| Auswahl im Programm | Wann (sinngemäß nach der PO) | Eintrag in den Leistungsnachweis |
+|---|---|---|
+| Mangelhafte Sozialverträglichkeit (13.1) | Der Hund beißt oder attackiert Personen oder andere Hunde oder versucht es, zu irgendeiner Zeit während der Veranstaltung. | „Disqualifikation wegen mangelhafter Sozialverträglichkeit“ |
+| Unsportliches Verhalten des Hundeführers (13.2) | Fehlverhalten des Hundeführers, zum Beispiel schwerwiegende Einwirkung auf den Hund, stark unsportliches Verhalten, Verstöße gegen den Tierschutz oder die guten Sitten, Futter oder andere Motivationsmittel während der Vorführung, Abbruch der Prüfung ohne Genehmigung des Richters. | „Disqualifikation wegen unsportlichen Verhaltens des Hundeführers“ |
+| disqualifiziert (ohne Grund) | Wenn der Grund (noch) nicht feststeht. | – |
+
+Bis 31.12.2026 trägt das Programm beim Hundeführer den Wortlaut der bisherigen PO ein („Disqualifikation
+wegen unsportlichen Verhaltens“).
+
+### Abbruch (PO 14)
+
+Ab 2027 endet **jeder Abbruch mit einer Teilbewertung**: Die bis zum Abbruch erreichten Punkte bleiben
+bestehen und werden mit dem Zusatz in die Leistungsurkunde eingetragen (14.1). Das gilt jetzt auch bei
+Ungehorsam. Liegt der Abbruch vor der Anzeige, trägst du dort 0 ein. → [Kapitel 7](#7-ergebniserfassung)
+
+| Auswahl im Programm | Wann (sinngemäß nach der PO) | Eintrag in die Leistungsurkunde |
+|---|---|---|
+| Krankheit, Verletzung Hund (14.2) | Der Hundeführer meldet den Hund krank oder verletzt, oder der Richter bricht ab, weil der Hund verletzt ist, deutlich gestresst oder deutlich eingeschränkt. | „Abbruch wegen Krankheit des Hundes“ |
+| Verletzung HF (14.2) | Der Hundeführer verletzt sich oder erkrankt. | „Abbruch wegen Krankheit des Hundeführers“ |
+| Fehlverhalten des Hundes/Hundeführers (14.3) | Der Hund erbringt die technischen Anforderungen nicht, setzt im Suchbereich Kot ab, oder der Hundeführer lobt dauernd. | „Abbruch wegen Fehlverhalten des Hundes/Hundeführers“ |
+| Ungehorsam (14.4) | Der Hund bricht während einer Disziplin aus und kommt nach dreimaligem Rufen nicht zurück. | „Abbruch wegen Ungehorsam“ |
+
+Ein „Abbruch ohne Grund“ kommt nur noch in Einträgen aus älteren Programmversionen vor.
+
+### Abzüge (Fehlerpunkte, PO 15.1)
+
+Der Richter rechnet die Abzüge auf dem Bogen; **das Programm erfasst nur die Punktzahlen für Suche und
+Anzeige** und rechnet keine Abzüge selbst. Zum Nachschlagen hier der Katalog der neuen PO (Stand
+01.01.2027); maßgeblich bleibt der Text der PO.
+
+**Suchleistung (höchstens 60 Punkte, 15.1.1)**
+
+| Bereich | Fehler | Abzug |
+|---|---|---|
+| Gesamteindruck | Transport zum Suchbereich (je Einwirkung) | −1 |
+| Gesamteindruck | Unruhiges Sitzen | bis −1 |
+| Gesamteindruck | Steht auf | −1 |
+| Gesamteindruck | Führerhilfe verbal | −2 |
+| Gesamteindruck | Führerhilfe Leine | bis −3 |
+| Gesamteindruck | Startfreigabe nicht erfolgt oder Handzeichen fehlt | −1 |
+| Ansatz | Kein direkter Ansatz (sucht den gezeigten Ansatzpunkt nicht oder nur flüchtig ab) | −1 bis −3 |
+| Suche | Hund löst sich | −15 |
+| Suche | Verlassen des Suchbereichs (ganze Körperlänge) | −1 |
+| Suche | Verlassen des Suchbereichs, mit Führerhilfe zurück | −2 |
+| Suche | Verlassen des Mittelwegs durch den Hundeführer; dreimal deutliches Verlassen führt zum Abbruch | −1 bis −5 |
+| Suche | Führerhilfe zur Weitersuche (Hör- und/oder Sichtzeichen) | −1 bis −2 |
+| Suche | Führerhilfe Leine | −1 bis −3 |
+| Suche | Suchunterbrechung, Ablenkung | −1 |
+| Suche | Suchunterbrechung, Kontaktschnüffeln | −1 |
+| Suche | Gegenstand lokalisiert, aber nicht angezeigt | −5 |
+| Suche | Fehlanzeige (je vom Hundeführer angenommene Anzeige); nach der dritten ist die Suche nicht bestanden und der Richter bricht ab | −10 |
+| Suche | Anzeige des Hundes, Hundeführer nimmt sie nicht an | −5 |
+| Suche | Dauerhaft oder wiederholt straffe Leine | bis −12 |
+| Suche | Führerhilfe zum Auffinden (Hundeführer hat den Gegenstand lokalisiert) | bis −12 |
+| Suche | Vokale Unruhe des Hundes | bis −3 |
+| Suche | Absichtliches Verschieben von Trümmerteilen durch den Hundeführer | bis −6 |
+| Suche | Absichtliches Verschieben oder Umwerfen von Trümmerteilen oder Behältnissen durch den Hund („Randalieren“) | bis −6 |
+| Suche | Behälter: oberflächliches Arbeiten | −1 bis −3 |
+| Suche | Behälter: ausgelassen | −3 |
+| Suche | Behälter: erst auf dem Rückweg gefunden | −5 |
+| Suche | Gelegentliches Loben des Hundes | −1 bis −3 |
+| Verleitung | Hund prüft Verleitungen oder materialähnlichen Gegenstand sehr intensiv | bis −5 |
+| Verleitung | Hund beißt in eine Verleitung oder nimmt sie auf | bis −12 |
+| Verleitung | Materialähnlicher Gegenstand angezeigt und vom Hundeführer angenommen | −10 |
+
+**Anzeige (höchstens 40 Punkte, 15.1.2)**
+
+| Fehler | Abzug |
+|---|---|
+| Kein direktes Anzeigen an der Geruchsquelle bzw. Geruchsaustrittsquelle | bis −4 |
+| Hund verschiebt das Versteck bei der Anzeige | bis −6 |
+| Hund stößt den Gegenstand deutlich an | bis −4 |
+| Kinnanzeige (Kinn auf dem Gegenstand) | −4 |
+| Hund leckt am Gegenstand | bis −4 |
+| Hund beißt oder kratzt am Gegenstand | −4 bis −8 |
+| Gegenstand aufgenommen, direkt wieder abgelegt, dann Anzeige | −8 |
+| Gegenstand aufgenommen, durch Führerhilfe noch Anzeige | −12 |
+| Gegenstand apportiert: Anzeige nicht bestanden | −40 |
+| Führerhilfe zur Anzeige (Hör- und/oder Sichtzeichen) | −1 bis −2 |
+| Behälter: keine direkte Anzeige, Hund zeigt nicht sauber am Loch | bis −4 |
+| Anzeige durch Einfluss des Hundeführers | −10 |
+| Verzögerte Einnahme der Anzeige | bis −4 |
+| Unruhige Anzeige | bis −6 |
+| Kein durchgängiger Kontakt an der Geruchsquelle während der ganzen Anzeigedauer | bis −6 |
+| Hund dreht nach der Anzeige den Kopf zum Hundeführer | bis −4 |
+| Hund richtet sich für die Anzeige zum Hundeführer aus | bis −4 |
+| Hund steht vor der Richtererwiderung auf | bis −5 |
+| Hund geht vorzeitig aus der Anzeige zum Hundeführer | −10 |
+
+**Im Programm:** Nach der dritten Fehlanzeige oder dem dritten deutlichen Verlassen des Mittelwegs trägst du
+die bis dahin erreichten Punkte ein und wählst „Abbruch“; das Programm zählt Fehlanzeigen nicht selbst. Bestanden ist eine Einzeldisziplin wie
+bisher ab 70 von 100 Punkten; die Wertnoten rechnet das Programm.
 
 ---
 

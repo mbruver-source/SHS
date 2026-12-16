@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from desktop_gemeinsam import _ausfuehren
-from shs_core import PO_2027_STICHTAG
+from shs_core import po_stichtag_text
 
 
 # Allgemeine Bedienungshilfe (ein Abschnitt je Reiter) - Inhalt mit dem Nutzer vorab
@@ -95,7 +95,7 @@ Ziffern zählen; eine Tätowiernummer wie "Täto …" oder "Tattoo …" gilt nie
 entscheidet sie (gleich = derselbe Hund, verschieden = verschiedene Hunde); sonst erkennt das Programm
 den Hund an Hundeführer und Rufname. Das gilt für die Hinweise zu Mehrfachmeldungen, die Überschneidungen
 im Zeitplan und die Disqualifikation aller Starts eines Hundes.</p>
-<p><b>Ummeldung (Prüfungsordnung ab 01.01.2027):</b> Wird bei einem vorhandenen Teilnehmer die
+<p><b>Ummeldung (Prüfungsordnung ab {STICHTAG}):</b> Wird bei einem vorhandenen Teilnehmer die
 Leistungsklasse weniger als 6 Tage vor der Prüfung geändert, fragt das Programm beim Speichern nach.</p>
 
 <h3>Reiter "Formular-Import"</h3>
@@ -107,7 +107,7 @@ ihre Prüfung an und speichern es (nicht "Drucken → Als PDF", dabei gehen die 
 verloren). "Anmeldeformulare (PDF) importieren…" liest die zurückgeschickten Dateien ein,
 mehrere auf einmal; bereits vorhandene Meldungen werden übersprungen, abgelehnte Dateien mit
 Grund aufgelistet (z. B. eine im Termin nicht angebotene Prüfung).</p>
-<p><b>Wie viele Prüfungen je Formular:</b> Bei Prüfungen bis 31.12.2026 genau eine. Ab der
+<p><b>Wie viele Prüfungen je Formular:</b> Bei Prüfungen bis {BIS_ALT} genau eine. Ab der
 Prüfungsordnung 2027 dürfen auch zwei verschiedene Einzeldisziplinen angekreuzt sein: Dann
 entstehen zwei Teilnehmer, jeder mit seinem Gegenstand (in derselben LK der erste an die erste,
 der zweite an die zweite Disziplin; LK 1 hat dafür zwei Gegenstandsfelder). Sind ein Dreikampf
@@ -149,7 +149,7 @@ hält den "Mindestabstand Team" ein, ab der Prüfungsordnung 2027 ebenso bei ein
 Einzeldisziplinen; steht ein Team doch doppelt (z. B. nach dem Verschieben),
 sind die Zeilen rot mit einem Warndreieck markiert und oben in der Seitenleiste aufgeführt.
 "Zeitplan (PDF)…" exportiert eine Seite je Richter.</p>
-<p><b>Prüfungsordnung ab 01.01.2027:</b> Die Suchzeit beträgt in allen Disziplinen in LK 1 5, in
+<p><b>Prüfungsordnung ab {STICHTAG}:</b> Die Suchzeit beträgt in allen Disziplinen in LK 1 5, in
 LK 2 6 und in LK 3 7 Minuten; die Dauer je Teilnehmer im Block (mit Anmeldung, Wechsel und
 Bewertung) bleibt frei wählbar. Liegt der Termin auf einem Freitag und beginnt der Zeitplan vor
 12:00 Uhr, steht über den Richter-Spalten ein Hinweis (Freitagsprüfungen frühestens ab 12:00 Uhr, nur
@@ -178,9 +178,9 @@ zurückgewiesen. Bei "Disqualifiziert" "disqualifiziert (ohne Grund)" oder einen
 ("Mangelhafte Sozialverträglichkeit", "Unsportliches Verhalten des Hundeführers") - das leert und sperrt die Punktefelder; mit Grund
 steht in Auswertung und Urkunde der Eintrag laut Prüfungsordnung. Bei "Abbruch"
 den Grund wählen (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF): die Punktefelder
-bleiben offen für die Teilbewertung (bei Prüfungen bis 31.12.2026 und Ungehorsam die
+bleiben offen für die Teilbewertung (bei Prüfungen bis {BIS_ALT} und Ungehorsam die
 abgebrochene Disziplin leer lassen, sonst einen fehlenden Teil mit 0 eintragen).
-Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) gilt: Bei jedem Abbruch bleiben die
+Für Prüfungen ab dem {STICHTAG} (neue Prüfungsordnung) gilt: Bei jedem Abbruch bleiben die
 bis dahin erreichten Punkte stehen, auch bei Ungehorsam; als Grund kommt "Fehlverhalten des
 Hundes/Hundeführers (Teilbewertung)" hinzu (nicht zu verwechseln mit der Disqualifikation wegen
 unsportlichen Verhaltens des Hundeführers). In der Auswertung stehen die Punkte dann als
@@ -203,7 +203,7 @@ Anzeige. "Rangliste drucken (PDF)…" speichert die Rangliste als PDF - ist im F
 Art/Leistungsklasse gewählt, nur diese, sonst alle (der Startnummer-Filter wird dabei nicht
 berücksichtigt). Sind mehrere punktgleich auf Platz 1, steht dort "Stechen offen": nach dem
 Stechen mit "Stechen-Sieger festlegen…" den Sieger wählen - er wird 1., die anderen 2.
-Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) entfällt das Stechen: Bei gleicher
+Für Prüfungen ab dem {STICHTAG} (neue Prüfungsordnung) entfällt das Stechen: Bei gleicher
 Punktzahl entscheidet auf jedem Platz die höhere Suchleistung (beim Dreikampf die Summe der drei
 Suchleistungen), ein Hinweis unter der Tabelle erklärt die Reihenfolge. Sind auch die
 Suchpunkte gleich, teilen sich die Teams den Platz (der Hinweis nennt jeden geteilten Platz,
@@ -217,7 +217,7 @@ Richter; mehr Richter dürfen es immer sein). Hat eine Art mit Leistungsklasse w
 (Prüfungsordnung), steht ein Hinweis darunter (kein Verbot, das Programm sperrt nichts). Darunter die benötigten Behältnisse der Behältnisstrecke je LK (ED Behältnisstrecke
 + DK): leere einmal je LK, eines mit Gegenstand je Teilnehmer, in LK3 wahlweise zusätzlich ein
 separates Behältnis für die Material-Verleitung je Teilnehmer. Ab der neuen Prüfungsordnung
-(Prüfungsdatum ab 01.01.2027) liegen in LK3 drei materialähnliche Gegenstände in drei Behältnissen: Die
+(Prüfungsdatum ab {STICHTAG}) liegen in LK3 drei materialähnliche Gegenstände in drei Behältnissen: Die
 Spalte heißt dann "materialähnliche Gegenstände", die Zeile "LK 3 mit separaten Behältnissen" und rechnet
 zu den neun leeren drei Behältnisse je Teilnehmer dazu. Ohne separate Behältnisse bleibt es bei den zehn
 Behältnissen der Strecke. Die gleiche Tabelle steht auch
@@ -361,6 +361,8 @@ der Projektseite bei GitHub (github.com/mbruver-source/SHS, Datei docs/HANDBUCH.
 kannst du über "Issues" auch Fehler melden oder Wünsche äußern – am besten mit der
 Diagnose aus dem Fenster "Version" (siehe oben).</p>
 """
+# QS 16.12.2026: Datumsangaben zur neuen PO kommen aus dem Stichtag in shs_core, nicht fest aus dem Text.
+_HILFE_HTML = _HILFE_HTML.replace("{STICHTAG}", po_stichtag_text()).replace("{BIS_ALT}", po_stichtag_text(-1))
 
 
 #: Beginn der bisherigen VDH-Prüfungsordnung Spürhundesport (gilt bis zum Tag vor PO_2027_STICHTAG).
@@ -371,7 +373,7 @@ PO_BISHER_GUELTIG_AB = datetime.date(2022, 7, 1)
 #: wichtigsten Änderungen der VDH PO-SHS (Abschnittsnummern der PO in Klammern, Inhalt abgeglichen mit
 #: PO_01012027.md), im Fenster „Hilfe → PO Stand“ und im gleichnamigen Abschnitt der Hilfe.
 PO_2027_AENDERUNGEN_HTML = (
-    f"<p><b>Was ist ab {PO_2027_STICHTAG.strftime('%d.%m.%Y')} anders?</b></p><ul>"
+    f"<p><b>Was ist ab {po_stichtag_text()} anders?</b></p><ul>"
     "<li>Je Hund bis zu zwei verschiedene Einzeldisziplinen oder ein Dreikampf, keine Mischung (6.1).</li>"
     "<li>Eine Disqualifikation gilt für alle Starts des Hundes an diesem Prüfungstag (13).</li>"
     "<li>Ein Abbruch endet immer mit einer Teilbewertung der bis dahin erbrachten Leistung (14).</li>"
@@ -412,8 +414,8 @@ def _po_stand_text(neue_po: bool | None, datum_unlesbar: bool = False) -> str:
     nicht lesbar, steht davor ein Hinweis (der Termin wird dann nach der bisherigen Fassung gewertet)."""
     if datum_unlesbar and neue_po is not None:
         return PO_STAND_DATUM_UNLESBAR + "<br>" + _po_stand_text(neue_po)
-    ab_neu = PO_2027_STICHTAG.strftime("%d.%m.%Y")
-    bis_alt = (PO_2027_STICHTAG - datetime.timedelta(days=1)).strftime("%d.%m.%Y")
+    ab_neu = po_stichtag_text()
+    bis_alt = po_stichtag_text(-1)
     neu = f"VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab {ab_neu}"
     alt = (f"VDH-Prüfungsordnung Spürhundesport, gültig ab {PO_BISHER_GUELTIG_AB.strftime('%d.%m.%Y')} "
            f"bis {bis_alt}")

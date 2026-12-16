@@ -152,6 +152,13 @@ p { margin: 0; }
 .fakten { display: flex; gap: 0.4rem 1.1rem; flex-wrap: wrap; margin: 1.25rem 0 0; padding: 0; list-style: none; font-size: 0.9rem; color: var(--tinte-2); }
 .fakten li::before { content: "✓"; color: var(--gut); font-weight: 700; margin-right: 0.35rem; }
 
+/* Übergang zur neuen Prüfungsordnung (Marco 16.12.2026: Stichtag deutlich zeigen) */
+.po-banner { display: block; margin-bottom: 1.1rem; padding: 0.7rem 1rem; border-left: 6px solid var(--signal); background: var(--flaeche); border-radius: var(--radius); box-shadow: var(--schatten); color: var(--tinte); text-decoration: none; max-width: 34rem; }
+.po-banner strong { display: block; font-size: 1.15rem; }
+.po-banner span { font-size: 0.95rem; color: var(--tinte-2); }
+.po-banner:hover strong, .po-banner:focus-visible strong { text-decoration: underline; }
+.po-datum { display: inline-block; margin-bottom: 0.6rem; padding: 0.3rem 0.8rem; background: var(--signal); color: #1B2220; font: 750 1.35rem/1.2 var(--schrift); border-radius: var(--radius); }
+
 .fenster { border-radius: var(--radius); overflow: hidden; background: var(--flaeche); box-shadow: var(--schatten); border: 1px solid var(--linie); }
 .fenster-leiste { display: flex; gap: 6px; align-items: center; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--linie); background: var(--flaeche-2); font: 600 0.8rem/1 var(--schrift); color: var(--tinte-2); }
 .fenster-leiste span:first-child { flex: 1; }

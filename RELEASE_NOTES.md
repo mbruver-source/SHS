@@ -1,26 +1,46 @@
-## Was ist neu in 1.0.65
+## Was ist neu in 1.0.66
 
-**Notizen in der Ergebniserfassung**
-- Hat ein Richter im Online-Bewertungsbogen eine Notiz geschrieben, zeigt die Ergebniserfassung sie
-  als kleines Symbol oben rechts in der Zelle der Disziplin. Fährt man mit der Maus darüber, erscheint
-  der Text.
-- Ein Doppelklick auf das Symbol oder ein Rechtsklick mit „Notiz zu …“ öffnet die Notiz zum Lesen
-  und Bearbeiten (höchstens 500 Zeichen). Ein Doppelklick neben das Symbol bearbeitet wie bisher
-  die Punkte.
+### Neue Prüfungsordnung ab 01.01.2027: bitte vorher aktualisieren
 
-**Skizze und Verleitungs-Hinweis im Online-Bewertungsbogen**
-- Im Online-Bogen lässt sich die Lage des Fundes wie auf dem Papierbogen angeben: beim Trümmerfeld und
-  bei der Flächensuche ein Feld im 3×3-Raster, bei der Behältnisstrecke Behältnis-Nr. und Kammer-Nr.
-  passend zur Leistungsklasse.
-- Der Bogen zeigt den Verleitungs-Hinweis wie der Papierbogen.
-- Beim Zurückholen aus dem Web kommen die Angaben ins Programm, und der Bericht nennt ihre Zahl. Der
-  gedruckte Bewertungsbogen trägt sie ein: Kreuz im Raster, eingekreistes Behältnis, Kammer-Nr. auf
-  der Linie.
+Ab dem 01.01.2027 gilt die neue VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS). Das Programm kennt sie
+**ab dieser Version (1.0.66)**; ältere Versionen werten auch Termine ab 2027 nach der bisherigen PO. Diese
+Version kennt beide Fassungen und wählt selbst nach dem **Prüfungsdatum des Termins**: Termine bis 31.12.2026 werden
+wie bisher gewertet, Termine ab 01.01.2027 nach der neuen PO. Umstellen musst du nichts. Welche Fassung
+für einen Termin gilt, zeigt **„Hilfe → PO Stand“**, beim Anlegen auch die Zeile unter dem Datum.
 
-**Verbesserungen und Korrekturen**
-- **Web-Verbindung:** Eine Web-Adresse mit Leerzeichen oder Steuerzeichen im Servernamen wird mit einer
-  verständlichen Meldung abgelehnt.
-- **Etiketten-Ergebnisliste:** Ohne Teilnehmer entsteht eine leere Seite statt einer PDF ohne Seiten.
-- **CSV-Import:** Fehlermeldungen nennen auch bei Leerzeilen in der Datei die richtige Zeilennummer.
-- **Technik:** Das Programm läuft jetzt mit Python 3.14 (Installer, macOS- und Linux-Pakete,
-  Container-Image). An der Bedienung ändert sich dadurch nichts.
+**Vor der ersten Prüfung 2027 bitte aktualisieren:**
+- **Alle PCs, auf denen ihr dieselben Termine bearbeitet.** Ältere Versionen werten Termine ab 2027 noch
+  nach der bisherigen PO und kennen die neuen Abbruch- und Disqualifikationsgründe nicht.
+- **Den Web-Server**, falls Richter die Ergebnisse im Browser eintragen (neues Container-Image), damit
+  Bogen und Ergebnistabelle die neuen Gründe und Verleitungen zeigen.
+- **Anmeldeformulare** für Prüfungen ab 2027 mit dieser Version neu erzeugen: Sie erlauben zwei
+  Einzeldisziplinen je Hund.
+
+**Was sich ab 2027 im Programm ändert:**
+- **Zwei Einzeldisziplinen oder ein Dreikampf je Hund** (keine Mischung). Für die zweite Disziplin gibt
+  es in der Teilnehmerliste „Weitere Disziplin für diesen Hund…“; Formular- und CSV-Import nehmen zwei
+  Einzeldisziplinen an, die Teilnehmerliste weist auf unzulässige Meldungen hin, und „Automatisch
+  verteilen…“ legt die Starts eines Hundes nicht übereinander.
+- **Derselbe Hund** wird an Chip- oder Tätowiernummer erkannt, sonst an Hundeführer und Rufname. Trag
+  die Chipnummer deshalb möglichst bei jeder Meldung ein.
+- **Disqualifikation gilt für alle Starts des Hundes an diesem Tag.** Das Programm überträgt sie und
+  sagt dir, welche Starts betroffen sind. Als Gründe stehen die der PO zur Auswahl.
+- **Jeder Abbruch endet mit einer Teilbewertung** der bis dahin erbrachten Punkte, mit dem Eintrag für
+  die Leistungsurkunde. Neu ist der Grund „Fehlverhalten des Hundes/Hundeführers“.
+- **Kein Stechen mehr:** Bei gleicher Endpunktzahl entscheiden die Suchpunkte, sonst teilen sich die
+  Teams den Platz. Auswertung und Ergebnisliste nennen das.
+- **Freitagsprüfungen:** Der Zeitplan weist darauf hin, wenn eine Prüfung an einem Freitag vor 12:00
+  Uhr beginnt.
+- **Ummeldung** in eine andere Leistungsklasse weniger als 6 Tage vor der Prüfung: Das Programm fragt
+  nach.
+- **Bewertungsbogen** (Papier und Web) mit den neuen Verleitungen je Disziplin und Leistungsklasse; der
+  Behältnis-Bedarf rechnet in LK 3 mit den materialähnlichen Gegenständen.
+- Die **Demoprüfung** lässt sich wahlweise nach der neuen PO vorführen.
+
+### Weitere Verbesserungen
+- Der Kopf des Hauptfensters zählt Starts, Hunde und Hundeführer getrennt.
+- Die Ergebnisliste hat eine Spalte „Hund“.
+- Ein neuer Termin kann Richter und Angebot aus einem früheren Termin übernehmen.
+- Web: Suche nach Startnummer, Zählstand „bewertet/offen“, Fehlermeldungen springen zur betroffenen
+  Zeile, am Handy bleibt die Tabelle lesbar.
+- Bei großen Prüfungen sind Import, Ansichtswechsel und Web-Export spürbar schneller.

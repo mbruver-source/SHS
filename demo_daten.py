@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import datetime
 
+from shs_core import PO_2027_STICHTAG
+
 #: Veranstaltungsdaten in der Form von VeranstaltungsDialog.veranstaltung_werte() bzw.
 #: db.set_veranstaltung() - nur das Datum wird erst beim Start der Demo eingesetzt (heute).
 VERANSTALTUNG: dict = {
@@ -110,9 +112,10 @@ NICHT_BEZAHLT = "Hansen"
 #: Nachname des Siegers im Stechen (Albers und Brandt sind punktgleich auf Platz 1).
 STECHEN_SIEGER = "Albers"
 
-#: Datum der Demo nach der neuen PO, solange "heute" noch vor dem 01.01.2027 liegt (Marco 16.12.2026:
-#: Auswahl beim Start). Ein Samstag - an einem Freitag erschiene der Hinweis zur Freitagsprüfung.
-NEUE_PO_DATUM = datetime.date(2027, 1, 2)
+#: Datum der Demo nach der neuen PO, solange "heute" noch vor dem Stichtag liegt (Marco 16.12.2026:
+#: Auswahl beim Start). Der erste Samstag ab dem Stichtag (QS 16.12.2026: abgeleitet statt fest) - an
+#: einem Freitag erschiene der Hinweis zur Freitagsprüfung.
+NEUE_PO_DATUM = PO_2027_STICHTAG + datetime.timedelta(days=(5 - PO_2027_STICHTAG.weekday()) % 7)
 
 #: Zusätzlich angebotene Prüfung nach der neuen PO (PO6: Verleitungen und Behältnis-Bedarf LK 3).
 PRUEFUNGEN_NUR_NEUE_PO: dict[str, tuple[int, int]] = {

@@ -81,6 +81,7 @@ from shs_core import (
     ABBRUCH_TEXT,
     DISQUALIFIZIERT_ABK,
     DISQUALIFIZIERT_TEXT,
+    gleichstand_satz,
     platz_text,
     stechen_gruppen,
     suchpunkte_entschieden,
@@ -521,9 +522,8 @@ class AuswertungTab(QWidget):
             # einen Platz teilen sich nur Teams, bei denen auch die gleich sind - genannt wird jeder
             # geteilte Platz, wie in der Ergebnisliste-PDF (Marco 16.12.2026).
             von_hinweise = [
-                f"Gleichstand auf Platz {platz} in {lk}: " + ", ".join(self._stechen_bezeichnung(t) for t in g)
-                + f" ({g[0].gesamtpunkte} Punkte, Suche {g[0].suchpunkte}) – nach der Prüfungsordnung ab "
-                "01.01.2027 teilen sie sich den Platz."
+                gleichstand_satz(platz, ", ".join(self._stechen_bezeichnung(t) for t in g),
+                                 g[0].gesamtpunkte, g[0].suchpunkte, lk)
                 for lk, platz, g in self._geteilte_plaetze(self._fertig) if lk in sichtbare_lk
             ] + [
                 f"Bei gleicher Punktzahl entschied die Suchleistung in {lk}: "

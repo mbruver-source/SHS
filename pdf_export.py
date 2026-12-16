@@ -120,6 +120,7 @@ from shs_core import (
     berechne_wertnote_dk,
     dq_code,
     dq_eintrag,
+    gleichstand_satz,
     neue_po_gilt,
     platz_text,
     suchpunkte_entschieden,
@@ -1097,9 +1098,7 @@ def _gleichstand_hinweise(gruppe: list, startnummer_je_id: dict) -> list[str]:
         if t.bestanden and t.platzierung is not None:
             plaetze.setdefault(t.platzierung, []).append(t)
     saetze = [
-        f"Gleichstand auf Platz {platz}: " + ", ".join(name(t) for t in teams)
-        + f" ({teams[0].gesamtpunkte} Punkte, Suche {teams[0].suchpunkte}) – nach der Prüfungsordnung ab "
-        "01.01.2027 teilen sie sich den Platz."
+        gleichstand_satz(platz, ", ".join(name(t) for t in teams), teams[0].gesamtpunkte, teams[0].suchpunkte)
         for platz, teams in sorted(plaetze.items()) if len(teams) > 1
     ]
     for gruppen in suchpunkte_entschieden(gruppe).values():

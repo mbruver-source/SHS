@@ -3088,6 +3088,16 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
                       self._t("Meier", "Ina", "b"), self._t("Meier", "Ina", "B ")]
         self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(teilnehmer), [])  # nur A und B
 
+    def test_hund_in_mehreren_pruefungen_ohne_rufnamen_nennt_erste_meldung(self):
+        """Mutationstest 16.12.2026: Gleicher Chip unter zwei Hundeführern, keine Meldung mit Rufname - der Eintrag
+        nennt den Hundeführer der ersten Meldung (Ersatz in db_stamm.hunde_in_mehreren_pruefungen)."""
+        from db import hunde_in_mehreren_pruefungen
+
+        chip = "276098100000077"
+        teilnehmer = [dict(self._t("Meier", "Ina", ""), chip_nr=chip), dict(self._t("Huber", "Eva", ""), chip_nr=chip)]
+        self.assertEqual(hunde_in_mehreren_pruefungen(teilnehmer), [("", "Ina Meier", 2)])
+        self.assertEqual(hunde_in_mehreren_pruefungen(teilnehmer[::-1]), [("", "Eva Huber", 2)])
+
     def test_hund_in_mehreren_pruefungen_wird_gemeldet(self):
         """Marco 28.11.2026: Ein Team startet nur in einer Prüfung; jede ED-Disziplin und der Dreikampf sind je eine."""
         from db import hunde_hinweis, hunde_in_mehreren_pruefungen

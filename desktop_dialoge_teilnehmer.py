@@ -6,7 +6,6 @@ Fassade. Bewusst KEIN `import app` (siehe desktop_programm.py).
 """
 
 from __future__ import annotations
-import datetime
 import re
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QFont
@@ -57,7 +56,8 @@ from desktop_dialoge_basis import (
     _scrollflaeche,
     _speichern_vor_dem_schliessen,
 )
-from shs_core import UMMELDUNG_FRIST_TAGE, ummeldung_zu_spaet
+# QS 16.12.2026: _heute für die Ummeldefrist (PO 6.1) kommt aus shs_core; Tests ersetzen es hier im Modul.
+from shs_core import UMMELDUNG_FRIST_TAGE, heute as _heute, ummeldung_zu_spaet
 
 
 # UX-Test 02.10.2026, U3 (Rubrik ux_test_2026_10): Startgröße der Teilnehmer-Maske und
@@ -78,11 +78,6 @@ _MEHRERE_GEGENSTAENDE = re.compile(r"[,;/+&]|\s(und|oder|sowie|u\.)\s", re.IGNOR
 
 
 _KLAMMERZUSATZ = re.compile(r"\([^)]*\)")
-
-
-def _heute() -> datetime.date:
-    """Heutiges Datum für die Ummeldefrist (PO 6.1) - eigene Funktion, damit Tests sie ersetzen."""
-    return datetime.date.today()
 
 
 class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
@@ -821,7 +816,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # Desktop-Prüfung 14.10.2026 (Teil 2 Nr. 12): Tippfehler wie 2085 statt 2005 ergäben
         # ein negatives Alter (und zählten in der Statistik als jugendlich) - Rückfrage.
         pruefungstag = lies_pruefungsdatum(self._stichtag)  # auch Altformen (Funktionstest 16.12.2026, N1)
-        grenze = pruefungstag.isoformat() if pruefungstag else datetime.date.today().isoformat()
+        grenze = pruefungstag.isoformat() if pruefungstag else _heute().isoformat()
         bezug = "nach dem Prüfungsdatum" if pruefungstag else "in der Zukunft"
         for bezeichnung, feld in (("Geburtsdatum", self.geburtsdatum), ("Wurftag", self.wurftag)):
             wert = normalisiere_datum(feld.text())

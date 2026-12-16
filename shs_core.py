@@ -301,8 +301,29 @@ class Teilnehmerergebnis:
 
 #: PO1 (PO_01012027.md, Marco 01.11.2026): Ab diesem Veranstaltungsdatum gilt die neue
 #: Prüfungsordnung (PO1 bis PO6, umgesetzt 15.12.2026) - unter anderem entfällt das Stechen um
-#: Platz 1. Alle Umschaltungen hängen an neue_po_gilt(); verschiebt sich die PO, nur hier ändern.
+#: Platz 1. Alle Umschaltungen hängen an neue_po_gilt(), sichtbare Texte nehmen das Datum aus
+#: po_stichtag_text() (QS 16.12.2026); verschiebt sich die PO, nur hier ändern.
 PO_2027_STICHTAG = datetime.date(2027, 1, 1)
+
+
+def po_stichtag_text(tage: int = 0) -> str:
+    """Stichtag der neuen PO als TT.MM.JJJJ für sichtbare Texte; mit tage=-1 der letzte Tag der
+    bisherigen PO."""
+    return (PO_2027_STICHTAG + datetime.timedelta(days=tage)).strftime("%d.%m.%Y")
+
+
+def heute() -> datetime.date:
+    """Heutiges Datum. Die Dialoge binden es als `_heute`, damit Tests den Tag dort festlegen können
+    (QS 16.12.2026: vorher zweimal gleich geschrieben)."""
+    return datetime.date.today()
+
+
+def gleichstand_satz(platz: int, namen: str, punkte: int, suchpunkte: int, pruefung: str | None = None) -> str:
+    """PO1 (neue PO 15.3): Satz zu einem geteilten Platz für Auswertung und Ergebnisliste (QS 16.12.2026:
+    vorher an beiden Stellen getrennt geschrieben). `namen` ist bereits fertig (im PDF maskiert)."""
+    ort = f" in {pruefung}" if pruefung else ""
+    return (f"Gleichstand auf Platz {platz}{ort}: {namen} ({punkte} Punkte, Suche {suchpunkte}) – nach der "
+            f"Prüfungsordnung ab {po_stichtag_text()} teilen sie sich den Platz.")
 
 
 def stechen_gilt(veranstaltungsdatum: datetime.date | None) -> bool:

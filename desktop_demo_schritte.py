@@ -45,7 +45,7 @@ from desktop_gemeinsam import (
     _export_dateiname,
     _pfad_anzeige,
 )
-from shs_core import DQ_GRUENDE, abbruch_gruende, stechen_gruppen
+from shs_core import DQ_GRUENDE, abbruch_gruende, po_stichtag_text, stechen_gruppen
 
 
 class DemoFehler(Exception):
@@ -184,7 +184,7 @@ class _DemoSchritteMixin:
                 "geleert und gesperrt (abgesetzte Fläche); stehen schon Punkte darin, fragt das Programm "
                 "vorher nach."
                 + ("" if self._mit_stechen else
-                   " Ab 01.01.2027 gilt die Disqualifikation für alle Starts des Hundes.")
+                   f" Ab {po_stichtag_text()} gilt die Disqualifikation für alle Starts des Hundes.")
                 + f" In der Demo wird {self._frieda_satz()}.\n\n"
                 "Bricht ein Team ab, wählt man in der Spalte „Abbruch“ den Grund "
                 f"({', '.join(text for text, _ in abbruch_gruende(self.neue_po).values())})"
@@ -232,7 +232,7 @@ class _DemoSchritteMixin:
                     "die anderen werden 2.\n\n"
                     "In der Demo gewinnt Anna Albers."
                     if self._mit_stechen else
-                    "Für Prüfungen ab dem 01.01.2027 entfällt das Stechen. Bei gleicher "
+                    f"Für Prüfungen ab dem {po_stichtag_text()} entfällt das Stechen. Bei gleicher "
                     "Endpunktzahl entscheidet die bessere Suchleistung (im Dreikampf die Summe "
                     "der drei Suchleistungen), auf jedem Platz. Erst wenn auch sie gleich ist, "
                     "teilen sich die Teams den Platz. Die Auswertung nennt das unter der Tabelle."
@@ -328,7 +328,7 @@ class _DemoSchritteMixin:
         if self._neue_po_waehlbar:
             return ("Zuerst die Wahl der Prüfungsordnung: „Weiter“ spielt eine Prüfung heute nach der "
                     "bisherigen Prüfungsordnung. „Neue PO vorführen“ spielt stattdessen eine Prüfung nach der "
-                    "neuen Prüfungsordnung (ab 01.01.2027) – mit einem Hund in zwei Einzeldisziplinen, einer "
+                    f"neuen Prüfungsordnung (ab {po_stichtag_text()}) – mit einem Hund in zwei Einzeldisziplinen, einer "
                     "Disqualifikation für beide Starts, einem Abbruch mit Teilpunkten, einem geteilten Platz und "
                     "der Behältnisstrecke LK 3. Bis du gewählt hast, geht die Demo nicht von allein weiter.\n\n")
         if self.neue_po:

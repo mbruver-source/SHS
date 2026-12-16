@@ -40,7 +40,7 @@ from desktop_dialoge import (
     DIALOG_MAX_HOEHE_ANTEIL,
 )
 from desktop_auswertung import AuswertungTab, ExportTab
-from desktop_gemeinsam import symbol
+from desktop_gemeinsam import _klartext_tooltip, symbol
 from gui_hilfen import *  # noqa: F401,F403
 
 
@@ -1103,14 +1103,14 @@ def test_hunde_hinweis_in_warnfarbe_und_betroffene_zeilen_markiert(qtbot, termin
     for tid in ina:
         nachname, hund = (tab.tabelle.item(_zeile_von(tab, tid), spalte) for spalte in (1, 3))
         assert not nachname.icon().isNull() and nachname.foreground().color() == _farbe("warnung")
-        assert nachname.toolTip() == ("Prüfungsordnung: höchstens 2 Hunde je Hundeführer. Ina Meier ist mit 3 "
-                                      "Hunden gemeldet.")
+        assert nachname.toolTip() == _klartext_tooltip("Prüfungsordnung: höchstens 2 Hunde je Hundeführer. Ina "
+                                                       "Meier ist mit 3 Hunden gemeldet.")
         assert hund.icon().isNull()
     for tid in rex:
         nachname, hund = (tab.tabelle.item(_zeile_von(tab, tid), spalte) for spalte in (1, 3))
         assert nachname.icon().isNull() and not hund.icon().isNull()
-        assert hund.toolTip() == ("Prüfungsordnung: jeder Hund startet nur in einer Prüfung. Dieser Hund ist "
-                                  "2-mal gemeldet: Trümmer LK 1, Fläche LK 1.")
+        assert hund.toolTip() == _klartext_tooltip("Prüfungsordnung: jeder Hund startet nur in einer Prüfung. "
+                                                   "Dieser Hund ist 2-mal gemeldet: Trümmer LK 1, Fläche LK 1.")
     zeile = _zeile_von(tab, ruhig)
     assert all(tab.tabelle.item(zeile, spalte).icon().isNull() and not tab.tabelle.item(zeile, spalte).toolTip()
                for spalte in (1, 3))
@@ -1125,7 +1125,7 @@ def test_hunde_hinweis_in_warnfarbe_und_betroffene_zeilen_markiert(qtbot, termin
     # Ina führt jetzt zwei Hunde (erlaubt): nur noch das Info-Symbol aus A11 (UX-Test 12/2026), kein Warndreieck.
     for tid in ina[1:]:
         nachname = tab.tabelle.item(_zeile_von(tab, tid), 1)
-        assert nachname.toolTip() == "Ina Meier führt 2 Hunde: Berta, Caesar."
+        assert nachname.toolTip() == _klartext_tooltip("Ina Meier führt 2 Hunde: Berta, Caesar.")
         assert nachname.foreground().color() != _farbe("warnung")
 
 
@@ -1138,7 +1138,7 @@ def test_hunde_markierung_nennt_dieselbe_pruefung_mehrfach(qtbot, termin):
            for nr in (162, 166)]
     tab = TeilnehmerTab(conn, pfad=pfad)
     qtbot.addWidget(tab)
-    assert tab.tabelle.item(_zeile_von(tab, ids[0]), 3).toolTip() == (
+    assert tab.tabelle.item(_zeile_von(tab, ids[0]), 3).toolTip() == _klartext_tooltip(
         "Prüfungsordnung: je Hund ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen, keine Mischung. "
         "Dieser Hund ist 2-mal gemeldet: Behältnisse LK 3, Behältnisse LK 3 – dieselbe Prüfung mehrfach.")
 
@@ -1438,6 +1438,21 @@ def test_teilnehmer_zukunftsdatum_ohne_lesbares_pruefungsdatum_gegen_heute(
     fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, merke="titel_text")
     dialog._pruefen_und_akzeptieren()
     assert len(fragen) == 1 and "in der Zukunft" in fragen[0][1]
+
+
+@pytest.mark.parametrize("geburtsdatum, gefragt", [("01.06.2030", False), ("15.06.2030", False), ("16.06.2030", True)])
+def test_teilnehmer_zukunftsdatum_richtet_sich_nach_heute(qtbot, monkeypatch, geburtsdatum, gefragt):
+    """Verifikation 16.12.2026: Ohne Prüfungsdatum prüft der Dialog gegen `_heute()` (wie die Ummeldefrist), damit ein
+    Test den Tag festlegen kann - vorher gegen das echte Datum."""
+    import datetime
+    import desktop_dialoge_teilnehmer
+
+    monkeypatch.setattr(desktop_dialoge_teilnehmer, "_heute", lambda: datetime.date(2030, 6, 15))
+    dialog = _teilnehmer_dialog_ausgefuellt(qtbot, stichtag=None)
+    dialog.geburtsdatum.setText(geburtsdatum)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, merke="titel_text")
+    dialog._pruefen_und_akzeptieren()
+    assert (len(fragen) == 1 and "in der Zukunft" in fragen[0][1]) if gefragt else fragen == []
 
 
 @pytest.mark.parametrize("angebotene, gefragt", [({"DK1"}, True), ({"ED1-Trümmerfeld"}, False), (None, False)])
@@ -4054,11 +4069,11 @@ def test_a11_info_symbol_fuer_zweiten_start_und_zwei_hunde(qtbot, termin):
     def zelle(tid, spalte):
         return tab.tabelle.item(_zeile_von(tab, tid), spalte)
 
-    assert zelle(rex[0], 3).toolTip() == "Derselbe Hund startet auch in Fläche LK 1 (Start-Nr. 5)."
-    assert zelle(rex[1], 3).toolTip() == "Derselbe Hund startet auch in Trümmer LK 1 (Start-Nr. 4)."
+    assert zelle(rex[0], 3).toolTip() == _klartext_tooltip("Derselbe Hund startet auch in Fläche LK 1 (Start-Nr. 5).")
+    assert zelle(rex[1], 3).toolTip() == _klartext_tooltip("Derselbe Hund startet auch in Trümmer LK 1 (Start-Nr. 4).")
     assert zelle(rex[0], 3).icon().cacheKey() == info
     for tid in rex + [bella]:
-        assert zelle(tid, 1).toolTip() == "Eva Huber führt 2 Hunde: Rex, Bella."
+        assert zelle(tid, 1).toolTip() == _klartext_tooltip("Eva Huber führt 2 Hunde: Rex, Bella.")
         assert zelle(tid, 1).icon().cacheKey() == info
     assert zelle(bella, 3).icon().isNull() and not zelle(bella, 3).toolTip()
     assert all(zelle(ruhig, s).icon().isNull() and not zelle(ruhig, s).toolTip() for s in (1, 3))
@@ -4068,7 +4083,27 @@ def test_a11_info_symbol_fuer_zweiten_start_und_zwei_hunde(qtbot, termin):
                         startnummer=8)
     tab.aktualisieren()
     assert zelle(rex[0], 3).icon().cacheKey() != info
-    assert zelle(rex[0], 3).toolTip().startswith("Prüfungsordnung:")
+    assert zelle(rex[0], 3).toolTip().startswith("<qt>Prüfungsordnung:")
+
+
+@pytest.mark.parametrize("dritter", [False, True])
+def test_hunde_markierung_tooltips_zeigen_namen_woertlich(qtbot, termin, dritter):
+    """QS 16.12.2026 (S-1): Die Tooltips der Hunde-Markierung (Info-Symbol und Warndreieck) enthalten Namen aus
+    Importen und werden deshalb als Klartext gesetzt - Markup im Namen erscheint wörtlich, statt ausgeführt zu
+    werden."""
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="SGV", datum="2027-02-06")  # neue PO: zwei ED je Hund erlaubt
+    name = '<img src="//server/x.png">Eva'
+    ids = [_teilnehmer_anlegen(conn, nachname="Huber", vorname=name, rufname_hund="Rex", disziplin=d,
+                               startnummer=nr) for nr, d in ((4, "Trümmerfeld"), (5, "Flächensuche"))]
+    _teilnehmer_anlegen(conn, nachname="Huber", vorname=name, rufname_hund="Bella", startnummer=6)
+    if dritter:  # ein dritter Hund ist ein Verstoß: dann trägt der Nachname das Warndreieck
+        _teilnehmer_anlegen(conn, nachname="Huber", vorname=name, rufname_hund="Cora", startnummer=7)
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tooltip = tab.tabelle.item(_zeile_von(tab, ids[0]), 1).toolTip()
+    assert "Huber" in tooltip and "<img" not in tooltip and "&lt;img" in tooltip
+    assert tooltip.startswith("<qt>")
 
 
 def test_a11_hundefuehrer_text_nennt_die_richtige_person():

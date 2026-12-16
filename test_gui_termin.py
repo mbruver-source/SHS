@@ -1206,6 +1206,22 @@ def test_veranstaltungsdialog_vergangenes_datum_ja_speichert(qtbot, monkeypatch)
     assert dialog.result() == QDialog.Accepted and dialog.datum_iso() == _tag(-3).isoformat()
 
 
+@pytest.mark.parametrize("eingabe, gefragt", [("01.06.2030", True), ("15.06.2030", False), ("20.06.2030", False)])
+def test_veranstaltungsdialog_vergangenheit_richtet_sich_nach_heute(qtbot, monkeypatch, eingabe, gefragt):
+    """Verifikation 16.12.2026: Die Rückfrage beim Speichern nimmt wie die rote PO-Zeile `_heute()` - ein Test
+    legt damit beides fest (vorher prüfte die Rückfrage gegen das echte Datum)."""
+    import datetime
+    import desktop_dialoge_termin
+
+    monkeypatch.setattr(desktop_dialoge_termin, "_heute", lambda: datetime.date(2030, 6, 15))
+    dialog = _bearbeiten_dialog(qtbot, "2030-07-01")
+    dialog.datum.setText(eingabe)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, merke="titel")
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == (["Datum in der Vergangenheit"] if gefragt else [])
+    assert ("Vergangenheit" in dialog.po_hinweis.text()) == gefragt
+
+
 def test_veranstaltungsdialog_altform_datum_unveraendert_fragt_nicht(qtbot, monkeypatch):
     """Verifikation 16.12.2026: Ein noch in Altform gespeichertes, unverändertes vergangenes Datum fragt beim
     Bearbeiten nicht nach."""

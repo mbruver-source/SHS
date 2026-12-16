@@ -61,7 +61,8 @@ from db import (
     termine_ordner,
     VERANSTALTUNG_LAENGEN,
 )
-from shs_core import PO_2027_STICHTAG
+# QS 16.12.2026: _heute und der Stichtag-Text kommen aus shs_core; Tests ersetzen _heute hier im Modul.
+from shs_core import heute as _heute, po_stichtag_text as _po_stichtag_text
 from db_sicherung import (
     eindeutigen_dateinamen_finden,
     ist_loeschen_kopie,
@@ -107,16 +108,6 @@ def _vorauswahl_kopie(anzahlen: list, abweichungen: list) -> int:
         if anzahl and abweichung is None:
             return index
     return next((index for index, abweichung in enumerate(abweichungen) if abweichung is None), 0)
-
-
-def _heute() -> datetime.date:
-    """Heutiges Datum - eigene Funktion, damit Tests den Tag festlegen können."""
-    return datetime.date.today()
-
-
-def _po_stichtag_text(tage: int = 0) -> str:
-    """Stichtag der neuen PO (bzw. mit tage=-1 der letzte Tag der bisherigen) als TT.MM.JJJJ."""
-    return (PO_2027_STICHTAG + datetime.timedelta(days=tage)).strftime("%d.%m.%Y")
 
 
 def _abweichungs_label() -> QLabel:
@@ -1243,7 +1234,7 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         Nachträge bleiben möglich. Nur wenn das Datum vom vorbelegten abweicht (beim Bearbeiten das gespeicherte,
         beim Anlegen meist keins) - sonst käme die Frage bei jeder Änderung eines vergangenen Termins."""
         datum_iso = normalisiere_datum(self.datum.text()) or ""
-        if not datum_iso or datum_iso == self._datum_vorher or datum_iso >= datetime.date.today().isoformat():
+        if not datum_iso or datum_iso == self._datum_vorher or datum_iso >= _heute().isoformat():
             return True
         if _ja_nein(self, "Datum in der Vergangenheit",
                     f"Das Datum {datum_anzeige(datum_iso)} liegt in der Vergangenheit.\n\nTrotzdem speichern?"):

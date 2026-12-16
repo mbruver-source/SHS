@@ -84,6 +84,7 @@ from desktop_gemeinsam import (
     _NumerischSortierbaresItem,
     _PruefungSortierbaresItem,
     _ausfuehren,
+    _klartext_tooltip,
     symbol,
 )
 from desktop_rueckgaengig import RueckgaengigSpeicher
@@ -1154,11 +1155,11 @@ class TeilnehmerTab(QWidget):
                 # Hundeführer mit zwei Hunden) - das Warndreieck hat Vorrang.
                 if info is not None and (text := info.get(t["id"])):
                     zelle.setIcon(self._info_symbol)
-                    zelle.setToolTip(text)
+                    zelle.setToolTip(_klartext_tooltip(text))  # S-1: Namen aus Importen
                 continue
             zelle.setIcon(symbol("alert-triangle", "warnung"))
             zelle.setForeground(_farbe("warnung"))
-            zelle.setToolTip(grund)
+            zelle.setToolTip(_klartext_tooltip(grund))  # S-1: Namen aus Importen
             schrift = zelle.font()
             schrift.setBold(True)
             zelle.setFont(schrift)

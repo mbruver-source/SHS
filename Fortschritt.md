@@ -66,6 +66,49 @@ Sicherheitsbezug.
   aufgeteilt; Richter-Zeile im PDF wie im Reiter; „des Hundeführers“ in den Verleitungstexten; Reiter
   Übersicht nutzt `mindestzahl_hinweis`. Gesamte Test-Suite grün (2153).
   Noch offen: Screenshots (mit dem Build).
+- **Übergangstexte (Marco 16.12.2026):** `RELEASE_NOTES.md` („Was ist neu in 1.0.66“, Abschnitt „Neue
+  Prüfungsordnung ab 01.01.2027: bitte vorher aktualisieren“) und auf der Website (`docs/index.html`,
+  `docs/assets/site.css`) ein Kasten ganz oben und ein Abschnitt `#po-2027` mit Stichtag und „im Programm ab
+  Version 1.0.66“. Nur Arbeitsstand, geht mit dem Release online. **Beim Build prüfen:** Wird die Version
+  nicht 1.0.66, die Nummer in beiden Dateien anpassen; das Beispielbild des Bewertungsbogens auf der
+  Website (alte PO mit Futterverleitungen) neu aufnehmen.
+- **Handbuch-Übersicht zur neuen PO (Marco 16.12.2026):** neuer Abschnitt „Neue Prüfungsordnung ab
+  01.01.2027“ vor Kapitel 1 (im Inhaltsverzeichnis vor der Nummerierung, damit die Kapitelnummern bleiben):
+  Stichtag und Version, „Vor der ersten Prüfung 2027“, die Änderungen je PO-Abschnitt mit Verweis auf die
+  Kapitel, je eine Tabelle der Disqualifikationsgründe (13.1, 13.2) und Abbruchgründe (14.2–14.4) mit
+  Auswahl im Programm, Anlass sinngemäß und Eintrag, dazu die ergebnisrelevanten Abzüge aus 15.1 (Fehlanzeige,
+  materialähnlicher Gegenstand, Hund löst sich, Mittelweg, Apportieren) mit dem Hinweis, dass das Programm
+  nur Punktzahlen erfasst. Der Knopf „Einzelheiten im Handbuch“ der Website springt dorthin. Nur Arbeitsstand.
+  Durchsicht Marco 16.12.2026: Spalte „Wann“ passt; der **vollständige Abzugskatalog** (15.1.1 Suchleistung,
+  15.1.2 Anzeige) kommt als zwei Tabellen dazu; bei „Verletzung HF“ bleibt der Eintrag „Abbruch wegen Krankheit
+  des Hundeführers“ (PO 14.2 nennt nur „des Hundes“).
+
+### 16.12.2026: Prüfungen nach der Umsetzung der neuen PO (Marco)
+
+Auftrag: Gesamtlauf der Suite mit simulierter Uhr 2027, Workflow `qs-pruefung` über den ganzen Diff der neuen
+PO (`1f9f55f..c421d81`), Mutationstests der PO-Kernfunktionen.
+
+- **Suite mit Uhr am 02.01.2027:** 2152 bestanden, 1 Fehler (`test_backup`, Mindestabstand der automatischen
+  Sicherung): bekannte Wirkung der simulierten Uhr laut `tools/pruefung/README.md`, kein Programmfehler.
+- **Mutationstests:** `shs_core` 119 von 132 erkannt (nach Nachprüfung mit den breiten Tests), `db_ergebnisse`
+  60 von 60, `db_stamm` (Erkennung desselben Hundes) 72 von 74. Die übrigen ändern das Ergebnis nicht
+  (Vorgaben von Datenklassen, Startwerte, Stechen-Zweige, die nach der neuen PO nicht erreicht werden). Zwei
+  kleine Testlücken ohne falsches Ergebnis sind mit Tests geschlossen (Gegenprobe: beide Mutanten werden jetzt
+  erkannt): Ersatzname bei gleichem Chip ohne Rufnamen (`test_db`), Gleichstandgruppen bei unsortierter
+  Eingabe (`test_shs_core`).
+- **QS-Prüfung:** 5 Befunde, alle von der Gegenprüfung bestätigt. Entscheidung Marco: alle umsetzen.
+  1. Sicherheitskorrektur zur Anzeige von Namen in der Teilnehmerliste (Fortsetzung von S-1, Details nach dem
+     Release), mit GUI-Test und Gegenprobe.
+  2. Datumsangaben zur neuen PO in sichtbaren Texten (Hilfe, Demo, Web, Auswertung, Ergebnisliste) kommen
+     aus `shs_core.po_stichtag_text()`; verschiebt sich die PO, ändert sich nur `PO_2027_STICHTAG`.
+  3. `_heute()` der beiden Dialoge kommt aus `shs_core.heute` (Tests ersetzen es weiter im jeweiligen Modul).
+  4. Satz zum geteilten Platz für Auswertung und Ergebnisliste aus `shs_core.gleichstand_satz`.
+  5. `demo_daten.NEUE_PO_DATUM` ist der erste Samstag ab dem Stichtag statt fest 02.01.2027.
+- **Verifikation:** ohne Abweichung; Texte nachweislich zeichengleich; Suite grün (2156). Kleinigkeiten
+  nachgezogen (Leerzeilen, Testparameter, `Modulreferenz.md`). Auf Marcos Go zusätzlich angeglichen: Die Rückfrage
+  zu einem vergangenen Termindatum und die Prüfung „Datum in der Zukunft“ im Teilnehmerdialog (ohne
+  Prüfungsdatum) nehmen `_heute()` statt des echten Datums, wie die rote PO-Zeile und die Ummeldefrist. Neue Tests
+  mit festgelegtem Tag; Gegenprobe gegen den alten Stand schlägt fehl.
 
 ## 16.12.2026: Demoprüfung nach der neuen PO (Marco)
 
