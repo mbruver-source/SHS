@@ -6,6 +6,7 @@ Fassade. Bewusst KEIN `import app` (siehe desktop_programm.py).
 """
 
 from __future__ import annotations
+import datetime
 import os
 import re
 import sqlite3
@@ -44,8 +45,10 @@ from db import (
     datum_anzeige,
     fehlende_teilnehmer,
     leistungsklasse_label,
+    lies_pruefungsdatum,
     liste_termine,
     list_teilnehmer,
+    neue_po_gilt,
     normalisiere_datum,
     pruefe_startnummer_bereiche,
     pruefungen_als_text,
@@ -57,6 +60,7 @@ from db import (
     termine_ordner,
     VERANSTALTUNG_LAENGEN,
 )
+from shs_core import PO_2027_STICHTAG
 from db_sicherung import (
     eindeutigen_dateinamen_finden,
     ist_loeschen_kopie,
@@ -101,6 +105,11 @@ def _vorauswahl_kopie(anzahlen: list, abweichungen: list) -> int:
         if anzahl and abweichung is None:
             return index
     return next((index for index, abweichung in enumerate(abweichungen) if abweichung is None), 0)
+
+
+def _po_stichtag_text(tage: int = 0) -> str:
+    """Stichtag der neuen PO (bzw. mit tage=-1 der letzte Tag der bisherigen) als TT.MM.JJJJ."""
+    return (PO_2027_STICHTAG + datetime.timedelta(days=tage)).strftime("%d.%m.%Y")
 
 
 def _abweichungs_label() -> QLabel:
@@ -809,6 +818,16 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         # UX-Test 03.11.2026, X15: „14.11.26“ wurde abgelehnt - beim Verlassen des Felds zu
         # 14.11.2026 ergänzen (nur hier, ein Prüfungstermin liegt nie im 20. Jahrhundert).
         self.datum.editingFinished.connect(self._jahr_ergaenzen)
+        # Funktionstest 12/2026, V4 (Marco 16.12.2026): welche PO zum eingetragenen Datum gilt. Das bisherige
+        # Datum in ISO-Form, auch wenn es noch in einer Altform gespeichert ist (sonst fragte das erste
+        # Bearbeiten unnötig nach); die Demo schaltet die Rückfrage ab (vergangenheit_pruefen).
+        vorher = lies_pruefungsdatum(vorbelegung.get("datum"))
+        self._datum_vorher = vorher.isoformat() if vorher else ""
+        self.vergangenheit_pruefen = True
+        self.po_hinweis = QLabel("")
+        self.po_hinweis.setWordWrap(True)
+        self.datum.textChanged.connect(self._po_hinweis_aktualisieren)
+        self._po_hinweis_aktualisieren()
         self.vereins_nr = feld("vereins_nr")
         self.pruefungsnummer = feld("pruefungsnummer")
         self.wertungsrichter_1 = feld("wertungsrichter_1")
@@ -926,6 +945,7 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         form.addRow("Vereins-Nr.", self.vereins_nr)
         form.addRow("Ort", self.ort)
         form.addRow("Datum* (TT.MM.JJJJ)", self.datum)
+        form.addRow("", self.po_hinweis)
         form.addRow("Prüfungsnummer", self.pruefungsnummer)
         form.addRow("Prüfungsleiter", self.pruefungsleiter)
         form.addRow("Richter 1", self.wertungsrichter_1)
@@ -1117,6 +1137,39 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         _pruefen_und_akzeptieren geprüft, siehe db.normalisiere_datum)."""
         return normalisiere_datum(self.datum.text()) or ""
 
+    def _po_hinweis_aktualisieren(self, *_args) -> None:
+        """V4: Unter dem Datum steht, welche Prüfungsordnung dafür gilt. Leer, solange das Datum nicht so gespeichert
+        würde (normalisiere_datum, wie beim Speichern; zweistellige Jahre ergänzt _jahr_ergaenzen erst beim
+        Verlassen des Felds, deshalb gelten sie hier schon als 20xx)."""
+        text = self.datum.text()
+        treffer = re.fullmatch(r"\s*(\d{1,2})\.(\d{1,2})\.(\d{2})\s*", text)
+        if treffer:
+            text = f"{treffer.group(1)}.{treffer.group(2)}.20{treffer.group(3)}"
+        try:
+            datum_iso = normalisiere_datum(text)
+        except ValueError:
+            datum_iso = None
+        datum = datetime.date.fromisoformat(datum_iso) if datum_iso else None
+        if datum is None:
+            self.po_hinweis.setText("")
+        elif neue_po_gilt(datum):
+            self.po_hinweis.setText(f"Es gilt die neue Prüfungsordnung (ab {_po_stichtag_text()}).")
+        else:
+            self.po_hinweis.setText(f"Es gilt die bisherige Prüfungsordnung (bis {_po_stichtag_text(-1)}).")
+
+    def _vergangenes_datum_pruefen(self) -> bool:
+        """V4 (Marco 16.12.2026): Ein Datum in der Vergangenheit nur nach Rückfrage (Vorgabe „Nein“), keine Sperre -
+        Nachträge bleiben möglich. Nur wenn das Datum vom vorbelegten abweicht (beim Bearbeiten das gespeicherte,
+        beim Anlegen meist keins) - sonst käme die Frage bei jeder Änderung eines vergangenen Termins."""
+        datum_iso = normalisiere_datum(self.datum.text()) or ""
+        if not datum_iso or datum_iso == self._datum_vorher or datum_iso >= datetime.date.today().isoformat():
+            return True
+        if _ja_nein(self, "Datum in der Vergangenheit",
+                    f"Das Datum {datum_anzeige(datum_iso)} liegt in der Vergangenheit.\n\nTrotzdem speichern?"):
+            return True
+        self.datum.setFocus()
+        return False
+
     def _pfad_manuell_markieren(self, _text: str) -> None:
         self._pfad_manuell_geaendert = True
 
@@ -1204,6 +1257,10 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
             QMessageBox.warning(self, "Startnummern-Bereiche", bereich_fehler)
             if self._bereich_fehler_feld is not None:
                 self._bereich_fehler_feld.setFocus()
+            return
+        # Rückfragen ohne Eingabefehler erst nach den harten Prüfungen: ein „Ja“ gefolgt von einer Warnung
+        # fragte sonst beim nächsten OK noch einmal (Verifikation 16.12.2026).
+        if self.vergangenheit_pruefen and not self._vergangenes_datum_pruefen():
             return
         # UX-Test 02.10.2026, K6: Beim Anlegen darauf hinweisen, dass leere Angaben auf dem
         # Anmeldeformular fehlen - Speichern bleibt trotzdem möglich. UX-Test 2026-11, T7 (Marco

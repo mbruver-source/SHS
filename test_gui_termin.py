@@ -575,7 +575,7 @@ def test_neuer_termin_legt_datei_an_und_fragt_bei_vorhandener(qtbot, tmp_path, m
 
     def _exec(dialog):
         dialog.verein.setText("SGV")
-        dialog.datum.setText("14.11.2026")
+        dialog.datum.setText("14.11.2030")  # in der Zukunft: sonst fragt der Dialog nach (V4)
         dialog.verband.setText("HSVRM")
         dialog.meldestelle.setPlainText("x")
         dialog.pfad_feld.setText(str(ziel))
@@ -712,7 +712,7 @@ def test_neuer_termin_in_fehlendem_ordner_meldet_fehler_und_legt_nichts_an(qtbot
 
     def _exec(dialog):
         dialog.verein.setText("SGV")
-        dialog.datum.setText("14.11.2026")
+        dialog.datum.setText("14.11.2030")
         dialog.verband.setText("HSVRM")
         dialog.meldestelle.setPlainText("x")
         dialog.pfad_feld.setText(str(ziel))
@@ -1020,17 +1020,127 @@ def test_bestehender_teilnehmer_ohne_startnummer_zeigt_checkbox_aktiviert(qtbot,
     assert not dialog.startnummer.isEnabled()
 
 
+def test_veranstaltungsdialog_zeigt_die_po_zum_datum(qtbot):
+    """Funktionstest 12/2026, V4 (Marco 16.12.2026): Unter dem Datum steht, welche PO dafür gilt."""
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": "2026-12-31"}, bearbeiten=True)
+    qtbot.addWidget(dialog)
+    assert dialog.po_hinweis.text() == "Es gilt die bisherige Prüfungsordnung (bis 31.12.2026)."
+    dialog.datum.setText("01.01.2027")
+    assert dialog.po_hinweis.text() == "Es gilt die neue Prüfungsordnung (ab 01.01.2027)."
+    dialog.datum.setText("1.1.27")  # Altform bzw. mitten in der Eingabe
+    assert dialog.po_hinweis.text() == "Es gilt die neue Prüfungsordnung (ab 01.01.2027)."
+    dialog.datum.setText("01.13.")
+    assert dialog.po_hinweis.text() == ""
+    # Was beim Speichern als „Ungültiges Datum“ abgelehnt würde, bekommt keine PO-Zeile (Verifikation 16.12.2026).
+    dialog.datum.setText("2026/09/27")
+    assert dialog.po_hinweis.text() == ""
+    dialog.datum.setText("2026-09-27")
+    assert dialog.po_hinweis.text() == "Es gilt die bisherige Prüfungsordnung (bis 31.12.2026)."
+
+
+@pytest.mark.parametrize("bearbeiten, vorher, eingabe, gefragt", [
+    (False, None, -1, True),     # neuer Termin in der Vergangenheit
+    (False, None, 0, False),     # heute
+    (False, None, 30, False),
+    (True, -10, -10, False),     # beim Bearbeiten unverändert: keine Frage bei jeder Änderung
+    (True, -10, -5, True),       # beim Bearbeiten auf ein anderes vergangenes Datum geändert
+])
+def test_veranstaltungsdialog_fragt_bei_vergangenem_datum(qtbot, monkeypatch, tmp_path, bearbeiten, vorher, eingabe,
+                                                         gefragt):
+    """V4 (Marco 16.12.2026): Datum in der Vergangenheit nur nach Rückfrage (Vorgabe „Nein“), keine Sperre."""
+    vorbelegung = {"verein": "SGV", "verband": "HSVRM", "meldestelle": "x"}
+    if vorher is not None:
+        vorbelegung["datum"] = _tag(vorher).isoformat()
+    dialog = VeranstaltungsDialog(vorbelegung=vorbelegung, bearbeiten=bearbeiten)
+    qtbot.addWidget(dialog)
+    dialog.pfad_pruefen = False
+    if not bearbeiten:
+        dialog.pfad_feld.setText(str(tmp_path / "termin.sqlite"))
+    dialog.datum.setText(_tag(eingabe).strftime("%d.%m.%Y"))
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
+    dialog._pruefen_und_akzeptieren()
+    titel = [a[1] for a in fragen]
+    assert ("Datum in der Vergangenheit" in titel) == gefragt
+    if gefragt:
+        frage = next(a for a in fragen if a[1] == "Datum in der Vergangenheit")
+        assert frage[2] == (f"Das Datum {_tag(eingabe).strftime('%d.%m.%Y')} liegt in der Vergangenheit.\n\n"
+                            "Trotzdem speichern?")
+        assert frage[4] == QMessageBox.No and dialog.result() != QDialog.Accepted
+
+
+def _bearbeiten_dialog(qtbot, datum: str) -> VeranstaltungsDialog:
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": datum, "verband": "HSVRM",
+                                               "meldestelle": "x"}, bearbeiten=True)
+    qtbot.addWidget(dialog)
+    return dialog
+
+
+def test_veranstaltungsdialog_vergangenes_datum_ja_speichert(qtbot, monkeypatch):
+    """V4: keine Sperre - mit „Ja“ wird das vergangene Datum gespeichert."""
+    dialog = _bearbeiten_dialog(qtbot, _tag(10).isoformat())
+    dialog.datum.setText(_tag(-3).strftime("%d.%m.%Y"))
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, merke="titel")
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == ["Datum in der Vergangenheit"]
+    assert dialog.result() == QDialog.Accepted and dialog.datum_iso() == _tag(-3).isoformat()
+
+
+def test_veranstaltungsdialog_altform_datum_unveraendert_fragt_nicht(qtbot, monkeypatch):
+    """Verifikation 16.12.2026: Ein noch in Altform gespeichertes, unverändertes vergangenes Datum fragt beim
+    Bearbeiten nicht nach."""
+    vergangen = _tag(-40)
+    dialog = _bearbeiten_dialog(qtbot, f"{vergangen.day}.{vergangen.month}.{vergangen.year % 100:02d}")
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel")
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == [] and dialog.result() == QDialog.Accepted
+
+
+def test_veranstaltungsdialog_vergangenes_datum_fragt_nach_den_harten_pruefungen(qtbot, monkeypatch):
+    """Verifikation 16.12.2026: Die Rückfrage kommt erst nach der Prüfung der Startnummern-Bereiche - sonst fragte
+    sie nach „Ja“ und einer Warnung beim nächsten OK erneut."""
+    dialog = _bearbeiten_dialog(qtbot, _tag(10).isoformat())
+    dialog.datum.setText(_tag(-3).strftime("%d.%m.%Y"))
+    warnungen = meldungen_sammeln(monkeypatch, "warning", merke="titel")
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, merke="titel")
+    monkeypatch.setattr(dialog, "_startnummer_bereiche_lesen", lambda: {"DK1": (5, 1)})
+    monkeypatch.setattr("desktop_dialoge_termin.pruefe_startnummer_bereiche", lambda b: "Bereich falsch" if b else None)
+    dialog._pruefen_und_akzeptieren()
+    assert warnungen == ["Startnummern-Bereiche"] and fragen == []
+    monkeypatch.setattr(dialog, "_startnummer_bereiche_lesen", lambda: {})
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == ["Datum in der Vergangenheit"] and dialog.result() == QDialog.Accepted
+
+
+def test_veranstaltungsdialog_ohne_vergangenheitspruefung_fuer_die_demo(qtbot, monkeypatch):
+    """Verifikation 16.12.2026: Die Demo setzt vergangenheit_pruefen = False (festes Demo-Datum, auch nach
+    Mitternacht keine Rückfrage)."""
+    dialog = _bearbeiten_dialog(qtbot, _tag(10).isoformat())
+    dialog.vergangenheit_pruefen = False
+    dialog.datum.setText(_tag(-3).strftime("%d.%m.%Y"))
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel")
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == [] and dialog.result() == QDialog.Accepted
+
+
+def test_demo_schaltet_die_vergangenheitspruefung_ab():
+    """Die Demo setzt den Schalter wirklich (sonst fallen die Demo-Tests ab ihrem festen Datum um)."""
+    import inspect
+
+    import desktop_demo_schritte
+    assert "dialog.vergangenheit_pruefen = False" in inspect.getsource(desktop_demo_schritte)
+
+
 def test_veranstaltungsdialog_datum_deutsch_anzeigen_und_iso_liefern(qtbot, monkeypatch):
     dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": "2026-09-27"}, bearbeiten=True)
     qtbot.addWidget(dialog)
     assert dialog.datum.text() == "27.09.2026"
 
-    dialog.datum.setText("3.10.2026")
+    dialog.datum.setText("3.10.2030")
     warnungen = []
     monkeypatch.setattr("app.QMessageBox.warning", lambda self, titel, text: warnungen.append(text))
     dialog._pruefen_und_akzeptieren()
     assert warnungen == []
-    assert dialog.datum_iso() == "2026-10-03"
+    assert dialog.datum_iso() == "2030-10-03"
 
     # Altbestand in TT.MM.JJJJ: wird angezeigt und beim Speichern in ISO umgewandelt.
     altbestand = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": "27.09.2026"}, bearbeiten=True)

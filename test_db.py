@@ -6295,6 +6295,27 @@ class TestAnmeldeformularImport(unittest.TestCase):
         self.assertEqual(len(ergebnis.hinweise), 1)
         self.assertIn("nicht übernommen „Schlüssel“", ergebnis.hinweise[0])
 
+    def test_chip_und_taeto_angekreuzt_nennt_der_import(self):
+        """Funktionstest 12/2026, V6 (Marco 16.12.2026): beide angekreuzt -> als Chip-Nr. übernommen, mit Hinweis.
+        Nur Täto oder nur Chip angekreuzt: kein Hinweis."""
+        for nummer, haken, chip, hinweis in (
+            (1, (ANMELDEFORMULAR_KENNZEICHNUNG_CHIP, ANMELDEFORMULAR_KENNZEICHNUNG_TAETO), "12345", True),
+            (2, (ANMELDEFORMULAR_KENNZEICHNUNG_TAETO,), "Täto 12345", False),
+            (3, (ANMELDEFORMULAR_KENNZEICHNUNG_CHIP,), "12345", False),
+        ):
+            with self.subTest(haken=haken):
+                texte = dict(self.STANDARD_TEXTE, rufname_hund=f"Hund{nummer}", **{
+                    anmeldeformular_gegenstand_feld(1, 1): "Socke"})
+                pfad = self._pdf(f"formular{nummer}.pdf", texte,
+                                 haken=(ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "ED1-Trümmerfeld", *haken))
+                ergebnis = importiere_anmeldeformular_pdf(self.conn, [pfad])
+                self.assertEqual(ergebnis.importiert, 1)
+                t = next(t for t in list_teilnehmer(self.conn) if t["rufname_hund"] == f"Hund{nummer}")
+                self.assertEqual(t["chip_nr"], chip)
+                self.assertEqual(ergebnis.hinweise, [
+                    f"formular{nummer}.pdf: „Chip-Nr.“ und „Täto-Nr.“ beide angekreuzt – als Chip-Nr. übernommen, "
+                    "bitte prüfen"] if hinweis else [])
+
     def test_dk_gegenstaende_bleiben_frei(self):
         # UX-Test 03.11.2026, X3: Die Zuordnung gilt nur für ED; bei DK bleibt Marcos
         # Entscheidung vom 28.09.2026 („frei“, Zuordnung erst am Prüfungstag).

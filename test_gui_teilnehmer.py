@@ -3425,10 +3425,10 @@ def test_sicherung_holen_knopf_bei_postgresql_gesperrt(qtbot, termin):
 # --- Formular-Import: zwei Einzeldisziplinen ab der neuen PO (Marco 15.12.2026) -------------------
 
 
-def _formular_pdf(pfad, kreuze, gegenstaende=None, vorname="Anna") -> str:
+def _formular_pdf(pfad, kreuze, gegenstaende=None, vorname="Anna", haken=()) -> str:
     """Ausfüllbares Formular wie das echte (Feldnamen aus db.py), ohne dessen Layout: alle Textfelder,
     alle Gegenstandsfelder LK 1-3 (LK 1 mit dem zweiten Feld ab der neuen PO) und alle Prüfungs-Kreuze;
-    `kreuze` = angekreuzte Prüfungskürzel."""
+    `kreuze` = angekreuzte Prüfungskürzel, `haken` = weitere angekreuzte Kästchen (Feldnamen)."""
     from reportlab.pdfgen import canvas
 
     werte = {"vorname": vorname, "nachname": "Muster", "rufname_hund": "Rex", **(gegenstaende or {})}
@@ -3442,6 +3442,8 @@ def _formular_pdf(pfad, kreuze, gegenstaende=None, vorname="Anna") -> str:
     for i, p in enumerate(_db_modul.ALLE_PRUEFUNGEN):
         form.checkbox(name=_db_modul.ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + p.kuerzel, checked=p.kuerzel in kreuze,
                       x=20 + (i % 8) * 60, y=300 - (i // 8) * 30, size=14)
+    for i, name in enumerate(haken):
+        form.checkbox(name=name, checked=True, x=20 + i * 60, y=120, size=14)
     c.showPage()
     c.save()
     return str(pfad)
@@ -3698,6 +3700,23 @@ def test_formular_zwei_einzeldisziplinen_anderer_chip_ist_anderer_hund(conn, tmp
     assert ergebnis.importiert == 1
     assert ergebnis.uebersprungen == ["gleich.pdf: Anna Muster mit Rex ist bereits gemeldet (Trümmer LK 1)"]
     assert len(list_teilnehmer(conn)) == 4
+
+
+def test_formular_zwei_einzeldisziplinen_chip_und_taeto_angekreuzt(conn, tmp_path):
+    """V6 (Marco 16.12.2026) mit zwei Einzeldisziplinen: beide Teilnehmer bekommen die Nummer als Chip-Nr., der
+    Hinweis steht einmal für das Formular."""
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn, angeboten=["ED1-Trümmerfeld", "ED1-Flächensuche"])
+    ergebnis = importiere_anmeldeformular_pdf(conn, [_formular_pdf(
+        tmp_path / "beide.pdf", ["ED1-Trümmerfeld", "ED1-Flächensuche"],
+        {"kennzeichnung_nr": "276099900000003", _db_modul.anmeldeformular_gegenstand_feld(1, 1): "Socke",
+         _db_modul.anmeldeformular_gegenstand_feld(1, 2): "Leine"},
+        haken=(_db_modul.ANMELDEFORMULAR_KENNZEICHNUNG_CHIP, _db_modul.ANMELDEFORMULAR_KENNZEICHNUNG_TAETO))])
+    assert ergebnis.importiert == 2
+    assert [t["chip_nr"] for t in list_teilnehmer(conn)] == ["276099900000003"] * 2
+    assert ergebnis.hinweise == [
+        "beide.pdf: „Chip-Nr.“ und „Täto-Nr.“ beide angekreuzt – als Chip-Nr. übernommen, bitte prüfen"]
 
 
 def test_formular_zwei_einzeldisziplinen_dublette_und_angebot(conn, tmp_path):

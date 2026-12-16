@@ -920,7 +920,8 @@ def _anmeldeformular_zu_teilnehmer(werte: dict, neue_po: bool = False,
             + (_PO2027_MEHRERE_PRUEFUNGEN if neue_po else "je Formular ist nur eine Prüfung möglich")
         )
     if zwei_ed is not None:
-        return _zwei_einzeldisziplinen_zu_teilnehmern(werte, zwei_ed, neue_po)
+        teilnehmer_liste, hinweise = _zwei_einzeldisziplinen_zu_teilnehmern(werte, zwei_ed, neue_po)
+        return teilnehmer_liste, hinweise + _kennzeichnung_hinweis(werte, None)
     pruefung = pruefung_nach_kuerzel(angekreuzt[0])
     if pruefung is None:
         raise ValueError(f"unbekannte Prüfung {kurzer_text(angekreuzt[0])!r} angekreuzt")
@@ -960,7 +961,16 @@ def _anmeldeformular_zu_teilnehmer(werte: dict, neue_po: bool = False,
         # meldet die Liste gleich nach dem Import "Gegenstand der Suchdisziplin nicht zugeordnet".
         zuordnung = pruefung.disziplin if pruefung.art == "ED" and gegenstand else None
         setattr(teilnehmer, f"gegenstand_{nummer}_disziplin", zuordnung)
-    return [teilnehmer], hinweise
+    return [teilnehmer], hinweise + _kennzeichnung_hinweis(werte, 0)
+
+
+def _kennzeichnung_hinweis(werte: dict, index: int | None) -> list[_FormularHinweis]:
+    """Funktionstest 12/2026, V6 (Marco 16.12.2026): Sind „Chip-Nr.“ und „Täto-Nr.“ beide angekreuzt, wird die
+    Nummer weiter als Chip-Nr. übernommen (siehe _formular_teilnehmer), das Import-Ergebnis nennt es aber."""
+    if (_pdf_text(werte, "kennzeichnung_nr") and _pdf_angekreuzt(werte, ANMELDEFORMULAR_KENNZEICHNUNG_TAETO)
+            and _pdf_angekreuzt(werte, ANMELDEFORMULAR_KENNZEICHNUNG_CHIP)):
+        return [(index, "„Chip-Nr.“ und „Täto-Nr.“ beide angekreuzt – als Chip-Nr. übernommen, bitte prüfen")]
+    return []
 
 
 def _formular_gegenstaende(werte: dict, stufe: int, neue_po: bool = False) -> list[str | None]:

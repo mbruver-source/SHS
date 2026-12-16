@@ -135,12 +135,25 @@ CSV und Version 1.0.65 kommen mit den neuen Terminen zurecht. Marco hat alle Vor
   - So gelassen (Marco): sehr kurze Einträge wie „1“ oder „ab1“ gelten als Platzhalter; „ED3“ oder „DK 2“ in der
     Spalte Art werden zu ED bzw. DK, die Leistungsklasse kommt aus ihrer eigenen Spalte.
   - Zwei Formulierungen zum Bericht mit Sicherheitsbezug in diesem Abschnitt neutral gefasst.
-- **Weitere Punkte der Berichte, nicht umgesetzt (vor dem Build mit Marco klären):**
-  - Meldestelle V4: Der Termin-Dialog nennt die PO zum Datum nicht, ein vergangenes Datum geht ohne Hinweis durch.
-  - Meldestelle V6: Sind im Formular „Chip-Nr.“ und „Täto-Nr.“ beide angekreuzt, wird die Nummer still als Chip
-    übernommen.
-  - Prüfungsleitung H1: Bei „Ungehorsam“ nach alter PO zählen eingetragene Punkte der laufenden Disziplin mit
-    (laut R7 bleibt sie leer; das Programm prüft es nicht). Betrifft nur Prüfungen bis 31.12.2026.
+- **Weitere Punkte der Berichte, mit Marco besprochen (16.12.2026):**
+  - Meldestelle V4, umgesetzt: Der Termin-Dialog zeigt unter dem Datum, welche PO dafür gilt
+    (`VeranstaltungsDialog.po_hinweis`). Ein neu eingetragenes oder geändertes Datum in der Vergangenheit fragt vor
+    dem Speichern nach (Vorgabe „Nein“, keine Sperre, `_vergangenes_datum_pruefen`). Drei ältere Tests mit festen
+    Daten aus 2026 nehmen dafür jetzt Daten in der Zukunft.
+  - Meldestelle V6, umgesetzt: Sind im Formular „Chip-Nr.“ und „Täto-Nr.“ beide angekreuzt, bleibt die Nummer eine
+    Chip-Nr.; das Import-Ergebnis nennt es („bitte prüfen“, `db_import._kennzeichnung_hinweis`).
+  - Prüfungsleitung H1, so gelassen: Bei „Ungehorsam“ nach alter PO zählen eingetragene Punkte der laufenden
+    Disziplin mit (laut R7 bleibt sie leer; das Programm prüft es nicht). Betrifft nur Prüfungen bis 31.12.2026;
+    akzeptiertes Restrisiko C50.
+  - Tests mit Gegenprobe für V4 und V6.
+  - Verifikation danach (Marco: „Ja, wie vorgeschlagen“): Ab 01.01.2027 wären acht Demo-Tests und damit die CI
+    rot geworden, weil die Demo feste Daten einträgt und der Dialog dann nach dem vergangenen Datum fragt. Die
+    Demo schaltet die Rückfrage jetzt ab (`vergangenheit_pruefen = False`, wie `pfad_pruefen`); das gilt auch
+    für eine echte Demo über Mitternacht. Mit simulierter Uhr (03.01. und 09.01.2027) laufen Demo- und
+    Termin-Tests grün. Weiter: Ein in Altform gespeichertes, unverändertes Datum fragt nicht mehr nach; die
+    PO-Zeile erscheint nur bei einem Datum, das auch gespeichert würde; die Rückfrage kommt nach den Prüfungen von
+    Speicherort und Startnummern-Bereichen; Docstring berichtigt. Neue Tests mit Gegenprobe: „Ja“ speichert,
+    Altform-Datum, Reihenfolge, Demo-Schalter, Formular mit zwei Einzeldisziplinen und Chip/Täto.
   - Bekannt bzw. so entschieden: Meldestelle V8 (zweiter Gegenstand im DK LK 2, Entscheidung 09/2026), H1 (alte PO,
     derselbe Hund im Zeitplan, siehe oben), Prüfungsleitung H2 (kurze Tätowiernummer und abweichender Rufname
     trennen, Entscheidung 16.12.2026); Meldestelle H2 und H3 sind mit dieser Arbeit erledigt; Richter-Web B6 steht

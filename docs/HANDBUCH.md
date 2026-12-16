@@ -623,7 +623,8 @@ unten.
   **Einzeldisziplin** gibt es nur einen Gegenstand: Übernommen wird der erste ausgefüllte,
   weitere nennt die Übersicht nach dem Import als „nicht übernommen“. Das Formular weist
   darauf auch selbst hin. Die Nummer landet in der Chip-Nr.; ist Täto-Nr. und nicht zugleich
-  Chip-Nr. angekreuzt, steht dort „Täto …“.
+  Chip-Nr. angekreuzt, steht dort „Täto …“. Sind beide angekreuzt, gilt die Nummer als Chip-Nr.;
+  die Übersicht nach dem Import nennt das, damit du es prüfen kannst.
 - **Nicht übernommen:** die Angabe „18. Lebensjahr vollendet“ und das Datum neben der
   Unterschrift. Startnummer und Bezahlt-Status trägst du wie gewohnt im Reiter „Teilnehmer“ nach.
 - **Erneuter Import:** Eine Meldung mit gleichem Namen, Hund, Art, Leistungsklasse und Disziplin
@@ -1005,7 +1006,10 @@ weil die Behältnisse je LK unterschiedlich sind.
 
 **„Veranstaltungsdaten bearbeiten…“** ändert Verein, Ort, Datum, Vereins-Nr., Prüfungsnummer,
 Prüfungsleiter, Richter 1–5, die Prüfungsgebühren sowie Verband, Meldestelle und angebotene
-Prüfungen (für das Anmeldeformular) nachträglich.
+Prüfungen (für das Anmeldeformular) nachträglich. Unter dem Datum steht, welche Prüfungsordnung dafür gilt
+(bis 31.12.2026 die bisherige, ab 01.01.2027 die neue). Liegt ein neu eingetragenes oder geändertes Datum in der
+Vergangenheit, fragt der Dialog vor dem Speichern nach (für Nachträge bleibt das möglich); das gilt auch beim Anlegen
+eines neuen Termins.
 
 ![Reiter „Verwaltung“ mit der Checkliste](bilder/handbuch_verwaltung.png)
 

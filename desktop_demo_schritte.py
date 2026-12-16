@@ -348,6 +348,9 @@ class _DemoSchritteMixin:
         dialog.pfad_feld.setText(_pfad_anzeige(self.pfad))
         dialog.pfad_feld.setReadOnly(True)
         dialog.pfad_pruefen = False  # der Demo-Termin existiert schon (siehe _starten)
+        # V4: Das Demo-Datum ist fest gewählt; auch nach Mitternacht oder in Tests mit fester Uhr keine
+        # Rückfrage „Datum in der Vergangenheit“ (Verifikation 16.12.2026).
+        dialog.vergangenheit_pruefen = False
         dialog.durchsuchen_btn.setEnabled(False)  # gespeichert wird immer im Demo-Ordner (Teil 10 Nr. 11)
         self._dialog_zeigen(dialog)
 
