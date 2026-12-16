@@ -2,6 +2,66 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 15.12.2026: Restpunkte der neuen PO besprochen (Marco)
+
+- **Entscheidungen (Marco):**
+  - R8 Fehlanzeige, R15 Aufstieg, R23 Prüfungsleitung: so lassen (nicht abgebildet).
+  - R20 Suchzeiten 5/6/7 Min. und R22 Abgabe des Gegenstands (Etiketten): Handbuch-Hinweis.
+  - Freitagsprüfungen (8.2): ab 2027 Hinweis, wenn das Prüfungsdatum ein Freitag ist und der Zeitplan vor
+    12:00 Uhr beginnt (keine Sperre); Handbuch-Satz zu Samstag und halber Teilnehmerzahl.
+  - Ummeldung (6.1): ab 2027 Rückfrage, wenn die LK weniger als 6 Tage vor dem Prüfungsdatum geändert wird.
+  - Gleicher Hund: Chipnummer zuerst (bei beiden erfasst: gleich = derselbe Hund, verschieden =
+    verschiedene Hunde), sonst Hundeführer + Rufname.
+  - Urkunden-Etikett „Gesamt: ABBR“ und DQ-Gründe (kein eigener Tierschutz-Grund): so lassen.
+  - Dreikampf-Bogen: bei Teilbewertung die eingetragenen Teilpunkte in „Pkt. …“ zeigen.
+  - Ergebnisliste-PDF: kurzer Satz, wenn Plätze geteilt oder über die Suchpunkte entschieden wurden.
+  - Anmeldeformular: ab 2027 zwei angekreuzte Einzeldisziplinen ergeben zwei Teilnehmer (erster Gegenstand
+    an die erste, zweiter an die zweite Disziplin, fehlt einer, Hinweis); Formular bekommt ab 2027 den Satz
+    „je Hund bis zu zwei Einzeldisziplinen oder ein Dreikampf“.
+  - Technische Hypothesen (Web-Hinweis nach gescheitertem Sammelspeichern, Mit-DQ ohne Ergebniszeile): erst
+    prüfen.
+- **Umsetzung:** parallel in vier Sessions (Hund per Chip; PDF und Formular-Import; Desktop-Hinweise; Prüfung der
+  technischen Hypothesen). Handbuch, Hilfe, Fassade und Doku zieht die Hauptsitzung nach.
+- **Rückfragen der Sessions (Marco 16.12.2026):**
+  - Chip: zählt nur mit mindestens 8 Ziffern (Platzhalter wie „0“ oder „folgt“ verknüpfen nichts); gleicher Chip bei
+    anderem Hundeführer = derselbe Hund; ein vertippter Chip trennt (so gewollt); ist eine Meldung ohne Chip
+    mehreren Hunden zuzuordnen, überträgt PO3 nichts automatisch (wie PO2); „höchstens 2 Hunde je Hundeführer“ und
+    die Suche in `db_ergebnisse` nutzen dieselbe Erkennung.
+  - Formular: LK 1 bekommt ab 2027 ein zweites Gegenstandsfeld; bei verschiedenen LK gilt der Gegenstand aus dem
+    eigenen LK-Block; die Auswertung am Bildschirm nennt wie die Ergebnisliste jeden geteilten Platz.
+  - Ummeldung: Rückfrage nur beim Wechsel der Leistungsklasse.
+  - Verdachtsfall (a) belegt (Web zeigt „Auch disqualifiziert“ nach einem an einem Datenbankfehler gescheiterten
+    Sammelspeichern über 200 Zeilen): wird behoben. Verdachtsfall (b) belegt, aber nur in fremden Termin-Dateien
+    erreichbar (fehlende Ergebniszeile): verworfen, in C46 ergänzt.
+- **Umgesetzt (16.12.2026), alles nur für Prüfungen ab 01.01.2027 außer der Chip-Erkennung:**
+  - Chip: `db_stamm.chip_schluessel`, `gleicher_hund`, `hunde_gruppieren`, `MIN_ZIFFERN_KENNZEICHNUNG` (8); PO2,
+    PO3 (`weitere_starts_des_hundes`), Zeitplan (`db_zeitplan._gleiches_team`, paarweise), Hundeführer-Zählung und
+    Kopie-Prüfung (`db_ergebnisse._gleicher_teilnehmer_in_kopie`). `_team_schluessel` entfernt.
+  - PDF: Dreikampf-Bogen zeigt bei Teilbewertung die Teilpunkte je Disziplin; Ergebnisliste nennt geteilte Plätze
+    und Entscheidungen über die Suchleistung (`_gleichstand_hinweise`); Anmeldeformular mit Satz „Je Hund bis zu zwei
+    Einzeldisziplinen oder einen Dreikampf ankreuzen.“, zweitem Gegenstandsfeld in LK 1 und neuem Gegenstandshinweis.
+  - Formular-Import: zwei verschiedene Einzeldisziplinen ergeben zwei Teilnehmer (`_zwei_einzeldisziplinen_zu_teilnehmern`,
+    `_formular_gegenstaende`); Auswertung am Bildschirm nennt jeden geteilten Platz (`_geteilte_plaetze`).
+  - Hinweise: `shs_core.freitag_beginn_zu_frueh` (Zeitplan, „Freitagsprüfung: Beginn laut Prüfungsordnung
+    frühestens 12:00 Uhr.“), `shs_core.ummeldung_zu_spaet` (Rückfrage „Ummeldung zu spät“ im Teilnehmer-Dialog).
+  - Web: „Auch disqualifiziert“ im Sammelspeichern erst nach dem Commit (`_tabelle_schreiben`, `merken`).
+  - Handbuch (Teilnehmer, Formular-Import, Zeitplan, Auswertung, Etiketten), Hilfe, `PO_01012027.md`,
+    `Modulreferenz.md`, Fassade `db.py` nachgezogen. Tests je Session mit Mutationsgegenproben (Chip 17, PDF/Import 26,
+    Hinweise 9, Web 1).
+- **Gesamtlauf und Verifikation (16.12.2026):** Test-Suite grün (1928 bestanden). Die Verifikation fand Doku-Lücken
+  (`OFFEN.md`, Ort des Freitag-Hinweises, Dreikampf LK 1, Teilpunkte, Wortlaut PDF/Bildschirm, `Modulreferenz.md`),
+  behoben. Entscheidungen Marco: chiplose Meldungen mit gleichem Namen bleiben untereinander derselbe Hund (Test,
+  Hundeführer-Zählung einheitlich); Chipnummer: nur Ziffern zählen; Import zweier Einzeldisziplinen ganz oder gar
+  nicht; Hundename im PO2-Hinweis nie leer; Test für Kopien ohne `chip_nr`; `shs_core.geteilter_platz_1` entfernt;
+  KI-Anleitung des Formular-Imports nennt zwei Zeilen bei zwei Einzeldisziplinen.
+- **Tätowiernummer, weitere Schreibweisen (Marco 16.12.2026):** Neben „Täto“ gelten auch von Hand getippte
+  Anfänge wie „Tato“, „Taeto“, „Tattoo“, „Tatto“ und „Tätowiernummer/-ung“ als Tätowiernummer
+  (`db_stamm.TAETO_PRAEFIXE`, `chip_schluessel`); sie sind damit nie gleich einer Chipnummer mit denselben
+  Ziffern, untereinander aber gleich. Test erweitert, Gegenprobe mit der alten Erkennung schlägt an. Zwei kleine
+  Fragen der Gegenprüfung (Zahl im Chipfeld wie „Chip-Nr. 2: …“, KI-Anleitung ohne Einschränkung auf 2027) sind
+  auf Marcos Entscheidung (16.12.2026) bewusst unverändert: selten, und der Hinweis „In mehreren gemeldet“ macht
+  zwei Zeilen bei Terminen bis 2026 sichtbar.
+
 ## 15.12.2026: „PO Stand“ in der Hilfe (Marco)
 
 - Wunsch: oben in der Hilfe ein Punkt „PO Stand“ mit der gültigen PO. Geklärt (Marco): erster Abschnitt im

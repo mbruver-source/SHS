@@ -746,6 +746,10 @@ def test_formular_import_tab_prompt_enthaelt_alle_csv_spalten(qtbot, conn):
     prompt_text = tab.prompt_feld.toPlainText()
     for spalte in CSV_IMPORT_SPALTEN:
         assert spalte in prompt_text
+    # Zwei verschiedene Einzeldisziplinen auf einem Formular: zwei Zeilen (Marco 16.12.2026).
+    assert "GENAU EINEN" not in prompt_text and "genau eine Datenzeile" not in prompt_text
+    assert ("Sind auf einem Formular zwei verschiedene Einzeldisziplinen angekreuzt (z. B. 'Trümmer LK 1' "
+            "und 'Fläche LK 1'), zwei Zeilen mit denselben Angaben, je Disziplin eine.") in prompt_text
     assert prompt_text == tab.prompt_feld.toPlainText()  # read-only: kein versehentliches Editieren möglich
     assert tab.prompt_feld.isReadOnly() is True
 
@@ -3124,3 +3128,286 @@ def test_sicherung_holen_knopf_bei_postgresql_gesperrt(qtbot, termin):
     tab = TeilnehmerTab(_OhneBackup())
     qtbot.addWidget(tab)
     assert not tab.sicherung_holen_btn.isEnabled()
+
+
+# --- Formular-Import: zwei Einzeldisziplinen ab der neuen PO (Marco 15.12.2026) -------------------
+
+
+def _formular_pdf(pfad, kreuze, gegenstaende=None, vorname="Anna") -> str:
+    """Ausfüllbares Formular wie das echte (Feldnamen aus db.py), ohne dessen Layout: alle Textfelder,
+    alle Gegenstandsfelder LK 1-3 (LK 1 mit dem zweiten Feld ab der neuen PO) und alle Prüfungs-Kreuze;
+    `kreuze` = angekreuzte Prüfungskürzel."""
+    from reportlab.pdfgen import canvas
+
+    werte = {"vorname": vorname, "nachname": "Muster", "rufname_hund": "Rex", **(gegenstaende or {})}
+    c = canvas.Canvas(str(pfad))
+    form = c.acroForm
+    textfelder = list(_db_modul.ANMELDEFORMULAR_TEXTFELDER) + [
+        _db_modul.anmeldeformular_gegenstand_feld(stufe, n) for stufe in (1, 2, 3) for n in range(1, max(stufe, 2) + 1)]
+    for i, feld in enumerate(textfelder):
+        form.textfield(name=feld, value=werte.get(feld, ""), x=20 + (i % 4) * 140, y=780 - (i // 4) * 25,
+                       width=130, height=18)
+    for i, p in enumerate(_db_modul.ALLE_PRUEFUNGEN):
+        form.checkbox(name=_db_modul.ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + p.kuerzel, checked=p.kuerzel in kreuze,
+                      x=20 + (i % 8) * 60, y=300 - (i // 8) * 30, size=14)
+    c.showPage()
+    c.save()
+    return str(pfad)
+
+
+def _termin_fuer_formulare(conn, datum="2027-02-06", angeboten=None):
+    set_veranstaltung(conn, verein="HSV Musterstadt", datum=datum, angebotene_pruefungen=_db_modul.pruefungen_als_text(
+        angeboten or [p.kuerzel for p in _db_modul.ALLE_PRUEFUNGEN]))
+
+
+def _meldungen(conn) -> dict:
+    return {t["disziplin"]: (t["stufe"], t["gegenstand_1"], t["gegenstand_1_disziplin"]) for t in list_teilnehmer(conn)}
+
+
+def test_formular_zwei_einzeldisziplinen_gleiche_lk_ergeben_zwei_teilnehmer(conn, tmp_path):
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    g = _db_modul.anmeldeformular_gegenstand_feld
+    pfad = _formular_pdf(tmp_path / "zwei.pdf", ["ED3-Flächensuche", "ED3-Trümmerfeld"],
+                         {g(3, 1): "", g(3, 2): "Ball", g(3, 3): "Leine"})
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert (ergebnis.importiert, ergebnis.fehler, ergebnis.uebersprungen) == (2, [], [])
+    assert _meldungen(conn) == {"Trümmerfeld": (3, "Ball", "Trümmerfeld"), "Flächensuche": (3, "Leine", "Flächensuche")}
+    assert not any("Gegenstand" in h for h in ergebnis.hinweise)
+
+    # Erneut einlesen: beide schon gemeldet, je Disziplin übersprungen.
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert ergebnis.importiert == 0
+    assert ergebnis.uebersprungen == ["zwei.pdf: Anna Muster mit Rex ist bereits gemeldet (Trümmer LK 3)",
+                                      "zwei.pdf: Anna Muster mit Rex ist bereits gemeldet (Fläche LK 3)"]
+
+
+def test_formular_zwei_einzeldisziplinen_ganz_oder_gar_nicht(conn, tmp_path, monkeypatch):
+    """Scheitert das Anlegen des zweiten Teilnehmers, bleibt auch der erste nicht in der Datenbank, und
+    der Zähler stimmt; die nächste Datei wird trotzdem eingelesen (Marco 16.12.2026)."""
+    import sqlite3
+
+    import db_import
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    echt = db_import.add_teilnehmer
+    aufrufe = []
+
+    def _zweiter_scheitert(c, t):
+        aufrufe.append(t.disziplin)
+        if len(aufrufe) == 2:
+            raise sqlite3.IntegrityError("UNIQUE constraint failed: teilnehmer.startnummer")
+        return echt(c, t)
+
+    monkeypatch.setattr(db_import, "add_teilnehmer", _zweiter_scheitert)
+    zwei = _formular_pdf(tmp_path / "zwei.pdf", ["ED2-Trümmerfeld", "ED2-Flächensuche"])
+    eins = _formular_pdf(tmp_path / "eins.pdf", ["DK1"], vorname="Berta")
+    ergebnis = importiere_anmeldeformular_pdf(conn, [zwei, eins])
+    assert aufrufe == ["Trümmerfeld", "Flächensuche", None]
+    assert ergebnis.importiert == 1
+    assert ergebnis.fehler == ["zwei.pdf: UNIQUE constraint failed: teilnehmer.startnummer"]
+    assert [(t["vorname"], t["art"]) for t in list_teilnehmer(conn)] == [("Berta", "DK")]
+    # Ohne den Fehler lässt sich das Formular danach vollständig einlesen (nichts blieb halb übrig).
+    monkeypatch.setattr(db_import, "add_teilnehmer", echt)
+    ergebnis = importiere_anmeldeformular_pdf(conn, [zwei])
+    assert (ergebnis.importiert, ergebnis.uebersprungen) == (2, [])
+
+
+def test_formular_zwei_einzeldisziplinen_ruecknahme_scheitert_wird_gemeldet(conn, tmp_path, monkeypatch):
+    import sqlite3
+
+    import db_import
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    echt = db_import.add_teilnehmer
+    aufrufe = []
+
+    def _zweiter_scheitert(c, t):
+        aufrufe.append(t)
+        if len(aufrufe) == 2:
+            raise sqlite3.IntegrityError("kaputt")
+        return echt(c, t)
+
+    def _loeschen_scheitert(c, teilnehmer_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(db_import, "add_teilnehmer", _zweiter_scheitert)
+    monkeypatch.setattr(db_import, "delete_teilnehmer", _loeschen_scheitert)
+    pfad = _formular_pdf(tmp_path / "zwei.pdf", ["ED2-Trümmerfeld", "ED2-Flächensuche"])
+    nochmal = _formular_pdf(tmp_path / "nochmal.pdf", ["ED2-Trümmerfeld"])
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad, nochmal])
+    assert ergebnis.importiert == 0
+    # Der stehengebliebene erste Teilnehmer gilt als vorhanden: dieselbe Meldung wird nicht doppelt angelegt.
+    assert ergebnis.uebersprungen == ["nochmal.pdf: Anna Muster mit Rex ist bereits gemeldet"]
+    assert len(list_teilnehmer(conn)) == 1
+    assert ergebnis.fehler == [
+        "zwei.pdf: ein schon angelegter Teilnehmer dieses Formulars ließ sich nicht wieder entfernen – "
+        "bitte in der Teilnehmerliste prüfen",
+        "zwei.pdf: kaputt",
+    ]
+
+
+def test_formular_zwei_einzeldisziplinen_folgen_der_formularreihenfolge():
+    """Die erste Disziplin ist die obere im Formular (ALLE_PRUEFUNGEN), nicht das zuerst gelesene Feld -
+    andere PDF-Programme liefern die Felder in anderer Reihenfolge."""
+    from db_import import _anmeldeformular_zu_teilnehmer
+
+    praefix, g = _db_modul.ANMELDEFORMULAR_PRUEFUNG_PRAEFIX, _db_modul.anmeldeformular_gegenstand_feld
+    werte = {praefix + "ED2-Flächensuche": "/Yes", praefix + "ED2-Trümmerfeld": "/Yes",
+             "vorname": "Anna", "nachname": "Muster", "rufname_hund": "Rex", g(2, 1): "Ball", g(2, 2): "Leine"}
+    teilnehmer, hinweise = _anmeldeformular_zu_teilnehmer(werte, neue_po=True)
+    assert [(t.disziplin, t.gegenstand_1) for t in teilnehmer] == [("Trümmerfeld", "Ball"), ("Flächensuche", "Leine")]
+    assert hinweise == []
+    # Ohne Gegenstände: je Teilnehmer ein Hinweis, zugeordnet über seinen Index.
+    _teilnehmer, hinweise = _anmeldeformular_zu_teilnehmer(dict(werte, **{g(2, 1): "", g(2, 2): ""}), neue_po=True)
+    assert hinweise == [(0, "kein Gegenstand für Trümmer LK 2 angegeben – bitte nachtragen"),
+                        (1, "kein Gegenstand für Fläche LK 2 angegeben – bitte nachtragen")]
+
+
+def test_formular_zwei_einzeldisziplinen_fehlender_und_uebriger_gegenstand(conn, tmp_path):
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    g = _db_modul.anmeldeformular_gegenstand_feld
+    # Gleiche LK 1, nur das erste der beiden LK-1-Felder ausgefüllt: die zweite Disziplin bleibt leer,
+    # das Ergebnis nennt es.
+    pfad = _formular_pdf(tmp_path / "lk1.pdf", ["ED1-Behältnisstrecke", "ED1-Trümmerfeld"], {g(1, 1): "Socke"})
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert ergebnis.importiert == 2
+    assert _meldungen(conn) == {"Trümmerfeld": (1, "Socke", "Trümmerfeld"), "Behältnisstrecke": (1, None, None)}
+    assert ergebnis.hinweise[0] == "lk1.pdf: kein Gegenstand für Behältnisse LK 1 angegeben – bitte nachtragen"
+
+    # Verschiedene LK: jede Disziplin aus ihrem LK-Block, Übriges (auch das zweite LK-1-Feld) wird genannt.
+    for t in list_teilnehmer(conn):
+        _db_modul.delete_teilnehmer(conn, t["id"])
+    pfad = _formular_pdf(tmp_path / "gemischt.pdf", ["ED2-Flächensuche", "ED1-Behältnisstrecke"],
+                         {g(1, 1): "Socke", g(1, 2): "Mütze", g(2, 1): "Ball", g(2, 2): "Leine"})
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert ergebnis.importiert == 2
+    assert _meldungen(conn) == {"Behältnisstrecke": (1, "Socke", "Behältnisstrecke"),
+                                "Flächensuche": (2, "Ball", "Flächensuche")}
+    assert ergebnis.hinweise[0] == ("gemischt.pdf: je Einzeldisziplin nur ein Gegenstand – nicht übernommen "
+                                    "„Mütze“, „Leine“")
+
+
+def test_formular_zwei_einzeldisziplinen_lk1_zweites_feld(conn, tmp_path):
+    """Marco 16.12.2026: ab 2027 hat LK 1 ein zweites Gegenstandsfeld - erster Gegenstand an die erste
+    Disziplin (Formularreihenfolge), zweiter an die zweite; auch wenn nur das zweite Feld ausgefüllt ist,
+    bekommt es die erste Disziplin (erster ausgefüllter)."""
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    g = _db_modul.anmeldeformular_gegenstand_feld
+    pfad = _formular_pdf(tmp_path / "lk1.pdf", ["ED1-Flächensuche", "ED1-Trümmerfeld"],
+                         {g(1, 1): "Socke", g(1, 2): "Mütze"})
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert (ergebnis.importiert, ergebnis.fehler, ergebnis.hinweise) == (2, [], [])
+    assert _meldungen(conn) == {"Trümmerfeld": (1, "Socke", "Trümmerfeld"), "Flächensuche": (1, "Mütze", "Flächensuche")}
+
+    for t in list_teilnehmer(conn):
+        _db_modul.delete_teilnehmer(conn, t["id"])
+    pfad = _formular_pdf(tmp_path / "nur_zweites.pdf", ["ED1-Flächensuche", "ED1-Trümmerfeld"], {g(1, 2): "Mütze"})
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert ergebnis.importiert == 2
+    assert _meldungen(conn) == {"Trümmerfeld": (1, "Mütze", "Trümmerfeld"), "Flächensuche": (1, None, None)}
+    assert ergebnis.hinweise == ["nur_zweites.pdf: kein Gegenstand für Fläche LK 1 angegeben – bitte nachtragen"]
+
+
+@pytest.mark.parametrize("kreuz, erwartet, hinweis", [
+    ("DK1", ("DK", "Socke", None),
+     "a.pdf: beim Dreikampf LK 1 nur ein Gegenstand – übernommen „Socke“, nicht übernommen „Mütze“"),
+    ("ED1-Trümmerfeld", ("ED", "Socke", "Trümmerfeld"),
+     "a.pdf: bei Einzeldisziplin nur ein Gegenstand – übernommen „Socke“, nicht übernommen „Mütze“"),
+])
+def test_formular_eine_pruefung_lk1_zweites_feld_ab_neuer_po(conn, tmp_path, kreuz, erwartet, hinweis):
+    """Bei nur einer Prüfung in LK 1 zählt das zweite LK-1-Feld nicht: der erste ausgefüllte Gegenstand
+    wird übernommen, der zweite im Import-Ergebnis genannt."""
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    g = _db_modul.anmeldeformular_gegenstand_feld
+    ergebnis = importiere_anmeldeformular_pdf(
+        conn, [_formular_pdf(tmp_path / "a.pdf", [kreuz], {g(1, 1): "Socke", g(1, 2): "Mütze"})])
+    assert ergebnis.importiert == 1
+    (t,) = list_teilnehmer(conn)
+    assert (t["art"], t["gegenstand_1"], t["gegenstand_1_disziplin"]) == erwartet
+    assert t["gegenstand_2"] is None
+    assert ergebnis.hinweise == [hinweis]
+
+    # Nur das zweite Feld ausgefüllt: es ist der eine Gegenstand.
+    _db_modul.delete_teilnehmer(conn, t["id"])
+    ergebnis = importiere_anmeldeformular_pdf(conn, [_formular_pdf(tmp_path / "b.pdf", [kreuz], {g(1, 2): "Mütze"})])
+    (t,) = list_teilnehmer(conn)
+    assert (t["gegenstand_1"], t["gegenstand_2"], ergebnis.hinweise) == ("Mütze", None, [])
+
+
+def test_formular_lk1_zweites_feld_vor_neuer_po_ignoriert(conn, tmp_path):
+    # Das Formular der bisherigen PO hat kein zweites LK-1-Feld; der Import liest es dann nicht.
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn, datum="2026-12-31")
+    g = _db_modul.anmeldeformular_gegenstand_feld
+    ergebnis = importiere_anmeldeformular_pdf(
+        conn, [_formular_pdf(tmp_path / "a.pdf", ["DK1"], {g(1, 1): "Socke", g(1, 2): "Mütze"})])
+    assert (ergebnis.importiert, ergebnis.hinweise) == (1, [])
+    (t,) = list_teilnehmer(conn)
+    assert (t["gegenstand_1"], t["gegenstand_2"]) == ("Socke", None)
+
+
+@pytest.mark.parametrize("kreuze", [
+    ["DK1", "ED1-Trümmerfeld"],
+    ["DK1", "DK2"],
+    ["ED1-Trümmerfeld", "ED2-Behältnisstrecke", "ED3-Flächensuche"],
+    ["ED1-Trümmerfeld", "ED3-Trümmerfeld"],
+])
+def test_formular_andere_kombinationen_weiter_abgelehnt(conn, tmp_path, kreuze):
+    from db_import import importiere_anmeldeformular_pdf, rat_bei_ablehnung
+
+    _termin_fuer_formulare(conn)
+    ergebnis = importiere_anmeldeformular_pdf(conn, [_formular_pdf(tmp_path / "a.pdf", kreuze)])
+    assert ergebnis.importiert == 0 and list_teilnehmer(conn) == []
+    (fehler,) = ergebnis.fehler
+    assert fehler.startswith("a.pdf: mehrere Prüfungen angekreuzt (")
+    assert fehler.endswith("je Hund sind ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen möglich")
+    assert "Mit dem Teilnehmer klären" in rat_bei_ablehnung(fehler)
+
+
+@pytest.mark.parametrize("datum", ["2026-12-31", "kein Datum"])
+def test_formular_zwei_einzeldisziplinen_vor_neuer_po_abgelehnt(conn, tmp_path, datum):
+    # Ein Termin ohne lesbares Datum gilt nach der bisherigen PO.
+    from db_import import importiere_anmeldeformular_pdf, rat_bei_ablehnung
+
+    _termin_fuer_formulare(conn, datum=datum)
+    ergebnis = importiere_anmeldeformular_pdf(
+        conn, [_formular_pdf(tmp_path / "a.pdf", ["ED1-Trümmerfeld", "ED1-Flächensuche"])])
+    assert ergebnis.importiert == 0
+    assert ergebnis.fehler == ["a.pdf: mehrere Prüfungen angekreuzt (Trümmer LK 1, Fläche LK 1) - je Formular ist "
+                               "nur eine Prüfung möglich"]
+    assert "eigenes Formular" in rat_bei_ablehnung(ergebnis.fehler[0])
+
+
+def test_formular_zwei_einzeldisziplinen_dublette_und_angebot(conn, tmp_path):
+    """Eine schon gemeldete Disziplin wird übersprungen, die andere angelegt; ist eine nicht angeboten,
+    wird das ganze Formular abgelehnt (nichts halb übernommen)."""
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn, angeboten=["ED1-Trümmerfeld", "ED1-Flächensuche"])
+    add_teilnehmer(conn, NeuerTeilnehmer(nachname="Muster", vorname="Anna", rufname_hund="Rex", art="ED", stufe=1,
+                                         disziplin="Trümmerfeld"))
+    ergebnis = importiere_anmeldeformular_pdf(
+        conn, [_formular_pdf(tmp_path / "a.pdf", ["ED1-Trümmerfeld", "ED1-Flächensuche"])])
+    assert ergebnis.importiert == 1
+    assert ergebnis.uebersprungen == ["a.pdf: Anna Muster mit Rex ist bereits gemeldet (Trümmer LK 1)"]
+    assert sorted(t["disziplin"] for t in list_teilnehmer(conn)) == ["Flächensuche", "Trümmerfeld"]
+    # Der Gegenstand-Hinweis nennt nur die angelegte Disziplin, nicht die übersprungene.
+    assert [h for h in ergebnis.hinweise if "Gegenstand" in h] == [
+        "a.pdf: kein Gegenstand für Fläche LK 1 angegeben – bitte nachtragen"]
+
+    ergebnis = importiere_anmeldeformular_pdf(
+        conn, [_formular_pdf(tmp_path / "b.pdf", ["ED1-Trümmerfeld", "ED2-Behältnisstrecke"], vorname="Berta")])
+    assert ergebnis.importiert == 0
+    assert "Behältnisse LK 2 wird in diesem Termin nicht angeboten" in ergebnis.fehler[0]
+    assert not any(t["vorname"] == "Berta" for t in list_teilnehmer(conn))

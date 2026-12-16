@@ -1453,11 +1453,12 @@ def _aenderung_merken(conn, teilnehmer_id: int, bereich: str, commit: bool = Tru
 
 
 def _status_einheit_schreiben(conn, teilnehmer_id: int, neu: tuple, geladen: tuple | None, ergebnis: dict,
-                              commit: bool = True) -> tuple[bool, str | None, list[int]]:
+                              commit: bool = True, merken: bool = True) -> tuple[bool, str | None, list[int]]:
     """Schreibt den Status (Tupel wie _status_tupel) als eigene Einheit mit Lost-Update-Schutz
     (_einheit_entscheiden). `ergebnis` ist der aktuelle DB-Stand. Liefert (geschrieben, Konflikttext,
     IDs der wegen PO3 mit disqualifizierten weiteren Starts desselben Hundes); diese IDs merkt sich
-    die Sitzung auch für den Hinweis (_auch_dq_merken)."""
+    die Sitzung auch für den Hinweis (_auch_dq_merken) - außer mit merken=False: dann merkt sich der
+    Aufrufer sie selbst, erst nach dem erfolgreichen Commit (Sammelspeichern der Ergebnistabelle)."""
     entscheidung = _wert_entscheiden(neu, geladen, _status_tupel(ergebnis))
     if entscheidung == _SCHREIBEN:
         dq, abbruch, dq_grund = neu
@@ -1468,7 +1469,8 @@ def _status_einheit_schreiben(conn, teilnehmer_id: int, neu: tuple, geladen: tup
         _aenderung_merken(conn, teilnehmer_id, db.BEREICH_STATUS, commit=commit)
         for weitere_id in weitere:
             _aenderung_merken(conn, weitere_id, db.BEREICH_STATUS, commit=commit)
-        _auch_dq_merken(weitere)
+        if merken:
+            _auch_dq_merken(weitere)
         return True, None, weitere
     if entscheidung == _KONFLIKT:
         return False, ("Disqualifiziert/Abbruch wurde inzwischen von jemand anderem geändert "
@@ -1742,6 +1744,7 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
     gespeichert: set[int] = set()
     konflikte: dict[int, list[str]] = {}
     eben_mit_dq: set[int] = set()
+    nach_commit_merken: list[int] = []
     # Nur Zeilen, die beim Bearbeiten SCHON mit disqualifiziert waren: ihre Konflikte kommen aus der
     # Weitergabe. Eine früher bearbeitete Zeile behält ihre Texte (z. B. ein echter fremder Punktekonflikt).
     nach_weitergabe: set[int] = set()
@@ -1759,7 +1762,7 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
         if tid in eben_mit_dq and geladen_status is not None:
             status_neu, status_basis = _status_nach_weitergabe(status_neu, geladen_status, _status_tupel(aktuell_ergebnis))
         status_geschrieben, status_konflikt, weitere = _status_einheit_schreiben(
-            conn, tid, status_neu, status_basis, aktuell_ergebnis, commit=not gesammelt)
+            conn, tid, status_neu, status_basis, aktuell_ergebnis, commit=not gesammelt, merken=not gesammelt)
         if status_geschrieben:
             gespeichert.add(tid)
         if status_konflikt:
@@ -1769,6 +1772,10 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
         for weitere_id in weitere:
             ergebnis_je_id[weitere_id] = db.get_ergebnis(conn, weitere_id) or {}
         eben_mit_dq.update(weitere)
+        # Sammelspeichern: der Hinweis „Auch disqualifiziert“ wird erst nach dem Commit gemerkt, damit
+        # ein gescheitertes (zurückgerollte) Speichern ihn nicht auf der Folgeseite zeigt.
+        if gesammelt:
+            nach_commit_merken.extend(weitere)
 
         if plan["werte"] is None:
             continue  # Punkte gesperrt: ignoriert, die gespeicherten Punkte bleiben
@@ -1792,6 +1799,7 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
                 meldungen.append(_punkte_konflikt_text(disziplin, suche, anzeige, aktuelle_texte))
     if gesammelt:
         conn.commit()
+        _auch_dq_merken(nach_commit_merken)
     for tid in nach_weitergabe & konflikte.keys():
         if konflikte[tid]:
             konflikte[tid] = [_EBEN_MIT_DQ_TEXT]

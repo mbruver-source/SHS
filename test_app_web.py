@@ -4086,6 +4086,45 @@ class TestNeuePoWeb(_AppWebTestBasis):
         tabelle = self.client.get(antwort.headers["Location"]).data.decode()
         self.assertIn("Auch disqualifiziert (gleicher Hund): Start-Nr. 2, Muster, Anna", tabelle)
 
+    def _sammelformular(self, schreibfehler: bool):
+        """Tabelle mit mehr als 200 Zeilen (Sammelspeichern): DQ am ersten Start von „Rex“ und Punkte in der
+        letzten Zeile. Mit `schreibfehler` scheitert das Schreiben dieser Punkte (Datenbankfehler -> 500).
+        Liefert (Antwort, ID des zweiten Starts von Rex)."""
+        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
+        letzter = [self._teilnehmer(f"Fuell{i}", "X", f"Hund{i}", 100 + i, self.F) for i in range(205)][-1]
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        daten.update({f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "sozialvertraeglichkeit",
+                      f"suche_{self.F}_{letzter}": "20", f"anzeige_{self.F}_{letzter}": "7"})
+        if not schreibfehler:
+            return self.client.post("/ergebnisse", data=daten), zweiter
+        alt = app_web.app.config.get("PROPAGATE_EXCEPTIONS")
+        app_web.app.config["PROPAGATE_EXCEPTIONS"] = False  # sonst reicht der Testclient die Ausnahme durch
+        try:
+            with patch.object(app_web.db, "eintragen_ergebnis", side_effect=sqlite3.OperationalError("disk I/O error")):
+                antwort = self.client.post("/ergebnisse", data=daten)
+        finally:
+            app_web.app.config["PROPAGATE_EXCEPTIONS"] = alt
+        self.conn.rollback()  # wie das Schließen der Verbindung nach dem 500
+        return antwort, zweiter
+
+    def test_gescheitertes_sammelspeichern_zeigt_keinen_auch_dq_hinweis(self):
+        """Prüfung 15.12.2026 (a): Scheitert das Sammelspeichern (mehr als 200 Zeilen) mit einem
+        Datenbankfehler, ist nichts gespeichert - dann darf die Folgeseite auch nichts von „Auch
+        disqualifiziert“ erzählen."""
+        antwort, zweiter = self._sammelformular(schreibfehler=True)
+        self.assertEqual(antwort.status_code, 500)
+        self.assertFalse(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
+        self.assertNotIn("Auch disqualifiziert", self.client.get("/ergebnisse").data.decode())
+        self.assertNotIn("Auch disqualifiziert", self.client.get("/teilnehmer").data.decode())
+
+    def test_erfolgreiches_sammelspeichern_zeigt_den_auch_dq_hinweis(self):
+        antwort, zweiter = self._sammelformular(schreibfehler=False)
+        self.assertEqual(antwort.status_code, 302)
+        self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
+        tabelle = self.client.get(antwort.headers["Location"]).data.decode()
+        self.assertIn("Auch disqualifiziert (gleicher Hund): Start-Nr. 2, Muster, Anna", tabelle)
+
     def test_tabelle_meldet_eben_mit_disqualifiziert_statt_fremder_aenderung(self):
         """Marco 15.12.2026, Punkt 6: Ändert dasselbe Formular einen Start, der eben über PO3 mit
         disqualifiziert wurde, heißt es nicht „von jemand anderem geändert“."""

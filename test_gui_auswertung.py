@@ -337,10 +337,41 @@ def test_auswertung_ab_neuer_po_entscheidet_suchleistung(qtbot, conn):
     assert ("Bei gleicher Punktzahl entschied die Suchleistung in Trümmer LK 1: B Ben (Suche 58) vor "
             "A Anna und C Carl (Suche 55).") in tab.ausstehend_label.text()
     assert "Gleichstand auf Platz 1" not in tab.ausstehend_label.text()
+    # Marco 16.12.2026: wie in der Ergebnisliste-PDF wird jeder geteilte Platz genannt, nicht nur Platz 1.
+    assert ("Gleichstand auf Platz 2 in Trümmer LK 1: A Anna mit Bello (Nr. 1), C Carl mit Bello (Nr. 3) "
+            "(95 Punkte, Suche 55) – nach der Prüfungsordnung ab 01.01.2027 teilen sie sich den Platz."
+            ) in tab.ausstehend_label.text()
 
     set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
     tab.aktualisieren()
     assert "Suchleistung" not in tab.ausstehend_label.text()
+    assert "Gleichstand auf Platz" not in tab.ausstehend_label.text()
+
+
+def test_auswertung_geteilte_plaetze_nach_lk_und_platz_sortiert_und_gefiltert(qtbot, conn):
+    """Marco 16.12.2026: die Sätze zu geteilten Plätzen stehen nach Leistungsklasse und Platz sortiert;
+    der LK-Filter blendet die der anderen Klassen aus."""
+    set_veranstaltung(conn, verein="SGV", datum="2027-01-02")
+    nr = 0
+    for disziplin, stufe, ergebnisse in (("Flächensuche", 2, ((58, 37), (58, 37))),
+                                         ("Trümmerfeld", 1, ((60, 40), (60, 40), (55, 35), (55, 35)))):
+        for suche, anzeige in ergebnisse:
+            nr += 1
+            tid = _teilnehmer_anlegen(conn, nachname=f"Team{nr}", vorname="T", disziplin=disziplin, stufe=stufe,
+                                      startnummer=nr)
+            eintragen_ergebnis(conn, tid, disziplin, suche, anzeige)
+    tab = AuswertungTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.aktualisieren()
+
+    saetze = [z for z in tab.ausstehend_label.text().splitlines() if z.startswith("Gleichstand auf Platz")]
+    assert [s.split(":")[0] for s in saetze] == ["Gleichstand auf Platz 1 in Trümmer LK 1",
+                                                 "Gleichstand auf Platz 3 in Trümmer LK 1",
+                                                 "Gleichstand auf Platz 1 in Fläche LK 2"]
+    tab.filter_combo.setCurrentText("Fläche LK 2")
+    saetze = [z for z in tab.ausstehend_label.text().splitlines() if z.startswith("Gleichstand auf Platz")]
+    assert [s.split(":")[0] for s in saetze] == ["Gleichstand auf Platz 1 in Fläche LK 2"]
 
 
 def test_auswertung_zeigt_grund_der_disqualifikation(qtbot, conn):

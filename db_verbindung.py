@@ -538,7 +538,8 @@ ANMELDEFORMULAR_VOLLJAEHRIG_NEIN = "volljaehrig_nein"  # Checkbox, wird nicht ge
 ANMELDEFORMULAR_UNTERSCHRIFT_DATUM = "unterschrift_datum"  # Textfeld, wird nicht gespeichert
 
 def anmeldeformular_gegenstand_feld(stufe: int, nummer: int) -> str:
-    """Feldname des n-ten Gegenstands (1..stufe) für Leistungsklasse `stufe`."""
+    """Feldname des n-ten Gegenstands für Leistungsklasse `stufe` (1..stufe; ab der neuen PO hat LK 1 zwei
+    Felder, siehe `pdf_export._af_gegenstand_felder` und `db_import._formular_gegenstaende`)."""
     return f"gegenstand_lk{stufe}_{nummer}"
 
 def _vorhandene_spalten(conn, tabelle: str) -> set[str]:

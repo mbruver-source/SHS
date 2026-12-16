@@ -64,13 +64,15 @@ def _formular_import_prompt() -> str:
     spalten = ", ".join(CSV_IMPORT_SPALTEN)
     return (
         "Du bekommst ein oder mehrere ausgefüllte SHS-Meldeformulare (als PDF, Word-"
-        "Dokument oder Foto/Scan). Lies je Formular GENAU EINEN Teilnehmer heraus und gib "
+        "Dokument oder Foto/Scan). Lies je Formular den Teilnehmer heraus und gib "
         "das Ergebnis als CSV-Datei mit exakt dieser Kopfzeile aus (Komma-getrennt, "
         "UTF-8, Werte ggf. in Anführungszeichen falls sie ein Komma enthalten):\n\n"
         f"{spalten}\n\n"
         "Regeln:\n"
-        "- Pro Formular genau eine Datenzeile. Mehrere Formulare ergeben mehrere Zeilen "
-        "untereinander in derselben CSV.\n"
+        "- Pro Formular eine Datenzeile. Sind auf einem Formular zwei verschiedene "
+        "Einzeldisziplinen angekreuzt (z. B. 'Trümmer LK 1' und 'Fläche LK 1'), zwei "
+        "Zeilen mit denselben Angaben, je Disziplin eine. Mehrere Formulare ergeben "
+        "mehrere Zeilen untereinander in derselben CSV.\n"
         "- nachname, vorname und rufname_hund sind Pflicht (rufname_hund = 'Rufname des "
         "Hundes' auf dem Formular). Fehlt eine davon, das Formular trotzdem als Zeile "
         "ausgeben (das Feld leer) - der Import meldet dann, was fehlt.\n"
@@ -319,8 +321,9 @@ class FormularImportTab(QWidget):
 
     def _anmeldeformulare_importieren(self) -> None:
         """Liest ausgefüllte Anmeldeformulare (siehe pdf_export.erstelle_anmeldeformular_pdf)
-        über db_import.importiere_anmeldeformular_pdf ein - eine Datei je Meldung, mehrere
-        Dateien auf einmal wählbar (Nutzerwunsch 28.09.2026)."""
+        über db_import.importiere_anmeldeformular_pdf ein - eine Datei je Hund, mehrere Dateien auf
+        einmal wählbar (Nutzerwunsch 28.09.2026). Meist ergibt eine Datei eine Meldung; ab der neuen PO
+        (Termin ab 01.01.2027) mit zwei verschiedenen Einzeldisziplinen zwei (Marco 15.12.2026)."""
         pfade, _ = QFileDialog.getOpenFileNames(
             # UX-Test 03.11.2026, X15: dass mehrere Dateien auf einmal gehen, stand nirgends.
             self, "Anmeldeformulare importieren (mehrere mit Strg-Klick markieren)", _import_startordner(),

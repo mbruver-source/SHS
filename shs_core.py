@@ -302,6 +302,31 @@ def neue_po_gilt(veranstaltungsdatum: datetime.date | None) -> bool:
     return veranstaltungsdatum is not None and veranstaltungsdatum >= PO_2027_STICHTAG
 
 
+#: Neue PO 8.2: Eine Freitagsprüfung beginnt nicht vor dieser Uhrzeit (Marco 15.12.2026: nur
+#: Hinweis im Reiter Zeitplan, keine Sperre).
+FREITAG_FRUEHESTER_BEGINN = datetime.time(12, 0)
+
+#: Neue PO 6.1: Ummeldung in eine andere Leistungsklasse spätestens so viele Tage vor der Prüfung
+#: (Marco 15.12.2026: Rückfrage im Teilnehmer-Dialog, keine Sperre).
+UMMELDUNG_FRIST_TAGE = 6
+
+
+def freitag_beginn_zu_frueh(pruefungsdatum: datetime.date | None, beginn: datetime.time | None) -> bool:
+    """Neue PO 8.2: True, wenn die Prüfung an einem Freitag unter der neuen PO vor
+    FREITAG_FRUEHESTER_BEGINN beginnt. Ohne Datum oder Uhrzeit: False."""
+    return (
+        neue_po_gilt(pruefungsdatum) and beginn is not None
+        and pruefungsdatum.weekday() == 4 and beginn < FREITAG_FRUEHESTER_BEGINN
+    )
+
+
+def ummeldung_zu_spaet(pruefungsdatum: datetime.date | None, heute: datetime.date) -> bool:
+    """Neue PO 6.1: True, wenn eine Ummeldung in eine andere Leistungsklasse an `heute` später
+    als UMMELDUNG_FRIST_TAGE Tage vor der Prüfung läge (am Prüfungstag und danach ebenfalls).
+    Genau UMMELDUNG_FRIST_TAGE Tage vorher ist noch rechtzeitig. Alte PO oder ohne Datum: False."""
+    return neue_po_gilt(pruefungsdatum) and (pruefungsdatum - heute).days < UMMELDUNG_FRIST_TAGE
+
+
 def berechne_rangliste(
     teilnehmer: list[Teilnehmerergebnis],
     stechen_sieger: set[str] | frozenset[str] = frozenset(),
@@ -387,20 +412,6 @@ def platz_text(t: Teilnehmerergebnis) -> str | None:
     if t.stechen == "gewonnen":
         return text + " (nach Stechen)"
     return text
-
-
-def geteilter_platz_1(ergebnisse: list[Teilnehmerergebnis],
-                      sortierschluessel: Callable[[str], object] | None = None,
-                      ) -> dict[str, list[Teilnehmerergebnis]]:
-    """Leistungsklassen, in denen mehrere Bestandene den Platz 1 ohne Stechen teilen (neue PO ab
-    PO_2027_STICHTAG, `berechne_rangliste(..., mit_stechen=False)`) - für den Hinweis in der Auswertung
-    (Durchsicht 28.11.2026, R2). Ergebnisse mit Stechen-Vermerk zählen nicht (dort gilt `stechen_gruppen`)."""
-    gruppen: dict[str, list[Teilnehmerergebnis]] = {}
-    for lk in sorted({t.leistungsklasse for t in ergebnisse}, key=sortierschluessel):
-        spitze = [t for t in ergebnisse if t.leistungsklasse == lk and t.bestanden and t.platzierung == 1]
-        if len(spitze) > 1 and all(t.stechen is None for t in spitze):
-            gruppen[lk] = spitze
-    return gruppen
 
 
 def suchpunkte_entschieden(ergebnisse: list[Teilnehmerergebnis],

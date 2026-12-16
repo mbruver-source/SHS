@@ -343,6 +343,12 @@ Ein Klick auf eine Spaltenüberschrift sortiert. Die Filter **„Filter Art/LK�
 | **„Teilnehmerliste einlesen (Excel/CSV)…“** | Liest eine Excel-Liste (als CSV gespeichert) ein, siehe [Kapitel 5](#5-formular-import). |
 | **„Bewertungsbogen (PDF)…“** | Erzeugt sofort den Bewertungsbogen nur für den markierten Teilnehmer. Beim Dreikampf fragt das Programm, ob der Bogen zwei Seiten oder drei Blätter (eins je Disziplin) haben soll. Steht zu einer Disziplin eine Notiz in der Datei (sie kommt über „Ergebnisse aus Web holen“ aus dem Online-Bewertungsbogen), druckt der Bogen sie klein neben der Skizze mit; längere Notizen sind gekürzt, ohne Notiz bleibt der Bogen wie gewohnt. |
 
+**Ummeldung:** Nach der Prüfungsordnung ab 01.01.2027 ist eine Ummeldung in eine andere Leistungsklasse
+spätestens 6 Tage vor der Prüfung anzuzeigen. Ändert man bei einem vorhandenen Teilnehmer die Leistungsklasse
+später (auch am Prüfungstag), fragt das Programm beim Speichern „Ummeldung zu spät“ nach; „Nein“ (Vorgabe)
+führt zurück in die Maske. Ein Wechsel von Art oder Disziplin bei gleicher Leistungsklasse und neu angelegte
+Teilnehmer lösen keine Rückfrage aus.
+
 ### Startnummern vergeben
 
 Am bequemsten vergibst du die Startnummern gesammelt, z. B. nach dem Einlesen der
@@ -381,9 +387,22 @@ als eine Prüfung, jede ED-Disziplin als eigene), steht dort „Jeder Hund start
 Namen des Hundes. Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) darf ein Hund in **einem Dreikampf
 oder bis zu zwei verschiedenen Einzeldisziplinen** starten, aber nicht gemischt; sonst steht dort „Je Hund sind ein
 Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt“. Das Programm sperrt nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
-Ebenso prüft es nicht, dass ein Hund an einem Prüfungstag **nur von einem Hundeführer** vorgeführt wird
-(neue PO, 6.1): Es erkennt einen Hund an Hundeführer und Rufname, derselbe Hund mit zwei verschiedenen
-Hundeführern fällt ihm also nicht auf. Achte bei der Meldung selbst darauf.
+
+**Wie das Programm denselben Hund erkennt:** Ist bei beiden Meldungen eine **Chipnummer** eingetragen
+(es zählen nur die Ziffern, mindestens 8; Leerzeichen, Bindestriche oder ein vorangestelltes „Chip“ oder „Nr.“
+spielen keine Rolle; eine Tätowiernummer gilt nie als Chip – erkannt an „Täto“, „Tato“, „Taeto“, „Tattoo“ oder „Tätowiernummer“ am
+Anfang), entscheidet sie:
+gleicher Chip = derselbe Hund, auch bei anderem Hundeführer oder anderer Schreibweise des Namens; verschiedene
+Chips = verschiedene Hunde. Fehlt der Chip bei einer der beiden Meldungen oder steht dort nur ein Platzhalter wie
+„folgt“, erkennt das Programm den Hund wie bisher an Hundeführer (Nachname, Vorname) und Rufname. Passt eine Meldung
+ohne Chip zu mehreren Hunden mit verschiedenen Chips, ordnet das Programm sie keinem davon zu; mehrere solche
+Meldungen ohne Chip mit gleichem Hundeführer und Rufname gelten untereinander als derselbe Hund. Bei „höchstens
+2 Hunde je Hundeführer“ zählt eine solche nicht zuzuordnende Meldung als weiterer Hund – im Zweifel den Chip
+nachtragen. Das gilt für diese
+Hinweise, die Überschneidungen im Zeitplan und die Disqualifikation aller Starts eines Hundes. Ein Hund an einem
+Prüfungstag **nur von einem Hundeführer** (neue PO, 6.1) wird nicht eigens geprüft: Ist derselbe Hund (gleicher
+Chip) mit zwei Hundeführern gemeldet, fällt das nur auf, wenn die Meldungen zusammen nicht erlaubt sind oder sich im
+Zeitplan überschneiden. Achte bei der Meldung selbst darauf.
 
 ### Nicht erschienene Teilnehmer („Keine Teilnahme“)
 
@@ -528,7 +547,8 @@ unten.
    speichern und mit der Ausschreibung an die Teilnehmer verschicken. Veranstalter, Verband,
    Meldestelle, Datum und Ort sind eingedruckt.
 3. **Ausfüllen lassen:** Die Teilnehmer füllen das PDF am Rechner aus (Adobe Acrobat Reader,
-   Browser wie Edge/Chrome/Firefox o. Ä.), kreuzen **genau eine** Prüfung an, **speichern** es
+   Browser wie Edge/Chrome/Firefox o. Ä.), kreuzen **genau eine** Prüfung an (ab der Prüfungsordnung
+   2027 auch **zwei verschiedene Einzeldisziplinen**, siehe unten), **speichern** es
    (nicht „Drucken → Als PDF“) und schicken die Datei zurück.
 4. **Einlesen:** Hier im Reiter „Formular-Import“ mit **„Anmeldeformulare (PDF)
    importieren…“** die zurückgeschickten Dateien auswählen – mehrere auf einmal sind möglich.
@@ -536,6 +556,17 @@ unten.
 
 - **Je Formular genau eine Prüfung.** Sind mehrere oder keine angekreuzt, wird das Formular
   nicht übernommen und im Ergebnis mit Grund aufgeführt.
+- **Ab der Prüfungsordnung 2027 (Prüfungsdatum ab 01.01.2027):** Ein Hund darf einen Dreikampf oder
+  bis zu zwei verschiedene Einzeldisziplinen laufen. Das Formular sagt das neben „Bitte ankreuzen!“.
+  Sind genau **zwei verschiedene Einzeldisziplinen** angekreuzt, legt der Import **zwei Teilnehmer**
+  an. Erste Disziplin ist die, die im Formular weiter oben steht. Die Gegenstände: in derselben
+  Leistungsklasse der erste ausgefüllte an die erste, der zweite an die zweite Disziplin; in
+  verschiedenen Leistungsklassen bekommt jede Disziplin den ersten Gegenstand aus ihrem eigenen
+  LK-Block. Dafür hat **LK 1 ab 2027 zwei Gegenstandsfelder** (beim Dreikampf LK 1 zählt nur der
+  erste ausgefüllte Gegenstand, ein weiterer wird als „nicht übernommen“ genannt). Fehlt ein Gegenstand, steht im Ergebnis „kein Gegenstand für … angegeben – bitte
+  nachtragen“. Ist eine der beiden Meldungen schon vorhanden, wird nur die andere angelegt; ist
+  eine der beiden Prüfungen nicht angeboten, wird keine übernommen. Dreikampf und Einzeldisziplin
+  zusammen, zwei Dreikämpfe oder drei Kreuze werden weiter abgelehnt.
 - **Nur Prüfungen dieses Termins.** Ist eine Prüfung angekreuzt, die der geöffnete Termin nicht
   anbietet (z. B. ein Formular vom Vorjahr oder der falsche Termin geöffnet), wird das Formular
   abgelehnt. Kläre das dann mit dem Teilnehmer – nur wenn die Prüfung tatsächlich angeboten
@@ -713,6 +744,16 @@ dann nach. Beheben lässt sich das durch Verschieben der Blöcke, eine Pause ode
 Einzeldisziplinen gemeldet ist: Seine beiden Starts dürfen sich ebenfalls nicht überschneiden, und
 „Automatisch verteilen…“ zieht sie auseinander.
 
+> **Suchzeiten:** Nach der Prüfungsordnung ab 01.01.2027 dauert die Suche in allen Disziplinen in LK 1
+> 5 Minuten, in LK 2 6 Minuten und in LK 3 7 Minuten. Die **Dauer je Teilnehmer** im Prüfungsblock enthält
+> zusätzlich Anmeldung, Wechsel und Bewertung; das Programm lässt sie bewusst frei (Vorgabe 10 Minuten).
+
+> **Freitagsprüfungen:** Nach der Prüfungsordnung ab 01.01.2027 gibt es eine Prüfung am Freitag nur
+> zusammen mit einer am Samstag; sie beginnt frühestens um 12:00 Uhr und hat nur die halbe
+> Teilnehmerzahl. Liegt der Termin auf einem Freitag und beginnt der Zeitplan vor 12:00 Uhr, steht
+> über den Richter-Spalten in Warnfarbe „Freitagsprüfung: Beginn laut Prüfungsordnung frühestens 12:00 Uhr.“
+> Das Programm sperrt nichts; Samstag und Teilnehmerzahl prüft es nicht.
+
 > **Läufige Hündinnen:** Nach der Prüfungsordnung werden läufige Hündinnen am Ende des Prüfungstags geführt.
 > Das Programm kennt „läufig“ nicht und prüft es nicht. Innerhalb eines Blocks starten die Teams in der Reihenfolge
 > der Startnummern; läufigen Hündinnen daher die letzte Startnummer ihrer Prüfung geben (Startnummern lassen sich
@@ -870,8 +911,13 @@ Startnummer wird dabei nicht berücksichtigt.
   höhere Suchleistung hat (im Dreikampf die Summe der drei Suchleistungen), und zwar auf jedem Platz.
   Erst wenn auch die Suchpunkte gleich sind, teilen sich die Teams den Platz (1., 1., 3.). Der Knopf
   „Stechen-Sieger festlegen…“ und der Hinweis „Stechen nötig“ entfallen. Unter der Tabelle nennt ein
-  Hinweis, wo die Suchleistung entschieden hat, und „Gleichstand auf Platz 1 in …“, wenn zwei
-  Teilnehmer „1. von N“ tragen. Ältere Prüfungen werden weiter mit Stechen ausgewertet.
+  Hinweis, wo die Suchleistung entschieden hat, und für **jeden** geteilten Platz „Gleichstand auf
+  Platz N in …“ (z. B. zweimal „1. von N“ oder zweimal „4. von N“). Sinngemäß dieselben Sätze (mit
+  Startnummer statt Hund) stehen in der Ergebnisliste (PDF) unter der Tabelle der jeweiligen Prüfung.
+  Auf dem **Dreikampf-Bewertungsbogen** stehen bei einem Abbruch (Teilbewertung) in „Pkt. Trümmer“,
+  „Pkt. Fläche“ und „Pkt. Behältnis“ die bis dahin eingetragenen Punkte, auch wenn eine Disziplin nur
+  teilweise bewertet ist („-“ ohne jeden Eintrag), sodass die Summe unter GESAMT nachvollziehbar ist. Ältere Prüfungen werden weiter mit
+  Stechen ausgewertet.
 
 ### Übersicht
 
@@ -981,7 +1027,7 @@ anzuhängen. **„Ablageort öffnen“** zeigt den Ordner jederzeit im Dateimana
 | **Ergebnisliste (PDF)…** | Rangliste mit Wertnoten je Leistungsklasse |
 | **Ergebnisliste zum Ausfüllen (PDF, leer)…** | Formular mit Start-Nr./Name/Verein, Platz/Punkte/Wertnote leer – z. B. für Papier am Prüfungstag |
 | **Etiketten (PDF)…** | Ergebnis-Etiketten zum Aufkleben in der Leistungsurkunde (2 Zeilen je Teilnehmer); unvollständige Ergebnisse mit leeren Punktfeldern, Feld „SH-R“ zum Abstempeln |
-| **Etiketten Behältnisse (PDF)…** | Etiketten zum Beschriften der Behältnisse, in die die Gegenstände eingesammelt werden: ein Etikett je Hund mit Behältnisstrecke (Dreikampf und Einzeldisziplin Behältnisstrecke) mit Start-Nr., Name, Hund, Prüfung und dem Gegenstand der Behältnisstrecke. Im Dialog stellst du die Größe der Klebefelder (Breite/Höhe in mm, ab 20 mm Höhe) und die Ränder ein und wählst zwischen **Etikettenbogen** (Raster, ohne Linien) und **normalem Papier** (mit Schnittlinien zum Ausschneiden). Unter dem Eingabefeld steht, wie viele Etiketten auf eine A4-Seite passen. |
+| **Etiketten Behältnisse (PDF)…** | Etiketten zum Beschriften der Behältnisse, in die die Gegenstände eingesammelt werden: ein Etikett je Hund mit Behältnisstrecke (Dreikampf und Einzeldisziplin Behältnisstrecke) mit Start-Nr., Name, Hund, Prüfung und dem Gegenstand der Behältnisstrecke. Im Dialog stellst du die Größe der Klebefelder (Breite/Höhe in mm, ab 20 mm Höhe) und die Ränder ein und wählst zwischen **Etikettenbogen** (Raster, ohne Linien) und **normalem Papier** (mit Schnittlinien zum Ausschneiden). Unter dem Eingabefeld steht, wie viele Etiketten auf eine A4-Seite passen. Nach der Prüfungsordnung ab 01.01.2027 wird der Gegenstand für die Behältnisstrecke bei der Anmeldung in der Meldestelle abgegeben und in einem Glas oder Beutel mit Name des Hundeführers und Startnummer aufbewahrt – dafür sind diese Etiketten gedacht. Für Fläche und Trümmerfeld übergibt der Hundeführer den Gegenstand dem Richter bei der Anmeldung zur Disziplin. |
 | **Statistik (PDF)…** | Prädikat-Übersicht je Art/LK inkl. Jugendliche (unter 18); im Kopf Vereins-Nr., Prüfungsnummer, Richter, Prüfungsleiter |
 | **Übersicht für Prüfungsleitung (PDF)…** | Stammdaten, Gebühr, bezahlt?, Impfpass gültig bis (rot bei fehlendem oder abgelaufenem Datum) |
 | **Chipnummernliste (PDF)…** | Start-Nr., Name, Hund, Chip-Nr. – z. B. für den Chip-Abgleich |

@@ -13,8 +13,9 @@ import sqlite3
 from db_ergebnisse import neue_po_gilt_fuer_veranstaltung
 from db_stamm import (
     dk_mindestabstand,
+    _gleiche_merkmale,
+    _hund_merkmale,
     get_veranstaltung,
-    hund_schluessel,
     list_teilnehmer,
 )
 from db_verbindung import (
@@ -408,39 +409,39 @@ def _zeitplan_zeilen(eintraege: list[dict], alle_teilnehmer: list[dict], uhrzeit
                 aktuelle_zeit = ende
     return zeilen
 
-def _team_schluessel(teilnehmer: dict, neue_po: bool):
-    """Wer im Zeitplan nicht zweimal gleichzeitig stehen darf. Alte PO: der Teilnehmer-Eintrag. Neue PO (6.1, bis
-    zu zwei Einzeldisziplinen je Hund als eigene Meldungen): der Hund (hund_schluessel wie PO2/PO3); ohne Rufname
-    weiter der Eintrag."""
-    if neue_po:
-        hund = hund_schluessel(teilnehmer)
-        if hund is not None:
-            return ("hund", hund)
-    return teilnehmer["id"]
+def _gleiches_team(a: tuple, b: tuple, neue_po: bool) -> bool:
+    """a, b: (Teilnehmer-ID, _hund_merkmale). Alte PO: derselbe Eintrag. Neue PO: auch derselbe Hund."""
+    return a[0] == b[0] or (neue_po and _gleiche_merkmale(a[1], b[1]))
 
 def _ueberschneidungen_in_zeilen(
     zeilen_je_richter: list[tuple[int, list[dict]]], mindestabstand: int, neue_po: bool = False,
 ) -> list[dict]:
     """Findet Teams, die gleichzeitig bzw. mit zu wenig Abstand in zwei Zeilen stehen.
     Ergebnis je Konflikt: teilnehmer, erste/zweite Zeile (mit richter_id), gleichzeitig.
-    Mit `neue_po` zählt der Hund statt des Teilnehmer-Eintrags (siehe _team_schluessel); `teilnehmer` ist dann
-    der Eintrag der früheren Zeile, die Zeilen tragen jeweils ihren eigenen."""
+    Mit `neue_po` zählt der Hund statt des Teilnehmer-Eintrags (db_stamm.gleicher_hund: Kennzeichnung bei beiden,
+    sonst Hundeführer + Rufname; paarweise, weil der Vergleich nicht transitiv ist); `teilnehmer` ist dann der
+    Eintrag der früheren Zeile, die Zeilen tragen jeweils ihren eigenen."""
     abstand = datetime.timedelta(minutes=mindestabstand)
-    je_team: dict[object, list[tuple[int, dict]]] = {}
+    eintraege: list[tuple[int, dict, tuple]] = []
+    merkmale_je_id: dict[object, tuple] = {}
     for richter_id, zeilen in zeilen_je_richter:
         for zeile in zeilen:
             if zeile["typ"] == "pruefung" and zeile.get("teilnehmer") is not None:
-                je_team.setdefault(_team_schluessel(zeile["teilnehmer"], neue_po), []).append((richter_id, zeile))
+                t = zeile["teilnehmer"]
+                if t["id"] not in merkmale_je_id:
+                    merkmale_je_id[t["id"]] = (t["id"], _hund_merkmale(t) if neue_po else None)
+                eintraege.append((richter_id, zeile, merkmale_je_id[t["id"]]))
+    eintraege.sort(key=lambda e: e[1]["start"])
     konflikte = []
-    for eintraege in je_team.values():
-        eintraege.sort(key=lambda e: e[1]["start"])
-        for i, (richter_a, a) in enumerate(eintraege):
-            for richter_b, b in eintraege[i + 1:]:
-                if b["start"] < a["ende"] + abstand:
-                    konflikte.append({
-                        "teilnehmer": a["teilnehmer"], "erste": {**a, "richter_id": richter_a},
-                        "zweite": {**b, "richter_id": richter_b}, "gleichzeitig": b["start"] < a["ende"],
-                    })
+    for i, (richter_a, a, team_a) in enumerate(eintraege):
+        for richter_b, b, team_b in eintraege[i + 1:]:
+            if b["start"] >= a["ende"] + abstand:
+                break  # nach Start sortiert: alle weiteren Zeilen liegen noch später
+            if _gleiches_team(team_a, team_b, neue_po):
+                konflikte.append({
+                    "teilnehmer": a["teilnehmer"], "erste": {**a, "richter_id": richter_a},
+                    "zweite": {**b, "richter_id": richter_b}, "gleichzeitig": b["start"] < a["ende"],
+                })
     return konflikte
 
 def zeitplan_ueberschneidungen(conn: sqlite3.Connection) -> list[dict]:
@@ -591,7 +592,7 @@ class _DkEntzerrer:
     """Arbeitsstand von _dk_bloecke_entzerren: der Plan (im Speicher), die schon
     festgelegten Blöcke (`fixiert`) und die Hilfen, mit denen ein einzelner DK-Block
     gesetzt wird. Der Plan muss vorher temporäre Eintrags-IDs tragen. Mit `neue_po` zählen
-    Überschneidungen je Hund (_team_schluessel), und auch Einzeldisziplin-Blöcke werden gesetzt."""
+    Überschneidungen je Hund (db_stamm.gleicher_hund), und auch Einzeldisziplin-Blöcke werden gesetzt."""
 
     def __init__(self, plan: dict[int, list[dict]], alle_teilnehmer: list[dict], uhrzeit_start, mindestabstand: int,
                  neue_po: bool = False):

@@ -2193,6 +2193,79 @@ class TestPdfExport(unittest.TestCase):
         self.assertIsNone(pdf_export._abbruch_grund_text({"abbruch": 1, "disqualifiziert": 1}, neue_po=True))
         self.assertIsNone(pdf_export._abbruch_grund_text({"abbruch": 0}, neue_po=True))
 
+    def _dk_pkt_zeile(self, datum: str) -> list[str]:
+        """DK LK 1 mit Teilbewertung (Trümmer nur Suche, Fläche ganz, Behältnis leer) - die Zeilen der
+        Tabelle „Pkt. Trümmer / Pkt. Fläche / Pkt. Behältnis / GESAMT“ auf Seite 2 des Bogens."""
+        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Teil", vorname="T", rufname_hund="H", art="DK", stufe=1, startnummer=1))
+        eintragen_ergebnis(self.conn, tid, "Trümmerfeld", 55, None)
+        eintragen_ergebnis(self.conn, tid, "Flächensuche", 50, 30)
+        setze_ergebnis_status(self.conn, tid, False, True, abbruch_grund="verletzung_hf")
+        pfad = self._pfad(f"bogen_teilpunkte_{datum}.pdf")
+        pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
+        seiten = PdfReader(pfad).pages
+        self.assertEqual(len(seiten), 2)
+        zeilen = [z.strip() for z in seiten[1].extract_text().splitlines()]
+        anfang = zeilen.index("GESAMT") + 1
+        return zeilen[anfang:anfang + 4]
+
+    def test_dk_teilbewertung_zeigt_teilpunkte_je_disziplin_ab_neuer_po(self):
+        """Marco 15.12.2026: ab der neuen PO stehen bei Teilbewertung die eingetragenen Teilpunkte in den
+        Pkt.-Zellen (leeres Feld zählt 0, „-“ ohne Eintrag), damit die GESAMT-Summe nachvollziehbar ist."""
+        self.assertEqual(self._dk_pkt_zeile("2027-01-01"), ["55", "80", "-", "135 (ABBR)"])
+
+    def test_dk_teilbewertung_vor_neuer_po_unveraendert(self):
+        # Bis 31.12.2026 bleibt eine nur teilweise erfasste Disziplin leer (R7 wie bisher).
+        self.assertEqual(self._dk_pkt_zeile("2026-12-31")[:2], ["80", "135 (ABBR)"])
+
+    def _ed_ergebnis(self, nachname: str, nr: int, suche: int, anzeige: int) -> None:
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname=nachname, vorname="A", rufname_hund="H", art="ED", stufe=1, disziplin="Trümmerfeld",
+            startnummer=nr))
+        eintragen_ergebnis(self.conn, tid, "Trümmerfeld", suche, anzeige)
+
+    def test_ergebnisliste_erklaert_geteilte_plaetze_und_suchpunkte_ab_neuer_po(self):
+        """Marco 15.12.2026 (neue PO 15.3): ein Satz unter der Tabelle, wenn Plätze geteilt sind oder die
+        Suchpunkte entschieden haben - Wortlaut wie unter der Auswertung am Bildschirm."""
+        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2027-01-01", ort="Köppern")
+        self._ed_ergebnis("Albers", 1, 60, 30)
+        self._ed_ergebnis("Brandt", 2, 60, 30)
+        self._ed_ergebnis("Claasen", 3, 55, 35)
+        self._ed_ergebnis("Dorn", 4, 50, 30)
+        self._ed_ergebnis("Ernst", 5, 50, 30)
+        for leistungsklasse in (None, "Trümmer LK 1"):
+            with self.subTest(leistungsklasse=leistungsklasse):
+                pfad = self._pfad("ergebnisliste_gleichstand.pdf")
+                pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad, leistungsklasse)
+                seiten = PdfReader(pfad).pages
+                self.assertEqual(len(seiten), 1)
+                text = " ".join(_text(pfad).split())
+                self.assertIn("Gleichstand auf Platz 1: A Albers (Nr. 1), A Brandt (Nr. 2) (90 Punkte, Suche 60) – "
+                              "nach der Prüfungsordnung ab 01.01.2027 teilen sie sich den Platz.", text)
+                self.assertIn("Gleichstand auf Platz 4: A Dorn (Nr. 4), A Ernst (Nr. 5) (80 Punkte, Suche 50)", text)
+                self.assertIn("Bei gleicher Punktzahl entschied die Suchleistung: A Albers (Nr. 1) und A Brandt "
+                              "(Nr. 2) (Suche 60) vor A Claasen (Nr. 3) (Suche 55).", text)
+                # Unter der Tabelle: nach der letzten Zeile.
+                self.assertLess(text.index("Ernst, A"), text.index("Gleichstand auf Platz 1"))
+
+    def test_ergebnisliste_gleichstand_saetze_nur_ab_neuer_po_und_nur_wenn_noetig(self):
+        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2026-12-31", ort="Köppern")
+        self._ed_ergebnis("Albers", 1, 60, 30)
+        self._ed_ergebnis("Claasen", 3, 55, 35)
+        self._ed_ergebnis("Zorn", 9, 50, 30)
+        pfad = self._pfad("ergebnisliste_alt.pdf")
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        text = _text(pfad)
+        self.assertNotIn("Suchleistung", text)  # bisherige PO: Stechen statt Suchpunkte
+        self.assertNotIn("Gleichstand", text)
+        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2027-01-01", ort="Köppern")
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        text = _text(pfad)
+        self.assertIn("Suchleistung", text)  # 2027: Albers vor Claasen nach Suchpunkten
+        self.assertNotIn("Gleichstand", text)  # kein Platz geteilt, Zorn allein mit 80
+        self.assertNotIn("Zorn (Nr. 9) (Suche", text)
+
 
 # --- Ausfüllbares Anmeldeformular (Nutzerwunsch 28.09.2026) ------------------------
 
@@ -2217,9 +2290,9 @@ class TestAnmeldeformular(unittest.TestCase):
         self._pypdf_logger.setLevel(self._pypdf_level)
         self.conn.close()
 
-    def _veranstaltung(self, kuerzel: list[str], meldestelle: str | None = None) -> None:
+    def _veranstaltung(self, kuerzel: list[str], meldestelle: str | None = None, datum: str = "2026-11-14") -> None:
         set_veranstaltung(
-            self.conn, verein="HSV Musterstadt e.V.", datum="2026-11-14", verband="Testverband",
+            self.conn, verein="HSV Musterstadt e.V.", datum=datum, verband="Testverband",
             meldestelle=meldestelle or self.MELDESTELLE, angebotene_pruefungen=pruefungen_als_text(kuerzel),
         )
 
@@ -2308,6 +2381,121 @@ class TestAnmeldeformular(unittest.TestCase):
             x1, y1, x2, y2 = (float(v) for v in annot.get_object()["/Rect"])
             # Unterer Rand mindestens 10 mm (28 pt), damit nichts im nicht bedruckbaren Bereich landet.
             self.assertTrue(0 < x1 < x2 <= breite and 28 < y1 < y2 <= hoehe, annot.get_object()["/T"])
+
+    def test_hinweis_je_hund_ab_neuer_po_ohne_zusaetzliche_hoehe(self):
+        """Neue PO 6.1 (Marco 15.12.2026): neben „Bitte ankreuzen!“ steht, was je Hund angekreuzt werden darf,
+        über den Gegenstandsfeldern der passende Hinweis - nur ab 01.01.2027, das Formular bleibt einseitig
+        und keine Zeile ist breiter als der Rahmen."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        alles = [p.kuerzel for p in ALLE_PRUEFUNGEN]
+        meldestelle = "\n".join(f"Zeile {i} der Meldestelle" for i in range(1, 7))
+        self._veranstaltung(alles, meldestelle=meldestelle)
+        alt_pfad = self._erzeugen("alt.pdf")
+        alt = " ".join(_text(alt_pfad).split())
+        self.assertNotIn(pdf_export.AF_PRUEFUNGEN_HINWEIS_2027, alt)
+        self.assertIn("nur den ersten Gegenstand angeben", alt)
+        self._veranstaltung(alles, meldestelle=meldestelle, datum="2027-01-01")
+        neu_pfad = self._erzeugen("neu.pdf")
+        reader = PdfReader(neu_pfad)
+        self.assertEqual(len(reader.pages), 1)
+        neu = " ".join(_text(neu_pfad).split())
+        self.assertIn(pdf_export.AF_PRUEFUNGEN_HINWEIS_2027, neu)
+        self.assertIn(pdf_export.AF_GEGENSTAENDE_HINWEIS_2027, neu)
+        self.assertNotIn("nur den ersten Gegenstand angeben", neu)
+        self.assertLessEqual(
+            pdf_export._af_textbreite("Bitte ankreuzen!", fett=True) + 8
+            + pdf_export._af_textbreite(pdf_export.AF_PRUEFUNGEN_HINWEIS_2027), pdf_export._AF_BREITE)
+        self.assertLessEqual(stringWidth(pdf_export.AF_GEGENSTAENDE_HINWEIS_2027, pdf_export._SCHRIFT,
+                                         pdf_export._AF_SCHRIFT - 1), pdf_export._AF_BREITE)
+        # Gleiche Höhe: alle Felder stehen an derselben Stelle wie im Formular der bisherigen PO; neu ist
+        # nur das zweite Gegenstandsfeld für LK 1 (Marco 16.12.2026), in der LK-1-Zeile neben dem ersten.
+        def rechtecke(pfad):
+            return {str(a.get_object()["/T"]): [round(float(v), 1) for v in a.get_object()["/Rect"]]
+                    for a in PdfReader(pfad).pages[0]["/Annots"]}
+        alt_felder, neu_felder = rechtecke(alt_pfad), rechtecke(neu_pfad)
+        lk1_2 = anmeldeformular_gegenstand_feld(1, 2)
+        self.assertEqual(set(neu_felder) - set(alt_felder), {lk1_2})
+        self.assertEqual({n: r for n, r in neu_felder.items() if n != lk1_2}, alt_felder)
+        lk1_1 = neu_felder[anmeldeformular_gegenstand_feld(1, 1)]
+        self.assertEqual(neu_felder[lk1_2][1::2], lk1_1[1::2])
+        self.assertEqual(neu_felder[lk1_2][::2], neu_felder[anmeldeformular_gegenstand_feld(2, 2)][::2])
+
+    def test_lk1_ab_neuer_po_zweites_gegenstandsfeld_und_hinweis(self):
+        """Marco 16.12.2026: ab 2027 hat LK 1 ein zweites Gegenstandsfeld (zwei Einzeldisziplinen in LK 1),
+        der Hinweis steht auch, wenn nur LK 1 angeboten ist; das Formular bleibt einseitig, auch mit langer
+        Meldestelle. Vor 2027 bleibt es bei einem Feld und ohne Hinweis."""
+        meldestelle = "\n".join(f"Zeile {i} der Meldestelle" for i in range(1, 41))
+        self._veranstaltung(["DK1", "ED1-Flächensuche", "ED1-Trümmerfeld"], meldestelle=meldestelle)
+        alt_pfad = self._erzeugen("lk1_alt.pdf")
+        self.assertEqual({f for f in PdfReader(alt_pfad).get_fields() if f.startswith("gegenstand_")},
+                         {anmeldeformular_gegenstand_feld(1, 1)})
+        self.assertNotIn("Einzeldisziplin", " ".join(_text(alt_pfad).split()))
+
+        self._veranstaltung(["DK1", "ED1-Flächensuche", "ED1-Trümmerfeld"], meldestelle=meldestelle,
+                            datum="2027-01-01")
+        neu_pfad = self._erzeugen("lk1_neu.pdf")
+        reader = PdfReader(neu_pfad)
+        self.assertEqual(len(reader.pages), 1)
+        self.assertEqual({f for f in reader.get_fields() if f.startswith("gegenstand_")},
+                         {anmeldeformular_gegenstand_feld(1, 1), anmeldeformular_gegenstand_feld(1, 2)})
+        self.assertIn(pdf_export.AF_GEGENSTAENDE_HINWEIS_2027, " ".join(_text(neu_pfad).split()))
+        for annot in reader.pages[0]["/Annots"]:
+            _, y1, _, _ = (float(v) for v in annot.get_object()["/Rect"])
+            self.assertGreater(y1, 28, annot.get_object()["/T"])
+
+    def test_rundlauf_zwei_einzeldisziplinen_ab_neuer_po(self):
+        """Marco 15.12.2026: echtes Formular ab 2027, zwei Einzeldisziplinen derselben LK angekreuzt -> zwei
+        Teilnehmer, erster Gegenstand an die erste Disziplin (Formularreihenfolge), zweiter an die zweite."""
+        from pypdf import PdfWriter
+
+        from db_import import importiere_anmeldeformular_pdf
+
+        self._veranstaltung([p.kuerzel for p in ALLE_PRUEFUNGEN], datum="2027-03-06")
+        writer = PdfWriter(clone_from=PdfReader(self._erzeugen()))
+        writer.update_page_form_field_values(writer.pages[0], {
+            "vorname": "Jörg", "nachname": "Müller", "rufname_hund": "Bello",
+            anmeldeformular_gegenstand_feld(2, 1): "Ball", anmeldeformular_gegenstand_feld(2, 2): "Leine",
+            ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "ED2-Flächensuche": "/Yes",
+            ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "ED2-Trümmerfeld": "/Yes",
+        }, auto_regenerate=False)
+        ausgefuellt = os.path.join(self.tmpdir, "zwei_ed.pdf")
+        with open(ausgefuellt, "wb") as datei:
+            writer.write(datei)
+
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [ausgefuellt])
+        self.assertEqual((ergebnis.importiert, ergebnis.fehler, ergebnis.uebersprungen), (2, [], []))
+        gegenstaende = {t["disziplin"]: (t["gegenstand_1"], t["gegenstand_1_disziplin"])
+                        for t in list_teilnehmer(self.conn)}
+        self.assertEqual(gegenstaende, {"Trümmerfeld": ("Ball", "Trümmerfeld"),
+                                        "Flächensuche": ("Leine", "Flächensuche")})
+
+    def test_rundlauf_zwei_einzeldisziplinen_lk1_ab_neuer_po(self):
+        """Marco 16.12.2026: zwei Einzeldisziplinen in LK 1 - der zweite Gegenstand kommt aus dem
+        zweiten LK-1-Feld des echten Formulars und gehört zur zweiten Disziplin."""
+        from pypdf import PdfWriter
+
+        from db_import import importiere_anmeldeformular_pdf
+
+        self._veranstaltung(["DK1", "ED1-Flächensuche", "ED1-Behältnisstrecke"], datum="2027-03-06")
+        writer = PdfWriter(clone_from=PdfReader(self._erzeugen()))
+        writer.update_page_form_field_values(writer.pages[0], {
+            "vorname": "Jörg", "nachname": "Müller", "rufname_hund": "Bello",
+            anmeldeformular_gegenstand_feld(1, 1): "Ball", anmeldeformular_gegenstand_feld(1, 2): "Leine",
+            ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "ED1-Flächensuche": "/Yes",
+            ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "ED1-Behältnisstrecke": "/Yes",
+        }, auto_regenerate=False)
+        ausgefuellt = os.path.join(self.tmpdir, "zwei_ed_lk1.pdf")
+        with open(ausgefuellt, "wb") as datei:
+            writer.write(datei)
+
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [ausgefuellt])
+        self.assertEqual((ergebnis.importiert, ergebnis.fehler, ergebnis.uebersprungen, ergebnis.hinweise),
+                         (2, [], [], []))
+        gegenstaende = {t["disziplin"]: (t["gegenstand_1"], t["gegenstand_1_disziplin"])
+                        for t in list_teilnehmer(self.conn)}
+        self.assertEqual(gegenstaende, {"Behältnisstrecke": ("Ball", "Behältnisstrecke"),
+                                        "Flächensuche": ("Leine", "Flächensuche")})
 
     def test_sehr_lange_meldestelle_wird_gekuerzt_statt_winzig(self):
         # Verifikation 28.09.2026, Befund 7b: höchstens 7 Zeilen, danach "…".

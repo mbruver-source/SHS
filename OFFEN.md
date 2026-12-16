@@ -39,8 +39,12 @@ je Hund), PO3 (DQ für alle Starts des Tages), PO4 (Abbruch immer mit Teilbewert
 umgesetzt, alle Fragen geklärt (Marco 15.12.2026; im PDF-Bogen ist die Eigengeruch-Anleitung der Behältnisstrecke
 aus Platzgründen gekürzt, der Online-Bogen zeigt den vollständigen Wortlaut, siehe `PO_01012027.md`). Marco 28.11.2026 entschieden: R10
 als Rückfrage, R14 und R18 als Hinweis, R16 nur als Handbuch-Hinweis (alle ausgeliefert mit 1.0.64);
-über die übrigen „nicht abgebildeten“ Regeln (R8, R15, R19, R20, R22, R23, R24) ist nicht entschieden; für Prüfungen
-ab 01.01.2027 entfallen R19 und R24 (neue PO). R14 (höchstens 2 Hunde je Hundeführer, jeder Hund nur in einer
+für Prüfungen ab 01.01.2027 entfallen R19 und R24 (neue PO); Marco 15.12.2026: R8, R15 und R23 bleiben bewusst
+nicht abgebildet, R20 (Suchzeiten) und R22 (Abgabe des Gegenstands) als Handbuch-Hinweis – damit ist im Katalog
+nichts mehr offen. Restpunkte der neuen PO (Marco 15./16.12.2026, umgesetzt, noch nicht ausgeliefert): Hinweis bei
+Freitagsprüfung vor 12:00 Uhr, Rückfrage bei Ummeldung in eine andere LK weniger als 6 Tage vorher, derselbe Hund
+vorrangig über die Chipnummer (ab 8 Ziffern), Anmeldeformular und Import mit zwei Einzeldisziplinen je Hund (LK 1
+mit zwei Gegenstandsfeldern), Teilpunkte auf dem Dreikampf-Bogen, Hinweis auf jeden geteilten Platz. R14 (höchstens 2 Hunde je Hundeführer, jeder Hund nur in einer
 Prüfung) ist am 28.11.2026 so geklärt und umgesetzt und gilt so nur für Prüfungen bis 31.12.2026; ab 01.01.2027
 erlaubt PO2 je Hund einen Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen.
 

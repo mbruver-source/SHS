@@ -84,6 +84,13 @@ Blätter, eins je Disziplin). Die Filter Art/LK, Start-Nr. und Bezahlt sowie das
 Zeile öffnet ein Menü mit denselben Aktionen wie die Knöpfe. "Rückgängig" (Strg+Z) nimmt das letzte
 Löschen von Teilnehmern oder "Alle Startnummern zurücksetzen…" zurück; "Ablageort öffnen" zeigt den
 Ordner des Bewertungsbogens.</p>
+<p><b>Derselbe Hund:</b> Ist bei zwei Meldungen eine Chip-Nr. mit mindestens 8 Ziffern eingetragen (nur die
+Ziffern zählen; eine Tätowiernummer wie "Täto …" oder "Tattoo …" gilt nie als Chip),
+entscheidet sie (gleich = derselbe Hund, verschieden = verschiedene Hunde); sonst erkennt das Programm
+den Hund an Hundeführer und Rufname. Das gilt für die Hinweise zu Mehrfachmeldungen, die Überschneidungen
+im Zeitplan und die Disqualifikation aller Starts eines Hundes.</p>
+<p><b>Ummeldung (Prüfungsordnung ab 01.01.2027):</b> Wird bei einem vorhandenen Teilnehmer die
+Leistungsklasse weniger als 6 Tage vor der Prüfung geändert, fragt das Programm beim Speichern nach.</p>
 
 <h3>Reiter "Formular-Import"</h3>
 <p>Das leere Formular erzeugst du auch hier mit "Leeres Anmeldeformular (PDF)…".</p>
@@ -94,7 +101,9 @@ genau eine Prüfung an und speichern es (nicht "Drucken → Als PDF", dabei gehe
 verloren). "Anmeldeformulare (PDF) importieren…" liest die zurückgeschickten Dateien ein,
 mehrere auf einmal; bereits vorhandene Meldungen werden übersprungen, abgelehnte Dateien mit
 Grund aufgelistet (z. B. mehrere Prüfungen angekreuzt oder eine im Termin nicht angebotene
-Prüfung).</p>
+Prüfung). Ab der Prüfungsordnung 2027 dürfen auch zwei verschiedene Einzeldisziplinen angekreuzt
+sein: Dann entstehen zwei Teilnehmer, jeder mit seinem Gegenstand (in derselben LK der erste an
+die erste, der zweite an die zweite Disziplin; LK 1 hat dafür zwei Gegenstandsfelder).</p>
 <p><b>Teilnehmerliste aus Excel:</b> "Leere Vorlage (CSV) speichern…" liefert die passenden
 Spalten; in Excel ausfüllen, als CSV speichern und mit "Teilnehmerliste einlesen (Excel/CSV)…" einlesen (denselben
 Knopf gibt es auch im Reiter "Teilnehmer"). Komma/Semikolon und die Excel-
@@ -130,6 +139,11 @@ hält den "Mindestabstand Team" ein, ab der Prüfungsordnung 2027 ebenso bei ein
 Einzeldisziplinen; steht ein Team doch doppelt (z. B. nach dem Verschieben),
 sind die Zeilen rot mit einem Warndreieck markiert und oben in der Seitenleiste aufgeführt.
 "Zeitplan (PDF)…" exportiert eine Seite je Richter.</p>
+<p><b>Prüfungsordnung ab 01.01.2027:</b> Die Suchzeit beträgt in allen Disziplinen in LK 1 5, in
+LK 2 6 und in LK 3 7 Minuten; die Dauer je Teilnehmer im Block (mit Anmeldung, Wechsel und
+Bewertung) bleibt frei wählbar. Liegt der Termin auf einem Freitag und beginnt der Zeitplan vor
+12:00 Uhr, steht über den Richter-Spalten ein Hinweis (Freitagsprüfungen frühestens ab 12:00 Uhr, nur
+zusammen mit Samstag und mit halber Teilnehmerzahl).</p>
 <p>Bei wenigen Richtern werden die Spalten breiter. "Groß anzeigen" oben rechts in einer Spalte
 zeigt nur diesen Richter über die ganze Breite, zum Ansehen und Einrichten (praktisch bei großer
 Schrift oder vielen Richtern); "Alle Richter zeigen" führt zurück.</p>
@@ -158,8 +172,8 @@ bleiben offen für die Teilbewertung (bei Prüfungen bis 31.12.2026 und Ungehors
 abgebrochene Disziplin leer lassen, sonst einen fehlenden Teil mit 0 eintragen).
 Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) gilt: Bei jedem Abbruch bleiben die
 bis dahin erreichten Punkte stehen, auch bei Ungehorsam; als Grund kommt "Fehlverhalten" hinzu.
-Eine Disqualifikation gilt dann für alle Starts desselben Hundes (gleicher Hundeführer und
-Rufname): Beim Speichern werden seine übrigen Starts mit disqualifiziert, die Statuszeile nennt
+Eine Disqualifikation gilt dann für alle Starts desselben Hundes (gleiche Chip-Nr., sonst gleicher
+Hundeführer und Rufname): Beim Speichern werden seine übrigen Starts mit disqualifiziert, die Statuszeile nennt
 sie. Zurücknehmen lässt sich die Disqualifikation nur je Start.
 Beim Schließen des Programms werden ungespeicherte Ergebnisse automatisch gespeichert.
 Das Suchfeld "Suche" findet Teilnehmer nach Name oder Hund; "Bewertungsbogen (PDF)…" erzeugt den
@@ -179,7 +193,8 @@ Stechen mit "Stechen-Sieger festlegen…" den Sieger wählen - er wird 1., die a
 Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) entfällt das Stechen: Bei gleicher
 Punktzahl entscheidet auf jedem Platz die höhere Suchleistung (beim Dreikampf die Summe der drei
 Suchleistungen), ein Hinweis unter der Tabelle erklärt die Reihenfolge. Sind auch die
-Suchpunkte gleich, teilen sich die Teams den Platz (der Hinweis nennt sie). Der Knopf
+Suchpunkte gleich, teilen sich die Teams den Platz (der Hinweis nennt jeden geteilten Platz,
+ebenso die Rangliste als PDF). Der Knopf
 "Stechen-Sieger festlegen…" fehlt dann.</p>
 
 <h3>Reiter "Übersicht"</h3>

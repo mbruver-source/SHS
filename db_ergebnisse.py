@@ -32,8 +32,9 @@ from shs_core import (
 
 from db_stamm import (
     datum_oder_none,
+    chip_schluessel,
     get_veranstaltung,
-    hund_schluessel,
+    hunde_gruppieren,
     lies_datum,
     list_teilnehmer,
     pruefungs_kuerzel,
@@ -160,24 +161,36 @@ def _teilnehmer_schluessel(zeile) -> tuple[str, str, str]:
     )
 
 
+def _gleicher_teilnehmer_in_kopie(kopie, eigen) -> bool:
+    """D-5: Ist die Zeile `kopie` (gleiche ID) derselbe Teilnehmer wie `eigen`? Erkannt wie „gleicher Hund“
+    (Marco 16.12.2026): Ist in beiden eine Kennzeichnung erfasst (db_stamm.chip_schluessel), entscheidet sie;
+    sonst Name samt Hund wie bisher (_teilnehmer_schluessel, auch bei leerem Rufnamen). Kopien älterer Versionen
+    ohne Spalte chip_nr vergleichen so weiter nach dem Namen."""
+    kopie, eigen = dict(kopie), dict(eigen)
+    chip_kopie, chip_eigen = chip_schluessel(kopie), chip_schluessel(eigen)
+    if chip_kopie and chip_eigen:
+        return chip_kopie == chip_eigen
+    return _teilnehmer_schluessel(kopie) == _teilnehmer_schluessel(eigen)
+
+
 def ergebnis_unterschiede(quelle: sqlite3.Connection, conn: sqlite3.Connection) -> list[dict]:
     """Vergleicht die Ergebnisse einer Kopie `quelle` mit dem Termin `conn` für Teilnehmer, die es
-    in beiden gibt (gleiche ID und gleicher Name samt Hund, Sicherheitskorrektur D-5). Je Teilnehmer
+    in beiden gibt (gleiche ID und derselbe Teilnehmer nach _gleicher_teilnehmer_in_kopie, Sicherheitskorrektur
+    D-5). Je Teilnehmer
     mit Unterschieden:
     {"teilnehmer_id", "name", "werte": [{"schluessel", "bezeichnung", "aktuell", "kopie"}]};
     `aktuell`/`kopie` sind Tupel der Spaltenwerte. Spalten, die die Kopie nicht kennt (ältere
     Programmversion), werden übersprungen. Sortiert nach Nachname, Vorname."""
     aus_kopie = {r["teilnehmer_id"]: dict(r) for r in quelle.execute("SELECT * FROM ergebnisse").fetchall()}
     aktuell = ergebnisse_je_teilnehmer(conn)
-    kopie_namen = {
-        r["id"]: _teilnehmer_schluessel(r)
-        for r in quelle.execute("SELECT id, nachname, vorname, rufname_hund FROM teilnehmer").fetchall()
-    }
+    # SELECT *: Kopien älterer Versionen haben nicht jede Spalte (chip_nr).
+    kopie_teilnehmer = {r["id"]: r for r in quelle.execute("SELECT * FROM teilnehmer").fetchall()}
     ergebnis = []
-    for t in conn.execute("SELECT id, nachname, vorname, rufname_hund FROM teilnehmer "
+    for t in conn.execute("SELECT id, nachname, vorname, rufname_hund, chip_nr FROM teilnehmer "
                           "ORDER BY nachname, vorname, id").fetchall():
         alt, neu = aus_kopie.get(t["id"]), aktuell.get(t["id"])
-        if alt is None or neu is None or kopie_namen.get(t["id"]) != _teilnehmer_schluessel(t):
+        kopie_t = kopie_teilnehmer.get(t["id"])
+        if alt is None or neu is None or kopie_t is None or not _gleicher_teilnehmer_in_kopie(kopie_t, t):
             continue
         werte = []
         for schluessel, (bezeichnung, spalten) in ERGEBNIS_WERTE.items():
@@ -213,10 +226,10 @@ def ergebnis_werte_wiederherstellen(
 
     def gleicher_teilnehmer(teilnehmer_id: int) -> bool:
         if teilnehmer_id not in gleich:
-            abfrage = "SELECT nachname, vorname, rufname_hund FROM teilnehmer WHERE id = ?"
+            abfrage = "SELECT * FROM teilnehmer WHERE id = ?"  # Kopie älterer Version: nicht jede Spalte
             kopie, eigen = (v.execute(abfrage, (teilnehmer_id,)).fetchone() for v in (quelle, conn))
             gleich[teilnehmer_id] = (kopie is not None and eigen is not None
-                                     and _teilnehmer_schluessel(kopie) == _teilnehmer_schluessel(eigen))
+                                     and _gleicher_teilnehmer_in_kopie(kopie, eigen))
         return gleich[teilnehmer_id]
 
     for teilnehmer_id, schluessel in auswahl:
@@ -398,8 +411,9 @@ def setze_ergebnis_status(
     shs_core.DQ_GRUENDE) gilt nur zusammen mit disqualifiziert.
 
     PO3 (neue PO 13, Marco 15.12.2026): Wird ein Hund in einer Prüfung ab der neuen PO
-    disqualifiziert, gilt das für alle seine Starts der Veranstaltung (gleicher Hundeführer und
-    Rufname, db_stamm.hund_schluessel): Sie werden mit demselben Grund mit disqualifiziert.
+    disqualifiziert, gilt das für alle seine Starts der Veranstaltung (gleiche Kennzeichnung, sonst
+    gleicher Hundeführer und Rufname, weitere_starts_des_hundes): Sie werden mit demselben Grund mit
+    disqualifiziert.
     Übertragen wird nur, wenn der Start NEU disqualifiziert wird (vorher nicht disqualifiziert);
     eine spätere Änderung an einem schon disqualifizierten Start (Grund, Abbruch) lässt die übrigen
     Starts in Ruhe, damit eine Rücknahme je Start hält (Verifikation 15.12.2026, A2). Mit
@@ -435,14 +449,15 @@ def setze_ergebnis_status(
     return weitere
 
 def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int) -> list[int]:
-    """PO3: IDs der übrigen teilnehmenden Meldungen desselben Hundes (db_stamm.hund_schluessel) in diesem
-    Termin; leer ohne Rufname."""
+    """PO3: IDs der übrigen teilnehmenden Meldungen desselben Hundes in diesem Termin, zusammengefasst wie bei PO2
+    (db_stamm.hunde_gruppieren: Kennzeichnung bei beiden, sonst Hundeführer + Rufname). Passt eine Meldung ohne
+    Kennzeichnung zu mehreren Hunden mit verschiedener Kennzeichnung, ist sie nicht eindeutig: Von ihr aus und auf
+    sie wird nichts übertragen, außer auf Meldungen ohne Kennzeichnung mit demselben Namen (Marco 16.12.2026)."""
     alle = list_teilnehmer(conn, nur_teilnehmende=True)
-    eigener = next((t for t in alle if t["id"] == teilnehmer_id), None)
-    schluessel = hund_schluessel(eigener) if eigener else None
-    if schluessel is None:
-        return []
-    return [t["id"] for t in alle if t["id"] != teilnehmer_id and hund_schluessel(t) == schluessel]
+    for gruppe in hunde_gruppieren(alle):
+        if any(t["id"] == teilnehmer_id for t in gruppe):
+            return [t["id"] for t in gruppe if t["id"] != teilnehmer_id]
+    return []
 
 @_mit_rollback
 def setze_stechen_sieger(conn: sqlite3.Connection, sieger_id: int | None, gruppe_ids: list[int]) -> None:

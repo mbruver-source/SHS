@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
 )
 
 from db import (
+    _zeitplan_startzeit,
+    datum_oder_none,
     add_zeitplan_pause,
     feste_pausenzeit,
     add_zeitplan_pause_bei_allen,
@@ -61,6 +63,7 @@ from db import (
     zeitplan_bezeichnung,
 )
 from desktop_darstellung import _farbe
+from shs_core import FREITAG_FRUEHESTER_BEGINN, freitag_beginn_zu_frueh
 from desktop_dialoge import PauseDialog, PruefungsblockDialog, VerteilenDialog
 from desktop_gemeinsam import zugaengliche_namen_setzen
 from desktop_gemeinsam import (
@@ -193,11 +196,22 @@ class ZeitplanTab(QWidget):
         self.status_label.setTextFormat(Qt.PlainText)  # S-1: enthält Pfade/Namen
         self.status_label.setWordWrap(True)
 
+        # Neue PO 8.2 (Marco 15.12.2026): Freitagsprüfung nicht vor 12:00 - nur Hinweis, keine
+        # Sperre; sichtbar nur ab der neuen PO, siehe _freitag_hinweis_aktualisieren.
+        self.freitag_hinweis = QLabel(
+            "Freitagsprüfung: Beginn laut Prüfungsordnung frühestens "
+            f"{FREITAG_FRUEHESTER_BEGINN.strftime('%H:%M')} Uhr."
+        )
+        self.freitag_hinweis.setTextFormat(Qt.PlainText)
+        self.freitag_hinweis.setWordWrap(True)
+        self.freitag_hinweis.setHidden(True)
+
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Zeitplan"))
         layout.addLayout(kopf_zeile)
         layout.addLayout(knopf_zeile)
         layout.addWidget(hinweis)
+        layout.addWidget(self.freitag_hinweis)
         layout.addLayout(inhalt_zeile, stretch=1)
         layout.addWidget(self.status_label)
 
@@ -383,6 +397,7 @@ class ZeitplanTab(QWidget):
         veranstaltung = get_veranstaltung(self.conn) or {}
         if not self.zeitplan_start.hasFocus():
             self.zeitplan_start.setText(veranstaltung.get("zeitplan_start") or "09:00")
+        self._freitag_hinweis_aktualisieren(veranstaltung)
 
         while self._spalten_layout.count():
             item = self._spalten_layout.takeAt(0)
@@ -428,6 +443,15 @@ class ZeitplanTab(QWidget):
                 )
         self._spalten_layout.addStretch()
         self._offene_starts_aktualisieren(konflikte, namen_je_richter)
+
+    def _freitag_hinweis_aktualisieren(self, veranstaltung: dict) -> None:
+        """Neue PO 8.2: Hinweis zeigen, wenn die Prüfung an einem Freitag (ab der neuen PO) vor
+        12:00 Uhr beginnt - gemessen an der gespeicherten Zeitplan-Startzeit."""
+        zu_frueh = freitag_beginn_zu_frueh(
+            datum_oder_none(veranstaltung.get("datum")), _zeitplan_startzeit(veranstaltung).time()
+        )
+        self.freitag_hinweis.setStyleSheet(f"color: {_farbe('warnung').name()};")
+        self.freitag_hinweis.setHidden(not zu_frueh)
 
     def _mindestabstand_speichern(self, wert: int) -> None:
         try:

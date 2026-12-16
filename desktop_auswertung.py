@@ -80,7 +80,6 @@ from shs_core import (
     ABBRUCH_TEXT,
     DISQUALIFIZIERT_ABK,
     DISQUALIFIZIERT_TEXT,
-    geteilter_platz_1,
     platz_text,
     stechen_gruppen,
     suchpunkte_entschieden,
@@ -473,6 +472,22 @@ class AuswertungTab(QWidget):
             " und ".join(_vorname_nachname(t.name) for t in teams) + f" (Suche {teams[0].suchpunkte})"
             for teams in plaetze.values())
 
+    @staticmethod
+    def _geteilte_plaetze(ergebnisse: list) -> list[tuple[str, int, list]]:
+        """PO1 (neue PO 15.3): (Leistungsklasse, Platz, Teams) für jeden Platz, den sich mehrere Bestandene
+        ohne Stechen teilen (gleiche Punkte und gleiche Suchpunkte) - auf allen Plätzen wie in der
+        Ergebnisliste-PDF (pdf_export._gleichstand_hinweise), nicht nur auf Platz 1 (Marco 16.12.2026)."""
+        plaetze: dict[tuple[str, int], list] = {}
+        for t in ergebnisse:
+            if t.bestanden and t.platzierung is not None and t.stechen is None:
+                plaetze.setdefault((t.leistungsklasse, t.platzierung), []).append(t)
+        return [
+            (lk, platz, teams)
+            for (lk, platz), teams in sorted(plaetze.items(),
+                                             key=lambda paar: (pruefung_sortierschluessel(paar[0][0]), paar[0][1]))
+            if len(teams) > 1
+        ]
+
     def _hinweise_setzen(self, fertig_gefiltert: list, ausstehend_gefiltert: list, offen_je_lk: dict[str, int]) -> None:
         """Hinweiszeilen unter der Tabelle: offene Starter, Stechen, Namen ohne Ergebnis."""
         von_je_lk = {t.leistungsklasse: t.von_startern for t in fertig_gefiltert}
@@ -499,12 +514,13 @@ class AuswertungTab(QWidget):
         # R2 (Durchsicht 28.11.2026): ab der neuen PO erklärt ein Satz, warum zwei Teilnehmer „1. von N“ tragen.
         if not stechen_gilt_fuer_veranstaltung(self.conn):
             # PO1 (neue PO 15.3, Marco 15.12.2026): bei gleicher Punktzahl entscheiden die Suchpunkte;
-            # Platz 1 teilen sich nur Teams, bei denen auch die gleich sind.
+            # einen Platz teilen sich nur Teams, bei denen auch die gleich sind - genannt wird jeder
+            # geteilte Platz, wie in der Ergebnisliste-PDF (Marco 16.12.2026).
             von_hinweise = [
-                f"Gleichstand auf Platz 1 in {lk}: " + ", ".join(self._stechen_bezeichnung(t) for t in g)
+                f"Gleichstand auf Platz {platz} in {lk}: " + ", ".join(self._stechen_bezeichnung(t) for t in g)
                 + f" ({g[0].gesamtpunkte} Punkte, Suche {g[0].suchpunkte}) – nach der Prüfungsordnung ab "
                 "01.01.2027 teilen sie sich den Platz."
-                for lk, g in geteilter_platz_1(self._fertig, pruefung_sortierschluessel).items() if lk in sichtbare_lk
+                for lk, platz, g in self._geteilte_plaetze(self._fertig) if lk in sichtbare_lk
             ] + [
                 f"Bei gleicher Punktzahl entschied die Suchleistung in {lk}: "
                 + "; ".join(self._suchpunkte_reihenfolge(g) for g in gruppen_lk) + "."

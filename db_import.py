@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 from db import (
     ALLE_DISZIPLINEN,
+    ALLE_PRUEFUNGEN,
     ANMELDEFORMULAR_HUENDIN,
     ANMELDEFORMULAR_KENNZEICHNUNG_CHIP,
     ANMELDEFORMULAR_KENNZEICHNUNG_TAETO,
@@ -27,11 +28,13 @@ from db import (
     NeuerTeilnehmer,
     add_teilnehmer,
     anmeldeformular_gegenstand_feld,
+    delete_teilnehmer,
     angebotene_pruefungen,
     get_teilnehmer,
     get_veranstaltung,
     kurzer_text,
     list_teilnehmer,
+    neue_po_gilt_fuer_veranstaltung,
     normalisiere_datum,
     pruefe_teilnehmer_werte,
     pruefung_bezeichnung,
@@ -93,12 +96,20 @@ _KEINE_ANGEBOTE_HINWEIS = (
 )
 
 
+#: Neue PO 6.1 (Marco 15.12.2026): Grund-Nachsatz, wenn die Kreuze im Formular ab 2027 nicht zulässig sind.
+_PO2027_MEHRERE_PRUEFUNGEN = "je Hund sind ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen möglich"
+
+
 # Nachtest 2 (N12, Marco 04.11.2026): ein konkreter Rat je Ablehnungsgrund, angezeigt in einer
 # eigenen Zeile unter dem Eintrag (app._import_ergebnis_melden). Erkannt wird der Grund an
 # seinem Text - die Texte entstehen alle in diesem Modul. Der allgemeine Abschnitt „Was tun?“
 # bleibt für alles Übrige.
 _RAT_JE_GRUND = (
     ("pypdf fehlt", None),  # Programmfehler, kein Rat an den Teilnehmer
+    # Neue PO 6.1 (Marco 15.12.2026): vor dem allgemeinen Eintrag, der Satz steht nur ab 2027 im Grund.
+    (_PO2027_MEHRERE_PRUEFUNGEN,
+     "Rat: Mit dem Teilnehmer klären, welche Prüfungen der Hund laufen soll (ein Dreikampf oder bis zu "
+     "zwei verschiedene Einzeldisziplinen), und ihn von Hand anlegen („Teilnehmer hinzufügen…“)."),
     ("mehrere Prüfungen angekreuzt",
      "Rat: Für jede weitere Prüfung ein eigenes Formular schicken lassen oder den Teilnehmer je "
      "Prüfung von Hand anlegen („Teilnehmer hinzufügen…“)."),
@@ -812,11 +823,29 @@ def _formular_angebot_pruefen(teilnehmer: NeuerTeilnehmer, angebotene: set[str])
         raise NichtAngebotenError(_nicht_angeboten_text(bezeichnung, formular=True))
 
 
-def _anmeldeformular_zu_teilnehmer(werte: dict) -> tuple[NeuerTeilnehmer, list[str]]:
-    """Setzt die Feldwerte eines ausgefüllten Anmeldeformulars in einen NeuerTeilnehmer um
-    (das Angebot prüft danach _formular_angebot_pruefen). Wirft ValueError mit einer für den
-    Nutzer verständlichen Begründung. Liefert zusätzlich die bei ED nicht übernommenen
-    Gegenstände (UX-Test U11)."""
+def _zwei_einzeldisziplinen(angekreuzt: list[str]) -> list | None:
+    """Neue PO 6.1 (Marco 15.12.2026): die beiden Prüfungen in Formularreihenfolge
+    (ALLE_PRUEFUNGEN), wenn genau zwei verschiedene Einzeldisziplinen angekreuzt sind, sonst None."""
+    if len(angekreuzt) != 2:
+        return None
+    pruefungen = [pruefung_nach_kuerzel(k) for k in angekreuzt]
+    if any(p is None or p.art != "ED" for p in pruefungen) or pruefungen[0].disziplin == pruefungen[1].disziplin:
+        return None
+    return sorted(pruefungen, key=ALLE_PRUEFUNGEN.index)
+
+
+#: Hinweis zum Import-Ergebnis: (Index des Teilnehmers, zu dem er gehört, oder None für die ganze Datei; Text).
+_FormularHinweis = tuple[int | None, str]
+
+
+def _anmeldeformular_zu_teilnehmer(werte: dict, neue_po: bool = False,
+                                   ) -> tuple[list[NeuerTeilnehmer], list[_FormularHinweis]]:
+    """Setzt die Feldwerte eines ausgefüllten Anmeldeformulars in Teilnehmer um (das Angebot
+    prüft danach _formular_angebot_pruefen). Wirft ValueError mit einer für den Nutzer
+    verständlichen Begründung. Liefert einen Teilnehmer je Prüfung - zwei nur ab der neuen PO
+    (`neue_po`) bei genau zwei verschiedenen Einzeldisziplinen - und Hinweise für das
+    Import-Ergebnis (nicht übernommene Gegenstände, UX-Test U11; fehlende Gegenstände), je mit
+    dem Teilnehmer, zu dem sie gehören: wird er als Dublette übersprungen, entfällt sein Hinweis."""
     if not any(feld in werte for feld in ANMELDEFORMULAR_TEXTFELDER):
         raise ValueError("die PDF ist kein SHS-Anmeldeformular (keine passenden Formularfelder)")
 
@@ -826,17 +855,102 @@ def _anmeldeformular_zu_teilnehmer(werte: dict) -> tuple[NeuerTeilnehmer, list[s
     ]
     if not angekreuzt:
         raise ValueError("keine Prüfung angekreuzt")
-    if len(angekreuzt) > 1:
+    zwei_ed = _zwei_einzeldisziplinen(angekreuzt) if neue_po else None
+    if len(angekreuzt) > 1 and zwei_ed is None:
         bezeichnungen = [
             p.bezeichnung if (p := pruefung_nach_kuerzel(k)) else k for k in angekreuzt
         ]
         raise ValueError(
-            f"mehrere Prüfungen angekreuzt ({', '.join(bezeichnungen)}) - je Formular ist "
-            "nur eine Prüfung möglich"
+            f"mehrere Prüfungen angekreuzt ({', '.join(bezeichnungen)}) - "
+            + (_PO2027_MEHRERE_PRUEFUNGEN if neue_po else "je Formular ist nur eine Prüfung möglich")
         )
+    if zwei_ed is not None:
+        return _zwei_einzeldisziplinen_zu_teilnehmern(werte, zwei_ed, neue_po)
     pruefung = pruefung_nach_kuerzel(angekreuzt[0])
     if pruefung is None:
         raise ValueError(f"unbekannte Prüfung {kurzer_text(angekreuzt[0])!r} angekreuzt")
+    teilnehmer = _formular_teilnehmer(werte, pruefung)
+    # Gegenstände nur aus dem Block der angekreuzten LK (LK n = n Gegenstände), als "frei"
+    # (DK) bzw. der ED-Disziplin zugeordnet (siehe unten).
+    gegenstaende = _formular_gegenstaende(werte, pruefung.stufe, neue_po)
+    hinweise: list[_FormularHinweis] = []
+    if pruefung.art != "ED" and len(gegenstaende) > pruefung.stufe:
+        # Ab der neuen PO hat der LK-1-Block ein zweites Feld, das nur für eine zweite
+        # Einzeldisziplin gedacht ist - der Dreikampf LK 1 hat einen Gegenstand (Marco 16.12.2026):
+        # den ersten ausgefüllten übernehmen, einen weiteren im Import-Ergebnis nennen.
+        ausgefuellt = [g for g in gegenstaende if g]
+        gegenstaende, verworfen = ausgefuellt[:pruefung.stufe], ausgefuellt[pruefung.stufe:]
+        if verworfen:
+            hinweise.append((0,
+                f"beim Dreikampf LK {pruefung.stufe} nur ein Gegenstand – übernommen „{kurzer_text(gegenstaende[0])}“, "
+                "nicht übernommen " + ", ".join(f"„{kurzer_text(g)}“" for g in verworfen)
+            ))
+    if pruefung.art == "ED":
+        # UX-Test 02.10.2026, U11: bei Einzeldisziplin gibt es genau einen Gegenstand - das
+        # Formular hat für LK 2/3 aber mehrere Felder. Nur den ersten ausgefüllten
+        # übernehmen und die übrigen im Import-Ergebnis nennen (statt später beim
+        # Bearbeiten eine Rückfrage auszulösen, die sie stillschweigend verwirft).
+        ausgefuellt = [g for g in gegenstaende if g]
+        verworfen = ausgefuellt[1:]
+        gegenstaende = ausgefuellt[:1]
+        if verworfen:
+            hinweise.append((0,
+                f"bei Einzeldisziplin nur ein Gegenstand – übernommen „{kurzer_text(gegenstaende[0])}“, "
+                "nicht übernommen " + ", ".join(f"„{kurzer_text(g)}“" for g in verworfen)
+            ))
+    for nummer, gegenstand in enumerate(gegenstaende, start=1):
+        setattr(teilnehmer, f"gegenstand_{nummer}", gegenstand)
+        # UX-Test 03.11.2026, X3: Bei ED gibt es nur die eine Disziplin - der Gegenstand gehört
+        # eindeutig zu ihr (wie im Teilnehmer-Dialog). "Frei" bleibt er nur bei DK, sonst
+        # meldet die Liste gleich nach dem Import "Gegenstand der Suchdisziplin nicht zugeordnet".
+        zuordnung = pruefung.disziplin if pruefung.art == "ED" and gegenstand else None
+        setattr(teilnehmer, f"gegenstand_{nummer}_disziplin", zuordnung)
+    return [teilnehmer], hinweise
+
+
+def _formular_gegenstaende(werte: dict, stufe: int, neue_po: bool = False) -> list[str | None]:
+    """Die Gegenstandsfelder des LK-Blocks `stufe` (LK n = n Felder, ab der neuen PO hat LK 1 zwei
+    für die zweite Einzeldisziplin, Marco 16.12.2026 - wie pdf_export._af_gegenstand_felder),
+    leere als None."""
+    anzahl = max(stufe, 2) if neue_po else stufe
+    return [_pdf_text(werte, anmeldeformular_gegenstand_feld(stufe, nummer)) or None
+            for nummer in range(1, anzahl + 1)]
+
+
+def _zwei_einzeldisziplinen_zu_teilnehmern(werte: dict, pruefungen: list, neue_po: bool = True,
+                                           ) -> tuple[list[NeuerTeilnehmer], list[_FormularHinweis]]:
+    """Neue PO 6.1 (Marco 15.12.2026): zwei Einzeldisziplinen auf einem Formular -> zwei Teilnehmer.
+    Gleiche LK: der erste ausgefüllte Gegenstand des LK-Blocks gehört zur ersten Disziplin (Reihenfolge
+    des Formulars), der zweite zur zweiten. Verschiedene LK: jede Disziplin bekommt den ersten ausgefüllten
+    Gegenstand ihres eigenen LK-Blocks. Fehlt einer, bleibt das Feld leer; der Hinweis nennt es, ebenso
+    übrige, nicht übernommene Gegenstände."""
+    erste, zweite = pruefungen
+    if erste.stufe == zweite.stufe:
+        ausgefuellt = [g for g in _formular_gegenstaende(werte, erste.stufe, neue_po) if g]
+        zugeteilt, verworfen = ausgefuellt[:2], ausgefuellt[2:]
+    else:
+        bloecke = [[g for g in _formular_gegenstaende(werte, p.stufe, neue_po) if g] for p in pruefungen]
+        zugeteilt = [block[0] if block else None for block in bloecke]
+        verworfen = [g for block in bloecke for g in block[1:]]
+    zugeteilt += [None] * (2 - len(zugeteilt))
+    teilnehmer_liste: list[NeuerTeilnehmer] = []
+    hinweise: list[_FormularHinweis] = []
+    for index, (pruefung, gegenstand) in enumerate(zip(pruefungen, zugeteilt)):
+        teilnehmer = _formular_teilnehmer(werte, pruefung)
+        teilnehmer.gegenstand_1 = gegenstand
+        teilnehmer.gegenstand_1_disziplin = pruefung.disziplin if gegenstand else None
+        teilnehmer_liste.append(teilnehmer)
+        if not gegenstand:
+            hinweise.append((index, f"kein Gegenstand für {pruefung.bezeichnung} angegeben – bitte nachtragen"))
+    if verworfen:
+        hinweise.append((None, "je Einzeldisziplin nur ein Gegenstand – nicht übernommen "
+                         + ", ".join(f"„{kurzer_text(g)}“" for g in verworfen)))
+    return teilnehmer_liste, hinweise
+
+
+def _formular_teilnehmer(werte: dict, pruefung) -> NeuerTeilnehmer:
+    """Die Personen- und Hundeangaben des Formulars als Teilnehmer für `pruefung`, noch ohne
+    Gegenstände (siehe _anmeldeformular_zu_teilnehmer)."""
     zeile = {spalte: _pdf_text(werte, feld) for feld, spalte in ANMELDEFORMULAR_TEXTFELDER.items()}
     zeile["art"], zeile["stufe"], zeile["disziplin"] = pruefung.art, str(pruefung.stufe), pruefung.disziplin or ""
 
@@ -860,35 +974,13 @@ def _anmeldeformular_zu_teilnehmer(werte: dict) -> tuple[NeuerTeilnehmer, list[s
     ):
         zeile["chip_nr"] = f"Täto {zeile['chip_nr']}"
 
-    teilnehmer = _csv_zeile_zu_teilnehmer(zeile)
-    # Gegenstände nur aus dem Block der angekreuzten LK (LK n = n Gegenstände), als "frei"
-    # (DK) bzw. der ED-Disziplin zugeordnet (siehe unten).
-    gegenstaende = [
-        _pdf_text(werte, anmeldeformular_gegenstand_feld(pruefung.stufe, nummer)) or None
-        for nummer in range(1, pruefung.stufe + 1)
-    ]
-    verworfen: list[str] = []
-    if pruefung.art == "ED":
-        # UX-Test 02.10.2026, U11: bei Einzeldisziplin gibt es genau einen Gegenstand - das
-        # Formular hat für LK 2/3 aber mehrere Felder. Nur den ersten ausgefüllten
-        # übernehmen und die übrigen im Import-Ergebnis nennen (statt später beim
-        # Bearbeiten eine Rückfrage auszulösen, die sie stillschweigend verwirft).
-        ausgefuellt = [g for g in gegenstaende if g]
-        verworfen = ausgefuellt[1:]
-        gegenstaende = ausgefuellt[:1]
-    for nummer, gegenstand in enumerate(gegenstaende, start=1):
-        setattr(teilnehmer, f"gegenstand_{nummer}", gegenstand)
-        # UX-Test 03.11.2026, X3: Bei ED gibt es nur die eine Disziplin - der Gegenstand gehört
-        # eindeutig zu ihr (wie im Teilnehmer-Dialog). "Frei" bleibt er nur bei DK, sonst
-        # meldet die Liste gleich nach dem Import "Gegenstand der Suchdisziplin nicht zugeordnet".
-        zuordnung = pruefung.disziplin if pruefung.art == "ED" and gegenstand else None
-        setattr(teilnehmer, f"gegenstand_{nummer}_disziplin", zuordnung)
-    return teilnehmer, verworfen
+    return _csv_zeile_zu_teilnehmer(zeile)
 
 
 def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -> CsvImportErgebnis:
     """Liest ausgefüllte Anmeldeformular-PDFs (siehe Kommentar oben) ein - eine Datei = eine
-    Meldung = ein Teilnehmer. Wie beim CSV-/OMA-Import bricht eine fehlerhafte Datei den
+    Meldung = ein Teilnehmer; ab der neuen PO (Veranstaltung ab 01.01.2027) bei zwei verschiedenen
+    Einzeldisziplinen zwei Teilnehmer (Marco 15.12.2026). Wie beim CSV-/OMA-Import bricht eine fehlerhafte Datei den
     Import nicht ab: sie wird mit "<Dateiname>: <Grund>" in `fehler` gemeldet, die übrigen
     werden trotzdem importiert. Bereits vorhandene Meldungen (gleicher Name, Hund, Art, LK
     und Disziplin - auch aus einer früheren Datei desselben Aufrufs) landen in
@@ -898,6 +990,7 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
         for t in list_teilnehmer(conn)
     }
     angebotene = {p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(conn))}
+    neue_po = neue_po_gilt_fuer_veranstaltung(conn)  # zwei Einzeldisziplinen je Formular erst ab 2027
     fehler: list[str] = []
     nicht_angeboten = False
     uebersprungen: list[str] = []
@@ -933,30 +1026,52 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
             fehler.append(f"{name}: die PDF enthält keine Formularfelder (kein ausfüllbares Anmeldeformular)")
             continue
         try:
-            teilnehmer, verworfen = _anmeldeformular_zu_teilnehmer(werte)
-            schluessel = _meldungs_schluessel(
-                teilnehmer.nachname, teilnehmer.vorname, teilnehmer.rufname_hund,
-                teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin,
-            )
-            if schluessel in vorhandene:
-                uebersprungen.append(
-                    f"{name}: {kurzer_text(teilnehmer.vorname)} {kurzer_text(teilnehmer.nachname)} mit "
-                    f"{kurzer_text(teilnehmer.rufname_hund)} ist bereits gemeldet"
+            teilnehmer_liste, datei_hinweise = _anmeldeformular_zu_teilnehmer(werte, neue_po)
+            # Ab der neuen PO bis zu zwei Teilnehmer je Formular (zwei Einzeldisziplinen): erst alle
+            # prüfen (Dublette, Angebot), dann anlegen - so wird ein Formular ganz oder gar nicht
+            # übernommen; eine schon gemeldete Disziplin wird übersprungen, die andere angelegt.
+            # add_teilnehmer committet je Teilnehmer selbst: scheitert der zweite (z. B.
+            # IntegrityError), wird der schon angelegte erste wieder gelöscht (Marco 16.12.2026).
+            neu: list[tuple[NeuerTeilnehmer, tuple]] = []
+            angelegt: set[int] = set()  # Indizes der neuen Teilnehmer - nur deren Hinweise zählen
+            for index, teilnehmer in enumerate(teilnehmer_liste):
+                schluessel = _meldungs_schluessel(
+                    teilnehmer.nachname, teilnehmer.vorname, teilnehmer.rufname_hund,
+                    teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin,
                 )
-                continue
-            _formular_angebot_pruefen(teilnehmer, angebotene)
-            add_teilnehmer(conn, teilnehmer)
+                if schluessel in vorhandene:
+                    zusatz = (f" ({pruefung_bezeichnung(teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin)})"
+                              if len(teilnehmer_liste) > 1 else "")
+                    uebersprungen.append(
+                        f"{name}: {kurzer_text(teilnehmer.vorname)} {kurzer_text(teilnehmer.nachname)} mit "
+                        f"{kurzer_text(teilnehmer.rufname_hund)} ist bereits gemeldet{zusatz}"
+                    )
+                    continue
+                _formular_angebot_pruefen(teilnehmer, angebotene)
+                neu.append((teilnehmer, schluessel))
+                angelegt.add(index)
+            angelegte_ids: list[int] = []
+            try:
+                for teilnehmer, _schluessel in neu:
+                    angelegte_ids.append(add_teilnehmer(conn, teilnehmer))
+            except BaseException:
+                for teilnehmer_id, (_teilnehmer, schluessel) in zip(angelegte_ids, neu):
+                    try:
+                        delete_teilnehmer(conn, teilnehmer_id)
+                    except Exception:  # noqa: BLE001 - der ursprüngliche Fehler geht vor
+                        vorhandene.add(schluessel)  # steht noch in der Datenbank: nicht erneut anlegen
+                        fehler.append(f"{name}: ein schon angelegter Teilnehmer dieses Formulars ließ sich "
+                                      "nicht wieder entfernen – bitte in der Teilnehmerliste prüfen")
+                raise
         except (ValueError, OverflowError, sqlite3.IntegrityError) as exc:
             fehler.append(f"{name}: {exc}")
             nicht_angeboten |= isinstance(exc, NichtAngebotenError)
             continue
-        vorhandene.add(schluessel)
-        importiert += 1
-        if verworfen:
-            hinweise.append(
-                f"{name}: bei Einzeldisziplin nur ein Gegenstand – übernommen „{kurzer_text(teilnehmer.gegenstand_1)}“, "
-                "nicht übernommen " + ", ".join(f"„{kurzer_text(g)}“" for g in verworfen)
-            )
+        if not neu:
+            continue
+        vorhandene.update(schluessel for _teilnehmer, schluessel in neu)
+        importiert += len(neu)
+        hinweise.extend(f"{name}: {text}" for index, text in datei_hinweise if index is None or index in angelegt)
     return CsvImportErgebnis(
         importiert=importiert, fehler=fehler, uebersprungen=uebersprungen,
         hinweise=_hinweise_ergaenzen(hinweise, nicht_angeboten),

@@ -55,6 +55,7 @@ from desktop_dialoge_basis import (
     _scrollflaeche,
     _speichern_vor_dem_schliessen,
 )
+from shs_core import UMMELDUNG_FRIST_TAGE, ummeldung_zu_spaet
 
 
 # UX-Test 02.10.2026, U3 (Rubrik ux_test_2026_10): Startgröße der Teilnehmer-Maske und
@@ -77,6 +78,11 @@ _MEHRERE_GEGENSTAENDE = re.compile(r"[,;/+&]|\s(und|oder|sowie|u\.)\s", re.IGNOR
 _KLAMMERZUSATZ = re.compile(r"\([^)]*\)")
 
 
+def _heute() -> datetime.date:
+    """Heutiges Datum für die Ummeldefrist (PO 6.1) - eigene Funktion, damit Tests sie ersetzen."""
+    return datetime.date.today()
+
+
 class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
     """Formular zum Erfassen und Bearbeiten eines Teilnehmers."""
 
@@ -96,6 +102,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # Geburtsdatum/Wurftag; fehlt oder ist es nicht lesbar, gilt das heutige Datum.
         self._stichtag = stichtag
         self._wurftag_gespeichert: str | None = None  # beim Bearbeiten: schon gespeicherter Wurftag (R10)
+        self._stufe_gespeichert: int | None = None  # beim Bearbeiten: gespeicherte Leistungsklasse (PO 6.1)
         # Rückruf speichern(dialog), siehe _speichern_vor_dem_schliessen.
         self._speichern = speichern
         # Bereits vergebene Startnummern (beim Bearbeiten ohne die eigene) - für
@@ -466,6 +473,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             self.startnummer_unbekannt.setChecked(True)
         self.art.setCurrentText(vorhandener["art"])
         self.stufe.setCurrentText(str(vorhandener["stufe"]))
+        self._stufe_gespeichert = vorhandener["stufe"]
         if vorhandener["disziplin"]:
             self.disziplin.setCurrentText(vorhandener["disziplin"])
         self.gegenstand_1.setText(vorhandener["gegenstand_1"] or "")
@@ -726,6 +734,24 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         self.wurftag.setFocus()
         return False
 
+    def _ummeldung_pruefen(self) -> bool:
+        """Neue PO 6.1 (Marco 15.12.2026): Wechsel der Leistungsklasse eines bestehenden Teilnehmers
+        weniger als UMMELDUNG_FRIST_TAGE Tage vor der Prüfung (auch am Prüfungstag und danach) nur
+        nach Rückfrage mit Vorgabe „Nein“, keine Sperre. Nur ab der neuen PO und mit lesbarem
+        Prüfungsdatum; neu angelegte Teilnehmer nicht."""
+        if self._stufe_gespeichert is None or int(self.stufe.currentText()) == self._stufe_gespeichert:
+            return True
+        if not ummeldung_zu_spaet(datum_oder_none(self._stichtag), _heute()):
+            return True
+        if _ja_nein(
+            self, "Ummeldung zu spät",
+            f"Ummeldung in eine andere Leistungsklasse laut Prüfungsordnung spätestens "
+            f"{UMMELDUNG_FRIST_TAGE} Tage vor der Prüfung. Trotzdem ändern?",
+        ):
+            return True
+        self.stufe.setFocus()
+        return False
+
     def _startnummer_frei_pruefen(self) -> bool:
         if self.startnummer_unbekannt.isChecked() or self.startnummer.value() not in self._vergebene_nummern:
             return True
@@ -855,10 +881,13 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         kuerzel = self._gewaehlte_pruefung()
         pruefung = pruefung_nach_kuerzel(kuerzel)
         name = pruefung.bezeichnung if pruefung else kuerzel
+        # Die Ummeldung zuletzt fragen: ein „Ja“ gefolgt von einer anderen gescheiterten Prüfung
+        # fragte sonst beim nächsten Speichern noch einmal (Verifikation 15.12.2026).
         if not (self._pruefung_angeboten_pruefen(kuerzel, name)
                 and self._startnummernbereich_pruefen(kuerzel, name)
                 and self._ed_gegenstaende_pruefen(kuerzel)
-                and self._gegenstand_zuordnung_pruefen()):
+                and self._gegenstand_zuordnung_pruefen()
+                and self._ummeldung_pruefen()):
             return
         if not _speichern_vor_dem_schliessen(self, self._speichern):
             return

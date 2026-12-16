@@ -32,8 +32,11 @@ from shs_core import (
     berechne_wertnote_ed,
     dq_code,
     dq_eintrag,
+    FREITAG_FRUEHESTER_BEGINN,
+    freitag_beginn_zu_frueh,
+    UMMELDUNG_FRIST_TAGE,
+    ummeldung_zu_spaet,
     platz_text,
-    geteilter_platz_1,
     stechen_gilt,
     stechen_gruppen,
     suchpunkte_entschieden,
@@ -269,6 +272,48 @@ class TestRangliste(unittest.TestCase):
         self.assertTrue(all(t.von_startern == 2 for t in rangliste))
 
 
+class TestNeuePOFreitagUndUmmeldung(unittest.TestCase):
+    """Neue PO 8.2 (Freitag nicht vor 12:00) und 6.1 (Ummeldung spätestens 6 Tage vorher),
+    Marco 15.12.2026: Hinweis bzw. Rückfrage, beides nur ab PO_2027_STICHTAG."""
+
+    FREITAG = datetime.date(2027, 1, 8)
+
+    def test_freitag_vor_zwoelf_uhr(self):
+        self.assertEqual(FREITAG_FRUEHESTER_BEGINN, datetime.time(12, 0))
+        self.assertEqual(self.FREITAG.weekday(), 4)
+        self.assertTrue(freitag_beginn_zu_frueh(self.FREITAG, datetime.time(9, 0)))
+        self.assertTrue(freitag_beginn_zu_frueh(self.FREITAG, datetime.time(11, 59)))
+        self.assertFalse(freitag_beginn_zu_frueh(self.FREITAG, datetime.time(12, 0)))
+        self.assertFalse(freitag_beginn_zu_frueh(self.FREITAG, datetime.time(13, 30)))
+
+    def test_freitag_nur_freitags_und_nur_neue_po(self):
+        self.assertEqual(datetime.date(2027, 1, 1).weekday(), 4)  # Stichtag selbst ist ein Freitag
+        self.assertTrue(freitag_beginn_zu_frueh(datetime.date(2027, 1, 1), datetime.time(9, 0)))
+        for tag in (datetime.date(2027, 1, 7), datetime.date(2027, 1, 9)):  # Do, Sa
+            self.assertFalse(freitag_beginn_zu_frueh(tag, datetime.time(9, 0)), tag)
+        self.assertEqual(datetime.date(2026, 12, 25).weekday(), 4)
+        self.assertFalse(freitag_beginn_zu_frueh(datetime.date(2026, 12, 25), datetime.time(9, 0)))
+        self.assertFalse(freitag_beginn_zu_frueh(None, datetime.time(9, 0)))
+        self.assertFalse(freitag_beginn_zu_frueh(self.FREITAG, None))
+
+    def test_ummeldung_frist(self):
+        self.assertEqual(UMMELDUNG_FRIST_TAGE, 6)
+        pruefung = datetime.date(2027, 3, 13)
+        tage_davor = lambda n: pruefung - datetime.timedelta(days=n)  # noqa: E731
+        self.assertFalse(ummeldung_zu_spaet(pruefung, tage_davor(30)))
+        self.assertFalse(ummeldung_zu_spaet(pruefung, tage_davor(6)))  # genau 6 Tage: noch rechtzeitig
+        self.assertTrue(ummeldung_zu_spaet(pruefung, tage_davor(5)))
+        self.assertTrue(ummeldung_zu_spaet(pruefung, pruefung))  # am Prüfungstag
+        self.assertTrue(ummeldung_zu_spaet(pruefung, tage_davor(-3)))  # danach
+
+    def test_ummeldung_nur_neue_po(self):
+        alt = datetime.date(2026, 12, 31)
+        self.assertFalse(ummeldung_zu_spaet(alt, alt))
+        self.assertFalse(ummeldung_zu_spaet(None, datetime.date(2027, 3, 13)))
+        # Stichtag: auch eine Prüfung am 01.01.2027 fragt, wenn heute zu nah dran ist.
+        self.assertTrue(ummeldung_zu_spaet(datetime.date(2027, 1, 1), datetime.date(2026, 12, 28)))
+
+
 class TestNeuePO2027OhneStechen(unittest.TestCase):
     """PO1 (PO_01012027.md, Marco 01.11.2026): ab der neuen PO entfällt das Stechen."""
 
@@ -295,22 +340,6 @@ class TestNeuePO2027OhneStechen(unittest.TestCase):
         self.assertEqual(platz_text(by_name["A"]), "1. von 3")
         self.assertEqual(stechen_gruppen(rangliste), {})
 
-    def test_geteilter_platz_1_nur_ohne_stechen_und_nur_bei_mehreren(self):
-        ohne = berechne_rangliste(self._gleichstand_um_platz_1(), set(), mit_stechen=False)
-        gruppen = geteilter_platz_1(ohne)
-        self.assertEqual({lk: [t.name for t in g] for lk, g in gruppen.items()}, {"ED LK 1 Trümmerfeld": ["A", "B"]})
-        # Mit Stechen (offen oder entschieden) und ohne Gleichstand: nichts zu melden.
-        self.assertEqual(geteilter_platz_1(berechne_rangliste(self._gleichstand_um_platz_1())), {})
-        self.assertEqual(geteilter_platz_1(berechne_rangliste(self._gleichstand_um_platz_1(), {"2"})), {})
-        eindeutig = [Teilnehmerergebnis("1", "A", "ED LK 1 Trümmerfeld", _wn(96)),
-                     Teilnehmerergebnis("2", "B", "ED LK 1 Trümmerfeld", _wn(90))]
-        self.assertEqual(geteilter_platz_1(berechne_rangliste(eindeutig, mit_stechen=False)), {})
-        # Gleichstand auf Platz 2 oder bei Nichtbestandenen zählt nicht.
-        zweiter = [Teilnehmerergebnis("1", "A", "ED LK 1 Trümmerfeld", _wn(99)),
-                   Teilnehmerergebnis("2", "B", "ED LK 1 Trümmerfeld", _wn(90)),
-                   Teilnehmerergebnis("3", "C", "ED LK 1 Trümmerfeld", _wn(90))]
-        self.assertEqual(geteilter_platz_1(berechne_rangliste(zweiter, mit_stechen=False)), {})
-
     def test_mit_stechen_unveraendert(self):
         rangliste = berechne_rangliste(self._gleichstand_um_platz_1())
         self.assertEqual({t.name: t.stechen for t in rangliste}, {"A": "offen", "B": "offen", "C": None})
@@ -335,7 +364,6 @@ class TestNeuePO2027OhneStechen(unittest.TestCase):
         rangliste = berechne_rangliste(teilnehmer, mit_stechen=False)
         self.assertEqual({t.name: t.platzierung for t in rangliste},
                          {"B": 1, "A": 2, "C": 3, "D": 3, "E": 5})
-        self.assertEqual(geteilter_platz_1(rangliste), {})
 
     def test_alte_po_ignoriert_suchpunkte(self):
         teilnehmer = [

@@ -251,6 +251,37 @@ def test_zeitplan_schreibfehler_beim_anzeigen_und_startzeit(qtbot, conn, monkeyp
     assert tab.status_label.text() != "Zeitplan-Startzeit gespeichert."
 
 
+@pytest.mark.parametrize("datum, start, erwartet", [
+    ("2027-01-08", "09:00", True),    # Freitag, neue PO
+    ("2027-01-08", "11:59", True),
+    ("2027-01-08", "12:00", False),
+    ("2027-01-09", "09:00", False),   # Samstag
+    ("2026-12-25", "09:00", False),   # Freitag, alte PO
+    ("", "09:00", False),             # ohne Datum
+])
+def test_zeitplan_freitag_hinweis_vor_zwoelf_uhr(qtbot, conn, datum, start, erwartet):
+    """Neue PO 8.2 (Marco 15.12.2026): Freitagsprüfung nicht vor 12:00 - Hinweis, keine Sperre."""
+    set_veranstaltung(conn, verein="V", datum=datum, zeitplan_start=start)
+    tab = ZeitplanTab(conn)
+    qtbot.addWidget(tab)
+    assert tab.freitag_hinweis.isHidden() is not erwartet
+    assert tab.freitag_hinweis.text() == "Freitagsprüfung: Beginn laut Prüfungsordnung frühestens 12:00 Uhr."
+
+
+def test_zeitplan_freitag_hinweis_folgt_der_startzeit(qtbot, conn):
+    set_veranstaltung(conn, verein="V", datum="2027-01-08", zeitplan_start="09:00")
+    tab = ZeitplanTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert tab.freitag_hinweis.isVisible()
+    tab.zeitplan_start.setText("12:30")
+    tab._start_speichern()
+    assert tab.freitag_hinweis.isHidden()
+    tab.zeitplan_start.setText("10:00")
+    tab._start_speichern()
+    assert tab.freitag_hinweis.isVisible()
+
+
 def test_zeitplan_kopf_in_zwei_zeilen(qtbot, conn):
     """Marco 05.11.2026 (nach 1.0.56): Die Kopfzeile des Zeitplans war bei Schrift „Sehr groß“
     breiter als ein 1536-px-Bildschirm. Die Knöpfe stehen jetzt in einer eigenen Zeile unter den

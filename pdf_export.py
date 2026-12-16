@@ -121,6 +121,7 @@ from shs_core import (
     dq_eintrag,
     neue_po_gilt,
     platz_text,
+    suchpunkte_entschieden,
 )
 
 # --- Schrift ------------------------------------------------------------------
@@ -806,6 +807,14 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
             _wert(sum(einzelpunkte[d]) if None not in einzelpunkte[d] else None) for d in ALLE_DISZIPLINEN
         ]
         grund_text = _abbruch_grund_text(ergebnis, _neue_po(veranstaltung))
+        if grund_text is not None and _neue_po(veranstaltung):
+            # Marco 15.12.2026: ab der neuen PO zeigen die Pkt.-Zellen bei Teilbewertung die
+            # eingetragenen Teilpunkte wie _teil_text (leeres Feld zählt 0, "-" ohne Eintrag),
+            # damit die GESAMT-Summe nachvollziehbar ist.
+            werte_zeile = [
+                "-" if einzelpunkte[d] == (None, None) else str(sum(v or 0 for v in einzelpunkte[d]))
+                for d in ALLE_DISZIPLINEN
+            ]
         if grund_text is not None:
             # R7: Teilbewertung - Summe der eingetragenen Punkte und Eintrag laut PO.
             summe = sum(v or 0 for d in ALLE_DISZIPLINEN for v in einzelpunkte[d])
@@ -1073,6 +1082,39 @@ def erstelle_behaeltnis_etiketten_pdf(
 
 # --- Ergebnisliste -----------------------------------------------------------
 
+def _gleichstand_hinweise(gruppe: list, startnummer_je_id: dict) -> list[str]:
+    """Marco 15.12.2026 (neue PO 15.3): Sätze unter der Tabelle einer Leistungsklasse, wenn sich
+    Bestandene einen Platz teilen (gleiche Punkte und gleiche Suchpunkte) oder die Suchpunkte über
+    die Reihenfolge entschieden haben - Wortlaut wie der Hinweis unter der Auswertung am Bildschirm, der
+    ebenfalls jeden geteilten Platz nennt (Marco 16.12.2026). Text bereits maskiert."""
+    def name(t) -> str:
+        nachname, _, vorname = t.name.partition(", ")
+        text = _p_wert(f"{vorname} {nachname}".strip())
+        nummer = startnummer_je_id.get(t.id)
+        return text + (f" (Nr. {_p_wert(nummer)})" if nummer is not None else "")
+
+    plaetze: dict[int, list] = {}
+    for t in gruppe:
+        if t.bestanden and t.platzierung is not None:
+            plaetze.setdefault(t.platzierung, []).append(t)
+    saetze = [
+        f"Gleichstand auf Platz {platz}: " + ", ".join(name(t) for t in teams)
+        + f" ({teams[0].gesamtpunkte} Punkte, Suche {teams[0].suchpunkte}) – nach der Prüfungsordnung ab "
+        "01.01.2027 teilen sie sich den Platz."
+        for platz, teams in sorted(plaetze.items()) if len(teams) > 1
+    ]
+    for gruppen in suchpunkte_entschieden(gruppe).values():
+        teile = []
+        for g in gruppen:
+            je_platz: dict = {}
+            for t in g:
+                je_platz.setdefault(t.platzierung, []).append(t)
+            teile.append(" vor ".join(" und ".join(name(t) for t in teams) + f" (Suche {teams[0].suchpunkte})"
+                                      for teams in je_platz.values()))
+        saetze.append("Bei gleicher Punktzahl entschied die Suchleistung: " + "; ".join(teile) + ".")
+    return saetze
+
+
 def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungsklasse: str | None = None) -> None:
     """Gerankte Ergebnisliste je Leistungsklasse (Platzierung, Startnummer, Name,
     Gesamtpunkte, Wertnote) - "nicht Bestanden"-Teilnehmer erscheinen ohne Platzzahl,
@@ -1085,6 +1127,7 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
     veranstaltung = get_veranstaltung(conn)
     fertig, ausstehend = berechne_auswertung(conn)
     startnummer_je_id = {str(t["id"]): t["startnummer"] for t in list_teilnehmer(conn)}
+    neue_po = _neue_po(veranstaltung)  # Gleichstand-Hinweise nur nach der PO ab 01.01.2027
 
     story: list = []
     titel = "Ergebnisliste"
@@ -1131,6 +1174,11 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
                 ("FONTSIZE", (0, 0), (-1, -1), 9),
             ]))
             story.append(tabelle)
+            if neue_po:
+                hinweise = _gleichstand_hinweise(gruppe, startnummer_je_id)
+                if hinweise:
+                    story.append(Spacer(1, 1 * mm))
+                    story.extend(Paragraph(f"<i>{satz}</i>", _HINWEIS) for satz in hinweise)
         offene = [t for t in ausstehend if leistungsklasse_label(t) == lk]
         if offene:
             # UX-Test 02.10.2026, K2: "Vorname Nachname; …" (siehe AuswertungTab).
@@ -2194,6 +2242,22 @@ _AF_MELDESTELLE_MAX_ZEILEN = 7  # darüber wird gekürzt (Schrift bliebe sonst u
 _AF_FELD_HINTERGRUND = colors.HexColor("#eef3fb")
 _AF_FELD_RAHMEN = colors.HexColor("#7f8fa9")
 
+#: Neue PO 6.1 (Marco 15.12.2026): neben „Bitte ankreuzen!“ im Formular ab dem 01.01.2027.
+AF_PRUEFUNGEN_HINWEIS_2027 = "Je Hund bis zu zwei Einzeldisziplinen oder einen Dreikampf ankreuzen."
+#: Ab dem 01.01.2027 statt des U11-Hinweises über den Gegenstandsfeldern, auch wenn nur LK 1
+#: angeboten ist (Marco 16.12.2026).
+AF_GEGENSTAENDE_HINWEIS_2027 = (
+    "Je Einzeldisziplin ein Gegenstand (bei zwei derselben LK in der Reihenfolge oben); "
+    "Dreikampf (DK): alle Felder, in LK 1 nur das erste."
+)
+
+
+def _af_gegenstand_felder(stufe: int, neue_po: bool) -> int:
+    """Gegenstandsfelder im Block der LK `stufe`: so viele, wie die LK Gegenstände hat. Ab der neuen
+    PO hat LK 1 ein zweites Feld für die zweite Einzeldisziplin (Marco 16.12.2026); dieselbe Regel
+    liest der Import (db_import._formular_gegenstaende)."""
+    return max(stufe, 2) if neue_po else stufe
+
 _AF_ERKLAERUNG = [
     "Mir ist bekannt, dass die Teilnahme ohne gültige Tollwutschutzimpfung des Hundes nicht "
     "erlaubt ist und die Teilnahme auf eigene Rechnung und Gefahr erfolgt.",
@@ -2442,11 +2506,16 @@ class _AnmeldeformularZeichner:
             wert(wert_x_rechts, y2 - 11, ort, wert_breite_rechts)
         self.y = unten
 
-    def pruefungen(self, angebot: list) -> None:
+    def pruefungen(self, angebot: list, neue_po: bool = False) -> None:
         """"Bitte ankreuzen!"-Kasten: je Art/Disziplin eine Reihe, je Leistungsklasse eine
-        Spalte (wie im bisherigen Word-Formular), nicht angebotene Prüfungen fehlen."""
+        Spalte (wie im bisherigen Word-Formular), nicht angebotene Prüfungen fehlen. Ab der neuen
+        PO (6.1, Marco 15.12.2026) steht rechts daneben, was je Hund angekreuzt werden darf -
+        in derselben Zeile, damit das Formular nicht höher wird."""
         self.y -= 12
         self.text(_AF_RAND, self.y - 9, "Bitte ankreuzen!", fett=True)
+        if neue_po:
+            self.text(_AF_RAND + _af_textbreite("Bitte ankreuzen!", fett=True) + 8, self.y - 9,
+                      AF_PRUEFUNGEN_HINWEIS_2027)
         self.y -= 13
         reihen: list[tuple] = []
         for p in angebot:
@@ -2469,14 +2538,20 @@ class _AnmeldeformularZeichner:
                 self.kreuz(ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + p.kuerzel, x + label_breite, y_kreuz, p.bezeichnung)
         self.y -= hoehe
 
-    def gegenstaende(self, stufen: list[int]) -> None:
+    def gegenstaende(self, stufen: list[int], neue_po: bool = False) -> None:
         """Je angebotener Leistungsklasse so viele Gegenstands-Felder, wie die LK
-        Gegenstände hat (LK 1: eins, LK 2: zwei, LK 3: drei)."""
+        Gegenstände hat (LK 1: eins, LK 2: zwei, LK 3: drei); ab der neuen PO hat LK 1 zwei
+        (_af_gegenstand_felder). Die Felder stehen in denselben drei Spalten wie bisher, das
+        zweite LK-1-Feld macht das Formular also nicht höher."""
         self.ueberschrift("Gegenstände")
-        if max(stufen, default=1) >= 2:
-            # UX-Test 02.10.2026, U11: bei Einzeldisziplin gibt es nur einen Gegenstand.
+        if neue_po or max(stufen, default=1) >= 2:
+            # UX-Test 02.10.2026, U11: bei Einzeldisziplin gibt es nur einen Gegenstand. Ab der neuen
+            # PO darf ein Hund zwei Einzeldisziplinen laufen; der Import ordnet bei derselben LK den
+            # zweiten Gegenstand der zweiten Disziplin zu (Marco 15.12.2026). Weil dann auch LK 1 zwei
+            # Felder hat, steht der Hinweis ab der neuen PO immer da (Marco 16.12.2026).
             self.text(
                 _AF_RAND, self.y - 8,
+                AF_GEGENSTAENDE_HINWEIS_2027 if neue_po else
                 "Bei Einzeldisziplin (Trümmer, Behältnisse, Fläche) nur den ersten Gegenstand angeben – "
                 "mehrere Gegenstände nur beim Dreikampf (DK).",
                 groesse=_AF_SCHRIFT - 1,
@@ -2488,7 +2563,7 @@ class _AnmeldeformularZeichner:
             segmente = [
                 _Feld(f"LK {stufe}:" if n == 1 else "", anmeldeformular_gegenstand_feld(stufe, n), feld_breite,
                       f"Gegenstand {n} für LK {stufe}")
-                for n in range(1, stufe + 1)
+                for n in range(1, _af_gegenstand_felder(stufe, neue_po) + 1)
             ]
             self._spalte(_AF_RAND, _AF_BREITE, segmente, label_breite)
             self.y -= _AF_ZEILE
@@ -2533,8 +2608,9 @@ def erstelle_anmeldeformular_pdf(conn: sqlite3.Connection, pfad: str) -> None:
         c.setAuthor(veranstaltung["verein"])
     z = _AnmeldeformularZeichner(c)
     z.titel_und_kopf(veranstaltung)
-    z.pruefungen(angebot)
-    z.gegenstaende(sorted({p.stufe for p in angebot}))
+    neue_po = _neue_po(veranstaltung)
+    z.pruefungen(angebot, neue_po)
+    z.gegenstaende(sorted({p.stufe for p in angebot}), neue_po)
 
     def adresse(praefix: str) -> tuple:
         return (

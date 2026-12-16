@@ -706,19 +706,23 @@ MAX_HUNDE_JE_HUNDEFUEHRER = 2
 
 def hundefuehrer_mit_zu_vielen_hunden(teilnehmer: list[dict]) -> list[tuple[str, int]]:
     """Hundeführer (Nachname + Vorname, ohne Groß-/Kleinschreibung, Leerraum und Unicode-Schreibweise), die mit
-    mehr als MAX_HUNDE_JE_HUNDEFUEHRER verschiedenen Hunden (Rufname) gemeldet sind, als [("Vorname Nachname", n)].
-    Dieselbe Person mit demselben Hund in mehreren Prüfungen zählt als ein Hund. Übergeben werden die
-    teilnehmenden Teilnehmer (list_teilnehmer mit nur_teilnehmende=True). Reiner Hinweis, nichts wird gesperrt."""
+    mehr als MAX_HUNDE_JE_HUNDEFUEHRER verschiedenen Hunden gemeldet sind, als [("Vorname Nachname", n)]. Die Hunde
+    erkennt hunde_gruppieren (Kennzeichnung, sonst Rufname; Marco 16.12.2026): Dieselbe Person mit demselben Hund in
+    mehreren Prüfungen zählt als ein Hund, zwei verschiedene Chips unter einem Rufnamen als zwei. Eine Gruppe
+    ohne Kennzeichnung, die nicht eindeutig zu einem Hund mit Kennzeichnung passt, zählt wie bei PO2 als eigener
+    Hund (Marco 16.12.2026). Übergeben werden die teilnehmenden Teilnehmer (list_teilnehmer mit
+    nur_teilnehmende=True). Reiner Hinweis, nichts wird gesperrt."""
     def norm(text) -> str:
         return " ".join(unicodedata.normalize("NFC", text or "").split()).casefold()
 
-    hunde: dict[tuple[str, str], set[str]] = {}
+    hund_je_meldung = {id(t): nr for nr, gruppe in enumerate(hunde_gruppieren(teilnehmer)) for t in gruppe}
+    hunde: dict[tuple[str, str], set[int]] = {}
     namen: dict[tuple[str, str], str] = {}
     for t in teilnehmer:
-        if not norm(t.get("rufname_hund")):
-            continue  # ohne Rufname lässt sich kein Hund zählen (wie in hunde_in_mehreren_pruefungen)
+        if hund_je_meldung.get(id(t)) is None:
+            continue  # kein erkennbarer Hund: ohne Rufname und Kennzeichnung
         schluessel = (norm(t.get("nachname")), norm(t.get("vorname")))
-        hunde.setdefault(schluessel, set()).add(norm(t.get("rufname_hund")))
+        hunde.setdefault(schluessel, set()).add(hund_je_meldung[id(t)])
         namen.setdefault(schluessel, f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip())
     return sorted(((namen[k], len(h)) for k, h in hunde.items() if len(h) > MAX_HUNDE_JE_HUNDEFUEHRER),
                   key=lambda eintrag: eintrag[0].casefold())
@@ -732,6 +736,83 @@ def hund_schluessel(t: dict) -> tuple[str, str, str] | None:
     if not norm(t.get("rufname_hund")):
         return None
     return norm(t.get("nachname")), norm(t.get("vorname")), norm(t.get("rufname_hund"))
+
+#: Marco 16.12.2026: Eine Kennzeichnung zählt erst ab so vielen Ziffern; Platzhalter wie "0", "folgt" oder eine
+#: kurze Tätowiernummer erkennen keinen Hund (dann entscheiden Hundeführer + Rufname).
+MIN_ZIFFERN_KENNZEICHNUNG = 8
+
+#: Anfänge, an denen eine Tätowiernummer erkannt wird (nach casefold, längste zuerst). Der Import schreibt
+#: "Täto ..."; von Hand getippte Schreibweisen gelten ebenso (Marco 16.12.2026).
+TAETO_PRAEFIXE = ("tätowiernummer", "tätowierung", "tätowiert", "tattoo", "tätto", "tatto", "taeto", "täto",
+                  "tato")
+
+def chip_schluessel(t: dict) -> str | None:
+    """Kennzeichnung (chip_nr) zum Vergleichen, ohne Groß-/Kleinschreibung und Unicode-Schreibweise; None, wenn
+    keine erfasst ist oder sie weniger als MIN_ZIFFERN_KENNZEICHNUNG Ziffern enthält. Bei einer Chipnummer zählen
+    nur die Ziffern (Marco 16.12.2026: "Chip 276 098 ..." = "276-098-..."). Eine Tätowiernummer (beginnt mit einer
+    Schreibweise aus TAETO_PRAEFIXE, z. B. "Täto", "Tato", "Tattoo") ergibt "täto" + Buchstaben und Ziffern danach
+    und ist so nie gleich einer Chipnummer mit denselben Ziffern."""
+    text = unicodedata.normalize("NFC", str(t.get("chip_nr") or "")).casefold()
+    ziffern = "".join(z for z in text if z.isdigit())
+    if len(ziffern) < MIN_ZIFFERN_KENNZEICHNUNG:
+        return None
+    rest = text.lstrip()
+    for praefix in TAETO_PRAEFIXE:
+        if rest.startswith(praefix):
+            return "täto" + "".join(z for z in rest[len(praefix):] if z.isalnum())
+    return ziffern
+
+def _hund_merkmale(t: dict) -> tuple[str | None, tuple[str, str, str] | None]:
+    return chip_schluessel(t), hund_schluessel(t)
+
+def _gleiche_merkmale(a: tuple, b: tuple) -> bool:
+    (chip_a, name_a), (chip_b, name_b) = a, b
+    if chip_a and chip_b:
+        return chip_a == chip_b
+    return name_a is not None and name_a == name_b
+
+def gleicher_hund(a: dict, b: dict) -> bool:
+    """Sind zwei Meldungen derselbe Hund (PO2, PO3, Zeitplan; Marco 15.12.2026)? Ist bei beiden eine
+    Kennzeichnung erfasst, entscheidet sie allein (gleich = derselbe Hund, auch bei anderer Schreibweise oder
+    fehlendem Rufname; verschieden = verschiedene Hunde). Sonst wie bisher Hundeführer + Rufname
+    (hund_schluessel). Nicht transitiv: Meldung ohne Chip passt zu zwei Meldungen mit verschiedenem Chip."""
+    return _gleiche_merkmale(_hund_merkmale(a), _hund_merkmale(b))
+
+def hunde_gruppieren(teilnehmer: list[dict]) -> list[list[dict]]:
+    """Fasst Meldungen zu Hunden zusammen (gleicher_hund), in der Reihenfolge der ersten Meldung. Meldungen mit
+    Kennzeichnung bilden je Kennzeichnung einen Hund. Eine Meldung ohne Kennzeichnung kommt zu dem Hund mit
+    Kennzeichnung, zu dem Hundeführer + Rufname passen; passen sie zu keinem oder zu mehreren (verschiedene
+    Chips, nicht eindeutig), bildet sie mit den übrigen solchen Meldungen gleichen Namens einen eigenen Hund.
+    Meldungen ohne Kennzeichnung und ohne Rufname fehlen (nicht zuzuordnen)."""
+    gruppen: list[list[dict]] = []
+    je_chip: dict[str, int] = {}
+    chips_je_name: dict[tuple[str, str, str], set[int]] = {}
+    for t in teilnehmer:
+        chip, name = _hund_merkmale(t)
+        if chip:
+            if chip not in je_chip:
+                je_chip[chip] = len(gruppen)
+                gruppen.append([])
+            gruppen[je_chip[chip]].append(t)
+            if name is not None:
+                chips_je_name.setdefault(name, set()).add(je_chip[chip])
+    ohne_chip: dict[tuple[str, str, str], int] = {}
+    for t in teilnehmer:
+        chip, name = _hund_merkmale(t)
+        if chip or name is None:
+            continue
+        passende = chips_je_name.get(name, set())
+        if len(passende) == 1:
+            gruppen[next(iter(passende))].append(t)
+            continue
+        if name not in ohne_chip:
+            ohne_chip[name] = len(gruppen)
+            gruppen.append([])
+        gruppen[ohne_chip[name]].append(t)
+    reihenfolge = {id(t): i for i, t in enumerate(teilnehmer)}
+    for gruppe in gruppen:
+        gruppe.sort(key=lambda t: reihenfolge[id(t)])
+    return sorted(gruppen, key=lambda g: reihenfolge[id(g[0])])
 
 #: PO2 (neue PO 6.1, Marco 15.12.2026): je Hund höchstens zwei Meldungen in Einzeldisziplinen.
 MAX_ED_JE_HUND_2027 = 2
@@ -748,24 +829,22 @@ def _meldungen_unzulaessig(meldungen: list[dict], neue_po: bool) -> bool:
     return len(disziplinen) > MAX_ED_JE_HUND_2027 or len(set(disziplinen)) < len(disziplinen)
 
 def hunde_in_mehreren_pruefungen(teilnehmer: list[dict], neue_po: bool = False) -> list[tuple[str, str, int]]:
-    """Hunde (Hundeführer + Rufname, hund_schluessel), die öfter gemeldet sind als erlaubt, als
-    [("Rufname", "Vorname Nachname", n)]. Alte PO (Marco 28.11.2026): Ein Team startet an einem Prüfungstag nur in
-    einer Prüfung (ein Dreikampf zählt als eine Prüfung, jede ED-Disziplin als eigene). Neue PO (`neue_po`, 6.1,
-    Marco 15.12.2026): ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen, keine Mischung. Übergeben
-    werden die teilnehmenden Teilnehmer; jeder Eintrag ist eine Meldung für eine Prüfung."""
-    meldungen: dict[tuple[str, str, str], list[dict]] = {}
-    anzeige: dict[tuple[str, str, str], tuple[str, str]] = {}
-    for t in teilnehmer:
-        schluessel = hund_schluessel(t)
-        if schluessel is None:
+    """Hunde (hunde_gruppieren: Kennzeichnung, sonst Hundeführer + Rufname), die öfter gemeldet sind als erlaubt,
+    als [("Rufname", "Vorname Nachname", n)] mit Rufname und Hundeführer der ersten Meldung mit Rufname (Marco
+    16.12.2026: bei gleichem Chip kann der Rufname einer Meldung fehlen), sonst der ersten Meldung. Alte PO (Marco
+    28.11.2026): Ein Team startet an einem Prüfungstag nur in einer Prüfung (ein Dreikampf zählt als eine Prüfung,
+    jede ED-Disziplin als eigene). Neue PO (`neue_po`, 6.1, Marco 15.12.2026): ein Dreikampf oder bis zu zwei
+    verschiedene Einzeldisziplinen, keine Mischung. Übergeben werden die teilnehmenden Teilnehmer; jeder Eintrag
+    ist eine Meldung für eine Prüfung."""
+    ergebnis = []
+    for meldungen in hunde_gruppieren(teilnehmer):
+        if not _meldungen_unzulaessig(meldungen, neue_po):
             continue
-        meldungen.setdefault(schluessel, []).append(t)
-        anzeige.setdefault(schluessel, (
-            " ".join((t.get("rufname_hund") or "").split()),
-            f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip()))
-    return sorted(((anzeige[k][0], anzeige[k][1], len(m)) for k, m in meldungen.items()
-                   if _meldungen_unzulaessig(m, neue_po)),
-                  key=lambda eintrag: (eintrag[1].casefold(), eintrag[0].casefold()))
+        erste = next((m for m in meldungen if (m.get("rufname_hund") or "").strip()), meldungen[0])
+        ergebnis.append((" ".join((erste.get("rufname_hund") or "").split()),
+                         f"{(erste.get('vorname') or '').strip()} {(erste.get('nachname') or '').strip()}".strip(),
+                         len(meldungen)))
+    return sorted(ergebnis, key=lambda eintrag: (eintrag[1].casefold(), eintrag[0].casefold()))
 
 def hunde_hinweis(teilnehmer: list[dict], neue_po: bool = False) -> str | None:
     """Hinweistext zu hundefuehrer_mit_zu_vielen_hunden und hunde_in_mehreren_pruefungen für die Teilnehmerliste

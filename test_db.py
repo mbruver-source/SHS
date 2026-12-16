@@ -3064,6 +3064,129 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
         self.assertEqual(hunde_in_mehreren_pruefungen(teilnehmer), [])
         self.assertIsNone(hunde_hinweis(teilnehmer))
 
+    def _c(self, nachname, vorname, hund, chip, art="ED"):
+        return {**self._t(nachname, vorname, hund, art), "chip_nr": chip}
+
+    def test_gleicher_hund_nach_kennzeichnung(self):
+        """Marco 15.12.2026: Ist bei beiden Meldungen eine Kennzeichnung erfasst, entscheidet sie (Schreibweise
+        egal); fehlt sie bei einer, gilt Hundeführer + Rufname."""
+        from db_stamm import chip_schluessel, gleicher_hund
+
+        self.assertEqual(chip_schluessel({"chip_nr": " 999-000.000 0001 "}), "9990000000001")
+        self.assertEqual(chip_schluessel({"chip_nr": "Täto AB 1234-5678"}), "tätoab12345678")
+        # Marco 16.12.2026: unter 8 Ziffern (Platzhalter, kurze Tätowiernummer) zählt die Kennzeichnung nicht.
+        for leer in (None, "", "  ", " - ", "0", "folgt", "unbekannt", "Täto AB 123", "1234567", "Täto 1234-567"):
+            with self.subTest(leer=leer):
+                self.assertIsNone(chip_schluessel({"chip_nr": leer}))
+        self.assertEqual(chip_schluessel({"chip_nr": "1234 5678"}), "12345678")
+        # Gleicher Chip: derselbe Hund, auch bei anderem Namen und ohne Rufname.
+        self.assertTrue(gleicher_hund(self._c("Meier", "Ina", "Rex", "999 000 000 0001"),
+                                      self._c("Maier", "Ina", "", "999-000-000-0001")))
+        self.assertTrue(gleicher_hund(self._c("A", "B", "x", "ab12345678"), self._c("C", "D", "y", "AB 1234 5678")))
+        # Marco 16.12.2026: Bei Chipnummern zählen nur die Ziffern, Wörter wie "Chip" oder "Nr." fallen weg.
+        for schreibweise in ("Chip 276098106123456", "276098106123456", "276-098-106-123-456",
+                             "Chip-Nr. 276 098 106 123 456"):
+            with self.subTest(schreibweise=schreibweise):
+                self.assertEqual(chip_schluessel({"chip_nr": schreibweise}), "276098106123456")
+        self.assertIsNone(chip_schluessel({"chip_nr": "Chip Nr. 1234567"}))
+        # Tätowiernummern bleiben von Chips getrennt, auch bei denselben Ziffern.
+        self.assertEqual(chip_schluessel({"chip_nr": "Täto 1234 5678"}), "täto12345678")
+        self.assertFalse(gleicher_hund(self._c("Meier", "Ina", "Rex", "Täto 12345678"),
+                                       self._c("Meier", "Ina", "Rex", "12345678")))
+        # Marco 16.12.2026: von Hand getippte Schreibweisen gelten ebenfalls als Tätowiernummer.
+        for schreibweise in ("Tato 1234 5678", "Taeto 12345678", "Tattoo 1234-5678", "TATTO 12345678",
+                             "Tätowiernummer 12345678", "Tätowierung: 1234 5678", "  täto12345678"):
+            with self.subTest(schreibweise=schreibweise):
+                self.assertEqual(chip_schluessel({"chip_nr": schreibweise}), "täto12345678")
+                self.assertFalse(gleicher_hund(self._c("Meier", "Ina", "Rex", schreibweise),
+                                               self._c("Meier", "Ina", "Rex", "12345678")))
+        self.assertTrue(gleicher_hund(self._c("Meier", "Ina", "Rex", "Tattoo 12345678"),
+                                      self._c("Kurz", "Ole", "Rex", "Täto 1234 5678")))
+        # Platzhalter bei beiden: Hundeführer + Rufname entscheiden, nicht der gleiche Platzhalter.
+        for platzhalter in ("0", "folgt", "unbekannt", "Täto 123"):
+            with self.subTest(platzhalter=platzhalter):
+                self.assertFalse(gleicher_hund(self._c("Meier", "Ina", "Rex", platzhalter),
+                                               self._c("Huber", "Eva", "Bea", platzhalter)))
+                self.assertTrue(gleicher_hund(self._c("Meier", "Ina", "Rex", platzhalter),
+                                              self._c("Meier", "Ina", "Rex", "9990000000002")))
+        # Verschiedener Chip bei gleichem Hundeführer + Rufname: verschiedene Hunde.
+        self.assertFalse(gleicher_hund(self._c("Meier", "Ina", "Rex", "9990000000001"),
+                                       self._c("Meier", "Ina", "Rex", "9990000000002")))
+        # Chip nur bei einer Meldung: Hundeführer + Rufname entscheiden.
+        mit = self._c("Meier", "Ina", "Rex", "9990000000001")
+        for ohne_chip in (self._t("meier", "ina", "REX "), self._c("Meier", "Ina", "Rex", " ")):
+            self.assertTrue(gleicher_hund(mit, ohne_chip))
+            self.assertTrue(gleicher_hund(ohne_chip, mit))
+        self.assertFalse(gleicher_hund(mit, self._t("Maier", "Ina", "Rex")))
+        self.assertFalse(gleicher_hund(self._t("Meier", "Ina", ""), self._t("Meier", "Ina", "")))
+
+    def test_po2_mehrfachmeldung_nach_kennzeichnung(self):
+        """PO2 mit Kennzeichnung (Marco 15.12.2026): gleicher Chip trotz anderer Schreibweise = ein Hund,
+        verschiedener Chip bei gleichem Namen = zwei Hunde, Chip nur bei einer Meldung = Name entscheidet."""
+        from db import hunde_in_mehreren_pruefungen
+        from db_stamm import hunde_gruppieren
+
+        gleicher_chip = [self._c("Meier", "Ina", "Rex", "9990000000001"),
+                         self._c("Maier", "Ina", "Rexi", "999 000 000 0001")]
+        self.assertEqual(hunde_in_mehreren_pruefungen(gleicher_chip), [("Rex", "Ina Meier", 2)])
+        verschiedene_chips = [self._c("Meier", "Ina", "Rex", "9990000000001"),
+                              self._c("Meier", "Ina", "Rex", "9990000000002")]
+        self.assertEqual(hunde_in_mehreren_pruefungen(verschiedene_chips), [])
+        chip_bei_einer = [self._t("Meier", "Ina", "Rex"), self._c("meier", "Ina", "rex", "9990000000001")]
+        self.assertEqual(hunde_in_mehreren_pruefungen(chip_bei_einer), [("Rex", "Ina Meier", 2)])
+        # Nicht eindeutig: eine Meldung ohne Chip passt zu zwei Hunden mit verschiedenem Chip. Sie wird keinem
+        # zugeschlagen, die beiden Hunde mit Chip bleiben getrennt.
+        a, b, c = (self._c("Meier", "Ina", "Rex", "9990000000001"), self._t("Meier", "Ina", "Rex"),
+                   self._c("Meier", "Ina", "Rex", "9990000000002"))
+        self.assertEqual(hunde_gruppieren([a, b, c]), [[a], [b], [c]])
+        self.assertEqual(hunde_in_mehreren_pruefungen([a, b, c]), [])
+        # Gleicher Chip ohne Rufname zählt; ohne Chip und ohne Rufname fehlt die Meldung.
+        d, e, f = (self._c("X", "Y", "", "9990000000005"), self._c("Z", "Y", None, "9990000000005"),
+                   self._t("X", "Y", ""))
+        self.assertEqual(hunde_gruppieren([d, f, e]), [[d, e]])
+        # Hinweis nennt den Rufnamen einer Meldung, die einen hat, auch wenn die erste keinen hat (Marco 16.12.2026).
+        from db import hunde_hinweis
+        ohne_rufname_zuerst = [self._c("Maier", "Ina", " ", "9990000000006"), self._c("Meier", "Ina", "Rex", "9990000000006")]
+        self.assertEqual(hunde_in_mehreren_pruefungen(ohne_rufname_zuerst), [("Rex", "Ina Meier", 2)])
+        self.assertIn("In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).", hunde_hinweis(ohne_rufname_zuerst))
+        self.assertEqual(hunde_in_mehreren_pruefungen([d, e]), [("", "Y X", 2)])  # keine hat einen Rufnamen
+        # Platzhalter (unter 8 Ziffern) bei verschiedenen Hunden fassen nichts zusammen (Marco 16.12.2026).
+        for platzhalter in ("0", "folgt", "unbekannt", "Täto 123"):
+            with self.subTest(platzhalter=platzhalter):
+                self.assertEqual(hunde_in_mehreren_pruefungen([self._c("Meier", "Ina", "Rex", platzhalter),
+                                                               self._c("Huber", "Eva", "Bea", platzhalter)]), [])
+
+    def test_hundefuehrer_zaehlt_hunde_nach_kennzeichnung(self):
+        """Marco 16.12.2026: Auch die Zählung „höchstens 2 Hunde je Hundeführer“ erkennt Hunde über die
+        Kennzeichnung: zwei Chips unter einem Rufnamen sind zwei Hunde, gleicher Chip unter zwei Rufnamen einer;
+        Meldungen ohne Chip, die nicht eindeutig zu einem Chip-Hund passen, zählen wie bei PO2 als ein Hund."""
+        from db import hundefuehrer_mit_zu_vielen_hunden
+
+        drei_chips = [self._c("Meier", "Ina", "Rex", "9990000000001"), self._c("Meier", "Ina", "Rex", "9990000000002"),
+                      self._c("Meier", "Ina", "Bea", "9990000000003")]
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(drei_chips), [("Ina Meier", 3)])
+        ein_chip_zwei_rufnamen = [self._c("Meier", "Ina", "Rex", "9990000000001"),
+                                  self._c("Meier", "Ina", "Rexi", "999 000 000 0001"), self._t("Meier", "Ina", "Bea")]
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(ein_chip_zwei_rufnamen), [])
+        unklar = [self._c("Meier", "Ina", "Rex", "9990000000001"), self._t("Meier", "Ina", "Rex"),
+                  self._c("Meier", "Ina", "Rex", "9990000000002")]
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(unklar), [("Ina Meier", 3)])
+        # Zwei Meldungen ohne Chip neben zwei Chip-Hunden (Marco 16.12.2026): zusammen ein Hund, also drei.
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(unklar + [self._t("meier", "ina", "REX")]),
+                         [("Ina Meier", 3)])
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(unklar + [self._t("Meier", "Ina", "Bea")]),
+                         [("Ina Meier", 4)])
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(
+            [self._c("Meier", "Ina", "Rex", "9990000000001"), self._t("Meier", "Ina", "Rex"),
+             self._t("Meier", "Ina", "Bea")]), [])
+        # Chip ohne Rufname zählt als Hund; Platzhalter zählen wie bisher nach Rufname.
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(
+            [self._c("Meier", "Ina", "", "9990000000001"), self._t("Meier", "Ina", "Bea"),
+             self._t("Meier", "Ina", "Cid")]), [("Ina Meier", 3)])
+        self.assertEqual(hundefuehrer_mit_zu_vielen_hunden(
+            [self._c("Meier", "Ina", "Rex", "0"), self._c("Meier", "Ina", "Rex", "folgt"),
+             self._t("Meier", "Ina", "Bea")]), [])
+
     def test_schreibweisen_und_verschiedene_personen(self):
         from db import hundefuehrer_mit_zu_vielen_hunden
 
@@ -3177,10 +3300,10 @@ class TestZeitplan(unittest.TestCase):
         if os.path.exists(self.pfad):
             os.remove(self.pfad)
 
-    def _teilnehmer(self, art, stufe, disziplin=None, startnummer=None, nachname="X"):
+    def _teilnehmer(self, art, stufe, disziplin=None, startnummer=None, nachname="X", chip_nr=None):
         return add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname=nachname, vorname="Y", rufname_hund="H",
-            art=art, stufe=stufe, disziplin=disziplin, startnummer=startnummer,
+            art=art, stufe=stufe, disziplin=disziplin, startnummer=startnummer, chip_nr=chip_nr,
         ))
 
     def test_richter_anlegen_automatischer_name_und_reihenfolge(self):
@@ -3449,7 +3572,8 @@ class TestZeitplan(unittest.TestCase):
 
     def test_ueberschneidung_gleicher_hund_in_zwei_einzeldisziplinen_ab_neuer_po(self):
         """Neue PO 6.1 (Prüfung 15.12.2026): zwei Einzeldisziplin-Meldungen desselben Hundes sind zwei
-        Teilnehmer-Einträge; ab 01.01.2027 zählt der Hund (hund_schluessel), bis 2026 weiter der Eintrag."""
+        Teilnehmer-Einträge; ab 01.01.2027 zählt der Hund (db_stamm.gleicher_hund: Chip, sonst Hundeführer + Rufname), bis 2026 weiter
+        der Eintrag."""
         tf = self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1, nachname="Hundbach")
         fs = self._teilnehmer("ED", 1, "Flächensuche", startnummer=2, nachname="hundbach ")  # gleicher Hund
         self._teilnehmer("ED", 1, "Flächensuche", startnummer=3, nachname="Anderer")
@@ -3487,6 +3611,33 @@ class TestZeitplan(unittest.TestCase):
         mit = [(1, [zeile(1, "Fips")]), (2, [zeile(2, " fips")])]
         self.assertEqual(len(_ueberschneidungen_in_zeilen(mit, 10, neue_po=True)), 1)
         self.assertEqual(_ueberschneidungen_in_zeilen(mit, 10), [])  # Standard: alte PO
+
+    def test_ueberschneidung_ab_neuer_po_nach_kennzeichnung(self):
+        """Marco 15.12.2026: Gleicher Chip trotz anderer Schreibweise des Namens = derselbe Hund (Überschneidung ab
+        2027); verschiedener Chip bei gleichem Hundeführer + Rufname = zwei Hunde; Chip nur bei einem = Name."""
+        faelle = (
+            ("gleicher Chip, anderer Name", ("Hundbach", "999 000 000 0001"), ("Huntbach", "999-000-000-0001"), 1),
+            ("verschiedener Chip", ("Hundbach", "9990000000001"), ("Hundbach", "9990000000002"), 0),
+            ("Chip nur bei einem", ("Hundbach", "9990000000001"), ("hundbach", None), 1),
+            ("Chip nur bei einem, anderer Name", ("Hundbach", "9990000000001"), ("Huntbach", None), 0),
+        )
+        for name, (name_a, chip_a), (name_b, chip_b), erwartet in faelle:
+            with self.subTest(name):
+                for richter in list_zeitplan_richter(self.conn):
+                    loesche_zeitplan_richter(self.conn, richter["id"])
+                for t in list_teilnehmer(self.conn):
+                    delete_teilnehmer(self.conn, t["id"])
+                set_veranstaltung(self.conn, verein="HSV", datum="2027-01-01")
+                tf = self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1, nachname=name_a, chip_nr=chip_a)
+                fs = self._teilnehmer("ED", 1, "Flächensuche", startnummer=2, nachname=name_b, chip_nr=chip_b)
+                for disziplin in ("Trümmerfeld", "Flächensuche"):
+                    add_zeitplan_pruefungsblock(self.conn, add_zeitplan_richter(self.conn), "ED", 1, disziplin, 10)
+                konflikte = zeitplan_ueberschneidungen(self.conn)
+                self.assertEqual(len(konflikte), erwartet)
+                for k in konflikte:
+                    self.assertEqual({k["erste"]["teilnehmer"]["id"], k["zweite"]["teilnehmer"]["id"]}, {tf, fs})
+                set_veranstaltung(self.conn, verein="HSV", datum="2026-12-31")
+                self.assertEqual(zeitplan_ueberschneidungen(self.conn), [])
 
     def test_startversatz_rotiert_die_reihenfolge_im_block(self):
         self._dk_teams(1, 4)
@@ -5570,6 +5721,55 @@ class TestErgebnisseAusListe(unittest.TestCase):
         self.assertEqual((ergebnis["notiz_flaechensuche"], ergebnis["position_behaeltnis"], ergebnis["kammer_behaeltnis"]),
                          ("aus der Kopie", 3, 2))
 
+    def test_kopie_erkennt_denselben_teilnehmer_nach_kennzeichnung(self):
+        """D-5 mit Kennzeichnung (Marco 16.12.2026): Ist sie in Kopie und Termin erfasst (ab 8 Ziffern), entscheidet
+        sie; sonst Name samt Hund wie bisher (auch ohne Rufname)."""
+        from db import ergebnis_unterschiede, ergebnis_werte_wiederherstellen
+
+        faelle = (
+            ("gleicher Chip, anderer Name", ("Muster", "Rex", "999 000 000 0001"), ("Mustermann", "Rexi", "9990000000001"), True),
+            ("verschiedener Chip, gleicher Name", ("Muster", "Rex", "9990000000001"), ("Muster", "Rex", "9990000000002"), False),
+            ("Chip nur in der Kopie, gleicher Name", ("Muster", "Rex", "9990000000001"), ("muster", "REX", None), True),
+            ("Chip nur im Termin, anderer Name", ("Muster", "Rex", None), ("Anders", "Rex", "9990000000001"), False),
+            ("Platzhalter, anderer Name", ("Muster", "Rex", "folgt"), ("Anders", "Ulk", "folgt"), False),
+            ("ohne Rufname und Chip", ("Muster", "", None), ("Muster", "", None), True),
+        )
+        for nr, (name, (nachname_k, hund_k, chip_k), (nachname_z, hund_z, chip_z), erwartet) in enumerate(faelle, 1):
+            with self.subTest(name):
+                quelle_id = self._teilnehmer(self.quelle, startnummer=nr, nachname=nachname_k, rufname_hund=hund_k,
+                                             chip_nr=chip_k)
+                ziel_id = self._teilnehmer(self.ziel, startnummer=nr, nachname=nachname_z, rufname_hund=hund_z,
+                                           chip_nr=chip_z)
+                self.assertEqual(quelle_id, ziel_id)
+                eintragen_ergebnis(self.quelle, quelle_id, "Trümmerfeld", 40, 20)
+                angeboten = {u["teilnehmer_id"] for u in ergebnis_unterschiede(self.quelle, self.ziel)}
+                self.assertEqual(ziel_id in angeboten, erwartet)
+                self.assertEqual(ergebnis_werte_wiederherstellen(self.ziel, self.quelle, [(ziel_id, "Trümmerfeld")]),
+                                 1 if erwartet else 0)
+
+    def test_kopie_ohne_spalte_chip_nr_erkennt_teilnehmer_ueber_namen(self):
+        """Regression (Marco 16.12.2026): Die Kopie einer älteren Version hat keine Spalte chip_nr. Vergleich und
+        Wiederherstellen laufen ohne Fehler und erkennen den Teilnehmer über Name samt Hund."""
+        from db import ergebnis_unterschiede, ergebnis_werte_wiederherstellen
+
+        gleich_k = self._teilnehmer(self.quelle, startnummer=1)
+        fremd_k = self._teilnehmer(self.quelle, startnummer=2, nachname="Anders", rufname_hund="Ulk")
+        gleich_z = self._teilnehmer(self.ziel, startnummer=1, nachname="muster", rufname_hund="REX",
+                                    chip_nr="9990000000001")
+        fremd_z = self._teilnehmer(self.ziel, startnummer=2, nachname="Neu", rufname_hund="Bea",
+                                   chip_nr="9990000000002")
+        self.assertEqual((gleich_k, fremd_k), (gleich_z, fremd_z))
+        for tid in (gleich_k, fremd_k):
+            eintragen_ergebnis(self.quelle, tid, "Trümmerfeld", 40, 20)
+        self.quelle.execute("ALTER TABLE teilnehmer DROP COLUMN chip_nr")
+        self.quelle.commit()
+        self.assertNotIn("chip_nr", [r[1] for r in self.quelle.execute("PRAGMA table_info(teilnehmer)").fetchall()])
+        self.assertEqual([u["teilnehmer_id"] for u in ergebnis_unterschiede(self.quelle, self.ziel)], [gleich_z])
+        self.assertEqual(ergebnis_werte_wiederherstellen(
+            self.ziel, self.quelle, [(gleich_z, "Trümmerfeld"), (fremd_z, "Trümmerfeld")]), 1)
+        self.assertEqual(get_ergebnis(self.ziel, gleich_z)["suche_truemmerfeld"], 40)
+        self.assertIsNone(get_ergebnis(self.ziel, fremd_z)["suche_truemmerfeld"])
+
 
 class TestExportiereTerminNachPostgresFehlerpfad(unittest.TestCase):
     """Prüft den Fehlerpfad von exportiere_termin_nach_postgres() rein über Mocks für
@@ -6825,10 +7025,10 @@ class TestNeuePoAuswertungGezielt(unittest.TestCase):
         if os.path.exists(self.pfad):
             os.remove(self.pfad)
 
-    def _start(self, nr, nachname="Muster", vorname="Ina", hund="Rex", art="ED", disziplin="Trümmerfeld"):
+    def _start(self, nr, nachname="Muster", vorname="Ina", hund="Rex", art="ED", disziplin="Trümmerfeld", chip_nr=None):
         return add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname=nachname, vorname=vorname, rufname_hund=hund, art=art, stufe=1,
-            disziplin=disziplin if art == "ED" else None, startnummer=nr))
+            disziplin=disziplin if art == "ED" else None, startnummer=nr, chip_nr=chip_nr))
 
     def _auswertung(self):
         return {e.id: e for e in berechne_auswertung(self.conn)[0]}
@@ -6932,6 +7132,68 @@ class TestNeuePoAuswertungGezielt(unittest.TestCase):
         # Der eigene Start steht nie in der Liste.
         dritter = self._start(4, hund="Rex", disziplin="Behältnisstrecke")
         self.assertEqual(weitere_starts_des_hundes(self.conn, mit_hund), [dritter])
+
+    def test_po3_gleicher_hund_nach_kennzeichnung(self):
+        """PO3 mit Kennzeichnung (Marco 15.12.2026): Gleicher Chip trotz anderer Schreibweise (auch ohne Rufname)
+        überträgt die DQ; Chip nur bei einem Start (oder ein Platzhalter unter 8 Ziffern): Hundeführer + Rufname
+        entscheiden."""
+        from db_ergebnisse import weitere_starts_des_hundes
+
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        erster = self._start(1, nachname="Muster", hund="Rex", chip_nr="999 000 000 0001")
+        gleicher_chip = self._start(2, nachname="Mustermann", hund="Rexi", disziplin="Flächensuche",
+                                    chip_nr="999-000-000-0001")
+        ohne_rufname = self._start(3, nachname="Muster", hund="", disziplin="Behältnisstrecke",
+                                   chip_nr="9990000000001")
+        ohne_chip = self._start(4, nachname="muster", hund="REX", disziplin="Behältnisstrecke")
+        platzhalter = self._start(5, nachname="Muster", hund="Rex", disziplin="Flächensuche", chip_nr="folgt")
+        ohne_chip_fremd = self._start(6, nachname="Muster", hund="Bea", disziplin="Behältnisstrecke")
+        fremd_platzhalter = self._start(7, nachname="Anders", hund="Ulk", chip_nr="folgt")
+        erwartet_weitere = [gleicher_chip, ohne_rufname, ohne_chip, platzhalter]
+        self.assertEqual(weitere_starts_des_hundes(self.conn, erster), erwartet_weitere)
+        # Auch vom Start ohne Rufname aus erkennt der Chip den Hund.
+        self.assertEqual(weitere_starts_des_hundes(self.conn, ohne_rufname),
+                         [erster, gleicher_chip, ohne_chip, platzhalter])
+        self.assertEqual(sorted(setze_ergebnis_status(self.conn, erster, True, False)), sorted(erwartet_weitere))
+        for tid, erwartet in ((gleicher_chip, 1), (ohne_rufname, 1), (ohne_chip, 1), (platzhalter, 1),
+                              (ohne_chip_fremd, 0), (fremd_platzhalter, 0)):
+            with self.subTest(tid=tid):
+                self.assertEqual(get_ergebnis(self.conn, tid)["disqualifiziert"], erwartet)
+
+    def test_po3_verschiedener_chip_und_nicht_eindeutig(self):
+        """PO3 (Marco 15./16.12.2026): Verschiedener Chip bei gleichem Hundeführer + Rufname = zwei Hunde. Passt ein
+        Start ohne Chip zu beiden, ist er nicht eindeutig: wie bei PO2 wird von ihm aus und auf ihn nichts
+        automatisch übertragen."""
+        from db_ergebnisse import weitere_starts_des_hundes
+
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        chip_1 = self._start(1, chip_nr="9990000000001")
+        chip_2 = self._start(2, disziplin="Flächensuche", chip_nr="9990000000002")
+        ohne_chip = self._start(3, disziplin="Behältnisstrecke")
+        for tid in (chip_1, chip_2, ohne_chip):
+            with self.subTest(tid=tid):
+                self.assertEqual(weitere_starts_des_hundes(self.conn, tid), [])
+        self.assertEqual(setze_ergebnis_status(self.conn, ohne_chip, True, False), [])
+        self.assertEqual(setze_ergebnis_status(self.conn, chip_1, True, False), [])
+        self.assertEqual(get_ergebnis(self.conn, chip_2)["disqualifiziert"], 0)
+
+    def test_po3_zwei_starts_ohne_chip_neben_zwei_chip_hunden(self):
+        """Marco 16.12.2026: Zwei Starts ohne Chip mit gleichem Hundeführer + Rufname bleiben derselbe Hund, auch
+        wenn es daneben zwei Hunde mit Chip unter diesem Namen gibt. Die DQ des einen geht auf den anderen, nicht
+        auf die Chip-Hunde."""
+        from db_ergebnisse import weitere_starts_des_hundes
+
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        chip_1 = self._start(1, chip_nr="9990000000001")
+        chip_2 = self._start(2, disziplin="Flächensuche", chip_nr="9990000000002")
+        ohne_chip_1 = self._start(3, disziplin="Behältnisstrecke")
+        ohne_chip_2 = self._start(4, disziplin="Flächensuche")
+        self.assertEqual(weitere_starts_des_hundes(self.conn, ohne_chip_1), [ohne_chip_2])
+        self.assertEqual(weitere_starts_des_hundes(self.conn, chip_1), [])
+        self.assertEqual(setze_ergebnis_status(self.conn, ohne_chip_1, True, False), [ohne_chip_2])
+        for tid, erwartet in ((ohne_chip_2, 1), (chip_1, 0), (chip_2, 0)):
+            with self.subTest(tid=tid):
+                self.assertEqual(get_ergebnis(self.conn, tid)["disqualifiziert"], erwartet)
 
     def test_ergebnis_wert_text(self):
         from db_ergebnisse import ERGEBNIS_WERTE, ergebnis_wert_text
