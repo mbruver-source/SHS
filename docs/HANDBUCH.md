@@ -16,6 +16,7 @@ Stand: Version 1.0.65. Alle Screenshots zeigen erfundene Testdaten.
   beim Abschnitt des aktuellen Reiters. Der erste Abschnitt **„PO Stand“** nennt die Prüfungsordnung, die für
   den geöffneten Termin gilt (nach seinem Prüfungsdatum: bis 31.12.2026 die bisherige Fassung vom
   01.07.2022, ab 01.01.2027 die VDH PO-SHS); in der Terminübersicht stehen beide mit ihrem Zeitraum.
+  Dasselbe zeigt der erste Eintrag im Menü **„Hilfe“**, **„PO Stand“**, in einem kleinen Fenster.
   Oben im Hilfefenster lässt sich suchen: zuerst nach ganzen
   Wörtern und Wortanfängen, Treffer orange, Enter springt zum nächsten. Alle Tastenkürzel stehen
   in Kapitel 13 unter „Tastenkürzel“.
@@ -241,6 +242,20 @@ Der Button **„Demoprüfung“** steht im Startbildschirm und im Hauptfenster o
 9. die Checkliste zum Prüfungstermin im Reiter „Verwaltung“,
 10. ein Hinweis, wie Richter am Tablet eintragen können,
 11. den Demo-Termin wieder löschen.
+
+**Demo nach der neuen Prüfungsordnung:** Die Demo spielt eine Prüfung mit dem heutigen Datum,
+bis Ende 2026 also nach der bisherigen Prüfungsordnung. Bis dahin steht in der Einführung der
+Knopf **„Neue PO vorführen“**: Dann spielt die Demo eine Prüfung am 02.01.2027 nach der neuen
+Prüfungsordnung (ab dem 01.01.2027 geschieht das von selbst). Sie meldet dann fünf weitere
+Starts und zeigt die Fälle der neuen PO:
+
+- einen Hund in zwei Einzeldisziplinen (gleiche Chip-Nummer), dessen Disqualifikation im
+  Trümmerfeld beim Speichern auch für die Flächensuche gilt,
+- einen Abbruch im Dreikampf wegen Fehlverhaltens mit Teilpunkten (auch auf dem
+  Dreikampf-Bewertungsbogen),
+- gleiche Punkte, bei denen die Suchleistung entscheidet, und einen geteilten Platz,
+- eine Behältnisstrecke LK 3 mit den Verleitungen der neuen PO auf dem Bewertungsbogen und dem
+  Behältnis-Bedarf im Reiter „Übersicht“.
 
 Das Programm klickt und tippt dabei selbst. Ein kleines Fenster erklärt jeden Schritt: was
 gerade passiert und warum. Ein farbiger Rahmen zeigt, wo gearbeitet wird. Du klickst auf

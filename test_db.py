@@ -6892,16 +6892,31 @@ class TestDemoDaten(unittest.TestCase):
 
         self.demo = demo_daten
         self.tmp = tempfile.TemporaryDirectory()
-        self.conn = init_db(os.path.join(self.tmp.name, "demo.sqlite"))
-        set_veranstaltung(self.conn, **demo_daten.veranstaltung())
+        import datetime
+
+        self._termin_anlegen(datetime.date(2026, 12, 31))
+
+    def _termin_anlegen(self, datum):
+        """Demo-Termin wie in der geführten Demo: bis 2026 die bisherigen Daten, ab 2027 (oder bei
+        „Neue PO vorführen“) zusätzlich die Fälle der neuen PO (Marco 16.12.2026)."""
+        if getattr(self, "conn", None) is not None:
+            self.conn.close()
+        demo_daten = self.demo
+        self.neue_po = datum.year >= 2027
+        self.teilnehmer = demo_daten.teilnehmer(self.neue_po)
+        self.conn = init_db(os.path.join(self.tmp.name, f"demo-{datum.isoformat()}.sqlite"))
+        set_veranstaltung(self.conn, **demo_daten.veranstaltung(datum))
         self.ids = {}
-        for eintrag in demo_daten.TEILNEHMER:
-            tid = add_teilnehmer(self.conn, NeuerTeilnehmer(**eintrag["daten"]))
-            self.ids[eintrag["daten"]["nachname"]] = tid
+        for eintrag in self.teilnehmer:  # erst alle Meldungen, wie in der Demo (PO3 braucht den zweiten Start)
+            self.ids[demo_daten.schluessel(eintrag)] = add_teilnehmer(self.conn, NeuerTeilnehmer(**eintrag["daten"]))
+        for eintrag in self.teilnehmer:
+            tid = self.ids[demo_daten.schluessel(eintrag)]
             for disziplin, (suche, anzeige) in eintrag.get("ergebnis", {}).items():
                 eintragen_ergebnis(self.conn, tid, disziplin, suche, anzeige)
             if eintrag.get("status") == "dq":
-                setze_ergebnis_status(self.conn, tid, True, False)
+                setze_ergebnis_status(self.conn, tid, True, False, dq_grund=eintrag.get("grund"))
+            elif eintrag.get("status") == "abbruch":
+                setze_ergebnis_status(self.conn, tid, False, True, abbruch_grund=eintrag.get("grund"))
             demo_daten.online_bogen_angaben_setzen(self.conn, eintrag, tid)  # B20/B21: gültig je LK
         self.vergabe = fehlende_startnummern_vergeben(self.conn)
 
@@ -6919,10 +6934,52 @@ class TestDemoDaten(unittest.TestCase):
         self.assertEqual(self.vergabe.ohne_bereich, [])
         self.assertEqual(self.vergabe.bereich_voll, [])
 
+    def test_neue_po_jede_pruefung_ist_angeboten_und_alle_bekommen_eine_startnummer(self):
+        from db import angebotene_pruefungen, get_veranstaltung, pruefungs_kuerzel
+
+        self._termin_anlegen(self.demo.NEUE_PO_DATUM)
+        angeboten = {p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(self.conn))}
+        self.assertIn("ED3-Behältnisstrecke", angeboten)
+        for t in list_teilnehmer(self.conn):
+            self.assertIn(pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"]), angeboten)
+        self.assertEqual(len(self.vergabe.vergeben), len(self.demo.teilnehmer(True)))
+        self.assertEqual((self.vergabe.ohne_bereich, self.vergabe.bereich_voll), ([], []))
+        self.assertTrue(all(bis - von + 1 == 20 for von, bis in self.demo.pruefungen(True).values()))
+        # Die bisherige Demo bleibt unverändert (zwei Einzeldisziplinen wären dort nicht erlaubt).
+        self.assertEqual(self.demo.teilnehmer(False), self.demo.TEILNEHMER)
+        self.assertEqual(self.demo.pruefungen(False), self.demo.PRUEFUNGEN)
+
+    def test_neue_po_faelle(self):
+        """Marco 16.12.2026: Die Demo nach der neuen PO zeigt PO1 (Suchpunkte, geteilter Platz),
+        PO2/PO3 (Hund in zwei ED, DQ für beide Starts), PO4 (Abbruch mit Teilbewertung) und PO6."""
+        from db import hunde_in_mehreren_pruefungen
+
+        self.assertEqual(self.demo.NEUE_PO_DATUM.weekday(), 5)  # Samstag - kein Freitag-Hinweis
+        self._termin_anlegen(self.demo.NEUE_PO_DATUM)
+        fertig, ausstehend = berechne_auswertung(self.conn)
+        self.assertEqual(ausstehend, [])
+        je_id = {int(t.id): t for t in fertig}
+        noten = {name: je_id[tid].wertnote.abkuerzung for name, tid in self.ids.items()}
+        self.assertEqual(noten, {
+            "Albers": "V", "Brandt": "V", "Claasen": "G", "Dietrich": "SG", "Ehlers": "nB",
+            "Fischer": "DISQ", "Gerdes": "SG", "Hansen": "G", "Iversen Trümmerfeld": "DISQ",
+            "Iversen Flächensuche": "DISQ", "Jansen": "SG", "Kramer": "SG", "Lorenz": "ABBR",
+        })
+        platz = {name: je_id[tid].platzierung for name, tid in self.ids.items()}
+        self.assertEqual((platz["Albers"], platz["Brandt"]), (1, 2))  # Suchpunkte 58 zu 57
+        self.assertEqual((platz["Dietrich"], platz["Jansen"]), (1, 1))  # geteilter Platz
+        self.assertTrue(all(t.stechen is None for t in fertig))
+        # Ida zählt als ein Hund in zwei erlaubten Einzeldisziplinen.
+        self.assertEqual(hunde_in_mehreren_pruefungen(list_teilnehmer(self.conn), True), [])
+        # Teilbewertung: die Punkte bis zum Abbruch bleiben (50 + 33 + 28 + 15).
+        lorenz = je_id[self.ids["Lorenz"]]
+        self.assertEqual(lorenz.wertnote.punkte, 126)
+        self.assertFalse(lorenz.bestanden)
+
     def test_punkte_liegen_in_den_grenzen(self):
         from shs_core import ANZEIGE_MAX, SUCHE_MAX
 
-        for eintrag in self.demo.TEILNEHMER:
+        for eintrag in self.demo.teilnehmer(True):
             for suche, anzeige in eintrag.get("ergebnis", {}).values():
                 self.assertTrue(0 <= suche <= SUCHE_MAX and 0 <= anzeige <= ANZEIGE_MAX)
 

@@ -2,6 +2,53 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 16.12.2026: Demoprüfung nach der neuen PO (Marco)
+
+Marco möchte vor dem Build alles selbst testen und hat zuerst eine aktualisierte Demo gewünscht. Entscheidungen
+(Rückfrage): Auswahl beim Start; in die Demo kommen ein Hund in zwei ED, ein Abbruch mit Teilpunkten, ein
+Gleichstand über die Suchpunkte samt geteiltem Platz und die Behältnisstrecke LK 3.
+
+- **Auswahl:** Vor dem 01.01.2027 zeigt die Einführung der Demo den Knopf „Neue PO vorführen“
+  (`DemoTour._neue_po_vorfuehren`, kein modales Fenster). Er stellt das Demo-Datum auf `demo_daten.NEUE_PO_DATUM`
+  (Samstag 02.01.2027, damit kein Freitag-Hinweis erscheint) und baut die Schritte neu auf. Ab 2027 spielt die
+  Demo ohnehin nach der neuen PO. Der Dateiname des temporären Demo-Termins behält das heutige Datum.
+- **Daten (`demo_daten.py`):** Die bisherige Demo bleibt unverändert. Nach der neuen PO kommen hinzu:
+  Ilka Iversen mit Ida (gleiche Chip-Nr.) im Trümmerfeld und in der Flächensuche, im Trümmerfeld wegen
+  Sozialverträglichkeit disqualifiziert (PO3 überträgt beim Speichern); Jonas Jansen mit gleichen Punkten und
+  gleicher Suchleistung wie Daniel Dietrich (geteilter Platz 1); Karla Kramer in der Behältnisstrecke LK 3
+  (neue Prüfung `ED3-Behältnisstrecke`, Startnummern 81-100); Lena Lorenz bricht im Dreikampf wegen
+  Fehlverhaltens nach der Flächensuche ab (Teilbewertung 126 Punkte). Zwei Meldungen eines Hundeführers haben
+  einen eigenen Schlüssel (`schluessel`). Eine Teilbewertung mit nur der Suchleistung einer Disziplin war nicht
+  möglich (die Ergebniserfassung verlangt Suche und Anzeige), deshalb sind beide Werte der Flächensuche gesetzt.
+- **Erklärtexte:** Einführung und Schritte 4, 7, 9, 11 und 13 nennen nach der neuen PO die zusätzlichen Fälle.
+- **Tests:** `TestDemoDaten` prüft beide Datensätze (Wertnoten, Plätze, PO3, Teilbewertung, Samstag);
+  `test_gui_demo.py` spielt die Demo komplett und prüft das Erklärfenster für „heute 2026“, „heute 2027“ und
+  „2026 mit Neue PO vorführen“. Alle 49 Demo-Tests grün.
+- **Doku:** Handbuch (Kapitel Demoprüfung), Hilfe, `Modulreferenz.md`, `UML.md` (Zustandsdiagramm),
+  `PO_01012027.md`. Der Screenshot `handbuch_demo.png` zeigt einen späteren Schritt und bleibt; er wird beim
+  Build ohnehin neu aufgenommen.
+- **Verifikation:** Fand, dass nach „Neue PO vorführen“ die alte Einführung im Verlauf des Erklärfensters blieb
+  (dadurch verrutschten „Vorheriger Text“ und „Schritt zurück“) und der Fokus auf „Automatisch weiter“ sprang.
+  Behoben (Verlauf leeren, Fokus auf „Weiter“), neuer Test mit Gegenprobe; dazu Kleinigkeiten in Kommentaren und
+  Doku. Bewusst so: Das Erklärfenster ist in jeder Demo etwa 38 px breiter, damit der längere Knopf passt.
+
+## 16.12.2026: „PO Stand“ im Menü Hilfe (Marco)
+
+Rückmeldung beim Test der EXE: Der PO-Stand fehlte in der Hilfe. Ursache: Der Abschnitt „PO Stand“ steht oben
+im Hilfe-Fenster, Knopf und F1 öffnen die Hilfe aber beim Abschnitt des Reiters, deshalb war er nicht zu
+sehen. Entscheidung (Rückfrage): neuer erster Eintrag „PO Stand“ im Menü „Hilfe“ von Hauptfenster und
+Startbildschirm; der Abschnitt im Hilfe-Fenster bleibt. Das kleine Fenster (`desktop_hilfe.po_stand_zeigen`)
+nennt die PO des offenen Termins nach seinem Datum (beim Klick gelesen), im Startbildschirm beide Fassungen.
+Test `test_menue_po_stand_zeigt_po_nach_termin_datum` (2026 und 2027, Startbildschirm), Gegenprobe ohne
+Termin-Datum schlägt an; der Menü-Test prüft die Reihenfolge. Handbuch, `Architektur.md`, `Modulreferenz.md`.
+
+## 16.12.2026: Lokale Test-EXE des Arbeitsstands (Marco)
+
+Marco wollte vor dem Build eine lokale Testversion. Gebaut wurde nur die EXE (`pyinstaller --clean build.spec`
+mit PyInstaller 6.22.3 wie in der CI, dafür im Anaconda-Python installiert), ohne Versionsbump, ohne Installer
+und ohne Release: `dist\SHS-Pruefungsprogramm.exe` (Ordner ignoriert). Sie meldet sich deshalb noch als 1.0.65.
+Selbsttest der EXE (`--selbsttest`): alles OK. Der offizielle Build bleibt bei der CI.
+
 ## 15.12.2026: Restpunkte der neuen PO besprochen (Marco)
 
 - **Entscheidungen (Marco):**

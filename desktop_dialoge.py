@@ -52,4 +52,5 @@ from desktop_hilfe import (  # noqa: F401
     _hilfe_anker,
     _HILFE_HTML,
     _hilfe_mit_inhaltsverzeichnis,
+    po_stand_zeigen,
 )

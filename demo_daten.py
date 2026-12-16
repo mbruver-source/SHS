@@ -6,7 +6,8 @@ Chipnummern beginnen wie in docs/beispiel_teilnehmer.csv mit 999.
 
 Die Ergebnisse sind so gewählt, dass die Demo jede Wertnote zeigt, die am Prüfungstag
 typischerweise vorkommt: zweimal punktgleich "Vorzüglich" (Stechen), "Sehr Gut", "Gut",
-"nicht Bestanden", eine Disqualifikation und zwei Dreikampf-Teams.
+"nicht Bestanden", eine Disqualifikation und zwei Dreikampf-Teams. Nach der neuen PO kommen die
+Fälle aus TEILNEHMER_NUR_NEUE_PO dazu (siehe teilnehmer()).
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ PRUEFUNGEN: dict[str, tuple[int, int]] = {
 }
 
 #: Teilnehmer in Meldereihenfolge. "daten" sind die Felder von db.NeuerTeilnehmer,
-#: "ergebnis" die Punkte je Disziplin als (Suche, Anzeige), "status" ggf. "dq", "notizen"/"skizze" ggf.
+#: "ergebnis" die Punkte je Disziplin als (Suche, Anzeige), "status" ggf. "dq" (nach der neuen PO auch
+#: "abbruch", mit "grund", siehe TEILNEHMER_NUR_NEUE_PO), "notizen"/"skizze" ggf.
 #: die Angaben des Online-Bewertungsbogens (siehe online_bogen_angaben_setzen).
 TEILNEHMER: list[dict] = [
     {
@@ -106,17 +108,94 @@ NICHT_BEZAHLT = "Hansen"
 #: Nachname des Siegers im Stechen (Albers und Brandt sind punktgleich auf Platz 1).
 STECHEN_SIEGER = "Albers"
 
+#: Datum der Demo nach der neuen PO, solange "heute" noch vor dem 01.01.2027 liegt (Marco 16.12.2026:
+#: Auswahl beim Start). Ein Samstag - an einem Freitag erschiene der Hinweis zur Freitagsprüfung.
+NEUE_PO_DATUM = datetime.date(2027, 1, 2)
+
+#: Zusätzlich angebotene Prüfung nach der neuen PO (PO6: Verleitungen und Behältnis-Bedarf LK 3).
+PRUEFUNGEN_NUR_NEUE_PO: dict[str, tuple[int, int]] = {
+    "ED3-Behältnisstrecke": (81, 100),
+}
+
+#: Zusätzliche Teilnehmer nach der neuen PO (Marco 16.12.2026). "schluessel" unterscheidet zwei
+#: Meldungen desselben Hundeführers (sonst gilt der Nachname), "status" ist "dq" oder "abbruch",
+#: "grund" der Code aus shs_core.DQ_GRUENDE bzw. ABBRUCH_GRUENDE_2027.
+TEILNEHMER_NUR_NEUE_PO: list[dict] = [
+    {
+        # PO2/PO3: derselbe Hund (gleiche Chip-Nr.) in zwei Einzeldisziplinen; die Disqualifikation im
+        # Trümmerfeld gilt beim Speichern auch für die Flächensuche.
+        "schluessel": "Iversen Trümmerfeld",
+        "daten": dict(nachname="Iversen", vorname="Ilka", rufname_hund="Ida", art="ED", stufe=1,
+                      disziplin="Trümmerfeld", gegenstand_1_disziplin="Trümmerfeld", verein="SV Musterstadt",
+                      chip_nr="999000000000109", gegenstand_1="Feuerzeug"),
+        "status": "dq",
+        "grund": "sozialvertraeglichkeit",
+    },
+    {
+        "schluessel": "Iversen Flächensuche",
+        "daten": dict(nachname="Iversen", vorname="Ilka", rufname_hund="Ida", art="ED", stufe=1,
+                      disziplin="Flächensuche", gegenstand_1_disziplin="Flächensuche", verein="SV Musterstadt",
+                      chip_nr="999000000000109", gegenstand_1="Notizbuch"),
+    },
+    {
+        # PO1: gleiche Punkte und gleiche Suchleistung wie Dietrich - beide teilen sich Platz 1.
+        "daten": dict(nachname="Jansen", vorname="Jonas", rufname_hund="Juno", art="ED", stufe=1,
+                      disziplin="Flächensuche", gegenstand_1_disziplin="Flächensuche",
+                      verein="Hundefreunde Probedorf", chip_nr="999000000000110", gegenstand_1="Tuch"),
+        "ergebnis": {"Flächensuche": (55, 36)},  # 91 - SG, wie Dietrich
+    },
+    {
+        # PO6: Behältnisstrecke LK 3 - Bewertungsbogen mit den Verleitungen der neuen PO, Bedarfsliste LK 3.
+        "daten": dict(nachname="Kramer", vorname="Karla", rufname_hund="Kira", art="ED", stufe=3,
+                      disziplin="Behältnisstrecke", gegenstand_1_disziplin="Behältnisstrecke",
+                      verein="Hundesport Beispielhausen", chip_nr="999000000000111", gegenstand_1="Lederband"),
+        "ergebnis": {"Behältnisstrecke": (57, 37)},  # 94 - SG
+    },
+    {
+        # PO4: Abbruch im Dreikampf (Fehlverhalten) nach der Flächensuche - die Punkte bis dahin zählen
+        # als Teilbewertung (Dreikampf-Bogen zeigt die Teilpunkte, die Behältnisstrecke bleibt leer).
+        "daten": dict(nachname="Lorenz", vorname="Lena", rufname_hund="Luna", art="DK", stufe=1,
+                      verein="SV Musterstadt", chip_nr="999000000000112", gegenstand_1="Gürtel",
+                      gegenstand_1_disziplin="Trümmerfeld", gegenstand_2="Gürtel", gegenstand_2_disziplin="Flächensuche",
+                      gegenstand_3="Gürtel", gegenstand_3_disziplin="Behältnisstrecke"),
+        "ergebnis": {"Trümmerfeld": (50, 33), "Flächensuche": (28, 15)},
+        "status": "abbruch",
+        "grund": "fehlverhalten",
+    },
+]
+
+
+def schluessel(eintrag: dict) -> str:
+    """Name, unter dem die Demo einen Teilnehmer wiederfindet (zwei Meldungen eines Hundeführers
+    brauchen einen eigenen Schlüssel)."""
+    return eintrag.get("schluessel") or eintrag["daten"]["nachname"]
+
+
+def teilnehmer(neue_po: bool) -> list[dict]:
+    """Die Teilnehmer der Demo: nach der bisherigen PO genau TEILNEHMER, nach der neuen zusätzlich
+    die Fälle aus TEILNEHMER_NUR_NEUE_PO (zwei Einzeldisziplinen wären vorher nicht erlaubt)."""
+    return TEILNEHMER + TEILNEHMER_NUR_NEUE_PO if neue_po else list(TEILNEHMER)
+
+
+def pruefungen(neue_po: bool) -> dict[str, tuple[int, int]]:
+    """Angebotene Prüfungen mit Startnummern-Bereich, siehe PRUEFUNGEN und PRUEFUNGEN_NUR_NEUE_PO."""
+    return {**PRUEFUNGEN, **PRUEFUNGEN_NUR_NEUE_PO} if neue_po else dict(PRUEFUNGEN)
+
 
 def veranstaltung(datum: datetime.date | None = None) -> dict:
     """Vollständige Argumente für db.set_veranstaltung() (Datum: heute, sofern nicht
-    angegeben) - für Tests und als Vorlage der im Dialog eingetragenen Werte."""
+    angegeben) - für Tests und als Vorlage der im Dialog eingetragenen Werte. Die angebotenen
+    Prüfungen richten sich nach der PO, die an diesem Datum gilt."""
     from db import pruefungen_als_text, startnummer_bereiche_als_text
+    from shs_core import neue_po_gilt
 
+    datum = datum or datetime.date.today()
+    angebot = pruefungen(neue_po_gilt(datum))
     return {
         **VERANSTALTUNG,
-        "datum": (datum or datetime.date.today()).isoformat(),
-        "angebotene_pruefungen": pruefungen_als_text(list(PRUEFUNGEN)),
-        "startnummer_bereiche": startnummer_bereiche_als_text(PRUEFUNGEN),
+        "datum": datum.isoformat(),
+        "angebotene_pruefungen": pruefungen_als_text(list(angebot)),
+        "startnummer_bereiche": startnummer_bereiche_als_text(angebot),
     }
 
 

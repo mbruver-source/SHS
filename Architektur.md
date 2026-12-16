@@ -126,7 +126,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
 | `desktop_dialoge_teilnehmer.py` | `TeilnehmerDialog` und `StartnummerTauschenDialog` | `test_gui_teilnehmer.py` |
 | `desktop_dialoge_termin.py` | `VeranstaltungsDialog`, `TerminImportDialog`, `SicherungTeilnehmerDialog`, `SicherungErstellenDialog` | `test_gui_termin.py` |
 | `desktop_dialoge_planung.py` | Prüfungsblock, Pause, automatisch verteilen, Bewertungsbogen- und Etiketten-Auswahl | `test_gui_zeitplan.py`, `test_gui_auswertung.py` |
-| `desktop_hilfe.py` | `HilfeDialog` mit Suchfeld, Inhaltsverzeichnis und dem Hilfetext; oben der Abschnitt „PO Stand“ (welche Prüfungsordnung für den offenen Termin gilt, nach dessen Datum) | `test_gui_darstellung.py` |
+| `desktop_hilfe.py` | `HilfeDialog` mit Suchfeld, Inhaltsverzeichnis und dem Hilfetext; oben der Abschnitt „PO Stand“ (welche Prüfungsordnung für den offenen Termin gilt, nach dessen Datum), dazu `po_stand_zeigen` für den Menüeintrag „Hilfe → PO Stand“ | `test_gui_darstellung.py` |
 | `desktop_gemeinsam.py` | Gemeinsame GUI-Hilfen (Speichern, Meldungen, Klartext-Tooltips, Absturzprotokoll, Kopfbalken) | `test_gui_*.py` |
 | `desktop_darstellung.py` | Designs, Schrift der Oberfläche, Stylesheet | `test_theme.py`, `test_gui_darstellung.py` |
 | `desktop_demo.py` | Geführte Demoprüfung: `DemoTour` (Steuerung, Countdown, Beenden) | `test_gui_demo.py` |

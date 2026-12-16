@@ -246,6 +246,41 @@ def test_hilfe_knopf_zeigt_po_stand_nach_termin_datum(qtbot, termin, monkeypatch
     assert erwartet in text and nicht not in text
 
 
+@pytest.mark.parametrize("datum, erwartet, nicht", [
+    ("2027-01-01", _PO_NEU, _PO_ALT),
+    ("2026-12-31", _PO_ALT, _PO_NEU),
+])
+def test_menue_po_stand_zeigt_po_nach_termin_datum(qtbot, termin, monkeypatch, datum, erwartet, nicht):
+    """Marco 16.12.2026: „PO Stand“ ist der erste Eintrag im Menü „Hilfe“ (der Abschnitt im Hilfe-Fenster
+    war nicht zu sehen, weil die Hilfe beim Reiter öffnet). Das Fenster nennt die PO des offenen Termins,
+    gelesen beim Klick; im Startbildschirm ohne Termin beide Fassungen."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from app import StartDialog
+    from db import set_veranstaltung
+
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    set_veranstaltung(conn, verein="Testverein", datum=datum)  # erst nach dem Öffnen: zählt beim Klick
+    gesehen = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda meldung: gesehen.append(
+        (meldung.windowTitle(), " ".join(meldung.text().replace("<br>", " ").split()))) or 0)
+    hilfe = next(m for m in fenster.menuBar().findChildren(QMenu) if m.title() == "&Hilfe")
+    assert hilfe.actions()[0].text() == "PO Stand"
+    hilfe.actions()[0].trigger()
+    assert len(gesehen) == 1
+    titel, text = gesehen[0]
+    assert titel == "PO Stand" and erwartet in text and nicht not in text
+
+    start = StartDialog()
+    qtbot.addWidget(start)
+    start_hilfe = next(m for m in start.findChildren(QMenu) if m.title() == "&Hilfe")
+    assert start_hilfe.actions()[0].text() == "PO Stand"
+    start_hilfe.actions()[0].trigger()
+    assert "Maßgeblich ist das Prüfungsdatum des Termins." in gesehen[-1][1] and "Für diesen Termin" not in gesehen[-1][1]
+
+
 def test_f1_oeffnet_hilfe_beim_aktuellen_reiter(qtbot, termin, monkeypatch):
     """UX-Test 2026-11, T8: F1 („Hilfe → Hilfe anzeigen“) öffnet die Hilfe beim Abschnitt des
     aktuellen Reiters; jeder Reiter hat einen Abschnitt."""
@@ -541,7 +576,8 @@ def test_hilfe_menue_nach_updates_suchen_prueft_sofort(qtbot, termin, monkeypatc
     monkeypatch.setattr(VersionDialog, "exec", _exec)
     hilfe = next(m for m in fenster.menuBar().findChildren(QMenu) if m.title() == "&Hilfe")
     aktionen = {a.text(): a for a in hilfe.actions()}
-    assert set(aktionen) == {"Hilfe anzeigen", "Nach Updates suchen…", "Version und Lizenzen"}
+    assert [a.text() for a in hilfe.actions()] == [
+        "PO Stand", "Hilfe anzeigen", "Nach Updates suchen…", "Version und Lizenzen"]
     aktionen["Nach Updates suchen…"].trigger()
     assert len(geoeffnet) == 1
 

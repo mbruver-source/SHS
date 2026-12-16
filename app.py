@@ -127,6 +127,7 @@ from desktop_gemeinsam import (
 from desktop_dialoge import (
     HilfeDialog,
     VeranstaltungsDialog,
+    po_stand_zeigen,
 )
 from desktop_beagle import BeagleKlickZaehler
 from desktop_demo import DemoTour, demo_ohne_termin_ausfuehren, demo_reste_aufraeumen
@@ -338,6 +339,8 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         # UX-Test 2026-11, T9: Die Update-Suche stand nur hinter dem Knopf „Version …“ - Werner
         # suchte sie in einem Menü.
         hilfe_menue = self.menuBar().addMenu("&Hilfe")
+        # Marco 16.12.2026: erster Eintrag „PO Stand“ - die für den offenen Termin gültige PO.
+        hilfe_menue.addAction("PO Stand", self._po_stand_zeigen)
         # T8: F1 öffnet die Hilfe beim Abschnitt des aktuellen Reiters.
         hilfe_menue.addAction("Hilfe anzeigen", QKeySequence.HelpContents, self._hilfe_zum_reiter)
         hilfe_menue.addAction("Nach Updates suchen…", self._updates_suchen)
@@ -453,6 +456,10 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         reiter = self._tabs.tabText(self._tabs.currentIndex()).replace("&", "")
         _ausfuehren(HilfeDialog(self, abschnitt=f'Reiter "{reiter}"',
                                 neue_po=neue_po_gilt_fuer_veranstaltung(self.conn)))
+
+    def _po_stand_zeigen(self) -> None:
+        """Menü „Hilfe → PO Stand“: das Prüfungsdatum wird beim Klick gelesen."""
+        po_stand_zeigen(self, neue_po_gilt_fuer_veranstaltung(self.conn))
 
     def _zur_checkliste(self) -> None:
         """Wechselt zum Reiter „Verwaltung“ und zeigt dort die Checkliste (klappt die erste
@@ -1080,6 +1087,8 @@ class StartDialog(ResponsiveSchriftMixin, QDialog):
             self, ansicht_menue.addMenu("Schriftgröße"), _SCHRIFTSTUFEN, _gespeicherte_schriftstufe_lesen(),
             lambda action: self._darstellung_wechseln(_schriftstufe_speichern, action.data()))
         hilfe_menue = leiste.addMenu("&Hilfe")
+        # Ohne offenen Termin nennt „PO Stand“ beide Fassungen mit ihrem Zeitraum.
+        hilfe_menue.addAction("PO Stand", lambda: po_stand_zeigen(self, None))
         hilfe_menue.addAction("Hilfe anzeigen", QKeySequence.HelpContents, lambda: _ausfuehren(HilfeDialog(self)))
         hilfe_menue.addAction("Nach Updates suchen…",
                               lambda: _ausfuehren(VersionDialog(self, updates_sofort_suchen=True)))

@@ -37,6 +37,7 @@ from db import (
 from desktop_demo_panel import DemoSchritt, _lebt
 from desktop_dialoge import TeilnehmerDialog, VeranstaltungsDialog
 from desktop_gemeinsam import (
+    _ABBRUCH_SPALTE,
     _DQ_SPALTE,
     _ERGEBNIS_SPALTEN_JE_DISZIPLIN,
     _ausdrucke_ordner,
@@ -75,7 +76,9 @@ class _DemoSchritteMixin:
                 "füllt einen laufenden Schritt sofort fertig aus.\n\n"
                 "Alle Namen und Daten sind erfunden. Der Demo-Termin liegt in einem "
                 "temporären Ordner und wird am Ende gelöscht – deine echten Termine bleiben "
-                "unberührt. „Beenden“ bricht jederzeit ab.",
+                "unberührt. „Beenden“ bricht jederzeit ab."
+                + self._po_satz(),
+                self._aktionen_willkommen,
             ),
             DemoSchritt(
                 "1. Neuen Termin anlegen",
@@ -118,7 +121,12 @@ class _DemoSchritteMixin:
                 "Meist kommen sie über das ausfüllbare Anmeldeformular (PDF) oder eine "
                 "Excel-Liste – beides liest der Reiter „Formular-Import“ ein.\n\n"
                 "Achte auf die Spalte „Anmerkungen“: Bei Hugo Hansen fehlt die Chip-Nummer. "
-                "Solche orangefarbenen Warnungen sollten vor dem Prüfungstag geklärt sein.",
+                "Solche orangefarbenen Warnungen sollten vor dem Prüfungstag geklärt sein."
+                + ("" if not self.neue_po else
+                   "\n\nNach der neuen Prüfungsordnung darf ein Hund einen Dreikampf oder bis zu zwei "
+                   "verschiedene Einzeldisziplinen laufen: Ilka Iversen meldet ihren Hund Ida im "
+                   "Trümmerfeld und in der Flächensuche. Das Programm erkennt denselben Hund an der "
+                   "gleichen Chip-Nummer."),
                 self._aktionen_weitere_teilnehmer,
             ),
             DemoSchritt(
@@ -146,7 +154,10 @@ class _DemoSchritteMixin:
                 "Dreikampf-Teams laufen dabei nie gleichzeitig bei zwei Richtern und halten "
                 "den Mindestabstand ein. Der Vorschlag lässt sich danach von Hand ändern, "
                 "Start- und Endzeiten rechnet das Programm selbst. Die Seitenleiste "
-                "„Offene Starts“ zeigt, ob jede Prüfung eingeplant ist.",
+                "„Offene Starts“ zeigt, ob jede Prüfung eingeplant ist."
+                + ("" if not self.neue_po else
+                   " Nach der neuen Prüfungsordnung gilt das auch für die beiden Einzeldisziplinen "
+                   "eines Hundes (hier Ida): Sie liegen nie gleichzeitig."),
                 self._aktionen_zeitplan,
             ),
             DemoSchritt(
@@ -174,7 +185,11 @@ class _DemoSchritteMixin:
                 + ". Die bis dahin "
                 "erreichten Punkte bleiben eintragbar und zählen als Teilbewertung.\n\n"
                 "In beiden Fällen gibt es keine Wertnote und keinen Platz, das Team zählt "
-                "aber bei der Zahl der Starter mit.",
+                "aber bei der Zahl der Starter mit."
+                + ("" if not self.neue_po else
+                   "\n\nIn der Demo wird Ida im Trümmerfeld wegen mangelhafter Sozialverträglichkeit "
+                   "disqualifiziert – beim Speichern gilt das auch für ihre Flächensuche. Lena Lorenz "
+                   "bricht im Dreikampf wegen Fehlverhaltens ab; ihre Punkte bis dahin bleiben stehen."),
                 self._aktionen_disqualifikation,
             ),
             DemoSchritt(
@@ -198,7 +213,9 @@ class _DemoSchritteMixin:
                 + ("Anna Albers und Ben Brandt sind mit je 96 Punkten gleichauf auf Platz 1 – dort "
                    "steht „Stechen offen“." if self._mit_stechen else
                    "Anna Albers und Ben Brandt haben je 96 Punkte; Anna Albers hat die höhere "
-                   "Suchleistung (58 zu 57) und ist deshalb 1."),
+                   "Suchleistung (58 zu 57) und ist deshalb 1. In der Flächensuche LK 1 haben Daniel "
+                   "Dietrich und Jonas Jansen gleiche Punkte und gleiche Suchleistung – sie teilen sich "
+                   "Platz 1. Lena Lorenz steht mit ihrer Teilbewertung ohne Platz da."),
                 self._aktionen_auswertung,
             ),
             DemoSchritt(
@@ -227,7 +244,10 @@ class _DemoSchritteMixin:
                 "„Ausdrucke“ neben dem Termin); mit dem Haken „Dateien ohne Nachfrage im "
                 "Ablageort speichern“ entfällt die Frage. Die Demo hat die Ergebnisliste schon "
                 "erzeugt – „PDF öffnen“ zeigt sie dir. Auch diese Datei wird am Ende gelöscht "
-                "(ist sie dann noch im PDF-Programm geöffnet: beim nächsten Programmstart).",
+                "(ist sie dann noch im PDF-Programm geöffnet: beim nächsten Programmstart)."
+                + ("" if not self.neue_po else
+                   " Neue PO: Die Bewertungsbögen zeigen die neuen Verleitungen, bei Lena Lorenz die "
+                   "Teilpunkte; den Behältnis-Bedarf zeigt der Reiter „Übersicht“."),
                 self._aktionen_pdf,
             ),
             DemoSchritt(
@@ -283,6 +303,35 @@ class _DemoSchritteMixin:
             ),
         ]
 
+    # --- Neue PO (Marco 16.12.2026) -------------------------------------------
+
+    def _demo_teilnehmer(self) -> list[dict]:
+        return demo_daten.teilnehmer(self.neue_po)
+
+    def _demo_pruefungen(self) -> dict[str, tuple[int, int]]:
+        return demo_daten.pruefungen(self.neue_po)
+
+    def _po_satz(self) -> str:
+        """Satz der Einführung zur Prüfungsordnung der Demo."""
+        if self._neue_po_waehlbar:
+            return ("\n\nDie Demo spielt heute nach der bisherigen Prüfungsordnung. „Neue PO vorführen“ "
+                    "spielt stattdessen eine Prüfung nach der neuen Prüfungsordnung (ab 01.01.2027) – "
+                    "mit einem Hund in zwei Einzeldisziplinen, einem Abbruch mit Teilpunkten, einem "
+                    "geteilten Platz und der Behältnisstrecke LK 3.")
+        if self.neue_po:
+            return (f"\n\nDie Demo spielt eine Prüfung am {self._heute.strftime('%d.%m.%Y')} nach der neuen "
+                    "Prüfungsordnung – mit einem Hund in zwei Einzeldisziplinen, einem Abbruch mit "
+                    "Teilpunkten, einem geteilten Platz und der Behältnisstrecke LK 3.")
+        return ""
+
+    def _aktionen_willkommen(self) -> list[Callable[[], None]]:
+        def anbieten() -> None:
+            self._markieren(None)
+            if self._neue_po_waehlbar:
+                self._panel.extra("Neue PO vorführen", self._neue_po_vorfuehren)
+
+        return [anbieten]
+
     def _aktionen_nichts_markieren(self) -> list[Callable[[], None]]:
         return [lambda: self._markieren(None)]
 
@@ -310,9 +359,10 @@ class _DemoSchritteMixin:
             *self._eintragen(dialog.verband, werte["verband"]),
             *self._eintragen(dialog.meldestelle, werte["meldestelle"]),
         ]
-        for kuerzel in demo_daten.PRUEFUNGEN:
+        pruefungen = self._demo_pruefungen()
+        for kuerzel in pruefungen:
             aktionen += self._eintragen(dialog.pruefung_checkboxen[kuerzel], True)
-        for kuerzel, (von, bis) in demo_daten.PRUEFUNGEN.items():
+        for kuerzel, (von, bis) in pruefungen.items():
             _beschriftung, von_feld, bis_feld = dialog.bereich_felder[kuerzel]
             aktionen += self._eintragen(von_feld, str(von))
             aktionen += self._eintragen(bis_feld, str(bis))
@@ -425,17 +475,17 @@ class _DemoSchritteMixin:
                 neu = NeuerTeilnehmer(**demo)
             self._dialog_schliessen()
             # Immer unter dem Demonamen merken - spätere Schritte suchen ihn darunter.
-            self._ids[demo["nachname"]] = add_teilnehmer(self.conn, neu)
+            self._ids[demo_daten.schluessel(self._demo_teilnehmer()[0])] = add_teilnehmer(self.conn, neu)
             tab.aktualisieren()
             self._markieren(tab.tabelle)
 
-        def anlegen(daten: dict) -> Callable[[], None]:
+        def anlegen(eintrag: dict) -> Callable[[], None]:
             def aktion() -> None:
-                self._ids[daten["nachname"]] = add_teilnehmer(self.conn, NeuerTeilnehmer(**daten))
+                self._ids[demo_daten.schluessel(eintrag)] = add_teilnehmer(self.conn, NeuerTeilnehmer(**eintrag["daten"]))
                 tab.aktualisieren()
             return aktion
 
-        return [ersten_speichern] + [anlegen(t["daten"]) for t in demo_daten.TEILNEHMER[1:]]
+        return [ersten_speichern] + [anlegen(t) for t in self._demo_teilnehmer()[1:]]
 
     def _aktionen_startnummern(self) -> list[Callable[[], None]]:
         self._reiter_zeigen(self._fenster.teilnehmer_tab)  # Teil 10 Nr. 4
@@ -494,8 +544,8 @@ class _DemoSchritteMixin:
         tab = self._fenster.ergebnis_tab
         self._reiter_zeigen(tab)
         aktionen: list[Callable[[], None]] = []
-        for eintrag in demo_daten.TEILNEHMER:
-            nachname = eintrag["daten"]["nachname"]
+        for eintrag in self._demo_teilnehmer():
+            nachname = demo_daten.schluessel(eintrag)
             for disziplin, (suche, anzeige) in eintrag.get("ergebnis", {}).items():
                 for index, wert in ((0, suche), (1, anzeige)):
                     aktionen += self._punkte_eintragen(nachname, disziplin, index, wert)
@@ -511,7 +561,7 @@ class _DemoSchritteMixin:
         def zeile() -> int:
             row = tab.zeile_von(self._ids[nachname])
             if row is None or disziplin not in tab.erfassbare_disziplinen(row):
-                raise DemoFehler(f"Die Zeile von {nachname} ist in der Ergebniserfassung nicht zu finden.")
+                raise DemoFehler(f"Die Zeile von {nachname.split()[0]} ist in der Ergebniserfassung nicht zu finden.")
             return row
 
         def eintragen(text: str) -> None:
@@ -534,16 +584,25 @@ class _DemoSchritteMixin:
 
     def _aktionen_disqualifikation(self) -> list[Callable[[], None]]:
         self._reiter_zeigen(self._fenster.ergebnis_tab)  # Teil 10 Nr. 4
-        def aktion() -> None:
-            nachname = next(t["daten"]["nachname"] for t in demo_daten.TEILNEHMER if t.get("status") == "dq")
-            tab = self._fenster.ergebnis_tab
-            row = tab.zeile_von(self._ids[nachname])
-            if row is None:
-                raise DemoFehler(f"Die Zeile von {nachname} ist in der Ergebniserfassung nicht zu finden.")
-            tab.zeile_zeigen(row)
-            self._ergebniszelle_markieren(self._ids[nachname], _DQ_SPALTE)
-            tab.status_setzen(row, dq=True)
-        return [aktion]
+        def setzen(eintrag: dict) -> Callable[[], None]:
+            def aktion() -> None:
+                name = demo_daten.schluessel(eintrag)
+                tab = self._fenster.ergebnis_tab
+                row = tab.zeile_von(self._ids[name])
+                if row is None:
+                    raise DemoFehler(f"Die Zeile von {eintrag['daten']['nachname']} ist in der "
+                                     "Ergebniserfassung nicht zu finden.")
+                tab.zeile_zeigen(row)
+                wert = eintrag.get("grund") or True
+                if eintrag["status"] == "dq":
+                    self._ergebniszelle_markieren(self._ids[name], _DQ_SPALTE)
+                    tab.status_setzen(row, dq=wert)
+                else:
+                    self._ergebniszelle_markieren(self._ids[name], _ABBRUCH_SPALTE)
+                    tab.status_setzen(row, abbruch=wert)
+            return aktion
+
+        return [setzen(t) for t in self._demo_teilnehmer() if t.get("status") in ("dq", "abbruch")]
 
     def _aktionen_speichern(self) -> list[Callable[[], None]]:
         self._reiter_zeigen(self._fenster.ergebnis_tab)  # Teil 10 Nr. 4
@@ -555,9 +614,9 @@ class _DemoSchritteMixin:
                 raise DemoFehler("Nicht alle Ergebnisse ließen sich speichern (siehe Meldung).")
             # Notiz und Skizze wie aus dem Online-Bewertungsbogen zurückgeholt (B20/B21): die Tabelle
             # zeigt danach das Notiz-Symbol, der Bewertungsbogen (Schritt 13) die markierte Skizze.
-            for eintrag in demo_daten.TEILNEHMER:
+            for eintrag in self._demo_teilnehmer():
                 if "notizen" in eintrag or "skizze" in eintrag:
-                    demo_daten.online_bogen_angaben_setzen(self.conn, eintrag, self._ids[eintrag["daten"]["nachname"]])
+                    demo_daten.online_bogen_angaben_setzen(self.conn, eintrag, self._ids[demo_daten.schluessel(eintrag)])
             tab.aktualisieren()
             self._markieren(tab.tabelle)
 

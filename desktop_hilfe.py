@@ -8,18 +8,20 @@ Fassade. Bewusst KEIN `import app` (siehe desktop_programm.py).
 from __future__ import annotations
 import datetime
 import re
-from PySide6.QtCore import QRegularExpression, QTimer
+from PySide6.QtCore import QRegularExpression, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QTextBrowser,
     QVBoxLayout,
 )
 
+from desktop_gemeinsam import _ausfuehren
 from shs_core import PO_2027_STICHTAG
 
 
@@ -53,6 +55,10 @@ aus). Der Demo-Termin liegt in einem temporären Ordner und wird am Ende gelösc
 noch im PDF-Programm geöffnete Ergebnisliste beim nächsten Programmstart) – deine Termine
 bleiben unberührt, der Reiter "Datensicherung" ist
 währenddessen gesperrt. "Beenden" bricht jederzeit ab.</p>
+<p>Bis Ende 2026 spielt die Demo nach der bisherigen Prüfungsordnung; in der Einführung spielt
+"Neue PO vorführen" stattdessen eine Prüfung im Januar 2027 nach der neuen Prüfungsordnung,
+mit einem Hund in zwei Einzeldisziplinen, einem Abbruch mit Teilpunkten, einem geteilten Platz
+und der Behältnisstrecke LK 3 (ab 2027 von selbst).</p>
 
 <h3>Reiter "Teilnehmer"</h3>
 <p>Liste aller gemeldeten Teilnehmer. "Teilnehmer hinzufügen…" öffnet die Erfassungsmaske:
@@ -355,9 +361,21 @@ PO_BISHER_GUELTIG_AB = datetime.date(2022, 7, 1)
 
 
 def _po_stand_html(neue_po: bool | None) -> str:
-    """Abschnitt „PO Stand“ ganz oben in der Hilfe (Marco 15.12.2026): die Prüfungsordnung, die für den
-    geöffneten Termin gilt (maßgeblich ist sein Prüfungsdatum). Ohne Termin (None) stehen beide Fassungen
-    mit ihrem Gültigkeitszeitraum da."""
+    """Abschnitt „PO Stand“ ganz oben in der Hilfe (Marco 15.12.2026)."""
+    return f"<h3>PO Stand</h3>\n<p>{_po_stand_text(neue_po)}</p>\n\n"
+
+
+def po_stand_zeigen(parent, neue_po: bool | None) -> int:
+    """Menü „Hilfe → PO Stand“ (Marco 16.12.2026): Der Abschnitt im Hilfe-Fenster war nicht zu sehen, weil
+    die Hilfe beim Abschnitt des Reiters öffnet. Zeigt dieselbe Angabe in einem kleinen Fenster."""
+    meldung = QMessageBox(QMessageBox.Information, "PO Stand", _po_stand_text(neue_po), QMessageBox.Ok, parent)
+    meldung.setTextFormat(Qt.RichText)
+    return _ausfuehren(meldung)
+
+
+def _po_stand_text(neue_po: bool | None) -> str:
+    """Die Prüfungsordnung, die für den geöffneten Termin gilt (maßgeblich ist sein Prüfungsdatum). Ohne
+    Termin (None) stehen beide Fassungen mit ihrem Gültigkeitszeitraum da."""
     ab_neu = PO_2027_STICHTAG.strftime("%d.%m.%Y")
     bis_alt = (PO_2027_STICHTAG - datetime.timedelta(days=1)).strftime("%d.%m.%Y")
     neu = f"VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab {ab_neu}"
@@ -371,7 +389,7 @@ def _po_stand_html(neue_po: bool | None) -> str:
     else:
         text = (f"Für diesen Termin gilt die {alt}. Termine ohne lesbares Datum werden nach dieser "
                 "Fassung gewertet.")
-    return f"<h3>PO Stand</h3>\n<p>{text}</p>\n\n"
+    return text
 
 
 def _hilfe_mit_po_stand(neue_po: bool | None) -> str:

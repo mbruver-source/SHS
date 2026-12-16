@@ -893,6 +893,9 @@ stateDiagram-v2
     [*] --> Vorbereiten : „Demoprüfung“
     Vorbereiten : eigener Temp-Ordner,<br/>vorheriger Termin gemerkt
     Vorbereiten --> Schritt
+    Schritt --> NeuePO : „Neue PO vorführen“<br/>(nur Einführung, vor 01.01.2027)
+    NeuePO : Datum 02.01.2027, Daten der neuen PO,<br/>Schritte neu aufbauen, Verlauf leeren
+    NeuePO --> Schritt : Einführung neu zeigen
     state Schritt {
         [*] --> Erklaeren : DemoPanel zeigt Text
         Erklaeren --> Vorfuehren : Aktionen nacheinander<br/>(DemoMarkierung rahmt das Element)

@@ -190,6 +190,9 @@ class DemoTour(_DemoSchritteMixin, QObject):
         # PO1 (PO_01012027.md): Die Demo findet "heute" statt - ab der neuen PO (01.01.2027)
         # ohne Stechen. Schritte 11/12 richten sich danach.
         self._mit_stechen = stechen_gilt(heute)
+        # Marco 16.12.2026: Vor dem Stichtag lässt sich in der Einführung stattdessen eine Prüfung
+        # nach der neuen PO vorführen (siehe _neue_po_vorfuehren).
+        self._neue_po_waehlbar = self._mit_stechen
         datum = heute.isoformat()
         self.pfad = str(self._ordner / dateiname_vorschlagen(demo_daten.VERANSTALTUNG["verein"], datum))
         if _liegt_im_termine_ordner(self.pfad):  # darf nie passieren - echte Termine schützen
@@ -221,6 +224,28 @@ class DemoTour(_DemoSchritteMixin, QObject):
         self._schritte = self._schritte_aufbauen()
         self._schritt_zeigen(0)
         self._gestartet = True
+
+    @property
+    def neue_po(self) -> bool:
+        """True, wenn die Demo eine Prüfung nach der neuen PO vorführt (ab dem Stichtag oder gewählt)."""
+        return not self._mit_stechen
+
+    def _neue_po_vorfuehren(self) -> None:
+        """Einführung, Knopf „Neue PO vorführen“ (nur vor dem Stichtag): Die Demo spielt dann eine
+        Prüfung am demo_daten.NEUE_PO_DATUM mit den zusätzlichen Fällen der neuen PO. Geht nur in der
+        Einführung - im Termin steht noch nichts."""
+        if self.ist_beendet or self._index != 0 or not self._neue_po_waehlbar:
+            return
+        self._timer.stop()
+        self._heute = demo_daten.NEUE_PO_DATUM
+        self._mit_stechen = False
+        self._neue_po_waehlbar = False
+        self._schritte = self._schritte_aufbauen()
+        # Die alte Einführung gehört nicht in den Verlauf: dessen Position muss der Schrittnummer
+        # entsprechen („Vorheriger Text“, „Schritt zurück“; Verifikation 16.12.2026).
+        self._panel.verlauf_kuerzen(0)
+        self._schritt_zeigen(0)
+        self._panel.weiter_btn.setFocus()  # der Knopf ist weg - nicht auf „Automatisch weiter“ springen
 
     def panel_zeigen(self) -> None:
         if _lebt(self._panel):

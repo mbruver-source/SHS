@@ -103,7 +103,7 @@ class DemoPanel(QWidget):
 
     _STARTBREITE = 480
     # Längste Beschriftung des Zusatzknopfs in der Demo (desktop_demo_schritte.py, extra()).
-    _LAENGSTER_ZUSATZKNOPF = "PDF öffnen"
+    _LAENGSTER_ZUSATZKNOPF = "Neue PO vorführen"
 
     def _startbreite(self) -> int:
         """So breit, dass die Knopfzeile auch mit „Vorheriger Text“ und dem Zusatzknopf

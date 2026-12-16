@@ -84,10 +84,18 @@ def test_demo_button_im_startdialog(qtbot, monkeypatch, tmp_path):
     assert dialog.result() == QDialog.Accepted
 
 
-@pytest.mark.parametrize("heute", [datetime.date(2026, 12, 31), datetime.date(2027, 1, 2)])
-def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_umgebung, monkeypatch, heute):
+@pytest.mark.parametrize("heute, neue_po_waehlen", [
+    (datetime.date(2026, 12, 31), False),
+    (datetime.date(2027, 1, 2), False),
+    (datetime.date(2026, 12, 16), True),
+])
+def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_umgebung, monkeypatch, heute,
+                                                             neue_po_waehlen):
     """Die Demo spielt "heute" - PO1 (PO_01012027.md): vor dem Stichtag mit Stechen, danach
-    ohne (Schritt 12 erklärt dann nur)."""
+    ohne (Schritt 12 erklärt dann nur). Vor dem Stichtag lässt sich in der Einführung „Neue PO
+    vorführen“ wählen (Marco 16.12.2026): dann eine Prüfung am demo_daten.NEUE_PO_DATUM mit den
+    zusätzlichen Fällen der neuen PO."""
+    import demo_daten
     import types
 
     import desktop_demo
@@ -117,6 +125,17 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
     fenster._demo_starten()
     tour = fenster._demo_tour
     assert tour is not None
+    # Der Knopf „Neue PO vorführen“ steht nur vor dem Stichtag in der Einführung.
+    knopf = tour._panel.extra_btn
+    assert knopf.isVisibleTo(tour._panel) == (heute.year < 2027)
+    if neue_po_waehlen:
+        assert knopf.text() == "Neue PO vorführen"
+        knopf.click()
+        assert tour.neue_po and not knopf.isVisibleTo(tour._panel)
+        assert "nach der neuen Prüfungsordnung" in tour._schritte[0].text
+    datum = demo_daten.NEUE_PO_DATUM if neue_po_waehlen else heute
+    neue_po = datum.year >= 2027
+    assert tour.neue_po == neue_po
     demo_ordner = os.path.dirname(tour.pfad)
     assert os.path.dirname(demo_ordner) == str(temp)
     # Teil 10 Nr. 9: Der Demo-Knopf holt während der Demo das Erklärfenster zurück.
@@ -132,7 +151,7 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
             assert fenster.windowTitle().startswith("DEMO – ")
             assert not fenster._tabs.isTabEnabled(fenster._tabs.indexOf(fenster.datensicherung_tab))
         elif titel.startswith("4."):
-            assert len(list_teilnehmer(demo_conn)) == 8
+            assert len(list_teilnehmer(demo_conn)) == (13 if neue_po else 8)
         elif titel.startswith("5."):
             bereiche = startnummer_bereiche(get_veranstaltung(demo_conn))
             for t in list_teilnehmer(demo_conn):
@@ -150,15 +169,22 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
         elif titel.startswith("12."):
             fertig, ausstehend = berechne_auswertung(demo_conn)
             assert ausstehend == []
-            assert sorted(t.wertnote.abkuerzung for t in fertig) == ["DISQ", "G", "G", "SG", "SG", "V", "V", "nB"]
-            if heute.year < 2027:
+            if not neue_po:
+                assert sorted(t.wertnote.abkuerzung for t in fertig) == [
+                    "DISQ", "G", "G", "SG", "SG", "V", "V", "nB"]
                 assert [t.name for t in fertig if t.stechen == "gewonnen"] == ["Albers, Anna"]
             else:
+                # Neue PO: Ida in zwei ED, im Trümmerfeld disqualifiziert -> beim Speichern auch in der
+                # Flächensuche (PO3); Lorenz bricht ab (PO4); Jansen teilt sich Platz 1 mit Dietrich (PO1).
+                assert sorted(t.wertnote.abkuerzung for t in fertig) == [
+                    "ABBR", "DISQ", "DISQ", "DISQ", "G", "G", "SG", "SG", "SG", "SG", "V", "V", "nB"]
                 assert all(t.stechen is None for t in fertig)
                 # PO1 (neue PO 15.3): bei 96 Punkten entscheidet Annas höhere Suchleistung (58 zu 57).
                 assert {t.name: t.platzierung for t in fertig if t.wertnote.abkuerzung == "V"} == {
                     "Albers, Anna": 1, "Brandt, Ben": 2}
-            assert get_veranstaltung(demo_conn)["datum"] == heute.isoformat()
+                assert {t.name: t.platzierung for t in fertig if t.name.split(",")[0] in ("Dietrich", "Jansen")} == {
+                    "Dietrich, Daniel": 1, "Jansen, Jonas": 1}
+            assert get_veranstaltung(demo_conn)["datum"] == datum.isoformat()
         elif titel.startswith("13."):
             assert tour.pdf_pfad and os.path.isfile(tour.pdf_pfad)
             assert tour.pdf_pfad.startswith(demo_ordner)
@@ -177,6 +203,45 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
     conn.execute("SELECT 1")  # echter Termin weiterhin offen
 
 
+def test_neue_po_vorfuehren_verlauf_fokus_und_nur_in_der_einfuehrung(qtbot, termin, demo_umgebung, monkeypatch):
+    """Verifikation 16.12.2026: Nach „Neue PO vorführen“ steht die Einführung nur einmal im Verlauf
+    (sonst verrutschen „Vorheriger Text“ und „Schritt zurück“), der Fokus liegt auf „Weiter“, und ab
+    Schritt 1 bleibt ein Aufruf wirkungslos."""
+    import types
+
+    import desktop_demo
+
+    class _Datum(datetime.date):
+        @classmethod
+        def today(cls):
+            return datetime.date(2026, 12, 16)
+
+    monkeypatch.setattr(desktop_demo, "datetime", types.SimpleNamespace(date=_Datum))
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.show()
+    fenster._demo_starten()
+    tour = fenster._demo_tour
+    panel = tour._panel
+    panel.extra_btn.click()
+    assert tour.neue_po
+    assert len(panel._verlauf) == 1 and "nach der neuen Prüfungsordnung" in panel._verlauf[0][2]
+    assert not panel.zurueck_btn.isVisibleTo(panel)
+    assert panel.focusWidget() is panel.weiter_btn
+    _demo_bis(tour, "6.")
+    assert [eintrag[1] for eintrag in panel._verlauf][:3] == [
+        "Willkommen zur Demoprüfung", "1. Neuen Termin anlegen", "2. Termin gespeichert"]
+    tour.schritt_zurueck()  # zurück zu 5: der Verlauf endet mit Schritt 4
+    assert panel._verlauf[-2][1] == "4. Weitere Meldungen"
+    # Ab Schritt 1 ändert der (dann ausgeblendete) Knopf nichts mehr.
+    tour._neue_po_waehlbar = True
+    datum = tour._heute
+    tour._neue_po_vorfuehren()
+    assert tour._heute == datum and tour._index > 0
+    tour.beenden()
+
+
 def test_demo_bereiche_passen_zur_anzahl_und_schritt_3_nennt_pruefung():
     """Nachtest 2, N9: je 20 Nummern wie bei „Anzahl 20“; Schritt 3 spricht vom Feld
     „Prüfung“ statt von „Art und Leistungsklasse“, die die Maske nicht mehr zeigt."""
@@ -189,6 +254,10 @@ def test_demo_bereiche_passen_zur_anzahl_und_schritt_3_nennt_pruefung():
     class _Attrappe:
         """Statt einer laufenden DemoTour: liefert für die Aktionen nur Platzhalter."""
         eigenes_fenster = False
+        neue_po = False
+        _neue_po_waehlbar = False
+        _mit_stechen = True
+        _po_satz = desktop_demo.DemoTour._po_satz
 
         def __getattr__(self, _name):
             return lambda *a, **k: []
@@ -525,9 +594,11 @@ def test_demo_schritt_2_abbrechen_oder_verwerfen(qtbot, termin, demo_umgebung, m
     assert get_ergebnis(conn, tid)["suche_truemmerfeld"] is None  # nie gespeichert
 
 
-@pytest.mark.parametrize("heute", [datetime.date(2026, 12, 31), datetime.date(2027, 1, 2)])
+@pytest.mark.parametrize("heute, neue_po_waehlen", [
+    (datetime.date(2026, 12, 31), False), (datetime.date(2027, 1, 2), False), (datetime.date(2026, 12, 16), True),
+])
 def test_demo_erklaerfenster_bleibt_im_bildschirm_und_springt_nicht_doppelt(
-    qtbot, termin, demo_umgebung, monkeypatch, heute
+    qtbot, termin, demo_umgebung, monkeypatch, heute, neue_po_waehlen
 ):
     """Desktop-Prüfung 14.10.2026, Teil 10 Nr. 1 und 2: in jedem Schritt vollständig im
     verfügbaren Bildschirmbereich, und je „Weiter“ höchstens ein Ortswechsel. Die Demo spielt
@@ -566,6 +637,9 @@ def test_demo_erklaerfenster_bleibt_im_bildschirm_und_springt_nicht_doppelt(
     fenster.show()
     fenster._demo_starten()
     tour = fenster._demo_tour
+    if neue_po_waehlen:  # Marco 16.12.2026: „Neue PO vorführen“ in der Einführung
+        tour._panel.extra_btn.click()
+        assert tour.neue_po
     while not tour.ist_beendet and tour._index + 1 < len(tour._schritte):
         verschiebungen.clear()
         tour.weiter()
