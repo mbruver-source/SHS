@@ -127,6 +127,21 @@ def test_hilfe_suche_markiert_und_springt_weiter(qtbot):
     assert dialog.treffer_label.text() == ""
 
 
+@pytest.mark.parametrize("modulname", ["app", "desktop_darstellung", "desktop_gemeinsam", "desktop_web"])
+def test_einstellungen_der_tests_landen_nicht_in_der_registry(qtbot, modulname):
+    """Funktionstest 16.12.2026: Die GUI-Tests haben über `QSettings(org, app)` die echten Einstellungen
+    des installierten Programms (Windows-Registry) geleert und überschrieben. Jedes Modul, das
+    Einstellungen liest oder schreibt, muss in den Testordner schreiben."""
+    import importlib
+
+    import conftest
+    import desktop_darstellung
+
+    modul = importlib.import_module(modulname)
+    einstellungen = modul.QSettings(desktop_darstellung._SETTINGS_ORG, desktop_darstellung._SETTINGS_APP)
+    assert conftest._im_testordner(einstellungen), einstellungen.fileName()
+
+
 @pytest.mark.parametrize("neue_po, erwartet, nicht", [
     (True, "Für diesen Termin gilt die VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab 01.01.2027.",
      "01.07.2022"),
@@ -272,6 +287,13 @@ def test_menue_po_stand_zeigt_po_nach_termin_datum(qtbot, termin, monkeypatch, d
     assert len(gesehen) == 1
     titel, text = gesehen[0]
     assert titel == "PO Stand" and erwartet in text and nicht not in text
+
+    # Funktionstest 16.12.2026 (N1): ein nicht lesbares Datum (alte Versionen) wird genannt.
+    conn.execute("UPDATE veranstaltung SET datum = ?", ("Anfang Januar",))
+    conn.commit()
+    hilfe.actions()[0].trigger()
+    assert gesehen[-1][1].startswith("<b>Das Prüfungsdatum dieses Termins ist nicht lesbar.</b>")
+    assert _PO_ALT in gesehen[-1][1]
 
     start = StartDialog()
     qtbot.addWidget(start)

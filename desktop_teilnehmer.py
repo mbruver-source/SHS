@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from db import (
     add_teilnehmer,
     angebotene_pruefungen,
+    chip_ist_platzhalter,
     delete_teilnehmer,
     get_teilnehmer,
     get_veranstaltung,
@@ -87,6 +88,7 @@ from desktop_gemeinsam import (
 from desktop_rueckgaengig import RueckgaengigSpeicher
 from desktop_import_meldungen import (
     _fehlende_startnummern_vergeben_mit_meldung,
+    _hunde_verstoesse,
     _import_db_fehler_melden,
     _letzten_import_zeigen,
     _meldung_mit_listen,
@@ -365,12 +367,19 @@ class TeilnehmerTab(QWidget):
         self.startnummern_hinweis.setTextFormat(Qt.PlainText)
         self.startnummern_hinweis.setWordWrap(True)
         layout.addWidget(self.startnummern_hinweis)
-        # R14 (Durchsicht 28.11.2026): Hinweis ab dem dritten Hund eines Hundeführers
+        # R14 (Durchsicht 28.11.2026): Hinweis ab dem dritten Hund eines Hundeführers; seit dem
+        # Funktionstest 16.12.2026 (V1) in Warnfarbe mit Warndreieck, die Zeilen sind markiert.
         self.hunde_label = QLabel("")
         self.hunde_label.setTextFormat(Qt.PlainText)  # enthält Namen
         self.hunde_label.setWordWrap(True)
-        self.hunde_label.setVisible(False)
-        layout.addWidget(self.hunde_label)
+        self.hunde_symbol = QLabel()
+        self.hunde_zeile = QWidget()
+        hunde_layout = QHBoxLayout(self.hunde_zeile)
+        hunde_layout.setContentsMargins(0, 0, 0, 0)
+        hunde_layout.addWidget(self.hunde_symbol, 0, Qt.AlignTop)
+        hunde_layout.addWidget(self.hunde_label, 1)
+        self.hunde_zeile.setVisible(False)
+        layout.addWidget(self.hunde_zeile)
         status_zeile = QHBoxLayout()
         status_zeile.addWidget(self.status_label, 1)
         status_zeile.addWidget(self.rueckgaengig_btn, 0, Qt.AlignTop)
@@ -494,6 +503,8 @@ class TeilnehmerTab(QWidget):
             bereiche=startnummer_bereiche(get_veranstaltung(self.conn)),
             angebotene={p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(self.conn))},
             stichtag=(get_veranstaltung(self.conn) or {}).get("datum"),
+            # Funktionstest 16.12.2026 (F5): Rückfrage, wenn derselbe Hund in der Prüfung schon gemeldet ist.
+            andere_meldungen=list_teilnehmer(self.conn),
             # Gespeichert wird im Dialog vor dem Schließen - scheitert es, bleiben die
             # Eingaben stehen (Desktop-Prüfung 14.10.2026, Teil 2 Nr. 1).
             speichern=lambda d: add_teilnehmer(self.conn, d.ergebnis()),
@@ -517,6 +528,8 @@ class TeilnehmerTab(QWidget):
             bereiche=startnummer_bereiche(get_veranstaltung(self.conn)),
             angebotene={p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(self.conn))},
             stichtag=(get_veranstaltung(self.conn) or {}).get("datum"),
+            andere_meldungen=[t for t in list_teilnehmer(self.conn) if t["id"] != teilnehmer_id],
+            hat_ergebnisse=hat_erfasste_ergebnisse(self.conn, teilnehmer_id),
             speichern=lambda d: update_teilnehmer(self.conn, teilnehmer_id, d.ergebnis()),
         )
         if _ausfuehren(dialog) == QDialog.Accepted:
@@ -664,9 +677,16 @@ class TeilnehmerTab(QWidget):
         # PO2 (neue PO 6.1): ab dem 01.01.2027 ein Dreikampf oder bis zu zwei Einzeldisziplinen je Hund
         # (list_teilnehmer liefert art und disziplin mit).
         hinweis = hunde_hinweis([t for t in self._teilnehmer_je_zeile if not t.get("keine_teilnahme")],
-                                neue_po=neue_po_gilt_fuer_veranstaltung(self.conn))
+                                neue_po=self._neue_po)
+        if hinweis is not None:
+            # V1: die betroffenen Zeilen sind in der Liste markiert - das sagt der Hinweis dazu.
+            hinweis += " Die betroffenen Zeilen sind mit einem Warndreieck markiert (Hund bzw. Nachname)."
         self.hunde_label.setText(hinweis or "")
-        self.hunde_label.setVisible(hinweis is not None)
+        # Farbe bei jedem Aktualisieren neu, damit sie nach einem Wechsel des Erscheinungsbilds stimmt.
+        self.hunde_label.setStyleSheet(f"color: {_farbe('warnung').name()}; font-weight: bold;")
+        groesse = self.hunde_label.fontMetrics().height()
+        self.hunde_symbol.setPixmap(symbol("alert-triangle", "warnung").pixmap(groesse, groesse))
+        self.hunde_zeile.setVisible(hinweis is not None)
 
     def _fehlende_startnummern_vergeben(self) -> None:
         filter_pruefung = self._gefilterte_pruefung_oder_meldung()
@@ -964,6 +984,10 @@ class TeilnehmerTab(QWidget):
         # über die tatsächliche (ggf. sortierte) Zeilenreihenfolge der Tabelle arbeiten
         # kann statt über die Listenreihenfolge aus der Datenbank (siehe _sortierung_gemerkt).
         self._teilnehmer_je_id = {t["id"]: t for t in teilnehmer}
+        # Funktionstest 16.12.2026 (V1): Meldungen, die der Hinweis zu Hunden/Hundeführern meint.
+        self._neue_po = neue_po_gilt_fuer_veranstaltung(self.conn)
+        self._hunde_markierung = _hunde_verstoesse(
+            [t for t in teilnehmer if not t.get("keine_teilnahme")], self._neue_po)
         # Während der Neubefüllung die automatische Sortierung abschalten - sonst sortiert
         # Qt nach jedem einzelnen setItem() neu und die spaltenweise befüllten Zellen einer
         # Zeile landen versehentlich in unterschiedlichen (durcheinandergewürfelten) Zeilen.
@@ -1029,6 +1053,7 @@ class TeilnehmerTab(QWidget):
             schrift = bezahlt_item.font()
             schrift.setBold(True)
             bezahlt_item.setFont(schrift)
+        self._hunde_markierung_setzen(row, t)
         vollstaendig_item = self._anmerkungen_item(t)
         self.tabelle.setItem(row, 7, vollstaendig_item)
         if t.get("keine_teilnahme"):
@@ -1044,6 +1069,22 @@ class TeilnehmerTab(QWidget):
                     schrift = zelle.font()
                     schrift.setItalic(True)
                     zelle.setFont(schrift)
+
+    def _hunde_markierung_setzen(self, row: int, t: dict) -> None:
+        """Funktionstest 16.12.2026 (V1): Warndreieck, Warnfarbe und Grund als Tooltip an der Zelle „Hund“ (zu oft
+        gemeldeter Hund) bzw. „Nachname“ (Hundeführer mit zu vielen Hunden)."""
+        hund, fuehrer = getattr(self, "_hunde_markierung", ({}, {}))
+        for spalte, gruende in ((3, hund), (1, fuehrer)):
+            grund = gruende.get(t["id"])
+            if grund is None:
+                continue
+            zelle = self.tabelle.item(row, spalte)
+            zelle.setIcon(symbol("alert-triangle", "warnung"))
+            zelle.setForeground(_farbe("warnung"))
+            zelle.setToolTip(grund)
+            schrift = zelle.font()
+            schrift.setBold(True)
+            zelle.setFont(schrift)
 
     @staticmethod
     def _anmerkungen_item(t: dict) -> QTableWidgetItem:
@@ -1064,6 +1105,12 @@ class TeilnehmerTab(QWidget):
         # grau als "noch offen"; nur eine fehlende Chip-Nr. bleibt eine Warnung. Bei
         # "keine Teilnahme" entfallen die Gegenstands-Hinweise ganz (K7).
         fehlend = teilnehmer_fehlende_pflichtangaben(t)
+        # Funktionstest 16.12.2026 (F6): ein Platzhalter („0“, „folgt“, „unbekannt“, lauter Nullen) erkennt keinen
+        # Hund und ist für den Richter keine Chip-Nr. - dieselbe Warnung wie bei leerem Feld.
+        # Kurze Nummern mit verschiedenen Ziffern („998877“) sind kein Platzhalter (chip_ist_platzhalter).
+        platzhalter = chip_ist_platzhalter(t.get("chip_nr"))
+        if platzhalter and not any(f.startswith("Chip") for f in fehlend):
+            fehlend = ["Chip-Nr. fehlt", *fehlend]
         stark = [f for f in fehlend if f.startswith("Chip")]
         gegenstand_offen = [f for f in fehlend if not f.startswith("Chip")] and not t.get("keine_teilnahme")
         offen_text = "Gegenstände noch offen" if t["art"] == "DK" else "Gegenstand noch offen"
@@ -1077,6 +1124,8 @@ class TeilnehmerTab(QWidget):
             vollstaendig_item.setForeground(_farbe("warnung"))
             vollstaendig_item.setToolTip(
                 "Fehlt noch: Chip-Nr. (wird am Prüfungstag zur Identifizierung gebraucht)."
+                + (f"\nEingetragen ist nur der Platzhalter „{(t.get('chip_nr') or '').strip()}“."
+                   if platzhalter else "")
                 + (f"\n{offen_tooltip}" if gegenstand_offen else "")
             )
             schrift = vollstaendig_item.font()

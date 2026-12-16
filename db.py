@@ -148,7 +148,13 @@ from db_verbindung import (  # noqa: F401
 from db_stamm import (  # noqa: F401
     add_teilnehmer,
     bereiche_automatisch_berechnen,
+    chip_ist_platzhalter,
     chip_schluessel,
+    lies_pruefungsdatum,
+    _ALT_DATUM_DEUTSCH_MUSTER,
+    _ALT_DATUM_ISO_MUSTER,
+    _kennzeichnung_text,
+    _TAETO_MUSTER,
     gleicher_hund,
     hunde_gruppieren,
     MIN_ZIFFERN_KENNZEICHNUNG,
@@ -264,6 +270,7 @@ from db_ergebnisse import (  # noqa: F401
     sortiere_pruefungen,
     stechen_gilt_fuer_veranstaltung,
     neue_po_gilt_fuer_veranstaltung,
+    pruefungsdatum_unlesbar,
     weitere_starts_des_hundes,
     teilnehmer_fehlende_pflichtangaben,
     teilnehmer_gegenstand_hinweis,
@@ -281,6 +288,7 @@ from db_ergebnisse import (  # noqa: F401
     wertnote_aus_punkten,  # öffentlich seit 20.11.2026 (Bewertungsbogen im Web)
 )
 from db_zeitplan import (  # noqa: F401
+    _hundefuehrer_schluessel,
     add_zeitplan_pause,
     add_zeitplan_pause_bei_allen,
     add_zeitplan_pruefungsblock,

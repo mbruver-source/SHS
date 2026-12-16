@@ -134,6 +134,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self._neue_po = False
         # PO3: Namen der beim letzten Speichern automatisch mit disqualifizierten Starts.
         self._auch_disqualifiziert: list[str] = []
+        # Zurückgezogene Starts, die nach einer DQ-Rücknahme disqualifiziert bleiben (Verifikation 16.12.2026).
+        self._zurueckgezogen_noch_dq: list[str] = []
         # Zählt jeden Neuaufbau der Zeilen (offene Punkte O7): Tests prüfen damit „nicht neu
         # aufgebaut“, ohne sich auf einzelne Eingabe-Widgets zu verlassen.
         self.aufbau_kennung = 0

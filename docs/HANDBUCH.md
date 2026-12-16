@@ -17,6 +17,9 @@ Stand: Version 1.0.65. Alle Screenshots zeigen erfundene Testdaten.
   den geöffneten Termin gilt (nach seinem Prüfungsdatum: bis 31.12.2026 die bisherige Fassung vom
   01.07.2022, ab 01.01.2027 die VDH PO-SHS); in der Terminübersicht stehen beide mit ihrem Zeitraum.
   Dasselbe zeigt der erste Eintrag im Menü **„Hilfe“**, **„PO Stand“**, in einem kleinen Fenster.
+  Arbeiten mehrere Vereins-PCs mit denselben Terminen, sollten vor der ersten Prüfung nach der neuen
+  Prüfungsordnung alle die aktuelle Version haben: Ältere Versionen kennen die neuen Abbruch- und
+  Disqualifikationsgründe nicht und können sie beim Bearbeiten nicht zurücksetzen.
   Oben im Hilfefenster lässt sich suchen: zuerst nach ganzen
   Wörtern und Wortanfängen, Treffer orange, Enter springt zum nächsten. Alle Tastenkürzel stehen
   in Kapitel 13 unter „Tastenkürzel“.
@@ -402,14 +405,33 @@ als eine Prüfung, jede ED-Disziplin als eigene), steht dort „Jeder Hund start
 Namen des Hundes. Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) darf ein Hund in **einem Dreikampf
 oder bis zu zwei verschiedenen Einzeldisziplinen** starten, aber nicht gemischt; sonst steht dort „Je Hund sind ein
 Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt“. Das Programm sperrt nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
+Der Hinweis steht fett in Warnfarbe, und die betroffenen Zeilen tragen ein Warndreieck: am Hund, wenn er zu oft
+gemeldet ist, am Nachnamen, wenn jemand mehr als 2 Hunde führt (der Tooltip nennt den Grund). Die Abschlussmeldung
+nach dem Einlesen (CSV, OMA, Anmeldeformular) nennt solche neuen Fälle ebenfalls. Ist derselbe Hund in der gewählten
+Prüfung schon gemeldet, fragt die Erfassungsmaske vor dem Speichern nach. Legst du einen neuen Teilnehmer an, dessen
+Hund schon in derselben Disziplin in einer anderen Leistungsklasse gemeldet ist, fragt sie „Ummeldung?“ und rät,
+stattdessen die bestehende Meldung zu bearbeiten.
+
+**Ummeldung und Startnummer:** Wechselt ein Teilnehmer beim Bearbeiten in eine andere Prüfung und passt seine
+bisherige Startnummer nicht in deren Bereich, bekommt er die kleinste freie Nummer aus diesem Bereich (nur solange im
+Feld noch die bisherige Nummer steht; eine von Hand eingetragene bleibt). Der Dialog zeigt die neue Nummer an („Neue
+Startnummer … (bisher …)“); ist der Termin schon im Web veröffentlicht, behalte die bisherige Nummer, denn dort
+erfasste Ergebnisse werden über die Startnummer zugeordnet. Hat der Teilnehmer schon gespeicherte Ergebnisse, bleibt
+seine Nummer stehen, und der Dialog sagt das. Kommt eine Ummeldung als neue Zeile einer Liste oder als neues
+Anmeldeformular, nennt die Meldung nach dem Einlesen sie als mögliche Ummeldung oder doppelte Meldung – dann erst die
+neu eingelesene Meldung löschen und danach die alte auf die neue Prüfung ändern. So bleibt „bezahlt“ erhalten; für die
+Startnummer gilt das oben Gesagte (andernfalls fragt der Dialog beim Ändern „Schon gemeldet“).
+
+**Platzhalter in der Chip-Nr.:** „0“, „folgt“, „unbekannt“ oder eine Nummer aus lauter gleichen Ziffern gelten als
+fehlende Chip-Nr. (Hinweis „Chip-Nr. fehlt“).
 
 **Wie das Programm denselben Hund erkennt:** Ist bei beiden Meldungen eine **Chipnummer** eingetragen
 (es zählen nur die Ziffern, mindestens 8; Leerzeichen, Bindestriche oder ein vorangestelltes „Chip“ oder „Nr.“
 spielen keine Rolle; eine Tätowiernummer gilt nie als Chip – erkannt an „Täto“, „Tato“, „Taeto“, „Tattoo“ oder „Tätowiernummer“ am
-Anfang), entscheidet sie:
+Anfang, auch als „Tätowier-Nr.“, „Tattoo-Nr.“, „Täto-Nr.“ oder „Tät.-Nr.“), entscheidet sie:
 gleicher Chip = derselbe Hund, auch bei anderem Hundeführer oder anderer Schreibweise des Namens; verschiedene
 Chips = verschiedene Hunde. Fehlt der Chip bei einer der beiden Meldungen oder steht dort nur ein Platzhalter wie
-„folgt“, erkennt das Programm den Hund wie bisher an Hundeführer (Nachname, Vorname) und Rufname. Passt eine Meldung
+„folgt“, „0“ oder eine Nummer aus lauter gleichen Ziffern („000000000000000“), erkennt das Programm den Hund wie bisher an Hundeführer (Nachname, Vorname) und Rufname. Passt eine Meldung
 ohne Chip zu mehreren Hunden mit verschiedenen Chips, ordnet das Programm sie keinem davon zu; mehrere solche
 Meldungen ohne Chip mit gleichem Hundeführer und Rufname gelten untereinander als derselbe Hund. Bei „höchstens
 2 Hunde je Hundeführer“ zählt eine solche nicht zuzuordnende Meldung als weiterer Hund – im Zweifel den Chip
@@ -417,7 +439,11 @@ nachtragen. Das gilt für diese
 Hinweise, die Überschneidungen im Zeitplan und die Disqualifikation aller Starts eines Hundes. Ein Hund an einem
 Prüfungstag **nur von einem Hundeführer** (neue PO, 6.1) wird nicht eigens geprüft: Ist derselbe Hund (gleicher
 Chip) mit zwei Hundeführern gemeldet, fällt das nur auf, wenn die Meldungen zusammen nicht erlaubt sind oder sich im
-Zeitplan überschneiden. Achte bei der Meldung selbst darauf.
+Zeitplan überschneiden. Achte bei der Meldung selbst darauf. Die Disqualifikation gilt auch für eine Meldung
+desselben Hundes, die auf „keine Teilnahme“ steht. Beim Einlesen (CSV, OMA, Anmeldeformular) wird ein zweiter Hund
+gleichen Namens beim selben Hundeführer angenommen, wenn seine Chipnummer anders ist (die Meldung nach dem Einlesen
+nennt ihn, damit ein Tippfehler im Chip auffällt); übersprungen wird nur, was nach diesen Regeln derselbe Hund in
+derselben Prüfung ist.
 
 ### Nicht erschienene Teilnehmer („Keine Teilnahme“)
 
@@ -616,7 +642,9 @@ Knopf gibt es auch im Reiter „Teilnehmer“).
 3. Die Datei mit **„Teilnehmerliste einlesen (Excel/CSV)…“** auswählen.
 
 Pflicht sind Nachname, Vorname, Rufname des Hundes, Art (ED oder DK), Leistungsklasse (1–3) und
-bei ED die Disziplin (Trümmerfeld, Flächensuche oder Behältnisstrecke).
+bei ED die Disziplin (Trümmerfeld, Flächensuche oder Behältnisstrecke; auch die Wörter des Anmeldeformulars
+„Trümmer“, „Fläche“ und „Behältnisse“ gehen). Für die Art gehen auch „Dreikampf“ und „Einzeldisziplin“, für die
+Leistungsklasse auch „LK 2“ oder „Leistungsklasse 2“.
 
 **Grenzen beim Einlesen:** Listen (CSV, OMA) dürfen höchstens 2 MB, ausgefüllte Anmeldeformulare
 (PDF) höchstens 5 MB groß sein; größere Dateien werden mit einer Meldung abgelehnt. Textfelder haben
@@ -757,7 +785,10 @@ Stellen – etwa nach dem Verschieben von Hand –, sind die betroffenen Zeilen 
 dann nach. Beheben lässt sich das durch Verschieben der Blöcke, eine Pause oder erneutes
 „Automatisch verteilen…“. Ab der Prüfungsordnung 2027 gilt das auch für einen Hund, der in zwei
 Einzeldisziplinen gemeldet ist: Seine beiden Starts dürfen sich ebenfalls nicht überschneiden, und
-„Automatisch verteilen…“ zieht sie auseinander.
+„Automatisch verteilen…“ zieht sie auseinander. Auch ein **Hundeführer mit zwei Hunden** kann nicht
+gleichzeitig bei zwei Richtern stehen (alte und neue PO): Solche Starts sind ebenfalls rot markiert
+(„gleicher Hundeführer“), und „Automatisch verteilen…“ legt sie nacheinander, notfalls mit einer Wartezeit.
+Einen Mindestabstand gibt es dafür nicht.
 
 > **Suchzeiten:** Nach der Prüfungsordnung ab 01.01.2027 dauert die Suche in allen Disziplinen in LK 1
 > 5 Minuten, in LK 2 6 Minuten und in LK 3 7 Minuten. Die **Dauer je Teilnehmer** im Prüfungsblock enthält
@@ -767,6 +798,7 @@ Einzeldisziplinen gemeldet ist: Seine beiden Starts dürfen sich ebenfalls nicht
 > zusammen mit einer am Samstag; sie beginnt frühestens um 12:00 Uhr und hat nur die halbe
 > Teilnehmerzahl. Liegt der Termin auf einem Freitag und beginnt der Zeitplan vor 12:00 Uhr, steht
 > über den Richter-Spalten in Warnfarbe „Freitagsprüfung: Beginn laut Prüfungsordnung frühestens 12:00 Uhr.“
+> Spielt die Demoprüfung an einem Freitag ab 2027, beginnt ihr Zeitplan deshalb um 12:00 Uhr.
 > Das Programm sperrt nichts; Samstag und Teilnehmerzahl prüft es nicht.
 
 > **Läufige Hündinnen:** Nach der Prüfungsordnung werden läufige Hündinnen am Ende des Prüfungstags geführt.
@@ -837,7 +869,11 @@ gesperrt.
   - Eine **Disqualifikation** gilt für **alle Starts des Hundes** an diesem Tag: Disqualifizierst du
     einen Hund in einer Einzeldisziplin, wird seine zweite Meldung (gleicher Hundeführer, gleicher
     Rufname) mit disqualifiziert (mit demselben Grund; ein schon disqualifizierter Start behält seinen
-    eigenen), und das Programm nennt sie. Zurücknehmen geht je Start und bleibt
+    eigenen; das gilt auch für eine Meldung mit „keine Teilnahme“), und das Programm nennt sie. Nimmst du
+    eine Disqualifikation zurück, bleiben die übrigen Starts disqualifiziert; eine zurückgezogene Meldung desselben
+    Hundes nennt das Programm dann ausdrücklich („Weiter disqualifiziert …“), denn sie steht nicht in der Tabelle:
+    Bei Bedarf „Keine Teilnahme“ aufheben und die Disqualifikation dort zurücknehmen. Im Web nennt das Programm nach
+    einer Rücknahme alle Starts, die disqualifiziert bleiben. Zurücknehmen geht je Start und bleibt
     so, auch wenn du danach am ersten Start noch etwas änderst; übertragen wird nur, wenn ein Start neu
     disqualifiziert wird. Verlegst du das Datum nachträglich über den 01.01.2027 hinweg, ändert das
     Programm bestehende Disqualifikationen nicht: Prüfe dann die Starts der betroffenen Hunde selbst.
@@ -1182,7 +1218,23 @@ Browser nicht mehr. Die genauen Schritte je Browser stehen in
   und beim Speichern nicht verändert. Hat jemand anderes Disqualifiziert/Abbruch geändert, seit du
   die Seite geöffnet hast, wird deine Änderung daran nicht gespeichert; hat er den Teilnehmer
   inzwischen disqualifiziert, werden auch deine Punkte nicht gespeichert. Die Seite nennt dann den
-  aktuellen Stand, prüfe ihn und trage bei Bedarf neu ein.
+  aktuellen Stand, prüfe ihn und trage bei Bedarf neu ein. Solange „Disqualifiziert“ angehakt ist,
+  sind die Punktefelder grau und nicht antippbar; nimmst du das Häkchen heraus, sind sie sofort frei,
+  und Rücknahme und Punkte werden in einem Schritt gespeichert. Hast du trotzdem Punkte getippt, die
+  nicht gespeichert werden können, bleibt die Seite mit einem Hinweis stehen.
+- **Rücknahme einer Disqualifikation (ab 01.01.2027):** Weitere Starts desselben Hundes bleiben
+  disqualifiziert; das Programm nennt sie nach dem Speichern mit Start-Nr. und Hund. Sie lassen sich
+  dort einzeln zurücknehmen; eine Meldung mit „keine Teilnahme“ (so gekennzeichnet) erst, nachdem sie in
+  der Desktopversion zurückgeholt wurde.
+- **Abbruch vor der Anzeige:** Wird eine Prüfung nach der Suche, aber vor der Anzeige abgebrochen,
+  bei der Anzeigeleistung 0 eintragen – Suche und Anzeige gehören auch bei einer Teilbewertung zusammen.
+- **Abbruchgrund „Fehlverhalten“** gibt es erst für Prüfungen ab dem 01.01.2027; in älteren Terminen
+  lehnt das Programm ihn ab. Ein schon gespeicherter Grund bleibt nach einer Datumsverlegung stehen.
+- In der **Tabelle** beginnen Fehler- und Konfliktzeilen mit Start-Nr. und Namen; hat ein anderer
+  Richter den Start inzwischen disqualifiziert, nennt die Meldung den neuen Stand. Gab es nichts zu
+  speichern, steht dort „Keine Änderungen zu speichern.“ bzw. bei Konflikten „Nichts gespeichert.“
+- Der **Dreikampf-Bogen im Web** zeigt nach einem Abbruch die Teilbewertung mit Summe und Punkten je
+  Disziplin.
 - **Grund der Disqualifikation:** Neben dem Häkchen wählst du bei Bedarf **Sozialverträglichkeit**
   oder **Fehlverhalten HF**; ein Grund ohne Häkchen wird abgelehnt. Bei Prüfungen ab dem 01.01.2027
   gibt es beim Abbruch zusätzlich **Fehlverhalten**, und die Punkte bleiben bei jedem Abbruch stehen.

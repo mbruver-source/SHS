@@ -16,8 +16,11 @@ from PySide6.QtWidgets import (
 
 from db import (
     eintragen_ergebnis,
+    get_ergebnis,
+    get_teilnehmer,
     pruefe_ergebnis_eingabe,
     setze_ergebnis_status,
+    weitere_starts_des_hundes,
 )
 from shs_core import (
     ALLE_ABBRUCH_CODES,
@@ -41,6 +44,15 @@ from desktop_gemeinsam import (
 _SAMMELSPEICHERN_UEBER_TEILNEHMER = 200
 
 
+def _start_name(t: dict) -> str:
+    """„Nr. 12 Vorname Nachname (Disziplin)“ für die PO3-Hinweise nach dem Speichern."""
+    nummer = t.get("startnummer")
+    name = (f"Nr. {nummer} " if nummer is not None else "") + f"{t['vorname']} {t['nachname']}"
+    if t.get("art") == "DK":
+        return name + " (DK)"
+    return name + (f" ({t['disziplin']})" if t.get("disziplin") else "")
+
+
 class _ErgebnisSpeichernMixin:
     """Speichern der Ergebnistabelle; wird von ErgebnisTab geerbt (siehe Moduldocstring)."""
 
@@ -50,6 +62,7 @@ class _ErgebnisSpeichernMixin:
         with contextlib.suppress(sqlite3.Error):
             self.conn.rollback()
         self._auch_disqualifiziert = []  # PO3: zurückgerollt, die Zeilen bleiben ungespeichert stehen
+        self._zurueckgezogen_noch_dq = []
         self._geladen_je_zeile = geladen_vorher
         self._status_geladen_je_zeile = status_geladen_vorher
         # PO3: Zellen, in die dieser Lauf die DQ eines anderen Starts geschrieben hat, wieder auf den
@@ -80,6 +93,7 @@ class _ErgebnisSpeichernMixin:
         Diagnose)."""
         self._verworfen_meldung = None
         self._auch_disqualifiziert = []
+        self._zurueckgezogen_noch_dq: list[str] = []
         # PO3: (Zeile, DQ-Grund vorher, Punktetexte vorher) je von _weitere_starts_disqualifiziert
         # überschriebener Zelle - für das Zurücknehmen eines gescheiterten Sammelspeicherns.
         self._po3_ueberschrieben: list[tuple[int, str | None, dict[str, tuple[str, str]]]] = []
@@ -156,6 +170,7 @@ class _ErgebnisSpeichernMixin:
 
         if status_wert != self._status_geladen_je_zeile[row]:
             dq, abbruch = status_wert
+            dq_vorher = self._status_geladen_je_zeile[row][0]
             weitere = setze_ergebnis_status(
                 self.conn, t["id"], dq is not None, abbruch is not None,
                 # PO4/PO5: Codes beider PO (auch „fehlverhalten“) und der DQ-Grund; „ohne_grund“ -> None.
@@ -167,8 +182,22 @@ class _ErgebnisSpeichernMixin:
             gespeicherte_zeilen.add(row)
             if weitere:
                 self._weitere_starts_disqualifiziert(weitere, dq)
+            if self._neue_po and dq is None and dq_vorher is not None:
+                self._zurueckgezogene_noch_disqualifiziert(t["id"])
 
         self._aktualisiere_zeilenstatus(row)
+
+    def _zurueckgezogene_noch_disqualifiziert(self, teilnehmer_id: int) -> None:
+        """Verifikation 16.12.2026: Seit N2 geht eine DQ auch auf zurückgezogene Starts („keine Teilnahme“)
+        desselben Hundes über. Sie stehen nicht in der Tabelle; nimmt man die DQ hier zurück, bleibt sie dort
+        hängen. Merkt sie für den Hinweis nach dem Speichern (teilnehmende Starts zeigt die Tabelle selbst)."""
+        for tid in weitere_starts_des_hundes(self.conn, teilnehmer_id, nur_teilnehmende=False):
+            weitere = get_teilnehmer(self.conn, tid)
+            if not weitere or not weitere.get("keine_teilnahme"):
+                continue
+            if not (get_ergebnis(self.conn, tid) or {}).get("disqualifiziert"):
+                continue
+            self._zurueckgezogen_noch_dq.append(_start_name(weitere))
 
     def _weitere_starts_disqualifiziert(self, teilnehmer_ids: list[int], dq: str | None) -> None:
         """PO3 (neue PO 13, Marco 15.12.2026): setze_ergebnis_status hat weitere Starts desselben
@@ -195,14 +224,7 @@ class _ErgebnisSpeichernMixin:
                 continue
             if dq_angezeigt is None:
                 # Nur wer bisher nicht als disqualifiziert dastand, kommt in den Hinweis.
-                t = self._teilnehmer_je_zeile[zeile]
-                nummer = t.get("startnummer")
-                name = (f"Nr. {nummer} " if nummer is not None else "") + f"{t['vorname']} {t['nachname']}"
-                if t.get("art") == "DK":
-                    name += " (DK)"
-                elif t.get("disziplin"):
-                    name += f" ({t['disziplin']})"
-                self._auch_disqualifiziert.append(name)
+                self._auch_disqualifiziert.append(_start_name(self._teilnehmer_je_zeile[zeile]))
             # Der eben mit disqualifizierte Start hat den Grund des auslösenden Starts; die Zeile zeigt ihn.
             self._po3_ueberschrieben.append((zeile, dq_angezeigt, {
                 disziplin: (suche_feld.text(), anzeige_feld.text())
@@ -312,6 +334,11 @@ class _ErgebnisSpeichernMixin:
             self.status_label.setText(
                 f"{self.status_label.text()} Auch disqualifiziert (gleicher Hund): "
                 + ", ".join(dict.fromkeys(self._auch_disqualifiziert)) + ".")
+        if self._zurueckgezogen_noch_dq:
+            self.status_label.setText(
+                f"{self.status_label.text()} Weiter disqualifiziert (zurückgezogene Meldung desselben Hundes): "
+                + ", ".join(dict.fromkeys(self._zurueckgezogen_noch_dq))
+                + ". Bei Bedarf „Keine Teilnahme“ aufheben und dort zurücknehmen.")
 
         if fehler and db_fehler is None:
             text = ("Folgende Zeilen konnten nicht gespeichert werden (übrige wurden gespeichert):\n\n"

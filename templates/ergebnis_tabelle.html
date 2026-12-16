@@ -187,10 +187,10 @@
               {% if z.zuletzt %}<br><small class="zuletzt" title="{{ z.zuletzt_einzeln }}">{{ z.zuletzt }}</small>{% endif %}</td>
           </tr>
           {% if z.fehler %}
-            <tr class="meldung fehler-zeile"><td colspan="14"><div role="alert">{{ t.nachname }}: {{ z.fehler }}</div></td></tr>
+            <tr class="meldung fehler-zeile"><td colspan="14"><div role="alert">{% if t.startnummer %}Start-Nr. {{ t.startnummer }}, {% endif %}{{ t.nachname }}, {{ t.vorname }}: {{ z.fehler }}</div></td></tr>
           {% endif %}
           {% if z.konflikt %}
-            <tr class="meldung konflikt-zeile"><td colspan="14"><div role="alert">{{ t.nachname }}: {{ z.konflikt | join(' ') }}</div></td></tr>
+            <tr class="meldung konflikt-zeile"><td colspan="14"><div role="alert">{% if t.startnummer %}Start-Nr. {{ t.startnummer }}, {% endif %}{{ t.nachname }}, {{ t.vorname }}: {{ z.konflikt | join(' ') }}</div></td></tr>
           {% endif %}
         {% else %}
           <tr><td colspan="14" style="padding: 1em;">Kein Teilnehmer passt zum Filter.</td></tr>

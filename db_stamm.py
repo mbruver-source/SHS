@@ -741,26 +741,50 @@ def hund_schluessel(t: dict) -> tuple[str, str, str] | None:
 #: kurze Tätowiernummer erkennen keinen Hund (dann entscheiden Hundeführer + Rufname).
 MIN_ZIFFERN_KENNZEICHNUNG = 8
 
-#: Anfänge, an denen eine Tätowiernummer erkannt wird (nach casefold, längste zuerst). Der Import schreibt
-#: "Täto ..."; von Hand getippte Schreibweisen gelten ebenso (Marco 16.12.2026).
+#: Beispiele für Anfänge, an denen eine Tätowiernummer erkannt wird (nach casefold). Der Import schreibt
+#: "Täto ..."; von Hand getippte Schreibweisen gelten ebenso (Marco 16.12.2026). Maßgeblich ist _TAETO_MUSTER,
+#: das alle diese Anfänge und weitere Formen erkennt (Funktionstest 12/2026, F4).
 TAETO_PRAEFIXE = ("tätowiernummer", "tätowierung", "tätowiert", "tattoo", "tätto", "tatto", "taeto", "täto",
                   "tato")
 
+#: Tätowiernummer am Anfang der Kennzeichnung (nach casefold): "Täto", "Tato", "Taeto", "Tätto", "Tattoo",
+#: "Tätowierung", "Tätowiert", "Tätowier…" und die Abkürzungen "Tätow." und "Tät.", jeweils optional gefolgt von Satzzeichen und
+#: "Nr."/"Nummer" (z. B. "Tätowiernr.", "Tätowier-Nr.", "Tattoo-Nr.", "Tät.-Nr.", "Täto-Nr.", "Tätowierungsnummer";
+#: Funktionstest 12/2026, F4). "Nr" zählt nur, wenn kein Buchstabe folgt ("Täto NRW…" bleibt Teil der Nummer).
+_TAETO_MUSTER = re.compile(
+    r"\s*(?:t(?:ä|ae|a)tow(?:ier(?:ung|t)?|(?![a-zäöüß]))|t(?:ä|ae|a)t{1,2}o{1,2}|t(?:ä|ae)t(?![a-zäöüß]))"
+    r"[\W_]*(?:s?(?:nummer|nr)(?![a-zäöüß])\.?)?"
+)
+
+def _kennzeichnung_text(chip_nr) -> str:
+    return unicodedata.normalize("NFC", str(chip_nr or "")).casefold()
+
 def chip_schluessel(t: dict) -> str | None:
     """Kennzeichnung (chip_nr) zum Vergleichen, ohne Groß-/Kleinschreibung und Unicode-Schreibweise; None, wenn
-    keine erfasst ist oder sie weniger als MIN_ZIFFERN_KENNZEICHNUNG Ziffern enthält. Bei einer Chipnummer zählen
-    nur die Ziffern (Marco 16.12.2026: "Chip 276 098 ..." = "276-098-..."). Eine Tätowiernummer (beginnt mit einer
-    Schreibweise aus TAETO_PRAEFIXE, z. B. "Täto", "Tato", "Tattoo") ergibt "täto" + Buchstaben und Ziffern danach
-    und ist so nie gleich einer Chipnummer mit denselben Ziffern."""
-    text = unicodedata.normalize("NFC", str(t.get("chip_nr") or "")).casefold()
+    keine erfasst ist, sie weniger als MIN_ZIFFERN_KENNZEICHNUNG Ziffern enthält oder alle Ziffern gleich sind
+    (Platzhalter wie "000000000000000", Funktionstest 12/2026, F1). Bei einer Chipnummer zählen nur die Ziffern
+    (Marco 16.12.2026: "Chip 276 098 ..." = "276-098-..."). Eine Tätowiernummer (beginnt mit einer Schreibweise
+    nach _TAETO_MUSTER, z. B. "Täto", "Tato", "Tattoo", "Tätowier-Nr.") ergibt "täto" + Buchstaben und Ziffern
+    danach und ist so nie gleich einer Chipnummer mit denselben Ziffern."""
+    text = _kennzeichnung_text(t.get("chip_nr"))
     ziffern = "".join(z for z in text if z.isdigit())
-    if len(ziffern) < MIN_ZIFFERN_KENNZEICHNUNG:
+    if len(ziffern) < MIN_ZIFFERN_KENNZEICHNUNG or len(set(ziffern)) == 1:
         return None
-    rest = text.lstrip()
-    for praefix in TAETO_PRAEFIXE:
-        if rest.startswith(praefix):
-            return "täto" + "".join(z for z in rest[len(praefix):] if z.isalnum())
+    taeto = _TAETO_MUSTER.match(text)
+    if taeto:
+        return "täto" + "".join(z for z in text[taeto.end():] if z.isalnum())
     return ziffern
+
+def chip_ist_platzhalter(chip_nr: str | None) -> bool:
+    """True, wenn statt einer Kennzeichnung nur ein Platzhalter eingetragen ist: ein Wort ohne Ziffern ("folgt",
+    "unbekannt") oder lauter gleiche Ziffern ("0", "000000000000000"; Funktionstest 12/2026, F1). Für den Hinweis
+    "Chip-Nr. fehlt" auch bei solchen Einträgen; leer ergibt False (fehlt ohnehin). Eine kurze Nummer mit
+    verschiedenen Ziffern ("998877") ist kein Platzhalter (Marco 16.12.2026): Sie ist eingetragen, zählt aber
+    erst ab 8 Ziffern zum Wiedererkennen (chip_schluessel); ebenso eine Tätowiernummer mit verschiedenen Ziffern."""
+    text = _kennzeichnung_text(chip_nr).strip()
+    if not text or chip_schluessel({"chip_nr": text}) is not None:
+        return False
+    return len({z for z in text if z.isdigit()}) <= 1
 
 def _hund_merkmale(t: dict) -> tuple[str | None, tuple[str, str, str] | None]:
     return chip_schluessel(t), hund_schluessel(t)
@@ -860,8 +884,9 @@ def hunde_hinweis(teilnehmer: list[dict], neue_po: bool = False) -> str | None:
                      "Mischung. Anders gemeldet: "
                      + ", ".join(f"{hund} ({fuehrer}, {n} Meldungen)" for hund, fuehrer, n in mehrfach) + ".")
     elif mehrfach:
+        # „Meldungen“ statt „Prüfungen“: auch zweimal dieselbe Prüfung zählt hier (Funktionstest 16.12.2026).
         sätze.append("Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: "
-                     + ", ".join(f"{hund} ({fuehrer}, {n} Prüfungen)" for hund, fuehrer, n in mehrfach) + ".")
+                     + ", ".join(f"{hund} ({fuehrer}, {n} Meldungen)" for hund, fuehrer, n in mehrfach) + ".")
     return "Hinweis: " + " ".join(sätze) if sätze else None
 
 @_mit_rollback
@@ -922,7 +947,8 @@ def hund_alter_in_monaten(wurftag: str | None, stichtag: str | None) -> int | No
     nicht lesbar ist; negativ, wenn der Wurftag nach dem Stichtag liegt (dann greift die Zukunftsprüfung).
     Streng gerechnet: Ein Wurftag am 29. bis 31. gilt in kürzeren Monaten erst am Monatsersten als voller Monat
     (die Prüfungsordnung nennt keine Rechenregel; die Rückfrage kommt dann höchstens einige Tage zu früh)."""
-    geboren, tag = datum_oder_none(wurftag), datum_oder_none(stichtag)
+    # Der Stichtag ist das Prüfungsdatum, auch in den Altformen (lies_pruefungsdatum, Funktionstest 12/2026, N1).
+    geboren, tag = datum_oder_none(wurftag), lies_pruefungsdatum(stichtag)
     if geboren is None or tag is None:
         return None
     return (tag.year - geboren.year) * 12 + tag.month - geboren.month - (1 if tag.day < geboren.day else 0)
@@ -948,6 +974,35 @@ def datum_oder_none(text: str | None) -> datetime.date | None:
     einem nicht lesbaren Altbestand nicht abbrechen dürfen."""
     try:
         return lies_datum(text)
+    except ValueError:
+        return None
+
+#: Altformen des Veranstaltungsdatums: Versionen bis 1.0.28 speicherten es wie eingetippt (Funktionstest 12/2026,
+#: N1), z. B. "2027-1-1", "2027/01/01", "2027-01-01T00:00" oder "01.01.27".
+_ALT_DATUM_ISO_MUSTER = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+_ALT_DATUM_DEUTSCH_MUSTER = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{2}|\d{4})")
+
+def lies_pruefungsdatum(text: str | None) -> datetime.date | None:
+    """Liest das gespeicherte Veranstaltungsdatum tolerant: alles, was lies_datum versteht, dazu die Altformen
+    aus Versionen bis 1.0.28 (_ALT_DATUM_ISO_MUSTER, _ALT_DATUM_DEUTSCH_MUSTER; zweistellige Jahre als 20xx).
+    None bei leerem, unlesbarem oder ungültigem Datum. Nur für das Prüfungsdatum gedacht: Bei Geburtsdaten
+    wäre "01.01.85" als 2085 falsch."""
+    wert = (text or "").strip()
+    datum = datum_oder_none(wert)
+    if datum is not None or not wert:
+        return datum
+    iso = _ALT_DATUM_ISO_MUSTER.fullmatch(wert)
+    deutsch = _ALT_DATUM_DEUTSCH_MUSTER.fullmatch(wert)
+    if iso:
+        jahr, monat, tag = (int(teil) for teil in iso.groups())
+    elif deutsch:
+        tag, monat, jahr = (int(teil) for teil in deutsch.groups())
+        if len(deutsch.group(3)) == 2:
+            jahr += 2000
+    else:
+        return None
+    try:
+        return datetime.date(jahr, monat, tag)
     except ValueError:
         return None
 

@@ -28,6 +28,7 @@ from db import (
     NeuerTeilnehmer,
     add_teilnehmer,
     anmeldeformular_gegenstand_feld,
+    chip_schluessel,
     delete_teilnehmer,
     angebotene_pruefungen,
     get_teilnehmer,
@@ -286,6 +287,41 @@ def _csv_wert(zeile: dict, spalte: str) -> str | None:
     return wert or None
 
 
+#: Funktionstest 12/2026 (Meldestelle, V5): Die CSV nimmt neben den Namen der Disziplinen auch die Wörter des
+#: eigenen Anmeldeformulars ("Trümmer", "Fläche", "Behältnisse") und übliche Varianten an. Schlüssel in der Form
+#: von _disziplin_wort (klein, ohne Leerraum/Bindestriche, "ae"/"oe"/"ue" als Umlaut).
+_CSV_DISZIPLIN_WOERTER = {
+    **dict.fromkeys(("trümmerfeld", "trümmer", "trümmersuche", "trümmerfeldsuche"), "Trümmerfeld"),
+    **dict.fromkeys(("flächensuche", "fläche", "flächen"), "Flächensuche"),
+    **dict.fromkeys(("behältnisstrecke", "behältnisse", "behältnis", "behältnissuche"), "Behältnisstrecke"),
+}
+
+
+#: Marco 16.12.2026: ebenso Wörter für die Art (Vergleichsform von _disziplin_wort).
+_CSV_ART_WOERTER = {
+    **dict.fromkeys(("ed", "einzeldisziplin", "einzel", "einzelprüfung"), "ED"),
+    **dict.fromkeys(("dk", "dreikampf"), "DK"),
+}
+
+
+def _csv_stufe(text: str | None) -> int | None:
+    """Leistungsklasse aus „2“, „LK 2“, „LK2“ oder „Leistungsklasse 2“ (Marco 16.12.2026); sonst None. Eine reine
+    Zahl liest weiter int() wie vorher (auch „02“, „+2“)."""
+    wert = (text or "").strip()
+    try:
+        return int(wert)
+    except ValueError:
+        pass
+    treffer = re.fullmatch(r"(?:lk|leistungsklasse)\s*\.?\s*([123])", wert, re.IGNORECASE)
+    return int(treffer.group(1)) if treffer else None
+
+
+def _disziplin_wort(text: str | None) -> str:
+    """Vergleichsform eines Disziplin-Worts für _CSV_DISZIPLIN_WOERTER."""
+    wort = "".join(z for z in (text or "").casefold() if z.isalpha())
+    return wort.replace("ae", "ä").replace("oe", "ö").replace("ue", "ü")
+
+
 def _csv_zeile_zu_teilnehmer(zeile: dict) -> NeuerTeilnehmer:
     """Wandelt eine einzelne CSV-Zeile (Spalten wie CSV_IMPORT_SPALTEN) in einen
     NeuerTeilnehmer um. Wirft ValueError mit einer für den Nutzer verständlichen
@@ -300,19 +336,18 @@ def _csv_zeile_zu_teilnehmer(zeile: dict) -> NeuerTeilnehmer:
     # Vor-Build-Klärung 03.10.2026: Meldungen in Alltagssprache statt "ungültige Disziplin
     # None für ED (muss eine von ['Trümmerfeld', …] sein)" - fehlend und falsch getrennt.
     art = _csv_wert(zeile, "art")
+    art = _CSV_ART_WOERTER.get(_disziplin_wort(art), art)
     if art not in ("ED", "DK"):
         raise ValueError(_csv_feld_fehler("Art", art, "ED (Einzeldisziplin) oder DK (Dreikampf)"))
 
     stufe_text = _csv_wert(zeile, "stufe")
-    try:
-        stufe = int(stufe_text) if stufe_text is not None else None
-    except ValueError:
-        stufe = None
+    stufe = _csv_stufe(stufe_text)
     if stufe not in (1, 2, 3):
         raise ValueError(_csv_feld_fehler("Leistungsklasse", stufe_text, "1, 2 oder 3"))
 
     disziplin = _csv_wert(zeile, "disziplin")
     if art == "ED":
+        disziplin = _CSV_DISZIPLIN_WOERTER.get(_disziplin_wort(disziplin), disziplin)
         if disziplin not in ALLE_DISZIPLINEN:
             raise ValueError(_csv_feld_fehler(
                 "Disziplin", disziplin, ", ".join(ALLE_DISZIPLINEN[:-1]) + " oder " + ALLE_DISZIPLINEN[-1],
@@ -463,10 +498,7 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
     angebotene = {p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(conn))}
     # UX-Nachtest 03.10.2026, N1: wie beim PDF-/OMA-Import werden bereits vorhandene
     # Meldungen übersprungen - vorher ergab ein zweiter Import derselben Datei alle doppelt.
-    vorhandene = {
-        _meldungs_schluessel(t["nachname"], t["vorname"], t["rufname_hund"], t["art"], t["stufe"], t["disziplin"])
-        for t in list_teilnehmer(conn)
-    }
+    vorhandene = _vorhandene_meldungen(conn)
     # UX-Test 02.10.2026, U10/N1: Excel speichert auf deutschem Windows mit Semikolon und
     # (bei "CSV (Trennzeichen-getrennt)") in Windows-1252 - beides wird jetzt erkannt,
     # statt mit "nicht UTF-8-kodiert" abzubrechen (wie beim OMA-Import).
@@ -530,7 +562,7 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
                 teilnehmer.nachname, teilnehmer.vorname, teilnehmer.rufname_hund,
                 teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin,
             )
-            if schluessel in vorhandene:
+            if _bereits_gemeldet(vorhandene, schluessel, teilnehmer.chip_nr):
                 uebersprungen.append(f"{bezeichnung} mit {kurzer_text(teilnehmer.rufname_hund)} ist bereits gemeldet")
                 continue
             _angebot_pruefen(teilnehmer, angebotene)
@@ -539,7 +571,7 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
             fehler.append(f"{bezeichnung}: {exc}")
             nicht_angeboten |= isinstance(exc, NichtAngebotenError)
             continue
-        vorhandene.add(schluessel)
+        _meldung_merken(vorhandene, schluessel, teilnehmer.chip_nr)
         importiert += 1
         excel_hinweise += _excel_verdacht(zeile, bezeichnung)
     hinweise = [_KEINE_ANGEBOTE_HINWEIS] if not angebotene and (importiert or fehler) else []
@@ -625,13 +657,39 @@ def _meldungs_schluessel(nachname, vorname, rufname_hund, art, stufe, disziplin)
     return (norm(nachname), norm(vorname), norm(rufname_hund), art, int(stufe), disziplin)
 
 
+# Funktionstest 12/2026, F2: Gleicher Name allein macht noch keine Dublette. Je Meldungsschlüssel werden die
+# Kennzeichnungen (chip_schluessel) der vorhandenen Meldungen gemerkt; übersprungen wird nur derselbe Hund nach
+# der Chip-Regel (wie db_stamm.gleicher_hund): Sind bei beiden Kennzeichnungen erfasst, entscheiden sie, sonst
+# der gleiche Name. Ein zweiter Hund gleichen Namens mit anderem Chip wird angenommen.
+def _vorhandene_meldungen(conn: sqlite3.Connection) -> dict[tuple, list[str | None]]:
+    vorhandene: dict[tuple, list[str | None]] = {}
+    for t in list_teilnehmer(conn):
+        _meldung_merken(
+            vorhandene,
+            _meldungs_schluessel(t["nachname"], t["vorname"], t["rufname_hund"], t["art"], t["stufe"], t["disziplin"]),
+            t["chip_nr"],
+        )
+    return vorhandene
+
+
+def _meldung_merken(vorhandene: dict[tuple, list[str | None]], schluessel: tuple, chip_nr: str | None) -> None:
+    vorhandene.setdefault(schluessel, []).append(chip_schluessel({"chip_nr": chip_nr}))
+
+
+def _bereits_gemeldet(vorhandene: dict[tuple, list[str | None]], schluessel: tuple, chip_nr: str | None) -> bool:
+    """Gibt es zu `schluessel` schon eine Meldung desselben Hundes (Kennzeichnung gleich oder bei einer der
+    beiden nicht erfasst)?"""
+    chip = chip_schluessel({"chip_nr": chip_nr})
+    return any(not (chip and alt) or chip == alt for alt in vorhandene.get(schluessel, ()))
+
+
 def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImportErgebnis:
     """Liest einen OMA-Export (siehe OMA_SPALTEN) und legt daraus Teilnehmer an - eine
     OMA-Zeile = eine Meldung = ein Teilnehmer. Wie importiere_teilnehmer_aus_csv() wird
     eine fehlerhafte Zeile übersprungen und gemeldet, der Rest trotzdem importiert.
     Zusätzlich wird eine Meldung übersprungen, die im Termin (oder weiter oben in derselben
-    Datei) bereits mit gleichem Namen, Hund, Art, LK und Disziplin existiert - so lässt sich
-    ein späterer Export mit Nachmeldungen gefahrlos erneut importieren.
+    Datei) bereits mit gleichem Namen, Hund, Art, LK und Disziplin existiert und keine andere
+    Kennzeichnung hat (_bereits_gemeldet) - so lässt sich ein späterer Export mit Nachmeldungen gefahrlos erneut importieren.
 
     Kodierung: die OMA liefert Windows-1252; UTF-8 (auch mit BOM) wird ebenfalls erkannt.
     Zeilennummern in den Meldungen beziehen sich auf die Datei (inkl. Metazeile/Kopf)."""
@@ -664,10 +722,7 @@ def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImp
             "Es wurde nichts importiert."
         ])
 
-    vorhandene = {
-        _meldungs_schluessel(t["nachname"], t["vorname"], t["rufname_hund"], t["art"], t["stufe"], t["disziplin"])
-        for t in list_teilnehmer(conn)
-    }
+    vorhandene = _vorhandene_meldungen(conn)
     angebotene = {p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(conn))}
     fehler: list[str] = []
     nicht_angeboten = False
@@ -694,7 +749,7 @@ def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImp
                 teilnehmer.nachname, teilnehmer.vorname, teilnehmer.rufname_hund,
                 teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin,
             )
-            if schluessel in vorhandene:
+            if _bereits_gemeldet(vorhandene, schluessel, teilnehmer.chip_nr):
                 uebersprungen.append(f"{bezeichnung} mit {kurzer_text(teilnehmer.rufname_hund)} ist bereits gemeldet")
                 continue
             _angebot_pruefen(teilnehmer, angebotene)
@@ -703,7 +758,7 @@ def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImp
             fehler.append(f"{bezeichnung}: {exc}")
             nicht_angeboten |= isinstance(exc, NichtAngebotenError)
             continue
-        vorhandene.add(schluessel)
+        _meldung_merken(vorhandene, schluessel, teilnehmer.chip_nr)
         importiert += 1
     hinweise = [_KEINE_ANGEBOTE_HINWEIS] if not angebotene and (importiert or fehler) else []
     return CsvImportErgebnis(
@@ -983,12 +1038,10 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
     Einzeldisziplinen zwei Teilnehmer (Marco 15.12.2026). Wie beim CSV-/OMA-Import bricht eine fehlerhafte Datei den
     Import nicht ab: sie wird mit "<Dateiname>: <Grund>" in `fehler` gemeldet, die übrigen
     werden trotzdem importiert. Bereits vorhandene Meldungen (gleicher Name, Hund, Art, LK
-    und Disziplin - auch aus einer früheren Datei desselben Aufrufs) landen in
+    und Disziplin ohne abweichende Kennzeichnung, _bereits_gemeldet - auch aus einer früheren Datei
+    desselben Aufrufs) landen in
     `uebersprungen`, so lässt sich ein Ordner mit Nachzüglern gefahrlos erneut einlesen."""
-    vorhandene = {
-        _meldungs_schluessel(t["nachname"], t["vorname"], t["rufname_hund"], t["art"], t["stufe"], t["disziplin"])
-        for t in list_teilnehmer(conn)
-    }
+    vorhandene = _vorhandene_meldungen(conn)
     angebotene = {p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(conn))}
     neue_po = neue_po_gilt_fuer_veranstaltung(conn)  # zwei Einzeldisziplinen je Formular erst ab 2027
     fehler: list[str] = []
@@ -1039,7 +1092,7 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
                     teilnehmer.nachname, teilnehmer.vorname, teilnehmer.rufname_hund,
                     teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin,
                 )
-                if schluessel in vorhandene:
+                if _bereits_gemeldet(vorhandene, schluessel, teilnehmer.chip_nr):
                     zusatz = (f" ({pruefung_bezeichnung(teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin)})"
                               if len(teilnehmer_liste) > 1 else "")
                     uebersprungen.append(
@@ -1055,11 +1108,12 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
                 for teilnehmer, _schluessel in neu:
                     angelegte_ids.append(add_teilnehmer(conn, teilnehmer))
             except BaseException:
-                for teilnehmer_id, (_teilnehmer, schluessel) in zip(angelegte_ids, neu):
+                for teilnehmer_id, (angelegt_teilnehmer, schluessel) in zip(angelegte_ids, neu):
                     try:
                         delete_teilnehmer(conn, teilnehmer_id)
                     except Exception:  # noqa: BLE001 - der ursprüngliche Fehler geht vor
-                        vorhandene.add(schluessel)  # steht noch in der Datenbank: nicht erneut anlegen
+                        # steht noch in der Datenbank: nicht erneut anlegen
+                        _meldung_merken(vorhandene, schluessel, angelegt_teilnehmer.chip_nr)
                         fehler.append(f"{name}: ein schon angelegter Teilnehmer dieses Formulars ließ sich "
                                       "nicht wieder entfernen – bitte in der Teilnehmerliste prüfen")
                 raise
@@ -1069,7 +1123,8 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
             continue
         if not neu:
             continue
-        vorhandene.update(schluessel for _teilnehmer, schluessel in neu)
+        for teilnehmer, schluessel in neu:
+            _meldung_merken(vorhandene, schluessel, teilnehmer.chip_nr)
         importiert += len(neu)
         hinweise.extend(f"{name}: {text}" for index, text in datei_hinweise if index is None or index in angelegt)
     return CsvImportErgebnis(

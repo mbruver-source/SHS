@@ -35,7 +35,7 @@ from db_stamm import (
     chip_schluessel,
     get_veranstaltung,
     hunde_gruppieren,
-    lies_datum,
+    lies_pruefungsdatum,
     list_teilnehmer,
     pruefungs_kuerzel,
 )
@@ -439,7 +439,9 @@ def setze_ergebnis_status(
     weitere: list[int] = []
     if weitergeben and neu_disqualifiziert and neue_po_gilt_fuer_veranstaltung(conn):
         # Schon disqualifizierte Starts behalten ihren eigenen Grund (Marco 15.12.2026, Punkt 5).
-        weitere = [tid for tid in weitere_starts_des_hundes(conn, teilnehmer_id)
+        # Auch Starts mit "keine Teilnahme": Wird die Meldung später zurückgeholt, startet der Hund sonst
+        # ohne DQ (Funktionstest 12/2026, N2).
+        weitere = [tid for tid in weitere_starts_des_hundes(conn, teilnehmer_id, nur_teilnehmende=False)
                    if not (get_ergebnis(conn, tid) or {}).get("disqualifiziert")]
         for tid in weitere:
             conn.execute("UPDATE ergebnisse SET disqualifiziert = 1, dq_grund = ? WHERE teilnehmer_id = ?",
@@ -448,16 +450,30 @@ def setze_ergebnis_status(
         conn.commit()
     return weitere
 
-def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int) -> list[int]:
-    """PO3: IDs der übrigen teilnehmenden Meldungen desselben Hundes in diesem Termin, zusammengefasst wie bei PO2
+def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int, nur_teilnehmende: bool = True) -> list[int]:
+    """PO3: IDs der übrigen Meldungen desselben Hundes in diesem Termin (Vorgabe: nur teilnehmende, siehe
+    nur_teilnehmende unten), zusammengefasst wie bei PO2
     (db_stamm.hunde_gruppieren: Kennzeichnung bei beiden, sonst Hundeführer + Rufname). Passt eine Meldung ohne
     Kennzeichnung zu mehreren Hunden mit verschiedener Kennzeichnung, ist sie nicht eindeutig: Von ihr aus und auf
-    sie wird nichts übertragen, außer auf Meldungen ohne Kennzeichnung mit demselben Namen (Marco 16.12.2026)."""
-    alle = list_teilnehmer(conn, nur_teilnehmende=True)
-    for gruppe in hunde_gruppieren(alle):
-        if any(t["id"] == teilnehmer_id for t in gruppe):
-            return [t["id"] for t in gruppe if t["id"] != teilnehmer_id]
-    return []
+    sie wird nichts übertragen, außer auf Meldungen ohne Kennzeichnung mit demselben Namen (Marco 16.12.2026).
+    Mit nur_teilnehmende=False kommen die Meldungen mit "keine Teilnahme" desselben Hundes dazu (DQ-Weitergabe,
+    Funktionstest 12/2026, N2). Die Zuordnung der teilnehmenden Starts bleibt dabei dieselbe: Ein zurückgezogener
+    Start mit anderem Chip macht einen teilnehmenden Start ohne Chip nicht mehrdeutig."""
+    def gruppe_von(meldungen: list[dict]) -> list[int]:
+        for gruppe in hunde_gruppieren(meldungen):
+            if any(t["id"] == teilnehmer_id for t in gruppe):
+                return [t["id"] for t in gruppe if t["id"] != teilnehmer_id]
+        return []
+
+    teilnehmende = gruppe_von(list_teilnehmer(conn, nur_teilnehmende=True))
+    if nur_teilnehmende:
+        return teilnehmende
+    alle = list_teilnehmer(conn)
+    zurueckgezogen = {t["id"] for t in alle if t.get("keine_teilnahme")}
+    if teilnehmer_id in zurueckgezogen:  # der Start selbst ist zurückgezogen: die ganze Gruppe
+        return gruppe_von(alle)
+    dazu = {tid for tid in gruppe_von(alle) if tid in zurueckgezogen}
+    return [t["id"] for t in alle if t["id"] in dazu or t["id"] in teilnehmende]
 
 @_mit_rollback
 def setze_stechen_sieger(conn: sqlite3.Connection, sieger_id: int | None, gruppe_ids: list[int]) -> None:
@@ -920,19 +936,25 @@ def ist_jugendlicher(geburtsdatum: str | None, stichtag: str | None) -> bool:
     statt eines Fehlers - ohne bekanntes Geburtsdatum kann niemand als Jugendliche/r
     ausgewiesen werden, das ist der sichere Default (keine falsche Zuordnung)."""
     geburt = datum_oder_none(geburtsdatum)
-    tag = datum_oder_none(stichtag)
+    tag = lies_pruefungsdatum(stichtag)  # auch Altformen des Prüfungsdatums (Funktionstest 12/2026, N1)
     if geburt is None or tag is None:
         return False
     alter = tag.year - geburt.year - ((tag.month, tag.day) < (geburt.month, geburt.day))
     return alter < JUGENDLICHE_ALTERSGRENZE
 
 def _veranstaltungsdatum(conn: sqlite3.Connection):
-    """Datum der Veranstaltung dieses Termins; None ohne Veranstaltung oder bei unlesbarem Datum."""
+    """Datum der Veranstaltung dieses Termins; None ohne Veranstaltung oder bei unlesbarem Datum. Versteht auch
+    die Altformen aus Versionen bis 1.0.28 (db_stamm.lies_pruefungsdatum, Funktionstest 12/2026, N1)."""
     veranstaltung = get_veranstaltung(conn)
-    try:
-        return lies_datum(veranstaltung.get("datum") if veranstaltung else None)
-    except ValueError:
-        return None
+    return lies_pruefungsdatum(veranstaltung.get("datum") if veranstaltung else None)
+
+def pruefungsdatum_unlesbar(conn: sqlite3.Connection) -> bool:
+    """True, wenn für diesen Termin ein Veranstaltungsdatum eingetragen, aber nicht lesbar ist (auch nicht als
+    Altform, lies_pruefungsdatum). Dann gelten Stechen und alte PO; die Oberfläche kann darauf hinweisen
+    (Funktionstest 12/2026, N1). Ohne Veranstaltung oder ohne Datum: False."""
+    veranstaltung = get_veranstaltung(conn)
+    roh = ((veranstaltung or {}).get("datum") or "").strip()
+    return bool(roh) and lies_pruefungsdatum(roh) is None
 
 def stechen_gilt_fuer_veranstaltung(conn: sqlite3.Connection) -> bool:
     """PO1 (PO_01012027.md, Marco 01.11.2026): gilt für die Veranstaltung dieses Termins noch

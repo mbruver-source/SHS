@@ -32,7 +32,8 @@ from db import (
     NeuerTeilnehmer,
     SCHULTERHOEHE_MAX,
     datum_anzeige,
-    datum_oder_none,
+    lies_pruefungsdatum,
+    gleicher_hund,
     hund_alter_in_monaten,
     MINDESTALTER_HUND_MONATE,
     normalisiere_datum,
@@ -93,9 +94,19 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         speichern=None,
         angebotene: set[str] | None = None,
         stichtag: str | None = None,
+        andere_meldungen: list[dict] | None = None,
+        hat_ergebnisse: bool = False,
     ):
         super().__init__(parent)
         self.setWindowTitle("Teilnehmer bearbeiten" if vorhandener else "Teilnehmer erfassen")
+        # Marco 16.12.2026: Hat der Teilnehmer schon gespeicherte Ergebnisse, bekommt er bei einer Ummeldung keine
+        # neue Nummer von selbst (Ergebnisse im Web werden über die Startnummer zugeordnet), nur einen Hinweis.
+        self._hat_ergebnisse = hat_ergebnisse
+        # Funktionstest 16.12.2026 (F5): die übrigen Meldungen des Termins (ohne diese), damit
+        # dieselbe Meldung eines Hundes nicht ohne Rückfrage ein zweites Mal entsteht.
+        self._andere_meldungen = andere_meldungen or []
+        # Funktionstest 16.12.2026 (V3): bei einem Wechsel der Prüfung automatisch gesetzte Nummer.
+        self._umgemeldete_nummer: int | None = None
         # Kürzel der im Termin angebotenen Prüfungen (leer/None: keine Rückfrage), Teil 2 Nr. 13.
         self._angebotene = angebotene or set()
         # Prüfungsdatum des Termins (JJJJ-MM-TT) als Bezug für die Zukunftsprüfung von
@@ -152,6 +163,10 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             (vorhandener.get("startnummer"), self._gewaehlte_pruefung()) if vorhandener else None
         )
         self._gespeicherter_gegenstand_1 = self.gegenstand_1.text().strip() if vorhandener else None
+        # F5: Prüfung und Hund beim Öffnen - beim Bearbeiten fragt die Doppel-Prüfung nur nach einer Änderung.
+        self._gespeicherte_meldung = (
+            (self._gewaehlte_pruefung(), self._hund_eingabe_merkmale()) if vorhandener else None
+        )
         self._pruefung_auswahl_fuellen()
         for auswahl in (self.art, self.stufe, self.disziplin):
             auswahl.currentTextChanged.connect(self._pruefung_hinweis_aktualisieren)
@@ -163,6 +178,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # Ändert sich danach die Prüfung, den (noch unveränderten) Vorschlag mitziehen.
         for auswahl in (self.art, self.stufe, self.disziplin):
             auswahl.currentTextChanged.connect(self._vorschlag_nachfuehren)
+            auswahl.currentTextChanged.connect(self._nummer_fuer_neue_pruefung)
         self._schriftgroesse_anwenden()
         self.nachname.setFocus()  # Teil 2 Nr. 6
 
@@ -217,6 +233,10 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # werden.
         self.startnummer_unbekannt = QCheckBox("Startnummer steht noch nicht fest")
         self.startnummer_unbekannt.toggled.connect(self._startnummer_verfuegbarkeit_aktualisieren)
+        # Funktionstest 16.12.2026 (V3): sagt, dass beim Wechsel der Prüfung eine neue Nummer gesetzt wurde.
+        self.startnummer_hinweis = QLabel("")
+        self.startnummer_hinweis.setTextFormat(Qt.PlainText)
+        self.startnummer_hinweis.setWordWrap(True)
 
     def _pruefungsfelder_erstellen(self) -> None:
         """Prüfung, Art/Leistungsklasse/Disziplin, Gegenstände und Bezahlt."""
@@ -403,6 +423,8 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         form_rechts.addRow("Wurftag (TT.MM.JJJJ)", self.wurftag)
         form_rechts.addRow("Tollwutimpfung gültig bis (TT.MM.JJJJ)", self.tollwutimpfung_bis)
         form_rechts.addRow("Startnummer", _startnummer_zeile(self.startnummer, self.startnummer_unbekannt))
+        form_rechts.addRow("", self.startnummer_hinweis)
+        form_rechts.setRowVisible(self.startnummer_hinweis, False)
         form_rechts.addRow("Prüfung*", self.pruefung_auswahl)
         form_rechts.addRow("Art*", self.art)
         form_rechts.addRow("Leistungsklasse*", self.stufe)
@@ -537,6 +559,49 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         while n in self._vergebene_nummern:
             n += 1
         return n
+
+    def _nummer_fuer_neue_pruefung(self, _text: str = "") -> None:
+        """Funktionstest 16.12.2026 (V3): Beim Bearbeiten bekommt ein Teilnehmer, der in eine andere Prüfung wechselt
+        (Ummeldung), die kleinste freie Nummer im Bereich der neuen Prüfung, wenn seine bisherige Nummer dort nicht
+        hineinpasst - statt der Rückfrage „Startnummer außerhalb des Bereichs“. Nur solange im Feld noch die
+        gespeicherte bzw. zuletzt so gesetzte Nummer steht; zurück in der alten Prüfung gilt wieder die alte Nummer.
+        Ohne Bereich oder bei vollem Bereich bleibt die Nummer (dann fragt die Bereichs-Prüfung wie bisher)."""
+        if self._gespeicherte_nummer_und_pruefung is None:
+            return
+        alte_nummer, alte_pruefung = self._gespeicherte_nummer_und_pruefung
+        if (alte_nummer is None or self.startnummer_unbekannt.isChecked()
+                or self.startnummer.value() not in (alte_nummer, self._umgemeldete_nummer)):
+            return
+        kuerzel = self._gewaehlte_pruefung()
+        bereich = self._bereiche.get(kuerzel)
+        ausserhalb = (kuerzel != alte_pruefung and bereich is not None
+                      and not bereich[0] <= alte_nummer <= bereich[1])
+        neu = alte_nummer
+        if ausserhalb and not self._hat_ergebnisse:
+            neu = next((n for n in range(bereich[0], bereich[1] + 1) if n not in self._vergebene_nummern),
+                       alte_nummer)
+        self._umgemeldete_nummer = neu if neu != alte_nummer else None
+        self.startnummer.setValue(neu)
+        pruefung = pruefung_nach_kuerzel(kuerzel)
+        name = pruefung.bezeichnung if pruefung else kuerzel
+        if self._umgemeldete_nummer is not None:
+            hinweis = (f"Neue Startnummer {neu} aus dem Bereich {bereich[0]}–{bereich[1]} für „{name}“ "
+                       f"(bisher {alte_nummer}). Ist der Termin schon im Web veröffentlicht, die bisherige "
+                       "Nummer behalten.")
+        elif ausserhalb and self._hat_ergebnisse:
+            hinweis = (f"Startnummer {alte_nummer} bleibt, weil schon Ergebnisse gespeichert sind; sie liegt "
+                       f"außerhalb des Bereichs {bereich[0]}–{bereich[1]} für „{name}“.")
+        else:
+            hinweis = ""
+        self.startnummer_hinweis.setText(hinweis)
+        self._form_rechts.setRowVisible(self.startnummer_hinweis, bool(hinweis))
+
+    def _hund_eingabe_merkmale(self) -> dict:
+        """Die Angaben, an denen gleicher_hund einen Hund erkennt (Hundeführer, Rufname, Kennzeichnung)."""
+        return {
+            "nachname": self.nachname.text().strip(), "vorname": self.vorname.text().strip(),
+            "rufname_hund": self.rufname_hund.text().strip(), "chip_nr": self.chip_nr.text().strip(),
+        }
 
     def _art_geaendert(self, art: str) -> None:
         # Disziplin ist nur bei Einzeldisziplin (ED) relevant/erlaubt
@@ -701,7 +766,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
     def _zukunftsdaten_pruefen(self) -> bool:
         # Desktop-Prüfung 14.10.2026 (Teil 2 Nr. 12): Tippfehler wie 2085 statt 2005 ergäben
         # ein negatives Alter (und zählten in der Statistik als jugendlich) - Rückfrage.
-        pruefungstag = datum_oder_none(self._stichtag)
+        pruefungstag = lies_pruefungsdatum(self._stichtag)  # auch Altformen (Funktionstest 16.12.2026, N1)
         grenze = pruefungstag.isoformat() if pruefungstag else datetime.date.today().isoformat()
         bezug = "nach dem Prüfungsdatum" if pruefungstag else "in der Zukunft"
         for bezeichnung, feld in (("Geburtsdatum", self.geburtsdatum), ("Wurftag", self.wurftag)):
@@ -741,7 +806,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         Prüfungsdatum; neu angelegte Teilnehmer nicht."""
         if self._stufe_gespeichert is None or int(self.stufe.currentText()) == self._stufe_gespeichert:
             return True
-        if not ummeldung_zu_spaet(datum_oder_none(self._stichtag), _heute()):
+        if not ummeldung_zu_spaet(lies_pruefungsdatum(self._stichtag), _heute()):
             return True
         if _ja_nein(
             self, "Ummeldung zu spät",
@@ -873,6 +938,43 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         )
         return False
 
+    def _doppelte_meldung_pruefen(self, kuerzel: str, name: str) -> bool:
+        """Funktionstest 16.12.2026 (F5): Ist derselbe Hund (gleicher_hund: Kennzeichnung, sonst Hundeführer +
+        Rufname) in dieser Prüfung schon gemeldet, nur nach Rückfrage (Vorgabe „Nein“) speichern - der Import
+        überspringt solche Meldungen ohnehin. Bei einem neuen Teilnehmer, dessen Hund in derselben Art/Disziplin
+        mit anderer Leistungsklasse gemeldet ist, auf das Bearbeiten der bestehenden Meldung (Ummeldung) hinweisen.
+        Beim Bearbeiten nur nach einer Änderung von Prüfung oder Hund."""
+        eingabe = self._hund_eingabe_merkmale()
+        if not self._andere_meldungen or (kuerzel, eingabe) == self._gespeicherte_meldung:
+            return True
+        gleiche = [t for t in self._andere_meldungen if gleicher_hund(eingabe, t)]
+        hund = f"{eingabe['rufname_hund']} ({eingabe['vorname']} {eingabe['nachname']})"
+        doppelt = [t for t in gleiche if pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"]) == kuerzel]
+        art = self.art.currentText()
+        disziplin = self.disziplin.currentText() if art == "ED" else None
+        andere_lk = [t for t in gleiche if t["art"] == art and (t["disziplin"] or None) == disziplin
+                     and t["stufe"] != int(self.stufe.currentText())]
+        if doppelt:
+            nummer = doppelt[0].get("startnummer")
+            mit_nummer = f" (Start-Nr. {nummer})" if nummer is not None else ""
+            titel = "Schon gemeldet"
+            frage = (f"{hund} ist in „{name}“ schon gemeldet{mit_nummer}. Eine zweite Meldung in derselben "
+                     "Prüfung bekäme eine eigene Startnummer.\n\nTrotzdem noch einmal speichern?")
+        elif andere_lk and self._gespeicherte_meldung is None:
+            bisher = pruefung_nach_kuerzel(pruefungs_kuerzel(andere_lk[0]["art"], andere_lk[0]["stufe"],
+                                                              andere_lk[0]["disziplin"]))
+            bisher_name = bisher.bezeichnung if bisher else f"LK {andere_lk[0]['stufe']}"
+            titel = "Ummeldung?"
+            frage = (f"{hund} ist schon in „{bisher_name}“ gemeldet. Für eine Ummeldung nach „{name}“ bitte "
+                     "die bestehende Meldung ändern („Bearbeiten…“), statt eine zweite anzulegen.\n\n"
+                     "Trotzdem zusätzlich anlegen?")
+        else:
+            return True
+        if _ja_nein(self, titel, frage):
+            return True
+        self.rufname_hund.setFocus()
+        return False
+
     def _pruefen_und_akzeptieren(self) -> None:
         if not (self._pflichtfelder_pruefen() and self._datumsfelder_pruefen()
                 and self._zukunftsdaten_pruefen() and self._hundealter_pruefen()
@@ -881,12 +983,14 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         kuerzel = self._gewaehlte_pruefung()
         pruefung = pruefung_nach_kuerzel(kuerzel)
         name = pruefung.bezeichnung if pruefung else kuerzel
-        # Die Ummeldung zuletzt fragen: ein „Ja“ gefolgt von einer anderen gescheiterten Prüfung
-        # fragte sonst beim nächsten Speichern noch einmal (Verifikation 15.12.2026).
+        # Die Rückfragen ohne Eingabefehler (doppelte Meldung, Ummeldung) zuletzt: ein „Ja“ gefolgt von einer
+        # anderen gescheiterten Prüfung fragte sonst beim nächsten Speichern noch einmal (Verifikation 15.12. und
+        # 16.12.2026).
         if not (self._pruefung_angeboten_pruefen(kuerzel, name)
                 and self._startnummernbereich_pruefen(kuerzel, name)
                 and self._ed_gegenstaende_pruefen(kuerzel)
                 and self._gegenstand_zuordnung_pruefen()
+                and self._doppelte_meldung_pruefen(kuerzel, name)
                 and self._ummeldung_pruefen()):
             return
         if not _speichern_vor_dem_schliessen(self, self._speichern):

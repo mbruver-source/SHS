@@ -88,6 +88,8 @@ def test_demo_button_im_startdialog(qtbot, monkeypatch, tmp_path):
     (datetime.date(2026, 12, 31), False),
     (datetime.date(2027, 1, 2), False),
     (datetime.date(2026, 12, 16), True),
+    # Funktionstest 12/2026, N3: Freitag nach der neuen PO - der Zeitplan beginnt um 12:00.
+    (datetime.date(2027, 1, 8), False),
 ])
 def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_umgebung, monkeypatch, heute,
                                                              neue_po_waehlen):
@@ -108,6 +110,7 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
     monkeypatch.setattr(desktop_demo, "datetime", types.SimpleNamespace(date=_Datum))
     from db import (
         berechne_auswertung,
+        berechne_zeitplan,
         list_zeitplan_eintraege,
         list_zeitplan_richter,
         pruefungs_kuerzel,
@@ -164,6 +167,15 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
             richter = list_zeitplan_richter(demo_conn)
             assert [r["name"] for r in richter] == ["Erika Beispiel", "Hans Probe"]
             assert any(list_zeitplan_eintraege(demo_conn, r["id"]) for r in richter)
+            # N3: an einem Freitag nach der neuen PO kein eigener Freitag-Hinweis, Beginn 12:00.
+            freitag = neue_po and datum.weekday() == 4
+            assert (get_veranstaltung(demo_conn).get("zeitplan_start") or "09:00") == (
+                "12:00" if freitag else "09:00")
+            assert fenster.zeitplan_tab.freitag_hinweis.isHidden()
+            assert fenster.zeitplan_tab.zeitplan_start.text() == ("12:00" if freitag else "09:00")
+            assert ("Freitag" in tour._schritte[tour._index].text) == freitag
+            erster = min(z["start"] for plan in berechne_zeitplan(demo_conn) for z in plan["zeilen"])
+            assert erster.strftime("%H:%M") == ("12:00" if freitag else "09:00")
         elif titel.startswith("10."):
             assert not fenster.ergebnis_tab.hat_ungespeicherte_aenderungen()
         elif titel.startswith("12."):
@@ -257,6 +269,7 @@ def test_demo_bereiche_passen_zur_anzahl_und_schritt_3_nennt_pruefung():
         neue_po = False
         _neue_po_waehlbar = False
         _mit_stechen = True
+        _heute = datetime.date(2026, 12, 16)  # Schritt 7 fragt nach dem Freitag (N3)
         _po_satz = desktop_demo.DemoTour._po_satz
 
         def __getattr__(self, _name):

@@ -360,22 +360,31 @@ Diagnose aus dem Fenster "Version" (siehe oben).</p>
 PO_BISHER_GUELTIG_AB = datetime.date(2022, 7, 1)
 
 
-def _po_stand_html(neue_po: bool | None) -> str:
+def _po_stand_html(neue_po: bool | None, datum_unlesbar: bool = False) -> str:
     """Abschnitt „PO Stand“ ganz oben in der Hilfe (Marco 15.12.2026)."""
-    return f"<h3>PO Stand</h3>\n<p>{_po_stand_text(neue_po)}</p>\n\n"
+    return f"<h3>PO Stand</h3>\n<p>{_po_stand_text(neue_po, datum_unlesbar)}</p>\n\n"
 
 
-def po_stand_zeigen(parent, neue_po: bool | None) -> int:
+def po_stand_zeigen(parent, neue_po: bool | None, datum_unlesbar: bool = False) -> int:
     """Menü „Hilfe → PO Stand“ (Marco 16.12.2026): Der Abschnitt im Hilfe-Fenster war nicht zu sehen, weil
     die Hilfe beim Abschnitt des Reiters öffnet. Zeigt dieselbe Angabe in einem kleinen Fenster."""
-    meldung = QMessageBox(QMessageBox.Information, "PO Stand", _po_stand_text(neue_po), QMessageBox.Ok, parent)
+    meldung = QMessageBox(QMessageBox.Warning if datum_unlesbar else QMessageBox.Information, "PO Stand",
+                          _po_stand_text(neue_po, datum_unlesbar), QMessageBox.Ok, parent)
     meldung.setTextFormat(Qt.RichText)
     return _ausfuehren(meldung)
 
 
-def _po_stand_text(neue_po: bool | None) -> str:
+#: Funktionstest 16.12.2026 (N1): Termine alter Versionen können ein Datum enthalten, das nicht lesbar ist.
+PO_STAND_DATUM_UNLESBAR = ("<b>Das Prüfungsdatum dieses Termins ist nicht lesbar.</b> Bitte im Reiter "
+                           "„Verwaltung“ unter „Veranstaltungsdaten bearbeiten…“ das Datum neu eintragen.")
+
+
+def _po_stand_text(neue_po: bool | None, datum_unlesbar: bool = False) -> str:
     """Die Prüfungsordnung, die für den geöffneten Termin gilt (maßgeblich ist sein Prüfungsdatum). Ohne
-    Termin (None) stehen beide Fassungen mit ihrem Gültigkeitszeitraum da."""
+    Termin (None) stehen beide Fassungen mit ihrem Gültigkeitszeitraum da. Ist das Datum eingetragen, aber
+    nicht lesbar, steht davor ein Hinweis (der Termin wird dann nach der bisherigen Fassung gewertet)."""
+    if datum_unlesbar and neue_po is not None:
+        return PO_STAND_DATUM_UNLESBAR + "<br>" + _po_stand_text(neue_po)
     ab_neu = PO_2027_STICHTAG.strftime("%d.%m.%Y")
     bis_alt = (PO_2027_STICHTAG - datetime.timedelta(days=1)).strftime("%d.%m.%Y")
     neu = f"VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab {ab_neu}"

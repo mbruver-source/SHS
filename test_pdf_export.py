@@ -60,6 +60,24 @@ class TestImpfungHervorheben(unittest.TestCase):
         self.assertFalse(hervorheben("01.01.2027", "2026-09-19"))
         # Ohne Prüfungsdatum lässt sich "abgelaufen" nicht beurteilen.
         self.assertFalse(hervorheben("2026-01-01", None))
+        # Funktionstest 16.12.2026 (N1): Prüfungsdatum in der Altform früher Versionen.
+        self.assertTrue(hervorheben("2026-12-31", "1.1.27"))
+        self.assertFalse(hervorheben("2027-02-01", "1.1.27"))
+
+
+class TestNeuePoNachAltemDatum(unittest.TestCase):
+    """Funktionstest 16.12.2026 (N1): Die PDFs lesen das Prüfungsdatum wie die Auswertung, auch in den
+    Altformen früher Versionen - sonst werteten Auswertung und Ausdrucke nach verschiedenen PO."""
+
+    def test_pdf_und_auswertung_lesen_dasselbe_datum(self):
+        from db_stamm import lies_pruefungsdatum
+        from shs_core import neue_po_gilt
+
+        for datum in ("1.1.27", "2027-1-1", "01.01.2027", "31.12.26", "2026-12-31", "", None, "Anfang Januar"):
+            with self.subTest(datum=datum):
+                self.assertEqual(pdf_export._neue_po({"datum": datum}), neue_po_gilt(lies_pruefungsdatum(datum)))
+        self.assertTrue(pdf_export._neue_po({"datum": "1.1.27"}))
+        self.assertFalse(pdf_export._neue_po(None))
 
 
 class TestRegelKonsistenz(unittest.TestCase):

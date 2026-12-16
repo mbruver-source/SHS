@@ -2326,6 +2326,72 @@ class TestDatenbank(unittest.TestCase):
         self.assertEqual(len(list_teilnehmer(self.conn)), 2)
         self.assertEqual(zweites.hinweise, [])
 
+    def test_import_nimmt_zweiten_hund_gleichen_namens_mit_anderem_chip(self):
+        """Funktionstest 12/2026, F2: CSV und OMA überspringen nur denselben Hund (Chip-Regel). Ein zweiter Hund
+        gleichen Namens mit anderem Chip wird angenommen; gleicher Chip oder ein fehlender bzw. Platzhalter-Chip
+        auf einer Seite bleibt „bereits gemeldet“."""
+        add_teilnehmer(self.conn, NeuerTeilnehmer(nachname="Klein", vorname="Klara", rufname_hund="Luna", art="ED",
+                                                  stufe=1, disziplin="Trümmerfeld", chip_nr="276098100000010"))
+        ergebnis = self._csv_import(
+            "nachname;vorname;rufname_hund;art;stufe;disziplin;chip_nr\n"
+            "Klein;Klara;Luna;ED;1;Trümmerfeld;276098100000011\n"
+            "Klein;Klara;Luna;ED;1;Trümmerfeld;276-098-100-000-010\n"
+            "Klein;Klara;Luna;ED;1;Trümmerfeld;\n"
+            "Klein;Klara;Luna;ED;1;Trümmerfeld;000000000000000\n"
+            "Klein;Klara;Luna;ED;1;Trümmerfeld;276098100000011\n"
+            "Klein;Klara;Luna;ED;1;Trümmerfeld;276098100000012\n"
+        )
+        self.assertEqual(ergebnis.fehler, [])
+        self.assertEqual(ergebnis.importiert, 2)
+        self.assertEqual([u.split(" mit ")[0] for u in ergebnis.uebersprungen],
+                         ["Zeile 3 (Klara Klein)", "Zeile 4 (Klara Klein)", "Zeile 5 (Klara Klein)",
+                          "Zeile 6 (Klara Klein)"])
+        self.assertEqual(sorted(t["chip_nr"] for t in list_teilnehmer(self.conn)),
+                         ["276098100000010", "276098100000011", "276098100000012"])
+        # OMA: dieselbe Regel.
+        pfad = self._oma_datei([
+            self._oma_zeile(Hund_Chipnummer="276000000000001"),
+            self._oma_zeile(Hund_Chipnummer="276000000000002"),
+            self._oma_zeile(Hund_Chipnummer="276 000 000 000 001"),
+        ])
+        oma = importiere_teilnehmer_aus_oma(self.conn, pfad)
+        self.assertEqual((oma.importiert, len(oma.uebersprungen), oma.fehler), (2, 1, []))
+        self.assertEqual(len(list_teilnehmer(self.conn)), 5)
+
+    def test_csv_nimmt_woerter_des_anmeldeformulars(self):
+        """Funktionstest 12/2026 (Meldestelle, V5): „Trümmer“, „Fläche“, „Behältnisse“ und Varianten werden wie die
+        Disziplinnamen angenommen."""
+        from db_import import _csv_zeile_zu_teilnehmer
+
+        basis = {"nachname": "A", "vorname": "B", "rufname_hund": "H", "art": "ED", "stufe": "1"}
+        for wort, disziplin in (("Trümmer", "Trümmerfeld"), ("trümmerfeld", "Trümmerfeld"),
+                                ("Trümmersuche", "Trümmerfeld"), ("Truemmer", "Trümmerfeld"),
+                                ("Fläche", "Flächensuche"), ("FLÄCHE", "Flächensuche"), ("Flaeche", "Flächensuche"),
+                                ("Flächen-Suche", "Flächensuche"), ("Behältnisse", "Behältnisstrecke"),
+                                ("Behältnis", "Behältnisstrecke"), ("Behaeltnisse", "Behältnisstrecke"),
+                                ("Behältnissuche", "Behältnisstrecke"), ("Behältnisstrecke", "Behältnisstrecke")):
+            with self.subTest(wort=wort):
+                self.assertEqual(_csv_zeile_zu_teilnehmer({**basis, "disziplin": wort}).disziplin, disziplin)
+        # Beim Dreikampf bleibt die Disziplin leer, auch mit einem Wort darin.
+        self.assertIsNone(_csv_zeile_zu_teilnehmer({**basis, "art": "DK", "disziplin": "Fläche"}).disziplin)
+        with self.assertRaises(ValueError):
+            _csv_zeile_zu_teilnehmer({**basis, "disziplin": "Mantrailing"})
+
+    def test_csv_nimmt_woerter_fuer_art_und_leistungsklasse(self):
+        """Marco 16.12.2026: Auch „Dreikampf“, „Einzeldisziplin“, „ed“ und „LK 2“ werden angenommen."""
+        from db_import import _csv_zeile_zu_teilnehmer
+
+        basis = {"nachname": "A", "vorname": "B", "rufname_hund": "H", "disziplin": "Fläche"}
+        for art_text, stufe_text, art, stufe in (("Dreikampf", "LK 2", "DK", 2), ("dk", "lk3", "DK", 3),
+                                                 ("Einzeldisziplin", "Leistungsklasse 1", "ED", 1),
+                                                 ("ed", "LK. 2", "ED", 2), ("ED", "3", "ED", 3)):
+            with self.subTest(art=art_text, stufe=stufe_text):
+                t = _csv_zeile_zu_teilnehmer({**basis, "art": art_text, "stufe": stufe_text})
+                self.assertEqual((t.art, t.stufe), (art, stufe))
+        for art_text, stufe_text in (("Zweikampf", "1"), ("ED", "LK 4"), ("ED", "12"), ("ED", "")):
+            with self.subTest(art=art_text, stufe=stufe_text), self.assertRaises(ValueError):
+                _csv_zeile_zu_teilnehmer({**basis, "art": art_text, "stufe": stufe_text})
+
     def test_importiere_teilnehmer_aus_csv_ohne_angebote_prueft_nicht_und_weist_darauf_hin(self):
         # UX-Test 02.10.2026, U4 (Marco): ohne hinterlegte Angebote wird wie bisher alles
         # übernommen, aber mit Hinweis.
@@ -2936,8 +3002,8 @@ class TestCsvMeldungen(unittest.TestCase):
             "oder Behältnisstrecke eintragen",
         )
         with self.assertRaises(ValueError) as k:
-            _csv_zeile_zu_teilnehmer({**basis, "disziplin": "Trümmer"})
-        self.assertIn("Disziplin „Trümmer“ ist ungültig", str(k.exception))
+            _csv_zeile_zu_teilnehmer({**basis, "disziplin": "Mantrailing"})
+        self.assertIn("Disziplin „Mantrailing“ ist ungültig", str(k.exception))
         with self.assertRaises(ValueError) as k:
             _csv_zeile_zu_teilnehmer({**basis, "art": "", "disziplin": "Trümmerfeld"})
         self.assertIn("Art fehlt – bitte ED (Einzeldisziplin) oder DK (Dreikampf)", str(k.exception))
@@ -2946,7 +3012,7 @@ class TestCsvMeldungen(unittest.TestCase):
         self.assertIn("Leistungsklasse „4“ ist ungültig – bitte 1, 2 oder 3", str(k.exception))
         # Desktop-Prüfung 14.10.2026, Teil 5 Nr. 10: alle Meldungen prüfen, nicht nur die letzte.
         meldungen = []
-        for zeile in (basis, {**basis, "disziplin": "Trümmer"}, {**basis, "art": "", "disziplin": "Trümmerfeld"},
+        for zeile in (basis, {**basis, "disziplin": "Mantrailing"}, {**basis, "art": "", "disziplin": "Trümmerfeld"},
                       {**basis, "stufe": "4", "disziplin": "Trümmerfeld"}):
             with self.assertRaises(ValueError) as k:
                 _csv_zeile_zu_teilnehmer(zeile)
@@ -3022,12 +3088,12 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
         self.assertEqual(hunde_in_mehreren_pruefungen([self._t("A", "B", "x")]), [])
         self.assertEqual(
             hunde_hinweis(teilnehmer),
-            "Hinweis: Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).")
+            "Hinweis: Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Meldungen).")
         beide = teilnehmer + [self._t("Meier", "Ina", "Cid", "DK")]
         self.assertEqual(
             hunde_hinweis(beide),
             "Hinweis: Nach der Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen. Mehr gemeldet: "
-            "Ina Meier (3 Hunde). Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).")
+            "Ina Meier (3 Hunde). Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Meldungen).")
 
     def test_neue_po_zwei_ed_oder_ein_dreikampf(self):
         """PO2 (neue PO 6.1, Marco 15.12.2026): je Hund ein Dreikampf oder bis zu zwei verschiedene
@@ -3066,6 +3132,54 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
 
     def _c(self, nachname, vorname, hund, chip, art="ED"):
         return {**self._t(nachname, vorname, hund, art), "chip_nr": chip}
+
+    def test_platzhalter_chip_aus_gleichen_ziffern(self):
+        """Funktionstest 12/2026, F1: Lauter gleiche Ziffern sind ein Platzhalter und verknüpfen nichts;
+        chip_ist_platzhalter erkennt alle Einträge, die keinen Hund erkennen (für den Hinweis „Chip-Nr. fehlt“)."""
+        from db_stamm import chip_ist_platzhalter, chip_schluessel, gleicher_hund, hunde_gruppieren
+
+        for platzhalter in ("000000000000000", "999999999999999", "111111111", "000 000 000 000 000",
+                            "Täto 00000000"):
+            with self.subTest(platzhalter=platzhalter):
+                self.assertIsNone(chip_schluessel({"chip_nr": platzhalter}))
+                self.assertTrue(chip_ist_platzhalter(platzhalter))
+        nala = self._c("Igel", "Ida", "Nala", "000000000000000")
+        nero = self._c("Jung", "Jan", "Nero", "000000000000000")
+        self.assertFalse(gleicher_hund(nala, nero))
+        self.assertEqual(len(hunde_gruppieren([nala, nero])), 2)
+        for platzhalter in ("0", "folgt", "unbekannt", " - ", "Täto", "Täto 1"):
+            with self.subTest(platzhalter=platzhalter):
+                self.assertTrue(chip_ist_platzhalter(platzhalter))
+        # Marco 16.12.2026: kurze Nummern mit verschiedenen Ziffern sind eingetragen, kein Platzhalter.
+        for kein_platzhalter in (None, "", "  ", "276098100000010", "Täto AB 12", "Tattoo-Nr. ABC 12345678",
+                                 "1000000000000000", "1234567", "998877"):
+            with self.subTest(kein_platzhalter=kein_platzhalter):
+                self.assertFalse(chip_ist_platzhalter(kein_platzhalter))
+
+    def test_taetowier_schreibweisen_mit_nr(self):
+        """Funktionstest 12/2026, F4: Schreibweisen mit „Nr.“ oder Abkürzung „Tät.“ sind dieselbe Tätowiernummer
+        wie „Täto …“ mit denselben Zeichen."""
+        from db_stamm import TAETO_PRAEFIXE, chip_schluessel, gleicher_hund
+
+        for schreibweise in ("Täto ABC 12345678", "Tätowiernr. ABC 12345678", "Tätowier-Nr. ABC 12345678",
+                             "Tattoo-Nr. ABC12345678", "Tät.-Nr. ABC 12345678", "Tät. ABC 12345678",
+                             "Täto-Nr. ABC 12345678", "Täto-Nr.: ABC-12345678", "TÄTOWIERNUMMER: abc 12345678",
+                             "Tätowierungsnummer ABC 12345678", "Taetowier-Nr. ABC 12345678",
+                             "Tatoo Nr ABC 12345678", "Tätowiert: ABC12345678", "Tattoonr ABC 12345678",
+                             "Tät Nr. ABC 12345678", "Tätow.-Nr. ABC 12345678", "Tätow. ABC 12345678"):
+            with self.subTest(schreibweise=schreibweise):
+                self.assertEqual(chip_schluessel({"chip_nr": schreibweise}), "tätoabc12345678")
+                self.assertTrue(gleicher_hund(self._c("Ernst", "Emil", "Max", schreibweise),
+                                              self._c("Ernst", "Emil", "Maxi", "Täto ABC 12345678")))
+        # Jede bisher genannte Schreibweise wird weiter erkannt.
+        for praefix in TAETO_PRAEFIXE:
+            with self.subTest(praefix=praefix):
+                self.assertEqual(chip_schluessel({"chip_nr": f"{praefix} 1234 5678"}), "täto12345678")
+        # „Nr“ gehört nur dann zum Anfang, wenn kein Buchstabe folgt; „Tät“ nur als eigenes Wort.
+        self.assertEqual(chip_schluessel({"chip_nr": "Täto NRW 12345678"}), "tätonrw12345678")
+        self.assertEqual(chip_schluessel({"chip_nr": "Tätig 12345678"}), "12345678")
+        # Eine Chipnummer bleibt eine Chipnummer.
+        self.assertEqual(chip_schluessel({"chip_nr": "Chip-Nr. 276 098 106 123 456"}), "276098106123456")
 
     def test_gleicher_hund_nach_kennzeichnung(self):
         """Marco 15.12.2026: Ist bei beiden Meldungen eine Kennzeichnung erfasst, entscheidet sie (Schreibweise
@@ -3148,7 +3262,7 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
         from db import hunde_hinweis
         ohne_rufname_zuerst = [self._c("Maier", "Ina", " ", "9990000000006"), self._c("Meier", "Ina", "Rex", "9990000000006")]
         self.assertEqual(hunde_in_mehreren_pruefungen(ohne_rufname_zuerst), [("Rex", "Ina Meier", 2)])
-        self.assertIn("In mehreren gemeldet: Rex (Ina Meier, 2 Prüfungen).", hunde_hinweis(ohne_rufname_zuerst))
+        self.assertIn("In mehreren gemeldet: Rex (Ina Meier, 2 Meldungen).", hunde_hinweis(ohne_rufname_zuerst))
         self.assertEqual(hunde_in_mehreren_pruefungen([d, e]), [("", "Y X", 2)])  # keine hat einen Rufnamen
         # Platzhalter (unter 8 Ziffern) bei verschiedenen Hunden fassen nichts zusammen (Marco 16.12.2026).
         for platzhalter in ("0", "folgt", "unbekannt", "Täto 123"):
@@ -3607,7 +3721,9 @@ class TestZeitplan(unittest.TestCase):
                     "teilnehmer": {"id": tid, "nachname": "Muster", "vorname": "Eva", "rufname_hund": rufname}}
 
         ohne = [(1, [zeile(1, "")]), (2, [zeile(2, None)])]
-        self.assertEqual(_ueberschneidungen_in_zeilen(ohne, 10, neue_po=True), [])
+        # Seit 16.12.2026 (Funktionstest) zählt derselbe Hundeführer gleichzeitig als eigene Überschneidung
+        # („hundefuehrer“); als derselbe Hund gelten die beiden Einträge weiterhin nicht.
+        self.assertTrue(all(k.get("hundefuehrer") for k in _ueberschneidungen_in_zeilen(ohne, 10, neue_po=True)))
         mit = [(1, [zeile(1, "Fips")]), (2, [zeile(2, " fips")])]
         self.assertEqual(len(_ueberschneidungen_in_zeilen(mit, 10, neue_po=True)), 1)
         self.assertEqual(_ueberschneidungen_in_zeilen(mit, 10), [])  # Standard: alte PO
@@ -3632,12 +3748,17 @@ class TestZeitplan(unittest.TestCase):
                 fs = self._teilnehmer("ED", 1, "Flächensuche", startnummer=2, nachname=name_b, chip_nr=chip_b)
                 for disziplin in ("Trümmerfeld", "Flächensuche"):
                     add_zeitplan_pruefungsblock(self.conn, add_zeitplan_richter(self.conn), "ED", 1, disziplin, 10)
-                konflikte = zeitplan_ueberschneidungen(self.conn)
+                # Nur Überschneidungen desselben Hundes zählen hier; derselbe Hundeführer mit zwei Hunden ist
+                # seit 16.12.2026 eine eigene Überschneidung („hundefuehrer“, test_zeitplan_hundefuehrer.py).
+                def hunde_konflikte():
+                    return [k for k in zeitplan_ueberschneidungen(self.conn) if not k.get("hundefuehrer")]
+
+                konflikte = hunde_konflikte()
                 self.assertEqual(len(konflikte), erwartet)
                 for k in konflikte:
                     self.assertEqual({k["erste"]["teilnehmer"]["id"], k["zweite"]["teilnehmer"]["id"]}, {tf, fs})
                 set_veranstaltung(self.conn, verein="HSV", datum="2026-12-31")
-                self.assertEqual(zeitplan_ueberschneidungen(self.conn), [])
+                self.assertEqual(hunde_konflikte(), [])
 
     def test_startversatz_rotiert_die_reihenfolge_im_block(self):
         self._dk_teams(1, 4)
@@ -6364,6 +6485,26 @@ class TestAnmeldeformularImport(unittest.TestCase):
         self.assertEqual(ergebnis.importiert, 0)
         self.assertTrue(ergebnis.fehler[0].startswith("datum.pdf: Wurftag:"), ergebnis.fehler)
 
+    def test_zweiter_hund_gleichen_namens_mit_anderer_kennzeichnung_wird_angelegt(self):
+        """Funktionstest 12/2026, F2: Das Formular überspringt nur denselben Hund (Chip-Regel)."""
+        add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Muster", vorname="Anna", rufname_hund="Rex", art="DK", stufe=1, chip_nr="276098100000010"))
+        haken = (ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "DK1",)
+        pfade = [
+            self._pdf("gleich.pdf", dict(self.STANDARD_TEXTE, kennzeichnung_nr="276098100000010"), haken=haken),
+            self._pdf("anders.pdf", dict(self.STANDARD_TEXTE, kennzeichnung_nr="276098100000011"), haken=haken),
+            self._pdf("anders_nochmal.pdf", dict(self.STANDARD_TEXTE, kennzeichnung_nr="276098100000011"),
+                      haken=haken),
+        ]
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, pfade)
+        self.assertEqual(ergebnis.fehler, [])
+        self.assertEqual(ergebnis.importiert, 1)
+        self.assertEqual(ergebnis.uebersprungen, [
+            "gleich.pdf: Anna Muster mit Rex ist bereits gemeldet",
+            "anders_nochmal.pdf: Anna Muster mit Rex ist bereits gemeldet",
+        ])
+        self.assertEqual(len(list_teilnehmer(self.conn)), 2)
+
     def test_dubletten_in_datenbank_und_im_selben_aufruf_werden_uebersprungen(self):
         add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="muster", vorname="ANNA", rufname_hund="rex", art="DK", stufe=1, disziplin=None,
@@ -7067,8 +7208,8 @@ class TestDemoDaten(unittest.TestCase):
 
 class TestNeuePoAuswertungGezielt(unittest.TestCase):
     """Gezielte Tests zur neuen PO in db_ergebnisse (Testlücken aus einer Mutationsprüfung, 15.12.2026):
-    Stechen nur nach der bisherigen PO, Gleichstand nach Suchpunkten, PO3 nur für teilnehmende Starts
-    desselben Hundes, Einträge bei DQ/Abbruch ohne Grund und die Anzeige ergebnis_wert_text. Läuft per
+    Stechen nur nach der bisherigen PO, Gleichstand nach Suchpunkten, PO3 für alle Starts desselben Hundes
+    (auch mit „keine Teilnahme“), Prüfungsdatum in Altformen, Einträge bei DQ/Abbruch ohne Grund und die Anzeige ergebnis_wert_text. Läuft per
     TestNeuePoAuswertungGezieltPostgres auch gegen PostgreSQL."""
 
     def setUp(self):
@@ -7162,16 +7303,75 @@ class TestNeuePoAuswertungGezielt(unittest.TestCase):
         e = self._auswertung()[str(ab)]
         self.assertEqual((e.wertnote.notentext, e.wertnote.punkte, e.wertnote.teilbewertung), (ABBRUCH_TEXT, 0, False))
 
-    def test_po3_trifft_keine_starts_mit_keine_teilnahme(self):
-        """PO3: Eine DQ überträgt sich nur auf teilnehmende Starts desselben Hundes."""
+    def test_po3_trifft_auch_starts_mit_keine_teilnahme(self):
+        """PO3 (Funktionstest 12/2026, N2): Die DQ gilt für alle Starts des Hundes, auch für einen mit „keine
+        Teilnahme“ (sonst startet er nach dem Zurückholen ohne DQ), mit demselben Grund. Die Liste der
+        teilnehmenden weiteren Starts (Vorgabe von weitere_starts_des_hundes) bleibt ohne ihn."""
+        from db_ergebnisse import weitere_starts_des_hundes
+
         set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
         erster = self._start(1, disziplin="Trümmerfeld")
         zweiter = self._start(2, disziplin="Flächensuche")
         nicht_da = self._start(3, disziplin="Behältnisstrecke")
         setze_keine_teilnahme(self.conn, nicht_da, True)
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False), [zweiter])
-        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 1)
-        self.assertEqual(get_ergebnis(self.conn, nicht_da)["disqualifiziert"], 0)
+        self.assertEqual(weitere_starts_des_hundes(self.conn, erster), [zweiter])
+        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, dq_grund="fehlverhalten_hf"),
+                         [zweiter, nicht_da])
+        for tid in (zweiter, nicht_da):
+            with self.subTest(tid=tid):
+                ergebnis = get_ergebnis(self.conn, tid)
+                self.assertEqual((ergebnis["disqualifiziert"], ergebnis["dq_grund"]), (1, "fehlverhalten_hf"))
+        setze_keine_teilnahme(self.conn, nicht_da, False)
+        self.assertEqual(get_ergebnis(self.conn, nicht_da)["disqualifiziert"], 1)
+
+    def test_po3_start_mit_keine_teilnahme_aendert_die_zuordnung_nicht(self):
+        """N2-Weitergabe: Ein zurückgezogener Start mit anderem Chip darf einen teilnehmenden Start ohne Chip nicht
+        mehrdeutig machen; die DQ geht weiter wie ohne ihn auf den Start ohne Chip, nicht auf den fremden Chip."""
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        chip_a = self._start(1, chip_nr="9990000000001")
+        ohne_chip = self._start(2, disziplin="Flächensuche")
+        chip_b = self._start(3, disziplin="Behältnisstrecke", chip_nr="9990000000002")
+        setze_keine_teilnahme(self.conn, chip_b, True)
+        self.assertEqual(setze_ergebnis_status(self.conn, chip_a, True, False), [ohne_chip])
+        for tid, erwartet in ((ohne_chip, 1), (chip_b, 0)):
+            with self.subTest(tid=tid):
+                self.assertEqual(get_ergebnis(self.conn, tid)["disqualifiziert"], erwartet)
+
+    def test_pruefungsdatum_in_altformen(self):
+        """Funktionstest 12/2026, N1: Versionen bis 1.0.28 speicherten das Datum wie eingetippt. Diese Formen
+        entscheiden die PO wie das normalisierte Datum; bleibt es unlesbar, meldet pruefungsdatum_unlesbar das."""
+        import datetime
+
+        from db_ergebnisse import ist_jugendlicher, neue_po_gilt_fuer_veranstaltung, pruefungsdatum_unlesbar
+        from db_stamm import hund_alter_in_monaten, lies_pruefungsdatum
+
+        self.assertFalse(pruefungsdatum_unlesbar(self.conn))  # ohne Veranstaltung
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-01-01")
+        self.assertFalse(pruefungsdatum_unlesbar(self.conn))
+        for roh, neue_po in (("2027-1-1", True), ("01.01.27", True), ("1.1.2027", True), ("2027/01/01", True),
+                             ("2027-01-01T00:00", True), (" 2027-01-01 ", True), ("01.01.2027", True),
+                             ("1.1.27", True), ("2027.1.1", True), ("31.12.26", False), ("2026-12-31", False)):
+            self.conn.execute("UPDATE veranstaltung SET datum = ?", (roh,))
+            self.conn.commit()
+            with self.subTest(roh=roh):
+                self.assertEqual(neue_po_gilt_fuer_veranstaltung(self.conn), neue_po)
+                self.assertFalse(pruefungsdatum_unlesbar(self.conn))
+        self.assertEqual(lies_pruefungsdatum("01.01.27"), datetime.date(2027, 1, 1))
+        # Auch Alter von Hund und Hundeführer am Prüfungstag lesen das Prüfungsdatum so.
+        self.assertEqual(hund_alter_in_monaten("2025-01-01", "01.01.27"), 24)
+        self.assertTrue(ist_jugendlicher("2010-01-02", "2027-1-1"))
+        for unlesbar in ("31.02.2027", "kein Datum", "2027-13-01", "1.1.", "01/01/2027"):
+            self.conn.execute("UPDATE veranstaltung SET datum = ?", (unlesbar,))
+            self.conn.commit()
+            with self.subTest(unlesbar=unlesbar):
+                self.assertIsNone(lies_pruefungsdatum(unlesbar))
+                self.assertFalse(neue_po_gilt_fuer_veranstaltung(self.conn))
+                self.assertTrue(pruefungsdatum_unlesbar(self.conn))
+        for leer in ("", "  "):
+            self.conn.execute("UPDATE veranstaltung SET datum = ?", (leer,))
+            self.conn.commit()
+            with self.subTest(leer=leer):
+                self.assertFalse(pruefungsdatum_unlesbar(self.conn))
 
     def test_po3_ohne_rufname_keine_uebertragung(self):
         """PO3: Ohne Rufname ist der Hund nicht erkennbar - nichts wird übertragen, auch nicht auf andere

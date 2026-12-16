@@ -32,6 +32,122 @@ Gleichstand über die Suchpunkte samt geteiltem Platz und die Behältnisstrecke 
   Behoben (Verlauf leeren, Fokus auf „Weiter“), neuer Test mit Gegenprobe; dazu Kleinigkeiten in Kommentaren und
   Doku. Bewusst so: Das Erklärfenster ist in jeder Demo etwa 38 px breiter, damit der längere Knopf passt.
 
+## 16.12.2026: Funktionstest der neuen PO, Befunde umgesetzt (Marco)
+
+Marco wollte einen Funktionstest: vier Personas (Prüfungsleiterin/Fachexpertin, Meldestelle/Vereinsneuling,
+Leistungsrichter am Tablet, Vereins-Admin) mit je zwei Terminen zu 50 erfundenen Startern über alle LK und
+Disziplinen, alte und neue PO, in vier Sessions. Berichte: `berichte/Funktionstest-2026-12/` (ein Hinweis mit
+Sicherheitsbezug nur lokal in `_unveroeffentlicht/`). Ergebnis: Die Wertung nach alter
+und neuer PO ist korrekt (auch am Stichtag), Desktop und Web stimmen überein, alle PDFs entstehen, Sicherung,
+CSV und Version 1.0.65 kommen mit den neuen Terminen zurecht. Marco hat alle Vorschläge freigegeben
+(„Ja, wie vorgeschlagen“); die Umsetzung lief in vier Sessions je Dateibereich.
+
+- **Testumgebung (Admin, Prüfungsleitung B1):** `conftest.py` lenkte nur `QSettings()` ohne Namen um; das
+  Programm nutzt `QSettings(org, app)`, das unter Windows die Registry nimmt. Lokale GUI-Testläufe haben so die
+  echten Einstellungen des installierten Programms geleert und die beiden Schalter im Menü „Einstellungen“ auf
+  „aus“ gesetzt (bestand schon vor dieser Arbeit). Jetzt ersetzt `conftest.py` `QSettings` vor dem Import der
+  Programm-Module durch eine Unterklasse, die `QSettings(org, app)` in eine Ini-Datei im Testordner lenkt;
+  jeder GUI-Test bricht ab, bevor er etwas leert, falls die Umlenkung nicht greift. Neuer Test
+  `test_einstellungen_der_tests_landen_nicht_in_der_registry` für `app`, `desktop_darstellung`,
+  `desktop_gemeinsam`, `desktop_web`; Gegenprobe ohne Umlenkung schlägt an, Registry danach unverändert.
+- **Mischbetrieb mit 1.0.65 (Admin M1):** als akzeptiertes Restrisiko [C49](entscheidungen/C49-mischbetrieb-mit-1-0-65-alte-gruende-kehren-zurueck.md),
+  dazu ein Satz im Handbuch: vor der ersten Prüfung nach neuer PO alle Vereins-PCs auf den aktuellen Stand bringen.
+- **Daten (Session fb-daten, `db_stamm.py`, `db_ergebnisse.py`, `db_import.py`):**
+  - Platzhalter-Chip: eine Nummer aus lauter gleichen Ziffern gilt wie leer (`chip_schluessel`); neu
+    `chip_ist_platzhalter` (auch „0“, „folgt“, „unbekannt“, unter 8 Ziffern).
+  - Tätowiernummer: `_TAETO_MUSTER` erkennt auch „Tätowier-Nr.“, „Tattoo-Nr.“, „Täto-Nr.“, „Tät.-Nr.“.
+  - Import (CSV, OMA, Formular) überspringt nur noch denselben Hund nach der Chip-Regel; ein zweiter Hund
+    gleichen Namens mit anderem Chip wird angelegt. Die CSV nimmt „Trümmer“, „Fläche“, „Behältnisse“ an.
+  - PO3: die Disqualifikation geht auch auf Starts mit „keine Teilnahme“ über
+    (`weitere_starts_des_hundes(..., nur_teilnehmende=False)`), ohne die Zuordnung zu ändern.
+  - Altes Datumsformat (Versionen bis 1.0.28, z. B. „1.1.27“, „2027-1-1“): `lies_pruefungsdatum` für
+    PO-Umschaltung, Stechen und Stichtag; `pruefungsdatum_unlesbar` für den Hinweis.
+- **Zeitplan und Demo (fb-zeitplan, `db_zeitplan.py`, `desktop_zeitplan.py`, `demo_daten.py`):**
+  Ein Hundeführer mit zwei Hunden, der gleichzeitig zweimal eingeplant ist, ist eine Überschneidung (alte
+  und neue PO, ohne Mindestabstand, Kennzeichen `hundefuehrer`); „Automatisch verteilen…“ legt seine Starts
+  nacheinander. Die Demo beginnt an einem Freitag ab 2027 um 12:00 Uhr. Neue Testdatei
+  `test_zeitplan_hundefuehrer.py` (14 Tests, in die Testliste von `CLAUDE.md` aufgenommen). Zwei Tests in
+  `test_db.py`, die das alte Verhalten festschrieben, angepasst; die Rückfrage vor dem Zeitplan-PDF sagt
+  „Teams bzw. Hundeführer“.
+- **Meldestelle (fb-meldestelle, Desktop-Teilnehmer):** Hinweis auf Mehrfachmeldungen fett in Warnfarbe,
+  betroffene Zeilen mit Warndreieck und Tooltip, die Meldung nach dem Einlesen nennt neue Fälle und
+  mögliche Ummeldungen; Rückfrage bei doppelter Meldung in der Maske; bei einer Ummeldung in eine andere
+  Prüfung die kleinste freie Startnummer aus deren Bereich; „Chip-Nr. fehlt“ auch bei Platzhaltern. Der
+  Hinweistext sagt „n Meldungen“ statt „n Prüfungen“ (auch dieselbe Prüfung zweimal zählt).
+- **Weboberfläche (fb-web, `app_web.py`, Templates):** „Fehlverhalten“ wird in Terminen nach alter PO
+  abgelehnt (ein gespeicherter Grund bleibt); nach einer DQ-Rücknahme nennt die Seite die weiter
+  disqualifizierten Starts; Konfliktmeldung nennt einen neuen Status; Fehlerzeilen mit Start-Nr. und Name;
+  „Keine Änderungen zu speichern.“ bzw. „Nichts gespeichert.“; Punktefelder grau, solange „Disqualifiziert“
+  angehakt ist (CSS `:has()`, Rücknahme und Punkte in einem Schritt, verworfene Punkte werden gemeldet);
+  DK-Bogen im Web zeigt die Teilbewertung. Neue Testklasse `TestFunktionstestRichterWeb`.
+- **Hauptsitzung:** Fassade `db.py` um die neuen Namen ergänzt; „Hilfe → PO Stand“ nennt ein nicht lesbares
+  Prüfungsdatum; die PDFs lesen das Datum wie die Auswertung (`pdf_export._neue_po` mit
+  `lies_pruefungsdatum`, sonst hätten PDFs bei „1.1.27“ nach alter PO gewertet; Test
+  `TestNeuePoNachAltemDatum`), ebenso Freitag-Hinweis und Ummeldung-Rückfrage. Handbuch und `Architektur.md`
+  nachgezogen.
+- **Gesamte Test-Suite:** grün (2018). Die Verifikation fand keinen Blocker, aber die Punkte unten; Marco hat
+  alle Vorschläge dazu freigegeben („Ja, wie vorgeschlagen“).
+- **Zweite Runde nach der Verifikation (Marco):**
+  - Zurückgezogener Start bleibt still disqualifiziert: Nach einer DQ-Rücknahme nennt der Desktop eine
+    zurückgezogene Meldung desselben Hundes, die disqualifiziert bleibt („Weiter disqualifiziert (zurückgezogene
+    Meldung desselben Hundes): …“, `_zurueckgezogene_noch_disqualifiziert`); das Web nennt sie im Hinweis nach
+    der Rücknahme mit „keine Teilnahme“. Tests im Desktop und Web, Gegenprobe schlägt an.
+  - Altform des Datums auch bei „Datum in der Zukunft“ im Teilnehmer-Dialog und bei der roten Impfmarkierung im
+    PDF; GUI-Tests für Freitag-Hinweis und Ummeldung-Rückfrage mit Altform-Datum.
+  - Kurze Chipnummern: `chip_ist_platzhalter` zählt nur Wörter ohne Ziffern und lauter gleiche Ziffern; kurze
+    Nummern mit verschiedenen Ziffern („998877“) sind kein Platzhalter. Die Regel steht nur noch in der
+    Datenschicht, der Desktop nimmt die Funktion über `db.py`.
+  - Import-Text bei möglicher Ummeldung: „die alte Meldung auf die neue Prüfung ändern und die neu eingelesene
+    löschen“ (statt die alte löschen), damit „bezahlt“ und die Startnummer bleiben.
+  - Ummeldung mit gespeicherten Ergebnissen: keine neue Startnummer von selbst, sondern ein Hinweis
+    (`TeilnehmerDialog(hat_ergebnisse=…)`); der Hinweis zur neuen Nummer rät bei einem im Web veröffentlichten
+    Termin, die bisherige zu behalten (die Termin-Datei weiß das nicht).
+  - CSV nimmt auch „Dreikampf“, „Einzeldisziplin“, „ed“ und „LK 2“/„Leistungsklasse 2“ an.
+  - Die Importmeldung nennt einen neuen Hund mit Namen und Hundeführer eines schon gemeldeten, aber anderer
+    Chip-Nr. („bitte die Chip-Nr. prüfen“).
+  - Zeitplan: „Überschneidungen (n Team(s) bzw. Hundeführer)“, sobald ein Hundeführer-Konflikt dabei ist. Hund
+    ohne Chip und Rufname zählt als anderer Hund, derselbe Hund nach alter PO bleibt unmarkiert (die
+    Teilnehmerliste warnt) - beides so gelassen (Marco).
+  - Rückfrage zur doppelten Meldung kommt erst nach den Eingabeprüfungen (sonst fragte sie nach „Ja“ und einem
+    späteren Fehler erneut).
+  - Fehlende Tests: Formular mit zwei Einzeldisziplinen und einem Hund gleichen Namens mit anderem Chip;
+    kein B1-Hinweis nach gescheitertem Sammelspeichern im Web.
+  - Web: Wortlaut „Nach der Rücknahme bleiben weitere Starts desselben Hundes disqualifiziert …“ bestätigt; die
+    überflüssige Meldung bei „050“ statt „50“ bleibt (kosmetisch).
+  - Doku: `Modulreferenz.md`, `UML.md` (Abschnitte 6 und 7; dabei eine schon committete Zeile in Abschnitt 8
+    korrigiert, an der das Rendern mit mermaid-cli abbrach), C48 in `OFFEN.md`, Handbuch (Startnummer bei
+    Ummeldung genauer, Rückfrage „Ummeldung?“, zurückgezogene Starts, CSV-Wörter).
+  - Der Bericht `richter-web.md` enthält einen behobenen Fund mit Sicherheitsbezug (Details folgen nach dem
+    Release). Er liegt bis dahin in `_unveroeffentlicht/Funktionstest-2026-12/` und kommt danach zu den übrigen
+    Berichten.
+- **Gesamte Test-Suite:** grün (2027). Die zweite Verifikation fand keinen Fehler im Verhalten; Marco hat die
+  Vorschläge freigegeben („Ja, wie vorgeschlagen“):
+  - Tests ergänzt, jeweils mit Gegenprobe: kein Hinweis „Weiter disqualifiziert“ nach einem Rollback im
+    Sammelspeichern, keiner nach alter PO, Altform-Datum bei „Datum in der Zukunft“, Reihenfolge der Rückfragen im
+    Teilnehmer-Dialog, Zeitplan-Meldung „… bzw. Hundeführer“.
+  - Import-Rat bei möglicher Ummeldung jetzt in der richtigen Reihenfolge: „erst die neu eingelesene Meldung
+    löschen, dann die alte auf die neue Prüfung ändern“ (sonst fragte der Dialog „Schon gemeldet“); das Handbuch
+    sagt nicht mehr, die Startnummer bleibe dabei immer erhalten.
+  - CSV: Eine reine Zahl in der Leistungsklasse liest wieder `int()` wie vorher („02“, „+2“).
+  - Kleinigkeiten: Kommentar im Zeitplan wieder bei seiner Konstante, Leerzeichen, Namensbildung der
+    PO3-Hinweise an einer Stelle (`_start_name`).
+  - `UML.md` (Ergebniserfassung) und `Modulreferenz.md` nachgezogen.
+  - So gelassen (Marco): sehr kurze Einträge wie „1“ oder „ab1“ gelten als Platzhalter; „ED3“ oder „DK 2“ in der
+    Spalte Art werden zu ED bzw. DK, die Leistungsklasse kommt aus ihrer eigenen Spalte.
+  - Zwei Formulierungen zum Bericht mit Sicherheitsbezug in diesem Abschnitt neutral gefasst.
+- **Weitere Punkte der Berichte, nicht umgesetzt (vor dem Build mit Marco klären):**
+  - Meldestelle V4: Der Termin-Dialog nennt die PO zum Datum nicht, ein vergangenes Datum geht ohne Hinweis durch.
+  - Meldestelle V6: Sind im Formular „Chip-Nr.“ und „Täto-Nr.“ beide angekreuzt, wird die Nummer still als Chip
+    übernommen.
+  - Prüfungsleitung H1: Bei „Ungehorsam“ nach alter PO zählen eingetragene Punkte der laufenden Disziplin mit
+    (laut R7 bleibt sie leer; das Programm prüft es nicht). Betrifft nur Prüfungen bis 31.12.2026.
+  - Bekannt bzw. so entschieden: Meldestelle V8 (zweiter Gegenstand im DK LK 2, Entscheidung 09/2026), H1 (alte PO,
+    derselbe Hund im Zeitplan, siehe oben), Prüfungsleitung H2 (kurze Tätowiernummer und abweichender Rufname
+    trennen, Entscheidung 16.12.2026); Meldestelle H2 und H3 sind mit dieser Arbeit erledigt; Richter-Web B6 steht
+    als Tipp im Handbuch; Admin N4 liegt nur lokal in `_unveroeffentlicht/`.
+  - Die früheren lokalen GUI-Testläufe haben Marcos Programmeinstellungen zurückgesetzt (Design, Schriftgröße,
+    Fenster, die zwei Schalter im Menü „Einstellungen“); Marco stellt sie selbst neu ein.
+
 ## 16.12.2026: „PO Stand“ im Menü Hilfe (Marco)
 
 Rückmeldung beim Test der EXE: Der PO-Stand fehlte in der Hilfe. Ursache: Der Abschnitt „PO Stand“ steht oben

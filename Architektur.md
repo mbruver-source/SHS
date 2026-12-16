@@ -231,7 +231,9 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   den aktuellen Stand mit Hinweis. „Speichern“ bleibt auf dem Bogen und zeigt unter dem Formular den
   gespeicherten Stand (`_bogen_zusammenfassung`): Gesamtpunktzahl der Disziplin (nur mit Suche und
   Anzeige), Status und die Wertnote nach `shs_core` (ED: `berechne_wertnote_ed`; DK: `berechne_wertnote_dk`
-  erst, wenn alle drei Disziplinen vollständig sind; bei Disqualifiziert/Abbruch keine). „Speichern und
+  erst, wenn alle drei Disziplinen vollständig sind; bei Disqualifiziert/Abbruch keine; beim DK-Abbruch
+  stattdessen die Zeile „Teilbewertung Dreikampf“ aus `_dk_teilbewertung`, Summe aus `berechne_auswertung`,
+  Werte je Disziplin nach der Regel des PDF-Bogens, seit 16.12.2026). „Speichern und
   zurück …“ leitet dorthin, woher der Bogen kam (seit 19.11.2026): `?von=liste` zur Teilnehmerliste (mit
   Bestätigung), `?von=teilnehmer` zur Seite je Teilnehmer, sonst `/ergebnisse#zeile-<id>`; nur auf dem
   Tabellenweg hängt der Tabellenfilter (`lk`, `nr`, `q`) an den Adressen. Die Notizen werden im Web gespeichert und mit „Ergebnisse aus Web holen“ in die

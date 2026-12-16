@@ -546,7 +546,7 @@ def _zeitplan_pdf_exportieren(parent, conn, ablageort: "_Ablageort", status_labe
     if konflikte:
         if not _ja_nein(
             parent, "Überschneidungen im Zeitplan",
-            f"Im Zeitplan gibt es {len(konflikte)} Überschneidung(en): Teams stehen gleichzeitig "
+            f"Im Zeitplan gibt es {len(konflikte)} Überschneidung(en): Teams bzw. Hundeführer stehen gleichzeitig "
             "bzw. ohne Mindestabstand an zwei Stellen (im Reiter „Zeitplan“ rot markiert).\n\n"
             "Trotzdem als PDF speichern?",
         ):

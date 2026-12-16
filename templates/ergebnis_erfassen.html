@@ -1,6 +1,20 @@
 {% extends "base.html" %}
 {% import "_bausteine.html" as b %}
 {% block titel %}Ergebnis erfassen – SHS Prüfung{% endblock %}
+{% block stil %}
+<style>
+  /* Funktionstest 12/2026 (B2): Die Punktefelder sind gesperrt, solange „Disqualifiziert“ angehakt ist
+     (alte PO: auch bei „Abbruch ohne Grund“) - wie in Tabelle und Bogen, aber ohne `readonly`: ohne
+     JavaScript (CSP script-src 'none') ließe sich ein `readonly` nach dem Entfernen des Häkchens nicht
+     aufheben. So folgt die Sperre dem Häkchen: wird es entfernt, sind die Felder sofort frei, und
+     Rücknahme und Punkte gehen in EINEM Speichern. Der Server ignoriert Punkte eines gesperrten Starts
+     und sagt das ausdrücklich (app_web.ergebnis_erfassen). Browser ohne :has() zeigen die Felder offen. */
+  form.einzelseite:has(input[name=dq]:checked) input.punktefeld{% if not neue_po %},
+  form.einzelseite:has(select[name=abbruch] option[value=ohne_grund]:checked) input.punktefeld{% endif %} {
+    background: var(--grau-hell); color: var(--gedaempft); border-color: var(--rand); pointer-events: none;
+  }
+</style>
+{% endblock %}
 {% block inhalt %}
 <p><a class="knopf knopf-sekundaer" href="{{ url_for('teilnehmerliste') }}">&larr; Zur Teilnehmerliste</a></p>
 
@@ -15,7 +29,7 @@
   {% if fehler %}<div class="fehler" role="alert">{{ fehler }}</div>{% endif %}
   {% if konflikt %}<div class="fehler warnung" role="alert">{{ konflikt | join(' ') }}</div>{% endif %}
 
-  <form method="post">
+  <form method="post" class="einzelseite">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {# Stand von Disqualifiziert/Abbruch beim Laden (Lost-Update-Schutz, siehe
        app_web._status_einheit_schreiben). #}
@@ -52,7 +66,9 @@
       </div>
     </div>
     {{ b.status_erklaerung(neue_po=neue_po) }}
-    {% if gesperrt %}<p><small>Die Punkte oben werden zurzeit nicht gewertet und beim Speichern nicht verändert.</small></p>{% endif %}
+    {% if gesperrt %}<p><small>Die Punkte oben werden zurzeit nicht gewertet und beim Speichern nicht verändert.
+      {% if dq %}Zum Eintragen von Punkten das Häkchen bei „Disqualifiziert“ entfernen; Rücknahme und Punkte werden
+      dann zusammen gespeichert.{% else %}Zum Eintragen von Punkten einen Grund für den Abbruch wählen.{% endif %}</small></p>{% endif %}
 
     <p><button type="submit">Speichern</button></p>
     {# UX-Test Web 19.11.2026 (A1): Weg zum vollständigen Online-Bewertungsbogen. Die Knöpfe stehen

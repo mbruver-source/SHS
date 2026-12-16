@@ -461,13 +461,14 @@ sequenceDiagram
         N->>T: „Neu…“ / Doppelklick
         T->>DL: TeilnehmerDialog
         N->>DL: Daten eingeben
+        DL-->>N: Rückfrage bei doppelter Meldung oder später Ummeldung
         DL->>D: add_teilnehmer / update_teilnehmer
         D-->>DL: Startnummer doppelt? → Fehler im Klartext
     else CSV oder OMA-Meldeliste
         N->>T: Import wählen, Datei
         T->>I: importiere_teilnehmer_aus_csv / _aus_oma
         I->>D: je Zeile anlegen (Dubletten, Angebot prüfen)
-        I-->>T: Bericht (übernommen, verworfen mit Grund)
+        I-->>T: Bericht (übernommen, verworfen mit Grund,<br/>Hinweise zu Ummeldung und Mehrfachmeldungen)
     else ausgefüllte Anmeldeformulare
         N->>FI: PDF-Dateien wählen
         FI->>I: importiere_anmeldeformular_pdf
@@ -495,7 +496,7 @@ flowchart TD
     a[ZeitplanTab öffnen] --> b[Richter-Spuren aus den<br/>Veranstaltungsdaten]
     b --> c{Aktion}
     c -->|„Automatisch verteilen“| v[VerteilenDialog<br/>optional Mittagspause, auch „genau“ zur Uhrzeit]
-    v --> d[db: Prüfungsblöcke auf Richter verteilen<br/>DK-Mindestabstand beachten<br/>dann ggf. Pause bei allen Richtern]
+    v --> d[db: Prüfungsblöcke auf Richter verteilen<br/>DK-Mindestabstand beachten, Starts eines Hundes<br/>bzw. Hundeführers nacheinander, notfalls Wartezeit<br/>dann ggf. Pause bei allen Richtern]
     c -->|Block hinzufügen| e[PruefungsblockDialog]
     c -->|Pause einfügen| f[PauseDialog<br/>an Position oder bei allen Richtern,<br/>optional fest zur Uhrzeit fest_um]
     c -->|Eintrag bearbeiten| m[db.zeitplan_eintrag<br/>Block: Dauer je Teilnehmer, Pause: PauseDialog]
@@ -556,8 +557,12 @@ sequenceDiagram
             D-->>E: IDs der mit disqualifizierten Starts desselben Hundes
             E->>E: deren Zeilen als disqualifiziert zeigen,<br/>Hinweis „Auch disqualifiziert …“ in der Statuszeile
         end
+        opt ab 01.01.2027 und Disqualifikation zurückgenommen
+            E->>D: weitere_starts_des_hundes (auch „keine Teilnahme“)
+            E->>E: Hinweis „Weiter disqualifiziert …“ für zurückgezogene,<br/>noch disqualifizierte Meldungen
+        end
     end
-    Note over E,D: ab vielen Teilnehmern eine Transaktion,<br/>bei Fehler Rollback und alles bleibt gelb;<br/>von PO3 mit disqualifizierte Zellen zurückgesetzt
+    Note over E,D: ab vielen Teilnehmern eine Transaktion,<br/>bei Fehler Rollback und alles bleibt gelb,<br/>von PO3 mit disqualifizierte Zellen zurückgesetzt, keine PO3-Hinweise
     E-->>N: „n Teilnehmer gespeichert“ oder Liste der Fehler
 
     alt Reiterwechsel mit ungespeicherten Ergebnissen

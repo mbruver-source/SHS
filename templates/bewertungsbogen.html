@@ -166,6 +166,11 @@
     <strong>{% if zusammenfassung.gesamt is not none %}{{ zusammenfassung.gesamt }}{% else %}–{% endif %}</strong>
     {% if zusammenfassung.gesamt is none %}<small>(sobald Suche und Anzeige gespeichert sind)</small>{% endif %}</p>
   <p>Status: <span class="status {% if zusammenfassung.status == 'gespeichert' %}status-fertig{% else %}status-offen{% endif %}">{{ zusammenfassung.status }}</span></p>
+  {# Funktionstest 12/2026 (B5): Teilbewertung des Dreikampfs nach einem Abbruch, wie im PDF-Bogen. #}
+  {% if zusammenfassung.teilbewertung %}
+    <p>Teilbewertung Dreikampf: <strong>{{ zusammenfassung.teilbewertung.gesamt }} Punkte</strong>
+      <small>({% for d, text in zusammenfassung.teilbewertung.je_disziplin %}{{ d }} {{ text }}{% if not loop.last %}, {% endif %}{% endfor %})</small></p>
+  {% endif %}
   {% if zusammenfassung.wertnote %}
     <p>Wertnote {% if teilnehmer.art == 'DK' %}Dreikampf{% else %}{{ disziplin }}{% endif %}:
       <strong>{{ zusammenfassung.wertnote.notentext }}</strong> ({{ zusammenfassung.wertnote.abkuerzung }}, {{ zusammenfassung.wertnote.punkte }} Punkte)</p>

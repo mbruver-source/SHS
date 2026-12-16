@@ -40,6 +40,7 @@ from desktop_gemeinsam import (
     _ABBRUCH_SPALTE,
     _DQ_SPALTE,
     _ERGEBNIS_SPALTEN_JE_DISZIPLIN,
+    _aktualisiere_veranstaltung_feld,
     _ausdrucke_ordner,
     _export_dateiname,
     _pfad_anzeige,
@@ -157,7 +158,11 @@ class _DemoSchritteMixin:
                 "„Offene Starts“ zeigt, ob jede Prüfung eingeplant ist."
                 + ("" if not self.neue_po else
                    " Nach der neuen Prüfungsordnung gilt das auch für die beiden Einzeldisziplinen "
-                   "eines Hundes (hier Ida): Sie liegen nie gleichzeitig."),
+                   "eines Hundes (hier Ida): Sie liegen nie gleichzeitig.")
+                + ("" if demo_daten.zeitplan_start(self._heute) is None else
+                   f"\n\nDie Demo spielt an einem Freitag. Nach der neuen Prüfungsordnung beginnt eine "
+                   f"Freitagsprüfung frühestens um {demo_daten.zeitplan_start(self._heute)} Uhr, deshalb steht "
+                   f"im Feld „Zeitplan-Start“ diese Uhrzeit statt 09:00."),
                 self._aktionen_zeitplan,
             ),
             DemoSchritt(
@@ -525,7 +530,14 @@ class _DemoSchritteMixin:
         fenster.teilnehmer_tab.filter_bezahlt.setCurrentText("Alle")
         tab = fenster.zeitplan_tab
 
+        # Funktionstest 12/2026, N3: an einem Freitag nach der neuen PO erst um 12:00 beginnen (PO 8.2),
+        # sonst zeigte die Demo ihren eigenen Freitag-Hinweis. Gespeichert, bevor der Reiter erscheint,
+        # damit der Hinweis nicht kurz aufblitzt; danach wird das Feld markiert.
+        start = demo_daten.zeitplan_start(self._heute)
+
         def zeigen() -> None:
+            if start is not None:
+                _aktualisiere_veranstaltung_feld(self.conn, zeitplan_start=start)
             zeitplan_richter_aus_veranstaltung_anlegen(self.conn)
             self._reiter_zeigen(tab)
             tab.aktualisieren()
@@ -538,7 +550,16 @@ class _DemoSchritteMixin:
             if not tab.verteilen_ohne_rueckfrage():
                 raise DemoFehler("Der Zeitplan-Vorschlag ließ sich nicht erstellen.")
 
-        return [zeigen, verteilen]
+        if start is None:
+            return [zeigen, verteilen]
+
+        def start_zeigen() -> None:
+            tab.zeitplan_start.setText(start)  # falls der Anwender das Feld zwischendurch geändert hat
+            if not tab._start_uebernehmen(still=True):
+                raise DemoFehler("Die Startzeit des Zeitplans ließ sich nicht speichern.")
+            self._markieren(tab.zeitplan_start)
+
+        return [zeigen, start_zeigen, lambda: self._markieren(tab.verteilen_btn), verteilen]
 
     def _aktionen_ergebnisse(self) -> list[Callable[[], None]]:
         tab = self._fenster.ergebnis_tab

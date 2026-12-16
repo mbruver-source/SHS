@@ -90,6 +90,7 @@ from db import (
     ist_jugendlicher,
     leistungsklasse_label,
     lies_datum,
+    lies_pruefungsdatum,
     list_teilnehmer,
     pruefung_bezeichnung,
     pruefung_nach_bezeichnung,
@@ -289,11 +290,9 @@ def _status_abkuerzung(ergebnis: dict | None) -> str | None:
 
 
 def _neue_po(veranstaltung: dict | None) -> bool:
-    """PO4 (PO_01012027.md): gilt für diese Veranstaltung die neue PO? Unlesbares Datum: nein."""
-    try:
-        return neue_po_gilt(lies_datum(veranstaltung.get("datum") if veranstaltung else None))
-    except ValueError:
-        return False
+    """PO4 (PO_01012027.md): gilt für diese Veranstaltung die neue PO? Unlesbares Datum: nein. Liest auch die
+    Altformen wie die Auswertung (lies_pruefungsdatum, Funktionstest 16.12.2026, N1)."""
+    return neue_po_gilt(lies_pruefungsdatum(veranstaltung.get("datum") if veranstaltung else None))
 
 
 def _abbruch_grund_text(ergebnis: dict | None, neue_po: bool = False) -> str | None:
@@ -1693,7 +1692,7 @@ def _impfung_hervorheben(impfung_bis: str | None, pruefungsdatum: str | None) ->
     ungeprüft). Echter Datumsvergleich statt Stringvergleich (Codeprüfung 22.09., M5):
     ein Altbestand in TT.MM.JJJJ wurde vorher falsch einsortiert."""
     impfung = datum_oder_none(impfung_bis)
-    pruefung = datum_oder_none(pruefungsdatum)
+    pruefung = lies_pruefungsdatum(pruefungsdatum)  # auch Altformen wie „1.1.27“ (Funktionstest 16.12.2026, N1)
     return impfung is None or (pruefung is not None and impfung < pruefung)
 
 

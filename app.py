@@ -76,6 +76,7 @@ from db import (
     liste_termine,
     list_teilnehmer,
     neue_po_gilt_fuer_veranstaltung,
+    pruefungsdatum_unlesbar,
     termin_oeffnen,
     TerminNichtOeffenbar,
     TerminUngewoehnlichGross,
@@ -458,8 +459,9 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
                                 neue_po=neue_po_gilt_fuer_veranstaltung(self.conn)))
 
     def _po_stand_zeigen(self) -> None:
-        """Menü „Hilfe → PO Stand“: das Prüfungsdatum wird beim Klick gelesen."""
-        po_stand_zeigen(self, neue_po_gilt_fuer_veranstaltung(self.conn))
+        """Menü „Hilfe → PO Stand“: das Prüfungsdatum wird beim Klick gelesen; ist es nicht lesbar
+        (Termine alter Versionen), steht ein Hinweis dabei (Funktionstest 16.12.2026, N1)."""
+        po_stand_zeigen(self, neue_po_gilt_fuer_veranstaltung(self.conn), pruefungsdatum_unlesbar(self.conn))
 
     def _zur_checkliste(self) -> None:
         """Wechselt zum Reiter „Verwaltung“ und zeigt dort die Checkliste (klappt die erste

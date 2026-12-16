@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import datetime
 import sqlite3
+import unicodedata
 
 from db_ergebnisse import neue_po_gilt_fuer_veranstaltung
 from db_stamm import (
@@ -410,17 +411,35 @@ def _zeitplan_zeilen(eintraege: list[dict], alle_teilnehmer: list[dict], uhrzeit
     return zeilen
 
 def _gleiches_team(a: tuple, b: tuple, neue_po: bool) -> bool:
-    """a, b: (Teilnehmer-ID, _hund_merkmale). Alte PO: derselbe Eintrag. Neue PO: auch derselbe Hund."""
+    """a, b: (Teilnehmer-ID, _hund_merkmale, Hundeführer). Alte PO: derselbe Eintrag. Neue PO: auch derselbe
+    Hund."""
     return a[0] == b[0] or (neue_po and _gleiche_merkmale(a[1], b[1]))
+
+def _hundefuehrer_schluessel(t: dict) -> tuple[str, str] | None:
+    """Hundeführer (Nachname, Vorname) zum Vergleichen, ohne Groß-/Kleinschreibung, Leerraum und
+    Unicode-Schreibweise wie db_stamm.hund_schluessel; None ohne Nachname (nie gleich)."""
+    def norm(text) -> str:
+        return " ".join(unicodedata.normalize("NFC", text or "").split()).casefold()
+
+    nachname = norm(t.get("nachname"))
+    return (nachname, norm(t.get("vorname"))) if nachname else None
 
 def _ueberschneidungen_in_zeilen(
     zeilen_je_richter: list[tuple[int, list[dict]]], mindestabstand: int, neue_po: bool = False,
 ) -> list[dict]:
     """Findet Teams, die gleichzeitig bzw. mit zu wenig Abstand in zwei Zeilen stehen.
-    Ergebnis je Konflikt: teilnehmer, erste/zweite Zeile (mit richter_id), gleichzeitig.
+    Ergebnis je Konflikt: teilnehmer, erste/zweite Zeile (mit richter_id), gleichzeitig, hundefuehrer.
     Mit `neue_po` zählt der Hund statt des Teilnehmer-Eintrags (db_stamm.gleicher_hund: Kennzeichnung bei beiden,
     sonst Hundeführer + Rufname; paarweise, weil der Vergleich nicht transitiv ist); `teilnehmer` ist dann der
-    Eintrag der früheren Zeile, die Zeilen tragen jeweils ihren eigenen."""
+    Eintrag der früheren Zeile, die Zeilen tragen jeweils ihren eigenen.
+
+    Funktionstest 12/2026, F3 (Marco): Zwei Starts desselben Hundeführers (Nachname + Vorname) mit verschiedenen
+    Hunden zählen ebenfalls, nach alter und neuer PO - eine Person kann nicht an zwei Stellen sein. Dafür genügt,
+    dass sich die Zeiten nicht überlappen; der Mindestabstand gilt weiter nur für dasselbe Team. Derselbe Hund
+    (gleicher_hund) zählt hier nicht: ab der neuen PO ist er schon dasselbe Team, nach alter PO ist die
+    Doppelmeldung selbst unzulässig und wird in der Teilnehmerliste gemeldet. Ein nicht erkennbarer Hund (ohne
+    Kennzeichnung und Rufname) gilt als anderer Hund. Solche Konflikte tragen "hundefuehrer": True (immer
+    "gleichzeitig")."""
     abstand = datetime.timedelta(minutes=mindestabstand)
     eintraege: list[tuple[int, dict, tuple]] = []
     merkmale_je_id: dict[object, tuple] = {}
@@ -429,7 +448,7 @@ def _ueberschneidungen_in_zeilen(
             if zeile["typ"] == "pruefung" and zeile.get("teilnehmer") is not None:
                 t = zeile["teilnehmer"]
                 if t["id"] not in merkmale_je_id:
-                    merkmale_je_id[t["id"]] = (t["id"], _hund_merkmale(t) if neue_po else None)
+                    merkmale_je_id[t["id"]] = (t["id"], _hund_merkmale(t), _hundefuehrer_schluessel(t))
                 eintraege.append((richter_id, zeile, merkmale_je_id[t["id"]]))
     eintraege.sort(key=lambda e: e[1]["start"])
     konflikte = []
@@ -437,11 +456,19 @@ def _ueberschneidungen_in_zeilen(
         for richter_b, b, team_b in eintraege[i + 1:]:
             if b["start"] >= a["ende"] + abstand:
                 break  # nach Start sortiert: alle weiteren Zeilen liegen noch später
+            gleichzeitig = b["start"] < a["ende"]
             if _gleiches_team(team_a, team_b, neue_po):
-                konflikte.append({
-                    "teilnehmer": a["teilnehmer"], "erste": {**a, "richter_id": richter_a},
-                    "zweite": {**b, "richter_id": richter_b}, "gleichzeitig": b["start"] < a["ende"],
-                })
+                hundefuehrer = False
+            elif (gleichzeitig and team_a[2] is not None and team_a[2] == team_b[2]
+                  and not _gleiche_merkmale(team_a[1], team_b[1])):
+                hundefuehrer = True
+            else:
+                continue
+            konflikte.append({
+                "teilnehmer": a["teilnehmer"], "erste": {**a, "richter_id": richter_a},
+                "zweite": {**b, "richter_id": richter_b}, "gleichzeitig": gleichzeitig,
+                "hundefuehrer": hundefuehrer,
+            })
     return konflikte
 
 def zeitplan_ueberschneidungen(conn: sqlite3.Connection) -> list[dict]:
@@ -520,7 +547,8 @@ def automatische_zeitplan_verteilung(
 
         # UX-Test 02.10.2026, U2: DK-Blöcke so rotieren (Startversatz), dass kein Team
         # gleichzeitig bzw. ohne Mindestabstand an zwei Stellen steht; reicht die Rotation
-        # nicht (z. B. nur 1-2 Teams), eine sichtbare Wartezeit vor dem Block einfügen.
+        # nicht (z. B. nur 1-2 Teams), eine sichtbare Wartezeit vor dem Block einfügen. Hundeführer mit
+        # mehreren Hunden (F3) zählen dabei schon mit, soweit sie in DK-Blöcken stehen.
         alle_teilnehmer = list_teilnehmer(conn, nur_teilnehmende=True)
         uhrzeit_start = _zeitplan_startzeit(get_veranstaltung(conn))
         mindestabstand = dk_mindestabstand(get_veranstaltung(conn))
@@ -529,12 +557,14 @@ def automatische_zeitplan_verteilung(
         # Ab der neuen PO (Marco 15.12.2026) darf auch ein Hund mit zwei Einzeldisziplinen nicht
         # doppelt stehen. Nur wenn der bisherige Vorschlag das nicht schon erfüllt, wird neu entzerrt,
         # dann einschließlich der Einzeldisziplin-Blöcke - sonst entstünden Wartezeiten, die der
-        # bisherige Vorschlag nicht braucht (Verifikation 15.12.2026).
-        if neue_po_gilt_fuer_veranstaltung(conn) and _ueberschneidungen_im_plan(
-            plan, alle_teilnehmer, uhrzeit_start, mindestabstand, neue_po=True,
-        ):
+        # bisherige Vorschlag nicht braucht (Verifikation 15.12.2026). Ebenso, nach alter und neuer PO, wenn ein
+        # Hundeführer mit zwei Teams gleichzeitig bei zwei Richtern steht (Funktionstest 12/2026, F3, Marco).
+        neue_po = neue_po_gilt_fuer_veranstaltung(conn)
+        rest = _ueberschneidungen_im_plan(plan, alle_teilnehmer, uhrzeit_start, mindestabstand, neue_po=neue_po)
+        if rest and (neue_po or any(k["hundefuehrer"] for k in rest)):
             plan = unentzerrt
-            _dk_bloecke_entzerren(plan, alle_teilnehmer, uhrzeit_start, mindestabstand, neue_po=True)
+            _dk_bloecke_entzerren(plan, alle_teilnehmer, uhrzeit_start, mindestabstand, neue_po=neue_po,
+                                  alle_bloecke=True)
 
         for richter_id, eintraege in plan.items():
             for reihenfolge, e in enumerate(eintraege):
@@ -592,15 +622,17 @@ class _DkEntzerrer:
     """Arbeitsstand von _dk_bloecke_entzerren: der Plan (im Speicher), die schon
     festgelegten Blöcke (`fixiert`) und die Hilfen, mit denen ein einzelner DK-Block
     gesetzt wird. Der Plan muss vorher temporäre Eintrags-IDs tragen. Mit `neue_po` zählen
-    Überschneidungen je Hund (db_stamm.gleicher_hund), und auch Einzeldisziplin-Blöcke werden gesetzt."""
+    Überschneidungen je Hund (db_stamm.gleicher_hund). Mit `alle_bloecke` (neue PO oder ein Hundeführer mit
+    mehreren Teams, F3) werden auch Einzeldisziplin-Blöcke gesetzt."""
 
     def __init__(self, plan: dict[int, list[dict]], alle_teilnehmer: list[dict], uhrzeit_start, mindestabstand: int,
-                 neue_po: bool = False):
+                 neue_po: bool = False, alle_bloecke: bool | None = None):
         self.plan = plan
         self.alle_teilnehmer = alle_teilnehmer
         self.uhrzeit_start = uhrzeit_start
         self.mindestabstand = mindestabstand
         self.neue_po = neue_po
+        self.alle_bloecke = neue_po if alle_bloecke is None else alle_bloecke
         self.fixiert: list[str] = []
 
     def zeilen_je_richter(self):
@@ -631,11 +663,11 @@ class _DkEntzerrer:
         )
 
     def offene_dk_bloecke(self) -> list[tuple[int, dict]]:
-        """Die zu setzenden Blöcke: DK-Blöcke, ab der neuen PO auch Einzeldisziplin-Blöcke (ohne
+        """Die zu setzenden Blöcke: DK-Blöcke, mit `alle_bloecke` auch Einzeldisziplin-Blöcke (ohne
         Überschneidung bleiben sie unverändert, weil Versatz 0 an der geplanten Stelle zuerst geprüft wird)."""
         return [
             (rid, e) for rid, eintraege in self.plan.items() for e in eintraege
-            if e["typ"] == "pruefung" and (e["art"] == "DK" or self.neue_po)
+            if e["typ"] == "pruefung" and (e["art"] == "DK" or self.alle_bloecke)
         ]
 
     def frueheste_zuerst(self, offen: list[tuple[int, dict]]) -> None:
@@ -720,13 +752,14 @@ class _DkEntzerrer:
         self.fixiert.append(eintrag["id"])
 
 def _dk_bloecke_entzerren(plan: dict[int, list[dict]], alle_teilnehmer: list[dict], uhrzeit_start, mindestabstand: int,
-                          neue_po: bool = False) -> None:
+                          neue_po: bool = False, alle_bloecke: bool | None = None) -> None:
     """Wählt im Plan (im Speicher, siehe automatische_zeitplan_verteilung) für jeden
     DK-Block - in der Reihenfolge seines Beginns - den Startversatz, der keine
     Überschneidung mit den bereits festgelegten Blöcken erzeugt. Gelingt das mit keinem
     Versatz, wird vor dem Block eine Wartezeit (Vielfaches der Block-Dauer) eingefügt.
     Ab der neuen PO (`neue_po`) gilt das auch für Einzeldisziplin-Blöcke, und Überschneidungen
-    zählen je Hund (zwei Einzeldisziplinen eines Hundes, Marco 15.12.2026)."""
+    zählen je Hund (zwei Einzeldisziplinen eines Hundes, Marco 15.12.2026). `alle_bloecke` setzt die
+    Einzeldisziplin-Blöcke auch nach alter PO (Hundeführer mit mehreren Teams, F3); ohne Angabe wie `neue_po`."""
     _dk_reihenfolge_auflockern(plan)
 
     # Temporäre IDs, damit sich die berechneten Zeilen ihren Plan-Einträgen zuordnen lassen.
@@ -734,10 +767,10 @@ def _dk_bloecke_entzerren(plan: dict[int, list[dict]], alle_teilnehmer: list[dic
         for e in eintraege:
             e["id"] = f"plan-{id(e)}"
 
-    entzerrer = _DkEntzerrer(plan, alle_teilnehmer, uhrzeit_start, mindestabstand, neue_po)
+    entzerrer = _DkEntzerrer(plan, alle_teilnehmer, uhrzeit_start, mindestabstand, neue_po, alle_bloecke)
     offen = entzerrer.offene_dk_bloecke()
     while offen:
-        # Nächster Block (DK, ab der neuen PO auch ED) = der mit dem frühesten Beginn im aktuellen Plan.
+        # Nächster Block (DK, mit `alle_bloecke` auch ED) = der mit dem frühesten Beginn im aktuellen Plan.
         entzerrer.frueheste_zuerst(offen)
         rid, eintrag = offen.pop(0)
         entzerrer.block_festlegen(rid, eintrag)

@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 
 from db import (
     _zeitplan_startzeit,
-    datum_oder_none,
+    lies_pruefungsdatum,
     add_zeitplan_pause,
     feste_pausenzeit,
     add_zeitplan_pause_bei_allen,
@@ -114,6 +114,14 @@ def _anzahl_pruefungen(gruppen: list[dict]) -> int:
     """Zahl der Prüfungen in Zeitplan-Gruppen - der Dreikampf zählt als eine, obwohl er je
     Disziplin eine Gruppe hat (Nachtest 2, N10)."""
     return len({(g["art"], g["stufe"], g["disziplin"] if g["art"] == "ED" else None) for g in gruppen})
+
+
+#: Verifikation 16.12.2026: Seit F3 zählen auch Hundeführer mit zwei Hunden als Überschneidung.
+_BZW_HUNDEFUEHRER = " bzw. Hundeführer"
+
+
+def _mit_hundefuehrer(konflikte: list[dict]) -> bool:
+    return any(k.get("hundefuehrer") for k in konflikte)
 
 
 #: Höchstbreite einer Richter-Spalte im Zeitplan (Pixel): breit genug, dass Blockköpfe wie
@@ -414,12 +422,18 @@ class ZeitplanTab(QWidget):
         for k in konflikte:
             for eigene, andere in ((k["erste"], k["zweite"]), (k["zweite"], k["erste"])):
                 art = "gleichzeitig" if k["gleichzeitig"] else f"weniger als {abstand} Min. Abstand"
+                richter_text = f"{namen_je_richter.get(andere['richter_id'], '?')} ({andere['disziplin']})"
                 # Ab der neuen PO können die beiden Zeilen verschiedene Teilnehmer-Einträge desselben
                 # Hundes sein (zwei Einzeldisziplinen): jede Zeile unter ihrem eigenen Eintrag ablegen.
-                self._konflikt_hinweise[(eigene["eintrag_id"], eigene["teilnehmer"]["id"])] = (
-                    f"Überschneidung ({art}): steht um {andere['start'].strftime('%H:%M')} auch bei "
-                    f"{namen_je_richter.get(andere['richter_id'], '?')} ({andere['disziplin']})."
-                )
+                if k.get("hundefuehrer"):
+                    # Funktionstest 12/2026, F3: derselbe Hundeführer mit einem anderen Hund.
+                    hund = (andere["teilnehmer"].get("rufname_hund") or "").strip() or "einem anderen Hund"
+                    text = (f"Überschneidung (Hundeführer gleichzeitig): steht um "
+                            f"{andere['start'].strftime('%H:%M')} mit {hund} bei {richter_text}.")
+                else:
+                    text = (f"Überschneidung ({art}): steht um {andere['start'].strftime('%H:%M')} auch bei "
+                            f"{richter_text}.")
+                self._konflikt_hinweise[(eigene["eintrag_id"], eigene["teilnehmer"]["id"])] = text
         if not richter_liste:
             hinweis = QLabel("Noch keine Richter angelegt - über „Richter hinzufügen“ starten.")
             hinweis.setWordWrap(True)
@@ -448,7 +462,7 @@ class ZeitplanTab(QWidget):
         """Neue PO 8.2: Hinweis zeigen, wenn die Prüfung an einem Freitag (ab der neuen PO) vor
         12:00 Uhr beginnt - gemessen an der gespeicherten Zeitplan-Startzeit."""
         zu_frueh = freitag_beginn_zu_frueh(
-            datum_oder_none(veranstaltung.get("datum")), _zeitplan_startzeit(veranstaltung).time()
+            lies_pruefungsdatum(veranstaltung.get("datum")), _zeitplan_startzeit(veranstaltung).time()
         )
         self.freitag_hinweis.setStyleSheet(f"color: {_farbe('warnung').name()};")
         self.freitag_hinweis.setHidden(not zu_frueh)
@@ -490,10 +504,16 @@ class ZeitplanTab(QWidget):
             for k in konflikte:
                 team, starts = je_team.setdefault(k["teilnehmer"]["id"], (k["teilnehmer"], set()))
                 for zeile in (k["erste"], k["zweite"]):
-                    starts.add((zeile["start"], namen_je_richter.get(zeile["richter_id"], "?")))
+                    name = namen_je_richter.get(zeile["richter_id"], "?")
+                    if k.get("hundefuehrer") and zeile["teilnehmer"]["id"] != team["id"]:
+                        # Funktionstest 12/2026, F3: der andere Hund desselben Hundeführers.
+                        andere_nr = zeile["teilnehmer"]["startnummer"]
+                        name += f" (Nr. {andere_nr if andere_nr is not None else '–'}, gleicher Hundeführer)"
+                    starts.add((zeile["start"], name))
             zeilen.append(
                 f'<span style="color:{fehler}; font-weight:bold;">{symbol_html("alert-triangle", fehler)}'
-                f'Überschneidungen ({len(je_team)} Team(s))</span>'
+                f'Überschneidungen ({len(je_team)} Team(s){_BZW_HUNDEFUEHRER if _mit_hundefuehrer(konflikte) else ""})'
+                '</span>'
             )
             for team, starts in je_team.values():
                 nr = team["startnummer"] if team["startnummer"] is not None else "–"
@@ -934,7 +954,9 @@ class ZeitplanTab(QWidget):
             zeilen.append(f"{anzahl} {'Prüfung' if anzahl == 1 else 'Prüfungen'} noch nicht (ganz) "
                           "eingeplant (siehe „Offene Starts“).")
         if konflikte:
-            zeilen.append(f"Überschneidungen bei {teams} Team(s) – rot markiert, bitte von Hand verschieben.")
+            zeilen.append(f"Überschneidungen bei {teams} Team(s)"
+                          f"{_BZW_HUNDEFUEHRER if _mit_hundefuehrer(konflikte) else ''} – rot markiert, bitte von "
+                          "Hand verschieben.")
         QMessageBox.warning(self, "Zeitplan erstellt – bitte prüfen", "\n".join(zeilen) + pause_text)
         self.status_label.setText("Zeitplan erstellt – bitte die Hinweise rechts prüfen.")
 

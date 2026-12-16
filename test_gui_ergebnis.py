@@ -2219,6 +2219,79 @@ def test_ergebnis_dq_gilt_ab_neuer_po_fuer_alle_starts_des_hundes(qtbot, conn):
     assert not tab.hat_ungespeicherte_aenderungen()
 
 
+def test_ergebnis_dq_ruecknahme_nennt_zurueckgezogenen_start(qtbot, conn):
+    """Verifikation 16.12.2026: Die DQ geht seit N2 auch auf einen Start mit „keine Teilnahme“ über, der nicht in
+    der Tabelle steht. Nimmt man sie am Desktop zurück, nennt der Hinweis ihn; nach alter PO nicht."""
+    from db import get_ergebnis, setze_ergebnis_status
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zurueckgezogen = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    setze_keine_teilnahme(conn, zurueckgezogen, True)
+    assert setze_ergebnis_status(conn, erster, True, False) == [zurueckgezogen]
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.alle_speichern(meldungen=False)
+    assert not get_ergebnis(conn, erster)["disqualifiziert"]
+    assert get_ergebnis(conn, zurueckgezogen)["disqualifiziert"]
+    assert ("Weiter disqualifiziert (zurückgezogene Meldung desselben Hundes): Nr. 2 Max Muster (Trümmerfeld)."
+            in tab.status_label.text())
+
+    # Ohne Rücknahme (nur Punkte) kein Hinweis.
+    tab.punkte_eintragen(tab.zeile_von(erster), "Flächensuche", suche=50, anzeige=30)
+    tab.alle_speichern(meldungen=False)
+    assert "Weiter disqualifiziert" not in tab.status_label.text()
+
+
+def test_ergebnis_dq_ruecknahme_alte_po_ohne_hinweis(qtbot, conn):
+    """Verifikation 16.12.2026: Nach alter PO nennt die Rücknahme keine zurückgezogene Meldung, auch wenn diese
+    (von Hand) disqualifiziert ist - die PO kennt dort keine Weitergabe."""
+    from db import get_ergebnis, setze_ergebnis_status
+
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-12")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zurueckgezogen = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    setze_keine_teilnahme(conn, zurueckgezogen, True)
+    assert setze_ergebnis_status(conn, erster, True, False) == []
+    setze_ergebnis_status(conn, zurueckgezogen, True, False)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.alle_speichern(meldungen=False)
+    assert not get_ergebnis(conn, erster)["disqualifiziert"]
+    assert get_ergebnis(conn, zurueckgezogen)["disqualifiziert"]
+    assert "Weiter disqualifiziert" not in tab.status_label.text()
+
+
+def test_ergebnis_dq_ruecknahme_kein_hinweis_nach_rollback(qtbot, conn, monkeypatch):
+    """Verifikation 16.12.2026: Scheitert ein Sammelspeichern (eine Transaktion) nach der Rücknahme, wird alles
+    zurückgerollt; der Hinweis „Weiter disqualifiziert …“ darf dann nicht erscheinen."""
+    from db import get_ergebnis, setze_ergebnis_status
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zurueckgezogen = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
+    setze_keine_teilnahme(conn, zurueckgezogen, True)
+    assert setze_ergebnis_status(conn, erster, True, False) == [zurueckgezogen]
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 1)
+    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *a, **k: None)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.status_setzen(tab.zeile_von(anderer), abbruch=True)
+    echt = desktop_ergebnis_speichern.setze_ergebnis_status
+
+    def anderer_scheitert(conn_, tid, *args, **kwargs):
+        if tid == anderer:
+            _schreibfehler()
+        return echt(conn_, tid, *args, **kwargs)
+
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", anderer_scheitert)
+    tab.alle_speichern()
+    assert get_ergebnis(conn, erster)["disqualifiziert"]
+    assert "nichts gespeichert" in tab.status_label.text()
+    assert "Weiter disqualifiziert" not in tab.status_label.text()
+
+
 def test_ergebnis_dq_beide_starts_von_hand_ohne_hinweis(qtbot, conn):
     """PO3: Sind beide Starts schon von Hand disqualifiziert, nennt der Hinweis niemanden; eine spätere
     Änderung nur des Grundes löst ihn auch nicht aus. Übertragen wird nur beim Neu-Disqualifizieren

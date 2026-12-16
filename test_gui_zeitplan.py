@@ -258,6 +258,7 @@ def test_zeitplan_schreibfehler_beim_anzeigen_und_startzeit(qtbot, conn, monkeyp
     ("2027-01-09", "09:00", False),   # Samstag
     ("2026-12-25", "09:00", False),   # Freitag, alte PO
     ("", "09:00", False),             # ohne Datum
+    ("8.1.27", "09:00", True),        # Altform früher Versionen (Funktionstest 16.12.2026, N1)
 ])
 def test_zeitplan_freitag_hinweis_vor_zwoelf_uhr(qtbot, conn, datum, start, erwartet):
     """Neue PO 8.2 (Marco 15.12.2026): Freitagsprüfung nicht vor 12:00 - Hinweis, keine Sperre."""
@@ -379,6 +380,38 @@ def test_zeitplan_markiert_beide_einzelstarts_desselben_hundes_ab_neuer_po(qtbot
     if erwartet_markiert:
         assert "auch bei Anna (Trümmerfeld)" in tooltips[0] + tooltips[1]
         assert "auch bei Bernd (Flächensuche)" in tooltips[0] + tooltips[1]
+
+
+@pytest.mark.parametrize("datum", ["2026-12-12", "2027-01-09"])
+def test_zeitplan_markiert_hundefuehrer_mit_zwei_hunden(qtbot, conn, datum):
+    """Funktionstest 12/2026, F3: derselbe Hundeführer mit zwei Hunden gleichzeitig bei zwei Richtern - nach alter
+    und neuer PO beide Zeilen rot, der Tooltip nennt den anderen Hund, die Seitenleiste den gleichen Hundeführer."""
+    from PySide6.QtWidgets import QListWidget
+
+    set_veranstaltung(conn, verein="V", datum=datum, zeitplan_start="09:00")
+    _teilnehmer_anlegen(conn, nachname="Achter", vorname="Anna", rufname_hund="Arko", chip_nr="999000000000001",
+                        disziplin="Trümmerfeld", startnummer=1)
+    _teilnehmer_anlegen(conn, nachname="Achter", vorname="Anna", rufname_hund="Bonny", chip_nr="999000000000002",
+                        disziplin="Flächensuche", startnummer=2)
+    add_zeitplan_pruefungsblock(conn, add_zeitplan_richter(conn, "Anna"), "ED", 1, "Trümmerfeld", 10)
+    add_zeitplan_pruefungsblock(conn, add_zeitplan_richter(conn, "Bernd"), "ED", 1, "Flächensuche", 10)
+    tab = ZeitplanTab(conn)
+    qtbot.addWidget(tab)
+    tab.aktualisieren()
+
+    spalten = [tab._spalten_layout.itemAt(i).widget() for i in range(tab._spalten_layout.count())]
+    listen = [lw for spalte in spalten if spalte is not None for lw in spalte.findChildren(QListWidget)]
+    zeilen = [lw.item(i) for lw in listen for i in range(lw.count())]
+    warnsymbol = symbol("alert-triangle", "fehler").cacheKey()
+    markiert = [z for z in zeilen if z.icon().cacheKey() == warnsymbol and not z.font().bold()]
+    assert len(markiert) == 2
+    tooltips = " ".join(z.toolTip() for z in markiert)
+    assert "Hundeführer gleichzeitig" in tooltips
+    assert "mit Bonny bei Bernd (Flächensuche)" in tooltips
+    assert "mit Arko bei Anna (Trümmerfeld)" in tooltips
+    seitenleiste = tab._offene_starts_label.text()
+    assert "Überschneidungen (1 Team(s) bzw. Hundeführer)" in seitenleiste
+    assert "Nr. 2, gleicher Hundeführer" in seitenleiste
 
 
 def test_zeitplan_pdf_fragt_bei_ueberschneidungen(qtbot, termin, monkeypatch):
@@ -522,8 +555,16 @@ def test_verteilen_meldet_offene_starts(qtbot, termin, monkeypatch):
                         lambda c: [{"teilnehmer": {"id": 1}}, {"teilnehmer": {"id": 1}}])
     verteilen_dialog_bestaetigen(monkeypatch, pause=("18:00", 30))
     tab._automatisch_verteilen()
-    assert warnungen[-1].startswith("Überschneidungen bei 1 Team(s)")
+    assert warnungen[-1].startswith("Überschneidungen bei 1 Team(s) – rot markiert")
     assert warnungen[-1].endswith("Keine Pause eingefügt – bei keinem Richter steht ab 18:00 Uhr noch eine Prüfung im Plan.")
+
+    # Ist ein Hundeführer mit zwei Hunden dabei, nennt die Meldung ihn mit (Verifikation 16.12.2026).
+    monkeypatch.setattr(desktop_zeitplan, "zeitplan_ueberschneidungen",
+                        lambda c: [{"teilnehmer": {"id": 1}, "hundefuehrer": True},
+                                   {"teilnehmer": {"id": 2}, "hundefuehrer": True}])
+    verteilen_dialog_bestaetigen(monkeypatch)
+    tab._automatisch_verteilen()
+    assert warnungen[-1].startswith("Überschneidungen bei 2 Team(s) bzw. Hundeführer – rot markiert")
 
 
 def test_verteilen_nennt_tatsaechliche_pausenzeit_und_braucht_teilnehmer(qtbot, termin, monkeypatch):

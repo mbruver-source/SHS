@@ -182,10 +182,25 @@ def pruefungen(neue_po: bool) -> dict[str, tuple[int, int]]:
     return {**PRUEFUNGEN, **PRUEFUNGEN_NUR_NEUE_PO} if neue_po else dict(PRUEFUNGEN)
 
 
+#: Beginn des Zeitplans, wenn nichts anderes gilt (wie db_zeitplan._zeitplan_startzeit ohne Angabe).
+ZEITPLAN_STANDARD_START = datetime.time(9, 0)
+
+
+def zeitplan_start(datum: datetime.date) -> str | None:
+    """Beginn des Demo-Zeitplans („HH:MM“) oder None für den Standard (09:00). Fällt die Demo nach der neuen PO auf
+    einen Freitag, beginnt sie um 12:00 (PO 8.2), damit sie nicht ihren eigenen Freitag-Hinweis auslöst
+    (Funktionstest 12/2026, N3)."""
+    from shs_core import FREITAG_FRUEHESTER_BEGINN, freitag_beginn_zu_frueh
+
+    if freitag_beginn_zu_frueh(datum, ZEITPLAN_STANDARD_START):
+        return FREITAG_FRUEHESTER_BEGINN.strftime("%H:%M")
+    return None
+
+
 def veranstaltung(datum: datetime.date | None = None) -> dict:
     """Vollständige Argumente für db.set_veranstaltung() (Datum: heute, sofern nicht
     angegeben) - für Tests und als Vorlage der im Dialog eingetragenen Werte. Die angebotenen
-    Prüfungen richten sich nach der PO, die an diesem Datum gilt."""
+    Prüfungen richten sich nach der PO, die an diesem Datum gilt, der Zeitplan-Beginn nach zeitplan_start()."""
     from db import pruefungen_als_text, startnummer_bereiche_als_text
     from shs_core import neue_po_gilt
 
@@ -196,6 +211,7 @@ def veranstaltung(datum: datetime.date | None = None) -> dict:
         "datum": datum.isoformat(),
         "angebotene_pruefungen": pruefungen_als_text(list(angebot)),
         "startnummer_bereiche": startnummer_bereiche_als_text(angebot),
+        "zeitplan_start": zeitplan_start(datum),
     }
 
 

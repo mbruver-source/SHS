@@ -993,37 +993,83 @@ def _meldung_nach_einzelseite(conn) -> str | None:
 # beim Anzeigen aus der Datenbank, nie Text aus Formular oder Adresse.
 _AUCH_DQ_SCHLUESSEL = "auch_dq"
 _AUCH_DQ_MAX = 50
+# Funktionstest 12/2026 (B1): IDs der Starts, deren Disqualifikation eben zurückgenommen wurde. Beim
+# Anzeigen prüft _mit_auch_dq_hinweis in der Datenbank, welche weiteren Starts desselben Hundes noch
+# disqualifiziert sind (die Rücknahme gilt je Start, PO3) - so gibt es keinen falschen Hinweis, wenn
+# dasselbe Speichern auch den anderen Start zurückgenommen hat.
+_DQ_ZURUECK_SCHLUESSEL = "dq_zurueck"
 
 
-def _auch_dq_merken(ids: list[int]) -> None:
-    """Merkt die IDs zusätzlich disqualifizierter Starts für _mit_auch_dq_hinweis."""
+def _auch_dq_merken(ids: list[int], schluessel: str = _AUCH_DQ_SCHLUESSEL) -> None:
+    """Merkt die IDs zusätzlich disqualifizierter Starts für _mit_auch_dq_hinweis (mit
+    schluessel=_DQ_ZURUECK_SCHLUESSEL die IDs zurückgenommener Disqualifikationen)."""
     if not ids:
         return
-    gemerkt = session.get(_AUCH_DQ_SCHLUESSEL)
+    gemerkt = session.get(schluessel)
     bisher = gemerkt["ids"] if isinstance(gemerkt, dict) and gemerkt.get("termin") == session.get("schema_name") else []
     neu = [i for i in bisher if isinstance(i, int)] + [i for i in ids if i not in bisher]
-    session[_AUCH_DQ_SCHLUESSEL] = {"termin": session.get("schema_name"), "ids": neu[:_AUCH_DQ_MAX]}
+    session[schluessel] = {"termin": session.get("schema_name"), "ids": neu[:_AUCH_DQ_MAX]}
+
+
+def _gemerkte_ids(schluessel: str) -> list[int]:
+    """Holt (und vergisst) die für den aktuellen Termin gemerkten IDs unter `schluessel`."""
+    gemerkt = session.pop(schluessel, None)
+    if not isinstance(gemerkt, dict) or gemerkt.get("termin") != session.get("schema_name"):
+        return []
+    return [tid for tid in gemerkt.get("ids") or [] if isinstance(tid, int)]
+
+
+def _noch_disqualifiziert_text(conn, zurueckgenommen: list[int]) -> str | None:
+    """B1: „Weitere Starts dieses Hundes bleiben disqualifiziert: …“ für die weiteren, weiterhin
+    disqualifizierten Starts der Hunde, deren Disqualifikation eben zurückgenommen wurde (nur nach der
+    neuen PO, nur wenn der zurückgenommene Start jetzt wirklich frei ist)."""
+    if not zurueckgenommen or not db.neue_po_gilt_fuer_veranstaltung(conn):
+        return None
+    starts = []
+    for tid in zurueckgenommen:
+        if (db.get_ergebnis(conn, tid) or {}).get("disqualifiziert"):
+            continue
+        # Auch zurückgezogene Starts („keine Teilnahme“): Die DQ geht seit N2 auf sie über und bliebe sonst
+        # unbemerkt hängen (Verifikation 16.12.2026).
+        for weitere_id in db.weitere_starts_des_hundes(conn, tid, nur_teilnehmende=False):
+            if weitere_id in [s[0] for s in starts]:
+                continue
+            if not (db.get_ergebnis(conn, weitere_id) or {}).get("disqualifiziert"):
+                continue
+            t = db.get_teilnehmer(conn, weitere_id)
+            if t is None:
+                continue
+            # Hund dazu: speichert eine Tabelle mehrere Rücknahmen, ist sonst nicht klar, welcher gemeint ist.
+            nummer = f"Start-Nr. {t['startnummer']}, " if t.get("startnummer") else ""
+            zusatz = ", keine Teilnahme" if t.get("keine_teilnahme") else ""
+            starts.append((weitere_id, f"{db.leistungsklasse_label(t)} ({nummer}{t['rufname_hund']}{zusatz})"))
+    if not starts:
+        return None
+    # „desselben Hundes“ statt „dieses Hundes“: nach „Speichern, nächster Start“ steht der Hinweis auf dem
+    # Bogen eines anderen Hundes (Verifikation 16.12.2026); der Hund steht deshalb in jedem Eintrag.
+    return (f"Nach der Rücknahme bleiben weitere Starts desselben Hundes disqualifiziert: "
+            f"{'; '.join(s[1] for s in starts)}. "
+            "Bei Bedarf dort einzeln zurücknehmen.")
 
 
 def _mit_auch_dq_hinweis(conn, meldung: str | None) -> str | None:
     """Hängt den PO3-Hinweis „Auch disqualifiziert (gleicher Hund): …“ an `meldung` an, wenn die
-    Sitzung zusätzlich disqualifizierte Starts gemerkt hat (und vergisst sie dabei)."""
-    gemerkt = session.pop(_AUCH_DQ_SCHLUESSEL, None)
-    if not isinstance(gemerkt, dict) or gemerkt.get("termin") != session.get("schema_name"):
-        return meldung
+    Sitzung zusätzlich disqualifizierte Starts gemerkt hat (und vergisst sie dabei); ebenso den
+    Hinweis auf weiterhin disqualifizierte Starts nach einer Rücknahme (B1)."""
     namen = []
-    for tid in gemerkt.get("ids") or []:
-        if not isinstance(tid, int):
-            continue
+    for tid in _gemerkte_ids(_AUCH_DQ_SCHLUESSEL):
         t = db.get_teilnehmer(conn, tid)
         if t is None or t.get("keine_teilnahme"):
             continue
         nummer = f"Start-Nr. {t['startnummer']}, " if t.get("startnummer") else ""
         namen.append(f"{nummer}{t['nachname']}, {t['vorname']} ({db.leistungsklasse_label(t)})")
-    if not namen:
-        return meldung
-    hinweis = f"Auch disqualifiziert (gleicher Hund): {'; '.join(namen)}."
-    return f"{meldung} {hinweis}" if meldung else hinweis
+    hinweise = [meldung] if meldung else []
+    if namen:
+        hinweise.append(f"Auch disqualifiziert (gleicher Hund): {'; '.join(namen)}.")
+    noch_dq = _noch_disqualifiziert_text(conn, _gemerkte_ids(_DQ_ZURUECK_SCHLUESSEL))
+    if noch_dq:
+        hinweise.append(noch_dq)
+    return " ".join(hinweise) if hinweise else None
 
 
 def _feld_zu_text(formular, name: str) -> str:
@@ -1195,6 +1241,7 @@ def _einzelseite_speichern(conn, teilnehmer_id: int, form, status: dict | None, 
             konflikt_texte.append(status_konflikt)
         extern_gesperrt = _extern_gesperrt(status["geladen"], _status_tupel(aktuell_ergebnis),
                                            db.neue_po_gilt_fuer_veranstaltung(conn))
+    verworfen: list[tuple] = []  # F1: wegen fremder Sperre nicht gespeicherte Punkte
     for disziplin, (suche, anzeige) in werte.items():
         if _disziplin_unveraendert(form, disziplin, geladene_werte):
             continue
@@ -1204,13 +1251,43 @@ def _einzelseite_speichern(conn, teilnehmer_id: int, form, status: dict | None, 
         if (suche, anzeige) == vorher_werte:
             continue
         if extern_gesperrt:
-            konflikt_texte.append(_punkte_konflikt_text(
-                disziplin, suche, anzeige, tuple(_wert_zu_text(w) for w in vorher_werte)))
+            verworfen.append((disziplin, suche, anzeige))
             continue
         db.eintragen_ergebnis(conn, teilnehmer_id, disziplin, suche, anzeige)
         _aenderung_merken(conn, teilnehmer_id, disziplin)
         geschrieben = True
+    if verworfen:
+        konflikt_texte.append(_gesperrt_konflikt_text(db.get_ergebnis(conn, teilnehmer_id) or {}, verworfen))
     return geschrieben, konflikt_texte
+
+
+def _einzelseite_punkte_verworfen_text(conn, teilnehmer_id: int, form, disziplinen: list[str],
+                                       geladene_werte: dict, dq: bool) -> str | None:
+    """Funktionstest 12/2026 (B2): Hinweis, wenn auf der Einzelseite Punkte eingetragen wurden, der
+    abgeschickte Status sie aber sperrt (_punkte_gesperrt) - der Server ignoriert sie dann. Zählt nur
+    Disziplinen, die seit dem Laden verändert wurden und nicht ohnehin so gespeichert sind."""
+    ergebnis = db.get_ergebnis(conn, teilnehmer_id) or {}
+    betroffen = []
+    for disziplin in disziplinen:
+        if _disziplin_unveraendert(form, disziplin, geladene_werte):
+            continue
+        gespeichert = tuple(_wert_zu_text(ergebnis.get(spalte)) for spalte in db.DISZIPLIN_SPALTEN[disziplin])
+        if _disziplin_text_werte(form, disziplin) != gespeichert:
+            betroffen.append(disziplin)
+    if not betroffen:
+        return None
+    punkte = f"Die eingetragenen Punkte ({', '.join(betroffen)}) wurden nicht gespeichert"
+    if not _punkte_gesperrt(*_status_tupel(ergebnis), neue_po=db.neue_po_gilt_fuer_veranstaltung(conn)):
+        # Der Status wurde nicht gespeichert (Konflikt mit einem anderen Richter, eigener Hinweis dazu):
+        # dann nicht behaupten, der Start sei gesperrt.
+        wahl = "„Disqualifiziert“" if dq else "„Abbruch ohne Grund“"
+        return f"{punkte}, weil Sie {wahl} gewählt hatten. Bitte den aktuellen Stand prüfen."
+    if dq:
+        return (f"{punkte}, weil der Start disqualifiziert ist. Die Disqualifikation ist gespeichert; sollen die "
+                "Punkte nicht zählen, ist nichts weiter zu tun. Sonst das Häkchen bei „Disqualifiziert“ entfernen "
+                "und erneut speichern.")
+    return (f"{punkte}, weil ein Abbruch ohne Grund die Punkte sperrt. Zum Eintragen von Punkten einen Grund "
+            "wählen.")
 
 
 @app.route("/teilnehmer/<int:teilnehmer_id>", methods=["GET", "POST"])
@@ -1237,7 +1314,8 @@ def ergebnis_erfassen(conn, teilnehmer_id):
         # unberührt.
         status = _einzelseite_status_lesen(form)
         if status is not None:
-            fehler = _status_fehler(status["dq"], status["abbruch"], status["dq_grund"], status["geladen"])
+            fehler = _status_fehler(status["dq"], status["abbruch"], status["dq_grund"], status["geladen"],
+                                    db.neue_po_gilt_fuer_veranstaltung(conn))
         gesperrt = status is not None and _punkte_gesperrt(
             status["dq"], status["abbruch"], neue_po=db.neue_po_gilt_fuer_veranstaltung(conn))
         geladene_werte = _geladene_werte_aus_formular(form, disziplinen)
@@ -1247,6 +1325,14 @@ def ergebnis_erfassen(conn, teilnehmer_id):
         if fehler is None:
             geschrieben, konflikt_texte = _einzelseite_speichern(
                 conn, teilnehmer_id, form, status, werte, geladene_werte)
+            verworfen_text = None
+            if gesperrt:
+                # B2: Punkte eines gesperrten Starts werden ignoriert - das nicht still tun, sondern
+                # auf der Seite sagen (statt „Keine Änderungen zu speichern“ in der Liste).
+                verworfen_text = _einzelseite_punkte_verworfen_text(
+                    conn, teilnehmer_id, form, disziplinen, geladene_werte, status["dq"])
+                if verworfen_text:
+                    konflikt_texte.append(verworfen_text)
             if not konflikt_texte:
                 # UX-Test Web 19.11.2026 (A1): „Bewertungsbogen … öffnen“ speichert zuerst die
                 # Eingaben dieser Seite (sonst gingen sie verloren) und öffnet dann den Bogen.
@@ -1260,7 +1346,13 @@ def ergebnis_erfassen(conn, teilnehmer_id):
             if geschrieben:
                 meldung = "Die übrigen Eingaben wurden gespeichert."
             meldung = _mit_auch_dq_hinweis(conn, meldung)
-            zeilen = _zeilen_aus_ergebnis(db.get_ergebnis(conn, teilnehmer_id) or {}, disziplinen)
+            if gesperrt and konflikt_texte == [verworfen_text]:
+                # B2: nur die Punkte wurden wegen der Sperre nicht gespeichert - sie bleiben in den
+                # Feldern stehen (mit dem beim Laden sichtbaren Stand als geladen_*), damit sie nach dem
+                # Entfernen des Häkchens nicht neu eingetippt werden müssen.
+                zeilen = _zeilen_aus_formular(form, disziplinen)
+            else:
+                zeilen = _zeilen_aus_ergebnis(db.get_ergebnis(conn, teilnehmer_id) or {}, disziplinen)
         else:
             # Fehlerfall: Seite mit den gerade abgeschickten (nicht den gespeicherten) Werten
             # neu aufbauen, siehe _zeilen_aus_formular.
@@ -1418,23 +1510,31 @@ def _dq_teil_lesen(teil: str) -> tuple[bool, str] | None:
     return None
 
 
-def _abbruch_fehler(abbruch: str, geladen_abbruch: str | None) -> str | None:
+def _abbruch_fehler(abbruch: str, geladen_abbruch: str | None, neue_po: bool) -> str | None:
     """Ein Abbruch braucht einen bekannten Grund; „ohne Grund“ nur, wenn es schon so geladen war
-    (Altdatum). geladen_abbruch None: geladener Stand unbekannt."""
+    (Altdatum). geladen_abbruch None: geladener Stand unbekannt.
+
+    Funktionstest 12/2026 (F2): ein NEU gewählter Grund muss zur PO des Termins passen
+    (db.abbruch_gruende), „Fehlverhalten“ also erst ab der neuen PO. Ein schon so geladener Grund
+    bleibt gültig (gespeichert, bevor das Datum vor den Stichtag verlegt wurde), wie „ohne Grund“."""
     if not _abbruch_code_gueltig(abbruch):
         return "Unbekannter Abbruchgrund."
     if abbruch == _ABBRUCH_OHNE_GRUND and geladen_abbruch != _ABBRUCH_OHNE_GRUND:
         return "Ein Abbruch braucht einen Grund - bitte einen Grund wählen."
+    if (abbruch and abbruch != _ABBRUCH_OHNE_GRUND and abbruch not in db.abbruch_gruende(neue_po)
+            and abbruch != geladen_abbruch):
+        return (f"Den Abbruchgrund „{db.abbruch_listentext(abbruch)}“ gibt es erst nach der neuen "
+                "Prüfungsordnung (Prüfungen ab 01.01.2027) - bitte einen anderen Grund wählen.")
     return None
 
 
-def _status_fehler(dq: bool, abbruch: str, dq_grund: str, geladen: tuple | None) -> str | None:
+def _status_fehler(dq: bool, abbruch: str, dq_grund: str, geladen: tuple | None, neue_po: bool) -> str | None:
     """Prüft einen abgeschickten Status (`geladen` wie _status_tupel oder None = unbekannt).
     PO5: der DQ-Grund muss "" oder ein Code aus db.DQ_GRUENDE sein. Ein NEU gewählter Grund ohne
     Häkchen bei „Disqualifiziert“ ist ein Fehler (sonst ginge die Absicht still verloren); stand der
     Grund schon so da und wurde nur das Häkchen entfernt, wird die Disqualifikation einfach
     zurückgenommen (die Auswahl lässt sich ohne JavaScript nicht mit zurücksetzen)."""
-    fehler = _abbruch_fehler(abbruch, geladen[1] if geladen else None)
+    fehler = _abbruch_fehler(abbruch, geladen[1] if geladen else None, neue_po)
     if fehler:
         return fehler
     if dq_grund and dq_grund not in db.DQ_GRUENDE:
@@ -1450,6 +1550,11 @@ def _aenderung_merken(conn, teilnehmer_id: int, bereich: str, commit: bool = Tru
     Anzeige nur für Admins in der Ergebnistabelle). Nach dem eigentlichen Schreiben aufrufen, mit
     demselben `commit` (beim Sammelspeichern ganz oder gar nicht)."""
     db.aenderung_merken(conn, teilnehmer_id, bereich, session.get("benutzername") or "?", commit=commit)
+
+
+def _dq_zurueckgenommen(ergebnis_vorher: dict, neu: tuple) -> bool:
+    """B1: Nimmt der geschriebene Status (Tupel wie _status_tupel) eine gespeicherte Disqualifikation zurück?"""
+    return bool(ergebnis_vorher.get("disqualifiziert")) and not neu[0]
 
 
 def _status_einheit_schreiben(conn, teilnehmer_id: int, neu: tuple, geladen: tuple | None, ergebnis: dict,
@@ -1471,6 +1576,8 @@ def _status_einheit_schreiben(conn, teilnehmer_id: int, neu: tuple, geladen: tup
             _aenderung_merken(conn, weitere_id, db.BEREICH_STATUS, commit=commit)
         if merken:
             _auch_dq_merken(weitere)
+            if _dq_zurueckgenommen(ergebnis, neu):
+                _auch_dq_merken([teilnehmer_id], _DQ_ZURUECK_SCHLUESSEL)
         return True, None, weitere
     if entscheidung == _KONFLIKT:
         return False, ("Disqualifiziert/Abbruch wurde inzwischen von jemand anderem geändert "
@@ -1492,6 +1599,15 @@ def _punkte_konflikt_text(disziplin: str, suche, anzeige, aktuelle_texte: tuple)
     jetzt = f"{aktuelle_texte[0] or '–'}/{aktuelle_texte[1] or '–'}"
     return (f"{disziplin} wurde inzwischen von jemand anderem geändert (aktuell Suche/Anzeige: {jetzt}) - "
             f"Ihre Eingabe {ihre} wurde nicht gespeichert.")
+
+
+def _gesperrt_konflikt_text(ergebnis: dict, eingaben: list[tuple]) -> str:
+    """Funktionstest 12/2026 (F1): Hinweis, wenn Punkte nicht gespeichert wurden, weil jemand anderes
+    den Start seit dem Laden gesperrt hat (_extern_gesperrt) - nennt den neuen Status statt geänderter
+    Punkte. `ergebnis` ist der aktuelle Stand, `eingaben` die verworfenen (Disziplin, Suche, Anzeige)."""
+    ihre = "; ".join(f"{d} {_wert_zu_text(s) or '–'}/{_wert_zu_text(a) or '–'}" for d, s, a in eingaben)
+    return (f"Dieser Start wurde inzwischen von jemand anderem geändert (aktuell: {_tabellen_status_text(ergebnis)}) - "
+            f"Ihre Punkte ({ihre}) wurden nicht gespeichert.")
 
 
 # --- Ergebnistabelle (/ergebnisse) -----------------------------------------------------
@@ -1694,7 +1810,8 @@ def _tabelle_pruefen(formular, ids: list[int], teilnehmer_je_id: dict, neue_po: 
         dq = _feld_zu_text(formular, f"dq_{tid}") == "1"
         abbruch = _feld_zu_text(formular, f"abbruch_{tid}")
         dq_grund = _feld_zu_text(formular, f"dq_grund_{tid}")
-        status_fehler = _status_fehler(dq, abbruch, dq_grund, None if geladen is None else _zustand_status(geladen))
+        status_fehler = _status_fehler(dq, abbruch, dq_grund, None if geladen is None else _zustand_status(geladen),
+                                       neue_po)
         if status_fehler:
             fehler[tid] = status_fehler
             continue
@@ -1745,6 +1862,7 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
     konflikte: dict[int, list[str]] = {}
     eben_mit_dq: set[int] = set()
     nach_commit_merken: list[int] = []
+    nach_commit_zurueck: list[int] = []  # B1: zurückgenommene Disqualifikationen (Sammelspeichern)
     # Nur Zeilen, die beim Bearbeiten SCHON mit disqualifiziert waren: ihre Konflikte kommen aus der
     # Weitergabe. Eine früher bearbeitete Zeile behält ihre Texte (z. B. ein echter fremder Punktekonflikt).
     nach_weitergabe: set[int] = set()
@@ -1776,10 +1894,13 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
         # ein gescheitertes (zurückgerollte) Speichern ihn nicht auf der Folgeseite zeigt.
         if gesammelt:
             nach_commit_merken.extend(weitere)
+            if status_geschrieben and _dq_zurueckgenommen(aktuell_ergebnis, status_neu):
+                nach_commit_zurueck.append(tid)
 
         if plan["werte"] is None:
             continue  # Punkte gesperrt: ignoriert, die gespeicherten Punkte bleiben
         extern_gesperrt = _extern_gesperrt(geladen_status, _zustand_status(aktuell), neue_po)
+        verworfen: list[tuple] = []  # F1: wegen fremder Sperre nicht gespeicherte Punkte
         for disziplin, (suche, anzeige) in plan["werte"].items():
             aktuelle_texte = aktuell["punkte"][disziplin]
             spalte_suche, spalte_anzeige = db.DISZIPLIN_SPALTEN[disziplin]
@@ -1789,17 +1910,20 @@ def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_i
                 geladen_bekannt=geladen is not None,
                 aktuell_wie_geladen=geladen is not None and aktuelle_texte == geladen["punkte"].get(disziplin),
             )
-            if entscheidung == _SCHREIBEN and extern_gesperrt:
-                entscheidung = _KONFLIKT
-            if entscheidung == _SCHREIBEN:
+            if entscheidung != _UEBERSPRINGEN and extern_gesperrt:
+                verworfen.append((disziplin, suche, anzeige))
+            elif entscheidung == _SCHREIBEN:
                 db.eintragen_ergebnis(conn, tid, disziplin, suche, anzeige, commit=not gesammelt)
                 _aenderung_merken(conn, tid, disziplin, commit=not gesammelt)
                 gespeichert.add(tid)
             elif entscheidung == _KONFLIKT:
                 meldungen.append(_punkte_konflikt_text(disziplin, suche, anzeige, aktuelle_texte))
+        if verworfen:
+            meldungen.append(_gesperrt_konflikt_text(aktuell_ergebnis, verworfen))
     if gesammelt:
         conn.commit()
         _auch_dq_merken(nach_commit_merken)
+        _auch_dq_merken(nach_commit_zurueck, _DQ_ZURUECK_SCHLUESSEL)
     for tid in nach_weitergabe & konflikte.keys():
         if konflikte[tid]:
             konflikte[tid] = [_EBEN_MIT_DQ_TEXT]
@@ -1970,7 +2094,12 @@ def ergebnistabelle(conn):
                                             **{k: v for k, v in filter_.items() if v}))
                 return redirect(url_for("ergebnistabelle", gespeichert=len(gespeichert), **{
                     k: v for k, v in filter_.items() if v}))
-            teile = [_gespeichert_text(len(gespeichert))]
+            # Funktionstest 12/2026 (B4): statt „Gespeichert: 0 Teilnehmer.“ - mit Konflikten wurde
+            # durchaus etwas geändert, nur nicht gespeichert.
+            if gespeichert:
+                teile = [_gespeichert_text(len(gespeichert))]
+            else:
+                teile = ["Nichts gespeichert." if konflikte else "Keine Änderungen zu speichern."]
             if konflikte:
                 fremd = [tid for tid, texte in konflikte.items() if texte != [_EBEN_MIT_DQ_TEXT]]
                 if fremd:
@@ -2168,7 +2297,31 @@ def _bogen_zusammenfassung(teilnehmer: dict, ergebnis: dict, disziplin: str) -> 
             hinweis = ("Die Wertnote des Dreikampfs steht fest, sobald für alle drei Disziplinen "
                        "Suche und Anzeige eingetragen sind.")
     return {"gesamt": gesamt, "status": _tabellen_status_text(ergebnis), "wertnote": wertnote,
-            "wertnote_hinweis": hinweis}
+            "wertnote_hinweis": hinweis, "teilbewertung": None}
+
+
+def _dk_teilbewertung(conn, teilnehmer: dict, ergebnis: dict, neue_po: bool) -> dict | None:
+    """Funktionstest 12/2026 (B5): Teilbewertung eines Dreikampfs nach einem Abbruch für die
+    Zusammenfassung des Bogens, wie im PDF-Bogen (pdf_export, Zeile „Pkt. Trümmer … GESAMT“). Die
+    Summe kommt aus db.berechne_auswertung (eine Regel: ob es eine Teilbewertung gibt und was zählt);
+    je Disziplin nach der neuen PO die eingetragenen Teilpunkte („–“ ohne Eintrag), nach der alten PO
+    nur vollständige Disziplinen. None ohne Teilbewertung (kein DK, kein Abbruch, disqualifiziert,
+    alte PO ohne Grund)."""
+    if teilnehmer["art"] != "DK" or not ergebnis.get("abbruch") or ergebnis.get("disqualifiziert"):
+        return None
+    fertig, _ausstehend = db.berechne_auswertung(conn)
+    eintrag = next((e for e in fertig if e.id == str(teilnehmer["id"])), None)
+    if eintrag is None or not eintrag.wertnote.teilbewertung:
+        return None
+    je_disziplin = []
+    for disziplin in db.ALLE_DISZIPLINEN:
+        werte = tuple(ergebnis.get(spalte) for spalte in db.DISZIPLIN_SPALTEN[disziplin])
+        if neue_po:
+            text = "–" if werte == (None, None) else str(sum(w or 0 for w in werte))
+        else:
+            text = "–" if None in werte else str(sum(werte))
+        je_disziplin.append((disziplin, text))
+    return {"je_disziplin": je_disziplin, "gesamt": eintrag.wertnote.punkte}
 
 
 def _bogen_notiz_schreiben(conn, teilnehmer_id: int, disziplin: str, neu: str, geladen_roh: str | None,
@@ -2426,7 +2579,8 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         positionen=range(1, hoechst_position + 1),
         kammern=range(1, hoechst_kammer + 1) if hoechst_kammer else None,
         raster_beschriftung=_RASTER_BESCHRIFTUNG,
-        zusammenfassung=_bogen_zusammenfassung(teilnehmer, ergebnis, disziplin),
+        zusammenfassung=dict(_bogen_zusammenfassung(teilnehmer, ergebnis, disziplin),
+                             teilbewertung=_dk_teilbewertung(conn, teilnehmer, ergebnis, neue_po)),
         dq_gruende=_DQ_AUSWAHL,
         neue_po=neue_po,
         suche_max=db.SUCHE_MAX,
