@@ -104,6 +104,8 @@
   }
   /* Erfolgsmeldung (templates/admin_termine.html), grün wie die Status-Pille „bewertet“. */
   .karte-erfolg { background: var(--fertig-hg); border-color: var(--fertig); }
+  /* UX-Test Web 12/2026 (W5): „Nichts gespeichert.“ gelb wie das Absperrband, nicht grün wie ein Erfolg. */
+  .karte-warnung { background: var(--warnung-hg); border-color: var(--signal); color: var(--warnung); }
   /* Fehlermeldungen mit Warnzeichen und kräftigem Rand (Persona Heinz, 21.11.2026: „bei Sonne
      blass, ohne Zeichen“). Das Zeichen ist ein Tabler-Symbol (alert-triangle, MIT) als data:-Bild -
      die CSP erlaubt img-src data:, Skripte braucht es nicht. */

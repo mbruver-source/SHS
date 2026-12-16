@@ -18,6 +18,15 @@ Mit --repo lässt sich ein anderer Programmstand messen (z. B. ein per `git work
 ausgecheckter älterer Commit). Ziele aus Marcos Entscheidung vom 18.10.2026: Ansichtswechsel
 unter 0,3 s, Reiterwechsel mit Neuaufbau und Sortieren unter 0,5 s.
 Nur ein Entwickler-Werkzeug - gehört nicht zum Programm und wird nicht mit ausgeliefert.
+
+Schutz (Lasttest 16.12.2026, L4): Die Einstellungen (`QSettings(org, app)`) zeigen wie in
+`conftest.py` auf eine Ini-Datei in einem temporären Ordner, der am Ende gelöscht wird - die
+Registry bzw. die echten Einstellungen des installierten Programms bleiben unberührt. Startnummern
+gibt es nur bis 999 (`HOECHSTE_STARTNUMMER`); weitere Teilnehmer bleiben ohne Nummer.
+
+Die Messwerte schwanken auf einem Rechner mit anderen Lasten je nach Zeitpunkt bis Faktor 1,5.
+Vergleiche deshalb immer gegen einen Referenzstand (`--repo`) im selben Zeitfenster abwechselnd
+messen und den Median aus mindestens 3 Läufen nehmen.
 """
 from __future__ import annotations
 
@@ -41,9 +50,50 @@ def _argumente(argv):
     return parser.parse_args(argv)
 
 
+def _einstellungen_umlenken(ordner: Path) -> None:
+    """`QSettings(org, app)` auf eine Ini-Datei in `ordner` umlenken (wie `conftest.py`).
+
+    `setDefaultFormat` allein wirkt nur auf `QSettings()` ohne Namen; das Programm nutzt
+    `QSettings(org, app)`, das unter Windows sonst die Registry nimmt. Muss vor dem Import der
+    Programm-Module laufen, weil sie sich `QSettings` mit „from PySide6.QtCore import“ holen.
+    """
+    from PySide6 import QtCore
+
+    echt = QtCore.QSettings
+    if getattr(echt, "_lasttest_umgelenkt", False):
+        echt = echt.__mro__[1]
+
+    class _UmgelenkteQSettings(echt):
+        _lasttest_umgelenkt = True
+
+        def __init__(self, *args, **kwargs):
+            if len(args) == 2 and not kwargs and all(isinstance(a, str) for a in args):
+                super().__init__(echt.IniFormat, echt.UserScope, *args)
+            else:
+                super().__init__(*args, **kwargs)
+
+    QtCore.QSettings = _UmgelenkteQSettings
+    echt.setDefaultFormat(echt.IniFormat)
+    echt.setPath(echt.IniFormat, echt.UserScope, str(ordner))
+    probe = _UmgelenkteQSettings("SHS-Pruefungsprogramm", "Desktop")
+    datei = os.path.normcase(os.path.abspath(probe.fileName()))
+    if probe.format() != echt.IniFormat or not datei.startswith(os.path.normcase(str(ordner)) + os.sep):
+        raise RuntimeError(f"Einstellungen nicht umgelenkt: {probe.fileName()}")
+
+
 def main(argv: list[str] | None = None) -> dict[str, float]:
     args = _argumente(argv)
     sys.path.insert(0, str(args.repo.resolve()))
+    ordner = Path(tempfile.mkdtemp(prefix="shs_lasttest_")).resolve()
+    try:
+        _einstellungen_umlenken(ordner / "einstellungen")
+        return _messen(args, ordner)
+    finally:
+        # Auch nach einem Abbruch keine Termindatei und keine Einstellungen zurücklassen.
+        shutil.rmtree(ordner, ignore_errors=True)
+
+
+def _messen(args, ordner: Path) -> dict[str, float]:
     from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication
 
@@ -51,6 +101,9 @@ def main(argv: list[str] | None = None) -> dict[str, float]:
     import app
     import db
     import desktop_darstellung
+
+    if not getattr(getattr(desktop_darstellung, "QSettings", None), "_lasttest_umgelenkt", False):
+        raise RuntimeError("Programm-Module nutzen nicht die umgelenkten Einstellungen (vorher importiert?)")
 
     try:
         import psutil
@@ -70,14 +123,16 @@ def main(argv: list[str] | None = None) -> dict[str, float]:
         return time.perf_counter() - start
 
     # Design-Auswahl nicht in die Einstellungen des Rechners schreiben bzw. von dort lesen.
-    design = {"name": "schiefer"}
+    # Helles Standarddesign des gemessenen Stands („schiefer“ ab 1.0.63, davor „hell“) und „dunkel“.
+    hell = next((n for n in ("schiefer", "hell") if n in getattr(desktop_darstellung, "_DESIGNS", {})), "schiefer")
+    design = {"name": hell}
     desktop_darstellung._gespeichertes_design_lesen = lambda: design["name"]
     if hasattr(app, "_gespeichertes_design_lesen"):
         app._gespeichertes_design_lesen = desktop_darstellung._gespeichertes_design_lesen
 
     angebote = [("ED", stufe, d) for d in db.ALLE_DISZIPLINEN for stufe in (1, 2, 3)]
     angebote += [("DK", stufe, None) for stufe in (1, 2, 3)]
-    ordner = Path(tempfile.mkdtemp(prefix="shs_lasttest_"))
+    hoechste_startnummer = getattr(db, "HOECHSTE_STARTNUMMER", 999)
     pfad = str(ordner / f"Lasttest-{args.teilnehmer}.sqlite")
     conn = db.init_db(pfad)
     db.set_veranstaltung(conn, verein="Lasttest", datum="2026-11-14")
@@ -86,7 +141,7 @@ def main(argv: list[str] | None = None) -> dict[str, float]:
         art, stufe, disziplin = angebote[i % len(angebote)]
         tid = db.add_teilnehmer(conn, db.NeuerTeilnehmer(
             nachname=f"Muster{i:04d}", vorname="Max", rufname_hund=f"Hund{i}", art=art, stufe=stufe,
-            disziplin=disziplin, startnummer=i + 1))
+            disziplin=disziplin, startnummer=i + 1 if i < hoechste_startnummer else None))
         erster = erster or (tid, disziplin or db.ALLE_DISZIPLINEN[0])
         if i % 2 == 0:
             for d in ([disziplin] if disziplin else db.ALLE_DISZIPLINEN):
@@ -126,7 +181,7 @@ def main(argv: list[str] | None = None) -> dict[str, float]:
         merken("50 Ergebnisse eintragen + Alle speichern", zeit(eintragen_und_speichern))
 
         def ansicht_wechseln():
-            design["name"] = "dunkel" if design["name"] == "schiefer" else "schiefer"
+            design["name"] = "dunkel" if design["name"] == hell else hell
             fenster._darstellung_neu_anwenden()
 
         merken("Ansichtswechsel (Design)", zeit(ansicht_wechseln))
@@ -137,7 +192,6 @@ def main(argv: list[str] | None = None) -> dict[str, float]:
         warten()
 
     conn.close()
-    shutil.rmtree(ordner, ignore_errors=True)
     ergebnis = {name: statistics.median(liste) for name, liste in werte.items()}
     print(f"Lasttest Ergebniserfassung, {args.teilnehmer} Teilnehmer, {args.laeufe} Läufe ({args.repo})")
     for name, wert in ergebnis.items():

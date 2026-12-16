@@ -880,9 +880,10 @@ class TestAppWeb(_AppWebTestBasis):
 
         self.assertEqual(status_von(offen), ("status-offen", "offen"))
         self.assertEqual(status_von(teilweise), ("status-teilweise", f"teilweise (1 von {len(db.ALLE_DISZIPLINEN)})"))
-        self.assertEqual(status_von(fertig), ("status-fertig", "bewertet"))
+        # W20 (12/2026): „bewertet“ mit Summe, Abbruch mit Teilbewertung (hier ohne Punkte: 0)
+        self.assertEqual(status_von(fertig), ("status-fertig", f"bewertet: {70 * len(db.ALLE_DISZIPLINEN)} Punkte"))
         self.assertEqual(status_von(dq), ("status-dq", "disqualifiziert"))
-        self.assertEqual(status_von(abbruch), ("status-abbruch", "Abbruch"))
+        self.assertEqual(status_von(abbruch), ("status-abbruch", "Abbruch: Teilbewertung 0 Punkte"))
 
     def test_listen_status_vorrang_und_fehlende_ergebniszeile(self):
         dk = {"art": "DK", "disziplin": None}
@@ -913,7 +914,7 @@ class TestAppWeb(_AppWebTestBasis):
         self._anmelden()
         html = self.client.get("/teilnehmer").data.decode()
         self.assertNotIn('class="status status-teilweise"', html)
-        self.assertIn("bewertet</span>", html)
+        self.assertIn("bewertet: 70 Punkte</span>", html)  # W20 (12/2026): mit der Summe
 
     def test_keine_teilnahme_fehlt_in_liste_und_erfassung_liefert_404(self):
         # Nutzerwunsch 02.10.2026: "keine Teilnahme" wird beim Veröffentlichen gar nicht
@@ -995,7 +996,7 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertIn(f"gespeichert={teilnehmer_id}", antwort.headers["Location"])
         self.assertIn("aenderung=1", antwort.headers["Location"])
         html = self.client.get(antwort.headers["Location"]).data.decode()
-        self.assertIn('role="status">Gespeichert: Muster, A.', html)
+        self.assertIn('role="status">Gespeichert: Start-Nr. 1, Muster, A.', html)  # W21: mit Start-Nr.
 
         # Zweites Absenden ohne Änderung (gleiche Werte als „geladen“): keine Änderung gemeldet.
         antwort = self.client.post(f"/teilnehmer/{teilnehmer_id}", data={
@@ -1004,7 +1005,7 @@ class TestAppWeb(_AppWebTestBasis):
         })
         self.assertIn("aenderung=0", antwort.headers["Location"])
         html = self.client.get(antwort.headers["Location"]).data.decode()
-        self.assertIn("Keine Änderungen zu speichern (Muster, A).", html)
+        self.assertIn("Keine Änderungen zu speichern (Start-Nr. 1, Muster, A).", html)
 
     def test_liste_ohne_oder_mit_ungueltiger_bestaetigung_zeigt_keine_meldung(self):
         db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
@@ -2586,7 +2587,7 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self.assertIn('<p class="feld-hinweis" id="hinweis-anzeige">Bitte eine ganze Zahl von 0 bis 40 eintragen.</p>', html)
         self.assertIn('aria-describedby="hinweis-suche"', html)
         self.assertIn(_ohne_leerraum("input:invalid + .feld-hinweis { display: block; }"), _ohne_leerraum(html))
-        self.assertIn("Verletzung des Hundeführers", html)
+        self.assertIn("„HF“ = Hundeführer bzw.", html)  # seit W6 (12/2026) ohne eigene Kopie der Listentexte
         # A4: feste Kopfleiste ab Tablet-Breite
         self.assertIn(_ohne_leerraum("header { position: sticky; top: 0; z-index: 20; }"), _ohne_leerraum(html))
 
@@ -2600,7 +2601,7 @@ class TestBewertungsbogen(_AppWebTestBasis):
             self.assertIn('<option value="">kein Abbruch</option>', html)
         for html in (einzel, bogen):
             self.assertIn('class="status-erklaerung"', html)
-            self.assertIn("Verletzung des Hundeführers", html)
+            self.assertIn("„HF“ = Hundeführer bzw.", html)
             self.assertIn('class="feld-hinweis"', html)
         self.assertIn("nicht nur für diese Disziplin", bogen)
         self.assertNotIn("nicht nur für diese Disziplin", einzel)
@@ -2772,7 +2773,7 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self._anmelden()
         for unsinn in ("x", "<b>", "9999999999", "999999"):
             html = self.client.get(self._pfad(self.dk, self.F, f"?vorher={quote(unsinn)}&gespeichert=1")).data.decode()
-            self.assertIn("Gespeichert.", html)
+            self.assertIn("Gespeichert: Start-Nr. 2, Beispiel, Bernd.", html)  # W17/W21 (12/2026)
             self.assertNotIn("Weiter mit dem nächsten Start", html)
 
     def test_bogen_von_der_einzelseite_fuehrt_dorthin_zurueck(self):
@@ -2859,7 +2860,9 @@ class TestBewertungsbogen(_AppWebTestBasis):
         ergebnis = db.get_ergebnis(self.conn, self.ed)
         self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]), (55, 35))
         html = self.client.get(antwort.headers["Location"]).data.decode()
-        self.assertIn("Gespeichert.", html)
+        # W17/W21 (12/2026): Bestätigung mit Start-Nr., Gesamtpunktzahl und Status
+        self.assertIn("Gespeichert: Start-Nr. 1, Muster, Anna. Gesamtpunktzahl Flächensuche: 90, Status: gespeichert.",
+                      html)
         self.assertRegex(html, r"Gesamtpunktzahl Flächensuche:\s*<strong>90</strong>")
         self.assertIn("Wertnote Flächensuche", html)
         self.assertIn("gespeichert", html)
@@ -3101,7 +3104,8 @@ class TestBewertungsbogen(_AppWebTestBasis):
         html_lk2 = self.client.get(self._pfad(self.dk, self.T)).data.decode()
         self.assertIn('<p class="verleitung">(Eigengeruchsverleitung, 5 Spielzeugverleitungen)</p>', html_lk2)
         html_lk1 = self.client.get(self._pfad(self.ed, self.F)).data.decode()
-        self.assertNotIn('class="verleitung"', html_lk1)  # LK 1 ohne Verleitungen
+        # LK 1 ohne Verleitungen - seit W9 (12/2026) steht das auch da
+        self.assertIn('<p class="verleitung">LK 1: keine Verleitungen</p>', html_lk1)
 
     def test_verleitungs_hinweis_nach_po_datum(self):
         """PO6: bis 31.12.2026 der Hinweis der alten Vorlage, ab 01.01.2027 der Wortlaut der neuen PO."""
@@ -3117,7 +3121,8 @@ class TestBewertungsbogen(_AppWebTestBasis):
         html_lk2 = self.client.get(self._pfad(self.dk, self.B)).data.decode()
         self.assertIn(f'<p class="verleitung">{db.VERLEITUNGEN_2027[(self.B, 2)]}</p>', html_lk2)
         self.assertIn("die Verleitungseimer werden variabel in der Behältnisstrecke positioniert</p>", html_lk2)
-        self.assertNotIn('class="verleitung"', self.client.get(self._pfad(self.ed, self.F)).data.decode())
+        self.assertIn('<p class="verleitung">LK 1: keine Verleitungen</p>',
+                      self.client.get(self._pfad(self.ed, self.F)).data.decode())
         # Unlesbares Datum: alte PO.
         self.conn.execute("UPDATE veranstaltung SET datum = ?", ("kein Datum",))
         self.conn.commit()
@@ -3156,11 +3161,16 @@ class TestBewertungsbogen(_AppWebTestBasis):
         daten = self._bogen(self.ed, self.F)
         daten[f"dq_{self.ed}"] = "1"
         self._punkte(daten, self.ed, self.F, "5", "")  # würde sonst abgelehnt, ist aber gesperrt
-        self.assertEqual(self._senden(daten, self.ed, self.F).status_code, 302)
+        # W11 (12/2026): die Punkte werden ignoriert, das sagt der Bogen (statt still „Gespeichert“).
+        antwort = self._senden(daten, self.ed, self.F)
+        self.assertEqual(antwort.status_code, 200)
+        self.assertIn("wurden nicht gespeichert, weil der Start disqualifiziert ist", antwort.data.decode())
         ergebnis = db.get_ergebnis(self.conn, self.ed)
         self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (1, 40))
         html = self.client.get(self._pfad(self.ed, self.F)).data.decode()
-        self.assertRegex(html, rf'name="suche_{self.F}_{self.ed}"[^>]*readonly')
+        # W11: gesperrt per CSS (:has), nicht mehr `readonly` - Rücknahme und Punkte in einem Schritt
+        self.assertNotRegex(html, rf'name="suche_{self.F}_{self.ed}"[^>]*readonly')
+        self.assertIn("form.bogen:has(input[name^=dq_]:checked) .bogen-punkte input", html)
         self.assertIn("disqualifiziert", html)
         self.assertNotIn("Wertnote", html)
 
@@ -3839,7 +3849,9 @@ class TestErscheinungsbild(_AppWebTestBasis):
         db.eintragen_ergebnis(self.conn, fertig_id, "Trümmerfeld", 50, 30)
         self._anmelden()
         seite = self.client.get("/teilnehmer").data.decode()
-        self.assertRegex(seite, r'<span class="status status-fertig"><svg [^>]*aria-hidden="true"[^>]*>.*?</svg>bewertet</span>')
+        # W20 (12/2026): mit der Summe
+        self.assertRegex(seite, r'<span class="status status-fertig"><svg [^>]*aria-hidden="true"[^>]*>.*?</svg>'
+                                r'bewertet: 80 Punkte</span>')
 
     def test_csp_erlaubt_eigene_bilder(self):
         for pfad in ("/", "/static/beagle.png"):
@@ -3981,11 +3993,13 @@ class TestNeuePoWeb(_AppWebTestBasis):
         seite = self.client.get(f"/teilnehmer/{self.ed}").data.decode()
         self.assertIn('<option value="sozialvertraeglichkeit" selected>', seite)
         self.assertIn('name="geladen_status" value="sozialvertraeglichkeit|"', seite)
-        self.assertIn("Aktuell gespeichert: disqualifiziert (Sozialverträglichkeit)", seite)
-        self.assertIn("disqualifiziert (Sozialverträglichkeit)", self.client.get("/teilnehmer").data.decode())
-        self.assertIn("disqualifiziert (Sozialverträglichkeit)", self.client.get("/ergebnisse").data.decode())
+        # W6/W15 (UX-Test 12/2026): der Listentext kommt aus shs_core (PO-Wortlaut), nicht aus einer Kopie.
+        status = f"disqualifiziert ({db.DQ_GRUENDE['sozialvertraeglichkeit'][0]})"
+        self.assertIn(f"Aktuell gespeichert: {status}", seite)
+        self.assertIn(status, self.client.get("/teilnehmer").data.decode())
+        self.assertIn(status, self.client.get("/ergebnisse").data.decode())
         bogen = self.client.get(f"/bewertungsbogen/{self.ed}/Fl%C3%A4chensuche").data.decode()
-        self.assertIn("disqualifiziert (Sozialverträglichkeit)", bogen)
+        self.assertIn(status, bogen)
         # Ohne Grund bleibt der Text wie bisher.
         db.setze_ergebnis_status(self.conn, self.ed, True, False)
         self.assertIn(">disqualifiziert</span>", self.client.get("/ergebnisse").data.decode())
@@ -4334,8 +4348,8 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
                 daten[feld] = "fehlverhalten"
                 antwort = self.client.post(pfad, data=daten)
                 self.assertEqual(antwort.status_code, 200)
-                self.assertIn("Den Abbruchgrund „Fehlverhalten“ gibt es erst nach der neuen Prüfungsordnung",
-                              antwort.data.decode())
+                self.assertIn(f"Den Abbruchgrund „{db.abbruch_listentext('fehlverhalten')}“ gibt es erst nach der "
+                              "neuen Prüfungsordnung", antwort.data.decode())
                 self.assertFalse(db.get_ergebnis(self.conn, self.ed)["abbruch"])
 
     def test_f2_fehlverhalten_in_neuer_po_angenommen(self):
@@ -4374,6 +4388,11 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
     _NOCH_DQ = "Nach der Rücknahme bleiben weitere Starts desselben Hundes disqualifiziert: Trümmer LK 1 (Start-Nr. 2, Rex). " \
                "Bei Bedarf dort einzeln zurücknehmen."
 
+    @staticmethod
+    def _ohne_tags(html: str) -> str:
+        """Seitentext ohne HTML-Tags: seit W14 (12/2026) ist die Start-Nr. im Hinweis ein Link."""
+        return re.sub(r"<[^>]+>", "", html)
+
     def _beide_disqualifiziert(self):
         zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
         self.assertEqual(db.setze_ergebnis_status(self.conn, self.ed, True, False), [zweiter])
@@ -4394,7 +4413,7 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
                 seite = self._seite_nach(self.client.post(pfad, data=daten))
                 self.assertFalse(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"])
                 self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-                self.assertIn(self._NOCH_DQ, seite)
+                self.assertIn(self._NOCH_DQ, self._ohne_tags(seite))
                 # Nur einmal: die nächste Seite zeigt den Hinweis nicht mehr.
                 self.assertNotIn("bleiben disqualifiziert", self.client.get("/ergebnisse").data.decode())
 
@@ -4428,7 +4447,7 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
         del daten[f"dq_{self.ed}"]
         seite = self._seite_nach(self.client.post("/ergebnisse", data=daten))
         self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-        self.assertIn(self._NOCH_DQ, seite)
+        self.assertIn(self._NOCH_DQ, self._ohne_tags(seite))
 
     def test_b1_nennt_auch_zurueckgezogenen_start(self):
         """Verifikation 16.12.2026: Die DQ geht seit N2 auch auf einen Start mit „keine Teilnahme“ über. Nach der
@@ -4443,7 +4462,7 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
         seite = self._seite_nach(self.client.post("/ergebnisse", data=daten))
         self.assertTrue(db.get_ergebnis(self.conn, zurueckgezogen)["disqualifiziert"])
         self.assertIn("(Start-Nr. 3, Rex, keine Teilnahme)", seite)
-        self.assertIn("(Start-Nr. 2, Rex)", seite)
+        self.assertIn("(Start-Nr. 2, Rex)", self._ohne_tags(seite))
 
     def test_b1_kein_hinweis_nach_gescheitertem_sammelspeichern(self):
         """Scheitert das Sammelspeichern, ist auch die Rücknahme nicht gespeichert: kein B1-Hinweis."""
@@ -4482,7 +4501,8 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
                     daten.update({f"suche_{self.T}_{dk}": "50", f"anzeige_{self.T}_{dk}": "30"})
                 seite = self.client.post(pfad, data=daten).data.decode()
                 self.assertIn("Dieser Start wurde inzwischen von jemand anderem geändert "
-                              "(aktuell: disqualifiziert (Fehlverhalten HF)) - Ihre Punkte (", seite)
+                              f"(aktuell: disqualifiziert ({db.DQ_GRUENDE['fehlverhalten_hf'][0]})) - Ihre Punkte (",
+                              seite)
                 self.assertIn("Behältnisstrecke 36/30", seite)
                 self.assertNotIn("Behältnisstrecke wurde inzwischen von jemand anderem geändert", seite)
                 self.assertEqual(seite.count("Dieser Start wurde inzwischen"), 1)  # einmal je Zeile, nicht je Disziplin
@@ -5276,6 +5296,450 @@ class TestAppWebPostgres(unittest.TestCase):
             conn.close()
         self.assertEqual(ergebnis["suche_truemmerfeld"], 48)
         self.assertEqual(ergebnis["anzeige_truemmerfeld"], 28)
+
+
+class TestUxTestWebBlockW(_AppWebTestBasis):
+    """UX-Test Web 12/2026, Block W (berichte/UX-Test-2026-12/aufgaben.md, Entscheidungen Marco 16.12.2026):
+    Fehlerhinweise, Ergebnistabelle, Bogen, Teilnehmerliste, Anrede. Termin nach der neuen PO, nur erfundene
+    Daten. Gegenprobe: jeder Test lief vor der Umsetzung rot."""
+
+    F, T, B = "Flächensuche", "Trümmerfeld", "Behältnisstrecke"
+    NEU = "2027-01-09"
+
+    def setUp(self):
+        super().setUp()
+        db.set_veranstaltung(self.conn, verein="Testverein", datum=self.NEU)
+        self.ed = self._teilnehmer("Muster", "Anna", "Rex", "ED", 1, 5, self.F)
+        self.zweit = self._teilnehmer("Muster", "Anna", "Rex", "ED", 1, 37, self.T)  # gleicher Hund
+        self.dk = self._teilnehmer("Probe", "Paul", "Bello", "DK", 2, 18)
+        self.ed3 = self._teilnehmer("Rotdorn", "Falk", "Nika", "ED", 2, 25, self.F)
+
+    def _teilnehmer(self, nachname, vorname, hund, art, stufe, nr, disziplin=None):
+        return db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname=nachname, vorname=vorname, rufname_hund=hund, art=art, stufe=stufe,
+            disziplin=disziplin, startnummer=nr,
+        ))
+
+    @staticmethod
+    def _bogen_pfad(tid, disziplin, zusatz=""):
+        return f"/bewertungsbogen/{tid}/{quote(disziplin)}{zusatz}"
+
+    def _formular(self, pfad) -> dict:
+        antwort = self.client.get(pfad)
+        self.assertEqual(antwort.status_code, 200)
+        leser = _FormularLeser()
+        leser.feed(antwort.data.decode())
+        return leser.daten
+
+    def _html(self, pfad) -> str:
+        antwort = self.client.get(pfad)
+        self.assertEqual(antwort.status_code, 200)
+        return antwort.data.decode()
+
+    def _seite_nach(self, antwort) -> str:
+        if antwort.status_code == 302:
+            return self.client.get(antwort.headers["Location"]).data.decode()
+        self.assertEqual(antwort.status_code, 200)
+        return antwort.data.decode()
+
+    @staticmethod
+    def _fehlerkasten(html: str) -> str:
+        """Inhalt der roten Fehlermeldung oben (Bogen und Einzelseite: div.fehler ohne .warnung)."""
+        treffer = re.search(r'<div class="fehler" role="alert">(.*?)</div>', html, re.S)
+        return treffer.group(1) if treffer else ""
+
+    # --- W7: „Keine Anzeige mehr? Dann 0 eintragen.“ ----------------------------------------------
+
+    def test_w7_abbruch_ohne_anzeige_nennt_die_0(self):
+        self._anmelden()
+        for pfad, felder in ((self._bogen_pfad(self.ed, self.F), (f"suche_{self.F}_{self.ed}", f"anzeige_{self.F}_{self.ed}",
+                                                                 f"abbruch_{self.ed}")),
+                             (f"/teilnehmer/{self.ed}", (f"suche_{self.F}", f"anzeige_{self.F}", "abbruch"))):
+            with self.subTest(pfad=pfad):
+                daten = self._formular(pfad)
+                daten[felder[0]], daten[felder[1]], daten[felder[2]] = "30", "", "krankheit"
+                antwort = self.client.post(pfad, data=daten)
+                self.assertEqual(antwort.status_code, 200)
+                self.assertIn("Keine Anzeige mehr? Dann 0 eintragen.", self._fehlerkasten(antwort.data.decode()))
+                # Ohne Abbruch bleibt die bisherige Meldung ohne den Satz.
+                daten[felder[2]] = ""
+                antwort = self.client.post(pfad, data=daten)
+                kasten = self._fehlerkasten(antwort.data.decode())
+                self.assertIn("Bitte Suche UND Anzeige eintragen", kasten)
+                self.assertNotIn("Dann 0 eintragen", kasten)
+        # Tabelle: an der Fehlerzeile.
+        daten = self._formular("/ergebnisse")
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"abbruch_{self.ed}"] = "30", "krankheit"
+        html = self.client.post("/ergebnisse", data=daten).data.decode()
+        self.assertRegex(html, r'fehler-zeile"><td colspan="\d+"><div role="alert">[^<]*Keine Anzeige mehr\? Dann 0 eintragen\.')
+
+    def test_w7_satz_steht_im_abbruch_erklaertext(self):
+        self._anmelden()
+        for neue_po in (True, False):
+            with self.subTest(neue_po=neue_po):
+                db.set_veranstaltung(self.conn, verein="Testverein", datum=self.NEU if neue_po else "2026-12-12")
+                html = self._html(self._bogen_pfad(self.ed, self.F))
+                erklaerung = re.search(r'<p class="status-erklaerung">(.*?)</p>', html, re.S).group(1)
+                self.assertIn("Keine Anzeige mehr? Dann 0 eintragen.", _leerraum_einfach(erklaerung))
+
+    # --- W6/W15: Gründe aus shs_core, Spaltenkopf „Grund der DQ“ -----------------------------------
+
+    def test_w6_erklaertext_kopiert_keine_listentexte(self):
+        """Die Gründe-Texte kommen aus shs_core; der Erklärtext darf keine eigene Fassung davon haben."""
+        self._anmelden()
+        html = self._html(self._bogen_pfad(self.ed, self.F))
+        erklaerung = re.search(r'<p class="status-erklaerung">(.*?)</p>', html, re.S).group(1)
+        self.assertNotIn("„Fehlverhalten“", erklaerung)
+        self.assertNotIn("„Verletzung HF“", erklaerung)
+        for code, (text, _eintrag) in db.abbruch_gruende(True).items():
+            self.assertIn(f'<option value="{code}">{text}</option>', html)
+
+    def test_w6_spaltenkopf_grund_der_dq_ueber_der_auswahl(self):
+        self._anmelden()
+        html = self._html("/ergebnisse")
+        self.assertRegex(html, r"<th[^>]*>Disqualifiziert<br>\s*<small>Grund der DQ</small></th>")
+        # In jeder Zeile steht „Grund der DQ“ direkt über der Auswahl.
+        self.assertRegex(html, rf'Grund der DQ</span>\s*<select name="dq_grund_{self.ed}"')
+
+    # --- W1/W2: Prüfung des Programms statt Browserblase, Sprungmarke zur Fehlerzeile -------------
+
+    def test_w1_tabelle_ohne_browserpruefung_max(self):
+        self._anmelden()
+        html = self._html("/ergebnisse")
+        felder = re.findall(r'<input class="punkt"[^>]*>', html)
+        self.assertTrue(felder)
+        for feld in felder:
+            self.assertNotIn("max=", feld)
+        # Der Bogen behält seinen Feldhinweis (B4/U7, nicht Teil von W1).
+        self.assertIn('max="60"', self._html(self._bogen_pfad(self.ed, self.F)))
+
+    def test_w2_fehlermeldung_nennt_start_nr_als_sprungmarke(self):
+        ohne_nr = self._teilnehmer("<b>Fett</b>", "Ida", "Kim", "ED", 1, None, self.B)
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "84", "30"
+        daten[f"suche_{self.B}_{ohne_nr}"], daten[f"anzeige_{self.B}_{ohne_nr}"] = "20", ""
+        antwort = self.client.post("/ergebnisse", data=daten)
+        self.assertEqual(antwort.status_code, 200)
+        html = antwort.data.decode()
+        meldung = re.search(r'<div class="fehler" role="alert">(.*?)</div>', html, re.S).group(1)
+        self.assertIn("Es wurde nichts gespeichert: 2 Zeilen mit Fehlern", meldung)
+        self.assertIn(f'<a href="#zeile-{self.ed}">Start-Nr. 5</a>', meldung)
+        # ohne Startnummer: der Name, maskiert
+        self.assertIn(f'<a href="#zeile-{ohne_nr}">&lt;b&gt;Fett&lt;/b&gt;, Ida</a>', meldung)
+        self.assertNotIn("<b>Fett", html)
+        self.assertIn(f'id="zeile-{self.ed}" class="zeile-fehler"', html)
+        self.assertIn("Suchleistung Flächensuche: nur Werte von 0 bis 60 möglich.", html)
+        self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"])
+
+    # --- W4: am Handy nur die Start-Nr. in der festen Spalte --------------------------------------
+
+    def test_w4_feste_spalte_am_handy_nur_start_nr(self):
+        ohne_nr = self._teilnehmer("Ohne", "Nummer", "Kim", "ED", 1, None, self.B)
+        self._anmelden()
+        html = self._html("/ergebnisse")
+        self.assertRegex(html, rf'<span class="startnummer">#5</span><span class="name-teil">Muster, Anna<br>')
+        # ohne Startnummer bleibt der Name immer sichtbar
+        self.assertRegex(html, r'<span class="startnummer">–</span>Ohne, Nummer<br>')
+        stil = re.search(r"@media \(max-width: 700px\) \{(.*?)\n  \}", html, re.S).group(1)
+        self.assertIn(".name-teil", stil)
+        self.assertNotIn("display: none", re.search(r"\.name-teil \{[^}]*\}", stil).group(0))  # Zeilenkopf bleibt lesbar
+        self.assertIn(f'id="zeile-{ohne_nr}"', html)
+
+    # --- W8: Dreikampf-Bogen mit den anderen Disziplinen, „Danach:“ mit Kennzeichnung --------------
+
+    def test_w8_dk_bogen_speichert_und_wechselt_die_disziplin(self):
+        self._anmelden()
+        html = self._html(self._bogen_pfad(self.dk, self.T, "?lk=x"))
+        for disziplin in (self.F, self.B):
+            self.assertIn(f'<button type="submit" name="weiter" value="disziplin:{disziplin}"', html)
+        self.assertNotIn(f'value="disziplin:{self.T}"', html)
+        # Hauptknopf bleibt der erste Absendeknopf (Eingabetaste).
+        self.assertLess(html.index('value="naechster"'), html.index('value="disziplin:'))
+        self.assertNotIn('value="disziplin:', self._html(self._bogen_pfad(self.ed, self.F)))
+        daten = self._formular(self._bogen_pfad(self.dk, self.T, "?nr=18"))
+        daten[f"suche_{self.T}_{self.dk}"], daten[f"anzeige_{self.T}_{self.dk}"] = "50", "30"
+        daten["weiter"] = f"disziplin:{self.F}"
+        antwort = self.client.post(self._bogen_pfad(self.dk, self.T, "?nr=18"), data=daten)
+        self.assertEqual(antwort.status_code, 302)
+        self.assertIn(f"/bewertungsbogen/{self.dk}/{quote(self.F)}", antwort.headers["Location"])
+        self.assertIn("nr=18", antwort.headers["Location"])
+        self.assertEqual(db.get_ergebnis(self.conn, self.dk)["suche_truemmerfeld"], 50)
+        # eine fremde Disziplin oder ein ED-Start: wie „Nur speichern“
+        daten["weiter"] = "disziplin:Unsinn"
+        antwort = self.client.post(self._bogen_pfad(self.dk, self.T), data=daten)
+        self.assertIn(f"/bewertungsbogen/{self.dk}/{quote(self.T)}", antwort.headers["Location"])
+        # Meldung nach dem Wechsel nennt die Herkunft; ein unbekanntes ?aus= gibt die normale Meldung.
+        self.assertIn(f"Gespeichert: {self.T}.", self._html(self._bogen_pfad(self.dk, self.F, f"?gespeichert=1&aus={quote(self.T)}")))
+        html = self._html(self._bogen_pfad(self.dk, self.F, "?gespeichert=1&aus=%3Cb%3EUnsinn"))
+        self.assertNotIn("Unsinn", html)
+        self.assertIn("Gespeichert: Start-Nr.", html)
+
+    def test_w8_danach_kennzeichnet_bewertete_starts(self):
+        self._anmelden()
+        html = _leerraum_einfach(self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertIn("Danach: Start-Nr. 18, Probe, Paul (Bello)</p>", html)  # noch offen
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 40, 30)
+        html = _leerraum_einfach(self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertIn("Danach: Start-Nr. 18, Probe, Paul (Bello) – bereits bewertet</p>", html)
+        db.setze_ergebnis_status(self.conn, self.ed3, True, False)
+        html = _leerraum_einfach(self._html(self._bogen_pfad(self.dk, self.F)))
+        self.assertIn("Danach: Start-Nr. 25, Rotdorn, Falk (Nika) – disqualifiziert</p>", html)
+
+    # --- W13/W14: Herkunft einer übertragenen DQ, Start-Nr. als Link --------------------------------
+
+    def test_w13_bogen_nennt_weiteren_dq_start_des_hundes(self):
+        db.setze_ergebnis_status(self.conn, self.ed, True, False)  # neue PO: geht auf Start-Nr. 37 über
+        self.assertTrue(db.get_ergebnis(self.conn, self.zweit)["disqualifiziert"])
+        self._anmelden()
+        html = _leerraum_einfach(self._html(self._bogen_pfad(self.zweit, self.T)))
+        self.assertIn(f'Gleicher Hund auch disqualifiziert in <a href="/bewertungsbogen/{self.ed}/{quote(self.F)}">'
+                      "Start-Nr. 5</a>.", html)
+        html = _leerraum_einfach(self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertIn(f'<a href="/bewertungsbogen/{self.zweit}/{quote(self.T)}">Start-Nr. 37</a>', html)
+        db.setze_ergebnis_status(self.conn, self.zweit, False, False)
+        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.ed3, self.F)))
+
+    def test_w13_hinweis_nur_nach_der_neuen_po(self):
+        # Marco 16.12.2026: nach der alten PO wird nichts übertragen - zwei getrennt disqualifizierte
+        # Starts desselben Hundes bekommen keinen Hinweis, der nach Übertragung klingt.
+        db.set_veranstaltung(self.conn, verein="Testverein", datum="2026-11-14")
+        db.setze_ergebnis_status(self.conn, self.ed, True, False)
+        db.setze_ergebnis_status(self.conn, self.zweit, True, False)
+        self._anmelden()
+        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.zweit, self.T)))
+
+    def test_w14_ruecknahme_meldung_verlinkt_den_weiteren_start(self):
+        db.setze_ergebnis_status(self.conn, self.ed, True, False)
+        self._anmelden()
+        daten = self._formular(self._bogen_pfad(self.ed, self.F))
+        del daten[f"dq_{self.ed}"]
+        daten["weiter"] = "bogen"
+        seite = self._seite_nach(self.client.post(self._bogen_pfad(self.ed, self.F), data=daten))
+        self.assertIn("Nach der Rücknahme bleiben weitere Starts desselben Hundes disqualifiziert", seite)
+        self.assertIn(f'(<a href="/bewertungsbogen/{self.zweit}/{quote(self.T)}">Start-Nr. 37</a>, Rex)', seite)
+
+    def test_w14_ohne_link_bei_zurueckgezogenem_start_und_maskiert(self):
+        boese = self._teilnehmer("Muster", "Anna", "<i>Rex</i>", "ED", 1, 7, self.F)
+        boese2 = self._teilnehmer("Muster", "Anna", "<i>Rex</i>", "ED", 1, 8, self.T)
+        db.setze_keine_teilnahme(self.conn, boese2, True)
+        db.setze_ergebnis_status(self.conn, boese, True, False)
+        self.assertTrue(db.get_ergebnis(self.conn, boese2)["disqualifiziert"])
+        self._anmelden()
+        daten = self._formular(self._bogen_pfad(boese, self.F))
+        del daten[f"dq_{boese}"]
+        daten["weiter"] = "bogen"
+        seite = self._seite_nach(self.client.post(self._bogen_pfad(boese, self.F), data=daten))
+        self.assertIn("(Start-Nr. 8, &lt;i&gt;Rex&lt;/i&gt;, keine Teilnahme)", seite)
+        self.assertNotIn(f"/bewertungsbogen/{boese2}/", seite)
+        self.assertNotIn("<i>Rex", seite)
+
+    # --- W18/W19/W20/W22: Teilnehmerliste ------------------------------------------------------------
+
+    def test_w18_zahl_sucht_die_start_nr(self):
+        self._anmelden()
+        html = self._html("/teilnehmer?q=18")
+        self.assertIn("Probe, Paul", html)
+        self.assertNotIn("Muster, Anna", html)
+        self.assertIn("Suche nach Start-Nr., Name oder Hund", html)
+        self.assertIn("Kein Teilnehmer passt zu „99“.", self._html("/teilnehmer?q=99"))
+        self.assertIn("Muster, Anna", self._html("/teilnehmer?q=rex"))  # Namen wie bisher
+
+    def test_w19_zaehlstand_und_filter_nur_offene(self):
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 30)          # bewertet
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 40, 30)          # teilweise
+        db.setze_ergebnis_status(self.conn, self.ed3, True, False)         # disqualifiziert
+        self._anmelden()
+        html = self._html("/teilnehmer")
+        self.assertIn("1 von 4 bewertet, 2 offen", html)  # offen: Start-Nr. 37 (offen) und 18 (teilweise)
+        html = self._html("/teilnehmer?offen=1")
+        self.assertIn('name="offen" value="1" checked', html)
+        self.assertIn("Probe, Paul", html)
+        self.assertIn(f'href="/teilnehmer/{self.zweit}"', html)
+        self.assertNotIn(f'href="/teilnehmer/{self.ed}"', html)
+        self.assertNotIn("Rotdorn, Falk", html)
+        self.assertIn("1 von 4 bewertet, 2 offen", html)  # Zählstand immer über alle
+        # Filter und Suche zusammen
+        self.assertNotIn("Probe, Paul", self._html("/teilnehmer?offen=1&q=rex"))
+        # Ein Abbruch zählt weder als bewertet noch als offen.
+        db.setze_ergebnis_status(self.conn, self.zweit, False, True, abbruch_grund="krankheit")
+        self.assertIn("1 von 4 bewertet, 1 offen", self._html("/teilnehmer"))
+
+    def test_w20_status_zeigt_summe_und_teilbewertung(self):
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 30)
+        db.eintragen_ergebnis(self.conn, self.ed3, self.F, 30, None)
+        db.setze_ergebnis_status(self.conn, self.ed3, False, True, abbruch_grund="krankheit")
+        self._anmelden()
+        html = _leerraum_einfach(self._html("/teilnehmer"))
+        self.assertIn("bewertet: 70 Punkte</span>", html)
+        self.assertIn(">Abbruch: Teilbewertung 30 Punkte</span>", html)
+        self.assertNotIn("Platz", html)
+
+    def test_w22_status_am_handy_unter_dem_namen(self):
+        db.setze_ergebnis_status(self.conn, self.ed3, True, False)
+        self._anmelden()
+        html = self._html("/teilnehmer")
+        self.assertIn('<td class="status-zelle">', html)
+        stil = re.search(r"@media \(max-width: 700px\) \{([^}]*\{[^}]*\}[^}]*)\}", html, re.S)
+        self.assertIsNotNone(stil)
+        self.assertIn(".teilnehmer-zeile td", stil.group(1))
+        self.assertIn("display: block", stil.group(1))
+
+    # --- Kleinigkeiten ---------------------------------------------------------------------------------
+
+    def test_w5_nichts_gespeichert_gelb_statt_gruen(self):
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 50, 30)  # jemand anderes
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "55", "37"
+        html = self.client.post("/ergebnisse", data=daten).data.decode()
+        self.assertIn('<div class="karte karte-warnung" role="status">Nichts gespeichert.', html)
+        self.assertNotIn('karte-erfolg" role="status">Nichts gespeichert.', html)
+
+    def test_w9_lk1_ohne_verleitungen_steht_da(self):
+        self._anmelden()
+        self.assertIn('<p class="verleitung">LK 1: keine Verleitungen</p>', self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertNotIn("keine Verleitungen", self._html(self._bogen_pfad(self.dk, self.F)))
+
+    def test_w11_dq_ruecknahme_und_punkte_in_einem_schritt(self):
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 20)
+        db.setze_ergebnis_status(self.conn, self.ed, True, False)
+        db.setze_ergebnis_status(self.conn, self.zweit, False, False)
+        self._anmelden()
+        html = self._html(self._bogen_pfad(self.ed, self.F))
+        self.assertNotRegex(html, r'<input[^>]*class="punktefeld"[^>]*readonly')
+        self.assertIn("form.bogen:has(input[name^=dq_]:checked) .bogen-punkte input", html)
+        self.assertIn("Rücknahme und Punkte werden dann zusammen gespeichert", html)
+        daten = self._formular(self._bogen_pfad(self.ed, self.F))
+        del daten[f"dq_{self.ed}"]
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "55", "35"
+        daten["weiter"] = "bogen"
+        self.assertEqual(self.client.post(self._bogen_pfad(self.ed, self.F), data=daten).status_code, 302)
+        ergebnis = db.get_ergebnis(self.conn, self.ed)
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (0, 55))
+
+    def test_w11_punkte_bei_gesetztem_haekchen_nicht_still_verworfen(self):
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 20)
+        self._anmelden()
+        daten = self._formular(self._bogen_pfad(self.ed, self.F))
+        daten[f"dq_{self.ed}"] = "1"
+        daten[f"suche_{self.F}_{self.ed}"] = "45"
+        antwort = self.client.post(self._bogen_pfad(self.ed, self.F), data=daten)
+        self.assertEqual(antwort.status_code, 200)
+        html = antwort.data.decode()
+        self.assertIn("Die eingetragenen Punkte (Flächensuche) wurden nicht gespeichert, weil der Start "
+                      "disqualifiziert ist", html)
+        ergebnis = db.get_ergebnis(self.conn, self.ed)
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (1, 40))
+        # Die Eingabe bleibt stehen, damit sie nach dem Entfernen des Häkchens nicht neu getippt werden muss.
+        self.assertEqual(_FormularLeser_daten(html)[f"suche_{self.F}_{self.ed}"], "45")
+
+    def test_w11_stehengebliebene_punkte_ueberschreiben_keine_fremde_eingabe(self):
+        # Verifikation W11: A lädt den Bogen leer, B speichert inzwischen 50/30, A hakt DQ an und tippt
+        # 40/20 (nicht gespeichert), nimmt das Häkchen heraus und speichert erneut - das darf B's
+        # Punkte nicht still überschreiben, sondern muss einen Konflikt melden.
+        self._anmelden()
+        pfad = self._bogen_pfad(self.ed3, self.F)
+        daten = self._formular(pfad)
+        db.eintragen_ergebnis(self.conn, self.ed3, self.F, 50, 30)
+        daten[f"dq_{self.ed3}"] = "1"
+        daten[f"suche_{self.F}_{self.ed3}"], daten[f"anzeige_{self.F}_{self.ed3}"] = "40", "20"
+        daten["weiter"] = "bogen"
+        erste = self.client.post(pfad, data=daten)
+        self.assertEqual(erste.status_code, 200)
+        daten2 = _FormularLeser_daten(erste.data.decode())
+        self.assertEqual((daten2[f"suche_{self.F}_{self.ed3}"], daten2[f"anzeige_{self.F}_{self.ed3}"]), ("40", "20"))
+        daten2.pop(f"dq_{self.ed3}", None)
+        daten2["weiter"] = "bogen"
+        zweite = self.client.post(pfad, data=daten2)
+        self.assertEqual(zweite.status_code, 200)
+        ergebnis = db.get_ergebnis(self.conn, self.ed3)
+        self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]), (50, 30))
+        self.assertIn("inzwischen", zweite.data.decode())
+
+    def test_w12_dq_gesamtpunkte_werden_nicht_gewertet(self):
+        db.eintragen_ergebnis(self.conn, self.ed3, self.F, 50, 32)
+        db.setze_ergebnis_status(self.conn, self.ed3, True, False)
+        self._anmelden()
+        html = _leerraum_einfach(self._html(self._bogen_pfad(self.ed3, self.F)))
+        self.assertIn("<strong>82</strong> (wird nicht gewertet)", html)
+        db.setze_ergebnis_status(self.conn, self.ed3, False, False)
+        self.assertNotIn("wird nicht gewertet", self._html(self._bogen_pfad(self.ed3, self.F)))
+
+    def test_w16_konflikt_nennt_benutzer_und_zeit_wie_die_tabelle(self):
+        self._anmelden()
+        daten = self._formular(self._bogen_pfad(self.ed, self.F))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 52, 34)
+        db.aenderung_merken(self.conn, self.ed, self.F, "helfer")
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "55", "37"
+        html = self.client.post(self._bogen_pfad(self.ed, self.F), data=daten).data.decode()
+        self.assertIn("Flächensuche wurde inzwischen von jemand anderem geändert (aktuell Suche/Anzeige: 52/34) - "
+                      "Ihre Eingabe 55/37 wurde nicht gespeichert. Zuletzt geändert: helfer, gerade eben.", html)
+        # Wer es war, sehen wie in der Tabelle (B6) nur Administratoren; die Zeit sehen alle.
+        db.benutzer_anlegen(self.conn, "richter", "richterpasswort")
+        self.client.post("/logout")
+        self.client.post("/", data={"benutzername": "richter", "passwort": "richterpasswort"}, follow_redirects=True)
+        del daten["csrf_token"]  # neue Sitzung, der Test-Client setzt das passende Token
+        html = self.client.post(self._bogen_pfad(self.ed, self.F), data=daten).data.decode()
+        self.assertIn("Ihre Eingabe 55/37 wurde nicht gespeichert. Zuletzt geändert: gerade eben.", html)
+        self.assertNotIn("helfer", html)
+
+    def test_w17_w21_bestaetigung_mit_start_nr_gesamt_und_status(self):
+        self._anmelden()
+        daten = self._formular(self._bogen_pfad(self.ed, self.F))
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "50", "32"
+        daten["weiter"] = "bogen"
+        seite = _leerraum_einfach(self._seite_nach(self.client.post(self._bogen_pfad(self.ed, self.F), data=daten)))
+        self.assertIn('role="status">Gespeichert: Start-Nr. 5, Muster, Anna. Gesamtpunktzahl Flächensuche: 82, '
+                      "Status: gespeichert.</div>", seite)
+        # Liste nach der Einzelseite (W21)
+        daten = self._formular(f"/teilnehmer/{self.ed3}")
+        daten[f"suche_{self.F}"], daten[f"anzeige_{self.F}"] = "40", "30"
+        seite = self._seite_nach(self.client.post(f"/teilnehmer/{self.ed3}", data=daten))
+        self.assertIn('role="status">Gespeichert: Start-Nr. 25, Rotdorn, Falk.', seite)
+
+    def test_w23_abmelde_bestaetigung_und_anrede_sie(self):
+        self._anmelden()
+        seite = self._seite_nach(self.client.post("/logout"))
+        self.assertIn("Sie sind abgemeldet.", seite)
+        self.assertIn("Bitte mit Ihrem Benutzernamen", seite)
+        self.assertNotIn("Sie sind abgemeldet.", self._html("/"))
+        self.assertNotIn("Sie sind abgemeldet.", self._html("/?abgemeldet=<b>"))
+
+    def test_anrede_ueberall_sie(self):
+        """W23: keine Du-Anrede in den Texten der Weboberfläche."""
+        ordner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
+        muster = re.compile(r"\b(du|dein|deine|deinem|deinen|deiner|dich|dir)\b", re.I)
+        for name in sorted(os.listdir(ordner)):
+            with open(os.path.join(ordner, name), encoding="utf-8") as datei:
+                text = re.sub(r"\{#.*?#\}", "", datei.read(), flags=re.S)  # Kommentare zählen nicht
+            self.assertIsNone(muster.search(text), name)
+
+    def test_w24_mindestlaenge_am_passwortfeld(self):
+        self._anmelden()
+        html = self._html("/admin/benutzer")
+        self.assertRegex(html, r'<input type="password" id="passwort"[^>]*aria-describedby="passwort-hinweis"')
+        self.assertIn('<small id="passwort-hinweis">mindestens 8 Zeichen</small>', html)
+
+    def test_w25_nur_ein_termin_beim_termin_wechseln(self):
+        self._anmelden()  # einziger Termin: ohne Hinweis direkt zur Liste
+        self.assertNotIn("Es ist nur ein Termin veröffentlicht.", self._html("/teilnehmer"))
+        seite = self._seite_nach(self.client.get("/termin-waehlen"))
+        self.assertIn("Es ist nur ein Termin veröffentlicht.", seite)
+        self.assertNotIn("Es ist nur ein Termin veröffentlicht.", self._html("/teilnehmer?termin=<x>"))
+
+
+def _leerraum_einfach(text: str) -> str:
+    """Jeder Leerraum (Zeilenumbrüche der Templates) als ein Leerzeichen, für Vergleiche ganzer Sätze."""
+    return re.sub(r"\s+", " ", text)
+
+
+def _FormularLeser_daten(html: str) -> dict:
+    leser = _FormularLeser()
+    leser.feed(html)
+    return leser.daten
 
 
 if __name__ == "__main__":

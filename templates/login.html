@@ -3,7 +3,9 @@
 {% block inhalt %}
 <div class="karte">
   <h1>Anmelden</h1>
-  <p>Bitte mit deinem Benutzernamen und Passwort anmelden (vom Administrator erhalten).</p>
+  {# UX-Test Web 12/2026 (W23): Bestätigung nach dem Abmelden, Anrede überall „Sie“. #}
+  {% if abgemeldet %}<div class="karte karte-erfolg" role="status">Sie sind abgemeldet.</div>{% endif %}
+  <p>Bitte mit Ihrem Benutzernamen und Passwort anmelden (vom Administrator erhalten).</p>
   {% if fehler %}<div class="fehler">{{ fehler }}</div>{% endif %}
   <form method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

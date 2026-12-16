@@ -44,6 +44,7 @@ from db import (
     dateiname_vorschlagen,
     datum_anzeige,
     fehlende_teilnehmer,
+    get_veranstaltung,
     leistungsklasse_label,
     lies_pruefungsdatum,
     liste_termine,
@@ -66,6 +67,7 @@ from db_sicherung import (
     ist_loeschen_kopie,
     kopie_abweichung,
 )
+from desktop_darstellung import _farbe
 from desktop_gemeinsam import zugaengliche_namen_setzen
 from desktop_gemeinsam import (
     _ja_nein,
@@ -105,6 +107,11 @@ def _vorauswahl_kopie(anzahlen: list, abweichungen: list) -> int:
         if anzahl and abweichung is None:
             return index
     return next((index for index, abweichung in enumerate(abweichungen) if abweichung is None), 0)
+
+
+def _heute() -> datetime.date:
+    """Heutiges Datum - eigene Funktion, damit Tests den Tag festlegen können."""
+    return datetime.date.today()
 
 
 def _po_stichtag_text(tage: int = 0) -> str:
@@ -678,7 +685,9 @@ class SicherungErstellenDialog(QDialog):
             "geöffneten Termin) - z. B. auf einen USB-Stick. Mit Passwort wird die "
             "Sicherungsdatei verschlüsselt, sodass niemand ohne Passwort die Teilnehmerdaten "
             "lesen kann. Das Passwort wird nicht gespeichert und lässt sich nicht "
-            "wiederherstellen - bitte gut aufbewahren."
+            "wiederherstellen - bitte gut aufbewahren.\n\n"
+            # UX-Test 12/2026 (B10, Marco 16.12.2026)
+            "Ohne Passwort ist die Sicherung unverschlüsselt – für USB-Sticks ein Passwort wählen."
         )
         hinweis.setWordWrap(True)
 
@@ -778,9 +787,12 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
     die hier angehakten Prüfungen sind dort ankreuzbar."""
 
     def __init__(self, parent=None, vorbelegung: dict | None = None, bearbeiten: bool = False,
-                 speichern=None):
+                 speichern=None, vorlagen: list | None = None):
         super().__init__(parent)
         self._bearbeiten = bearbeiten
+        # UX-Test 12/2026 (A8, Marco 16.12.2026): beim Anlegen Richter und Angebot aus einem vorhandenen Termin
+        # übernehmen (TerminInfo-Einträge, z. B. aus liste_termine) - ohne Teilnehmer und Ergebnisse.
+        self._vorlagen = [] if bearbeiten else [t for t in (vorlagen or []) if t.lesbar]
         # Rückruf speichern(dialog), siehe _speichern_vor_dem_schliessen.
         self._speichern = speichern
         self.setWindowTitle("Veranstaltungsdaten bearbeiten" if bearbeiten else "Neuen Termin anlegen")
@@ -876,6 +888,10 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         self.standard_uebernehmen_btn.clicked.connect(self._standardgroesse_uebernehmen)
         self.automatisch_btn = QPushButton("Bereiche automatisch festlegen")
         self.automatisch_btn.clicked.connect(self._bereiche_automatisch_festlegen)
+        # UX-Test 12/2026 (B9e): Mit dem Fokus wurde ein Knopf zum Standardknopf und damit fett (Stylesheet
+        # „:default“) - breiter als sein Platz, „ereiche automatisch festlege“. Standardknopf bleibt „OK“.
+        for knopf in (self.standard_uebernehmen_btn, self.automatisch_btn):
+            knopf.setAutoDefault(False)
         # Zwei Zeilen statt einer: in einer Zeile war die Gruppe breiter als der Dialog
         # (waagerechte Scrollleiste, Marco 09.10.2026).
         groesse_zeile = QHBoxLayout()
@@ -948,6 +964,9 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         form.addRow("", self.po_hinweis)
         form.addRow("Prüfungsnummer", self.pruefungsnummer)
         form.addRow("Prüfungsleiter", self.pruefungsleiter)
+        if self._vorlagen:
+            self._vorlage_auswahl_aufbauen()
+            form.addRow("Richter und Angebot übernehmen aus:", self.vorlage_combo)
         form.addRow("Richter 1", self.wertungsrichter_1)
         form.addRow("Richter 2", self.wertungsrichter_2)
         form.addRow("Richter 3", self.wertungsrichter_3)
@@ -972,11 +991,66 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
 
             self.durchsuchen_btn = QPushButton("Durchsuchen…")
             self.durchsuchen_btn.clicked.connect(self._durchsuchen)
+            self.durchsuchen_btn.setAutoDefault(False)  # B9e: wie „Bereiche automatisch festlegen“
             pfad_zeile = QHBoxLayout()
             pfad_zeile.addWidget(self.pfad_feld)
             pfad_zeile.addWidget(self.durchsuchen_btn)
             form.addRow("Speicherort*", pfad_zeile)
         return form
+
+    def _richterfelder(self) -> list[QLineEdit]:
+        return [self.wertungsrichter_1, self.wertungsrichter_2, self.wertungsrichter_3, self.wertungsrichter_4,
+                self.wertungsrichter_5]
+
+    def _vorlage_auswahl_aufbauen(self) -> None:
+        """A8: Auswahl des Termins, aus dem Richter 1-5 und die angebotenen Prüfungen übernommen werden. Der
+        Stand ohne Übernahme wird gemerkt, damit „– nicht übernehmen –“ ihn wiederherstellt."""
+        self.vorlage_combo = QComboBox()
+        self.vorlage_combo.addItem("– nicht übernehmen –")
+        for t in self._vorlagen:
+            self.vorlage_combo.addItem(f"{t.verein or '(ohne Verein)'} – {datum_anzeige(t.datum)}")
+        self.vorlage_combo.setToolTip("Übernimmt Richter 1–5 und die angebotenen Prüfungen, keine Teilnehmer "
+                                      "und keine Ergebnisse. Alles bleibt änderbar.")
+        self.vorlage_combo.setAccessibleName("Richter und Angebot übernehmen aus Termin")
+        self._ohne_vorlage = ([f.text() for f in self._richterfelder()],
+                              {k: c.isChecked() for k, c in self.pruefung_checkboxen.items()})
+        self.vorlage_combo.currentIndexChanged.connect(self._vorlage_gewaehlt)
+
+    def _vorlage_gewaehlt(self, index: int) -> None:
+        if index <= 0:
+            richter, angebot = self._ohne_vorlage
+        else:
+            vorlage = self._vorlagen[index - 1]
+            try:
+                # Nur lesend wie beim Teilnehmer-Import: keine Migration, kein Schreiben in den anderen Termin.
+                quelle = termin_lesend_pruefen(vorlage.pfad)
+                try:
+                    daten = get_veranstaltung(quelle) or {}
+                finally:
+                    quelle.close()
+            except (sqlite3.Error, OSError) as exc:
+                QMessageBox.warning(self, "Termin nicht lesbar",
+                                    "Richter und Angebot ließen sich aus diesem Termin nicht übernehmen.\n\n"
+                                    + _klartext_fehler(exc))
+                self.vorlage_combo.blockSignals(True)
+                self.vorlage_combo.setCurrentIndex(0)
+                self.vorlage_combo.blockSignals(False)
+                richter, angebot = self._ohne_vorlage
+            else:
+                # Eine fremde Datei kann in einer Textspalte anderes enthalten (z. B. ein BLOB) - nur Text
+                # übernehmen, sonst bleibt das Feld leer (Verifikation 16.12.2026).
+                def text(spalte: str) -> str:
+                    wert = daten.get(spalte)
+                    return wert if isinstance(wert, str) else ""
+
+                richter = [text(f"wertungsrichter_{nr}") for nr in range(1, 6)]
+                angeboten = {p.kuerzel for p in angebotene_pruefungen(
+                    {"angebotene_pruefungen": text("angebotene_pruefungen")})}
+                angebot = {k: k in angeboten for k in self.pruefung_checkboxen}
+        for feld, text in zip(self._richterfelder(), richter):
+            feld.setText(text)
+        for kuerzel, checkbox in self.pruefung_checkboxen.items():
+            checkbox.setChecked(angebot[kuerzel])
 
     def _layout_aufbauen(self, form: QFormLayout) -> None:
         # Namen für Bildschirmleser: Felder ohne eigenes Beschriftungsfeld.
@@ -1150,12 +1224,19 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         except ValueError:
             datum_iso = None
         datum = datetime.date.fromisoformat(datum_iso) if datum_iso else None
+        # UX-Test 12/2026 (B8, Marco 16.12.2026): ein vergangenes Datum schon in der PO-Zeile rot und benannt - die
+        # Rückfrage beim Speichern (_vergangenes_datum_pruefen) bleibt. Wie dort nur bei einem neuen oder geänderten
+        # Datum (Marco 16.12.2026) - ein vergangener Termin, der nachbearbeitet wird, bleibt ohne Markierung; das
+        # bisherige Datum ist in ISO-Form gemerkt, auch wenn es in einer Altform gespeichert war.
+        vergangen = datum is not None and datum < _heute() and datum.isoformat() != self._datum_vorher
+        zusatz = " – das Datum liegt in der Vergangenheit" if vergangen else ""
+        self.po_hinweis.setStyleSheet(f"color: {_farbe('fehler').name()};" if vergangen else "")
         if datum is None:
             self.po_hinweis.setText("")
         elif neue_po_gilt(datum):
-            self.po_hinweis.setText(f"Es gilt die neue Prüfungsordnung (ab {_po_stichtag_text()}).")
+            self.po_hinweis.setText(f"Es gilt die neue Prüfungsordnung (ab {_po_stichtag_text()}){zusatz}.")
         else:
-            self.po_hinweis.setText(f"Es gilt die bisherige Prüfungsordnung (bis {_po_stichtag_text(-1)}).")
+            self.po_hinweis.setText(f"Es gilt die bisherige Prüfungsordnung (bis {_po_stichtag_text(-1)}){zusatz}.")
 
     def _vergangenes_datum_pruefen(self) -> bool:
         """V4 (Marco 16.12.2026): Ein Datum in der Vergangenheit nur nach Rückfrage (Vorgabe „Nein“), keine Sperre -

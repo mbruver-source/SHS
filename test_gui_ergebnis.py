@@ -884,13 +884,13 @@ def test_ergebnis_disqualifiziert_sperrt_und_leert_punkteeingabe(qtbot, conn):
     assert tab.punkte(0, "Flächensuche") == ("", "")
     assert tab.zelle_gesperrt(0, "Flächensuche")
 
-    # Wieder abwählen gibt die Felder wieder frei - befüllt sie dabei mit dem zuletzt aus
-    # der DB geladenen Stand (hier leer, da die Eingabe oben nie gespeichert wurde; siehe
-    # test_ergebnis_disqualifiziert_loescht_gespeicherte_punkte_nicht für den Fall mit
-    # bereits gespeicherten Punkten).
+    # Wieder abwählen gibt die Felder wieder frei - seit B4 (Marco 16.12.2026) mit den vor dem
+    # Sperren getippten, noch nicht gespeicherten Punkten (siehe
+    # test_ergebnis_dq_merkt_getippte_punkte_bis_zum_speichern; den Fall mit bereits gespeicherten
+    # Punkten prüft test_ergebnis_disqualifiziert_loescht_gespeicherte_punkte_nicht).
     tab.status_setzen(0, dq=False)
     assert not tab.zelle_gesperrt(0, "Flächensuche")
-    assert tab.punkte(0, "Flächensuche") == ("", "")
+    assert tab.punkte(0, "Flächensuche") == ("58", "38")
 
 
 def test_ergebnis_disqualifiziert_und_abbruch_werden_unabhaengig_gespeichert(qtbot, conn):
@@ -1331,7 +1331,8 @@ def test_ergebnis_dq_tooltip_nach_pruefungsdatum(qtbot, conn, datum, erwartet):
     assert tab.tabelle.item(0, _DQ_SPALTE).toolTip() == erwartet
     # Die Auswahlliste nennt denselben Eintrag (dritter Wert je Eintrag).
     eintraege = tab.tabelle.itemDelegateForColumn(_DQ_SPALTE).eintraege("")
-    assert ("Fehlverhalten HF", "fehlverhalten_hf", erwartet) in eintraege
+    from shs_core import DQ_GRUENDE  # Listentext nach PO-Wortlaut (A6)
+    assert (DQ_GRUENDE["fehlverhalten_hf"][0], "fehlverhalten_hf", erwartet) in eintraege
 
 
 def test_ergebnis_dq_mit_grund_speichert_grund(qtbot, conn):
@@ -1458,11 +1459,11 @@ def test_ergebnis_abbruchgrund_nach_punkten_behaelt_eingaben(qtbot, conn):
     assert tab.status(0) == (False, False)
     assert tab.punkte(0, "Flächensuche") == ("50", "30")
 
-    # DQ sperrt und leert weiterhin; danach kommt der gespeicherte (leere) Stand zurück.
+    # DQ sperrt und leert weiterhin; seit B4 (Marco 16.12.2026) kommen danach die getippten Punkte zurück.
     tab.status_setzen(0, dq=True)
-    assert tab.zelle_gesperrt(0, "Trümmerfeld")
+    assert tab.zelle_gesperrt(0, "Trümmerfeld") and tab.punkte(0, "Trümmerfeld") == ("", "")
     tab.status_setzen(0, dq=False)
-    assert tab.punkte(0, "Trümmerfeld") == ("", "")
+    assert tab.punkte(0, "Trümmerfeld") == ("55", "35")
 
 
 def test_ergebnis_abbruchliste_pfeiltaste_uebernimmt_nichts(qtbot, conn):
@@ -1827,6 +1828,136 @@ def test_ergebnis_abbruch_spalte_zeigt_den_ganzen_grund(qtbot, termin):
             desktop_darstellung._schrift_faktor = 1.0
 
 
+def test_ergebnis_dq_spalte_zeigt_den_grund_ganz(qtbot, termin):
+    """B9e (UX-Test 12/2026): In der Spalte „Disqualifiziert“ stand „Sozialverträglichk…“, auch bei großer
+    Schrift. Mit der Programmschrift zeigt die Zelle jetzt den Grund im PO-Wortlaut oder, wenn er nicht passt,
+    die Kurzform - nie mit „…“; die Tabelle passt weiter ohne Querscrollen. Ab 1600 px bei normaler Schrift
+    passt jeder Grund ganz."""
+    from PySide6.QtGui import QFontMetrics
+    from PySide6.QtWidgets import QStyleOptionViewItem
+
+    import desktop_darstellung
+    import desktop_gemeinsam
+    from shs_core import ABBRUCH_GRUENDE_2027, DQ_GRUENDE, TEILBEWERTUNG_ZUSATZ
+
+    conn, pfad = termin
+    for nr in range(1, 5):
+        _teilnehmer_anlegen(conn, nachname=f"T{nr}", startnummer=nr, art="DK", disziplin=None)
+    app = QApplication.instance()
+    schrift_vorher, stil_vorher = app.font(), app.styleSheet()
+    desktop_darstellung._programmschrift_anwenden(app)  # wie im echten Programm (breiter als die Systemschrift)
+    # Mit dem Stylesheet des Programms (Zellenabstand): ohne querscrollte die Tabelle bei 1280 px und „Sehr groß“
+    # nur im echten Programm, nachdem A6 die Abbruchgründe um „(Teilbewertung)“ verlängert hatte.
+    app.setStyleSheet(desktop_darstellung._erzeuge_qss())
+    tab = ErgebnisTab(conn)
+    qtbot.addWidget(tab)
+    tab.status_setzen(0, dq="sozialvertraeglichkeit")
+    tab.alle_speichern(meldungen=False)
+    tab.isMaximized = lambda: True  # „Sehr groß“ wirkt voll nur maximiert (R6)
+    platz = desktop_ergebnis_zellen._AbbruchDelegate.PLATZ_NEBEN_TEXT
+    try:
+        for breite, faktor in [(b, f) for b in (1280, 1366, 1600) for f in (1.0, 1.15, 1.3)]:
+            desktop_darstellung._schrift_faktor = faktor  # Normal, Groß, Sehr groß
+            tab.resize(breite, 700)
+            tab.show()
+            qtbot.waitExposed(tab)
+            tab._tabelle_pt = None
+            tab._spaltenbreiten_anpassen()
+            t = tab.tabelle
+            opt = QStyleOptionViewItem()
+            t.initViewItemOption(opt)
+            metrik = QFontMetrics(opt.font)
+            text_breite = t.columnWidth(desktop_gemeinsam._DQ_SPALTE) - platz
+            for code, (text, _) in DQ_GRUENDE.items():
+                kurz = desktop_ergebnis_zellen.DQ_KURZTEXTE[code]
+                assert metrik.horizontalAdvance(kurz) <= text_breite, (breite, faktor, kurz)
+                if (breite, faktor) == (1600, 1.0):
+                    assert metrik.horizontalAdvance(text) <= text_breite, text
+            # Abbruch: der Grund ohne „(Teilbewertung)“ (Kurzform der Zelle) passt immer.
+            abbruch_breite = t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) - platz
+            for text, _ in ABBRUCH_GRUENDE_2027.values():
+                kurz = text.removesuffix(TEILBEWERTUNG_ZUSATZ)
+                assert metrik.horizontalAdvance(kurz) <= abbruch_breite, (breite, faktor, kurz)
+            summe = sum(t.columnWidth(c) for c in range(t.columnCount()))
+            assert summe <= t.viewport().width(), (breite, faktor, summe, t.viewport().width())
+    finally:
+        desktop_darstellung._schrift_faktor = 1.0
+        app.setFont(schrift_vorher)
+        app.setStyleSheet(stil_vorher)
+
+
+def test_dq_zelle_zeigt_kurzform_wenn_der_grund_nicht_passt(qtbot):
+    """B9e: Passt der Grund nicht in die Zelle, zeichnet sie die Kurzform statt eines abgeschnittenen Textes."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QStyleOptionViewItem, QTableWidget
+
+    tabelle = QTableWidget(1, 1)
+    qtbot.addWidget(tabelle)
+    delegate = desktop_ergebnis_zellen._DqDelegate(tabelle)
+    tabelle.setItem(0, 0, desktop_ergebnis_zellen._DqItem("sozialvertraeglichkeit"))
+    gezeichnet = []
+    echt = QPainter.drawText
+
+    def merken(painter, *args):
+        gezeichnet.append(args[-1])
+        return echt(painter, *args)
+
+    for breite in (600, 10 + delegate.PLATZ_NEBEN_TEXT + tabelle.fontMetrics().horizontalAdvance("Sozialverträglichkeit")):
+        bild = QImage(breite, 30, QImage.Format_ARGB32)
+        painter = QPainter(bild)
+        opt = QStyleOptionViewItem()
+        opt.rect = QRect(0, 0, breite, 30)
+        opt.font = tabelle.font()
+        QPainter.drawText = merken
+        try:
+            delegate.paint(painter, opt, tabelle.model().index(0, 0))
+        finally:
+            QPainter.drawText = echt
+            painter.end()
+    from shs_core import DQ_GRUENDE
+    assert gezeichnet == [DQ_GRUENDE["sozialvertraeglichkeit"][0], "Sozialverträglichkeit"]
+
+
+def test_abbruch_zelle_laesst_teilbewertung_weg_wenn_der_grund_nicht_passt(qtbot):
+    """A6 (16.12.2026): Passt der Abbruchgrund mit „(Teilbewertung)“ nicht, zeichnet die Zelle ihn ohne den
+    Zusatz statt mit „…“ (die Spalte darf dafür schmaler werden, siehe test_ergebnis_dq_spalte_zeigt_den_grund_ganz)."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QStyleOptionViewItem, QTableWidget
+
+    from shs_core import TEILBEWERTUNG_ZUSATZ
+
+    tabelle = QTableWidget(1, 1)
+    qtbot.addWidget(tabelle)
+    delegate = desktop_ergebnis_zellen._AbbruchDelegate(tabelle)
+    item = desktop_ergebnis_zellen._AbbruchItem("fehlverhalten")
+    tabelle.setItem(0, 0, item)
+    voll = item.text()
+    assert voll.endswith(TEILBEWERTUNG_ZUSATZ)
+    kurz = voll.removesuffix(TEILBEWERTUNG_ZUSATZ)
+    gezeichnet = []
+    echt = QPainter.drawText
+
+    def merken(painter, *args):
+        gezeichnet.append(args[-1])
+        return echt(painter, *args)
+
+    for breite in (900, 10 + delegate.PLATZ_NEBEN_TEXT + tabelle.fontMetrics().horizontalAdvance(kurz)):
+        bild = QImage(breite, 30, QImage.Format_ARGB32)
+        painter = QPainter(bild)
+        opt = QStyleOptionViewItem()
+        opt.rect = QRect(0, 0, breite, 30)
+        opt.font = tabelle.font()
+        QPainter.drawText = merken
+        try:
+            delegate.paint(painter, opt, tabelle.model().index(0, 0))
+        finally:
+            QPainter.drawText = echt
+            painter.end()
+    assert gezeichnet == [voll, kurz]
+
+
 def test_ergebnis_klick_in_die_dq_zelle_oeffnet_auswahl(qtbot, conn):
     """PO5: Der erste Klick in „Disqualifiziert“ öffnet die Auswahl (wie beim Abbruch), ohne
     schon etwas zu setzen."""
@@ -2170,7 +2301,8 @@ def test_ergebnis_abbruchgruende_nach_datum(qtbot, conn):
     set_veranstaltung(conn, verein="SGV", datum="2027-01-02")
     tab.aktualisieren()
     assert angeboten() == ["kein Abbruch", *(text for text, _ in ABBRUCH_GRUENDE_2027.values())]
-    _abbruch_auswahl(qtbot, tab, 0, "Fehlverhalten")
+    fehlverhalten = ABBRUCH_GRUENDE_2027["fehlverhalten"][0]  # Listentext nach PO-Wortlaut (A6)
+    _abbruch_auswahl(qtbot, tab, 0, fehlverhalten)
     assert tab.abbruch_grund(0) == "fehlverhalten"
     assert tab.tabelle.item(0, _ABBRUCH_SPALTE).toolTip() == ABBRUCH_GRUENDE_2027["fehlverhalten"][1]
     tab.punkte_eintragen(0, "Flächensuche", suche=30, anzeige=10)
@@ -2181,14 +2313,18 @@ def test_ergebnis_abbruchgruende_nach_datum(qtbot, conn):
 
     tab.aktualisieren()
     assert tab.abbruch_grund(0) == "fehlverhalten"
-    assert tab.tabelle.item(0, _ABBRUCH_SPALTE).text() == "Fehlverhalten"
-    assert tab.tabelle.item(0, _STATUS_SPALTE).toolTip() == "gespeichert: Abbruch: Fehlverhalten"
+    assert tab.tabelle.item(0, _ABBRUCH_SPALTE).text() == fehlverhalten
+    # A6 (Marco 16.12.2026): Zelle und Auswahl mit „(Teilbewertung)“, der Statustext ohne den Zusatz.
+    from shs_core import TEILBEWERTUNG_ZUSATZ
+    assert tab.tabelle.item(0, _STATUS_SPALTE).toolTip() == (
+        f"gespeichert: Abbruch: {fehlverhalten.removesuffix(TEILBEWERTUNG_ZUSATZ)}")
+    assert "Teilbewertung" not in tab.tabelle.item(0, _STATUS_SPALTE).toolTip()
 
     # Datum nachträglich vor den Stichtag gelegt: der gespeicherte Grund bleibt sichtbar und wählbar.
     set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
     tab.aktualisieren()
     assert tab.abbruch_grund(0) == "fehlverhalten"
-    assert "Fehlverhalten" in angeboten()
+    assert fehlverhalten in angeboten()
 
 
 def test_ergebnis_dq_gilt_ab_neuer_po_fuer_alle_starts_des_hundes(qtbot, conn):
@@ -2241,6 +2377,222 @@ def test_ergebnis_dq_ruecknahme_nennt_zurueckgezogenen_start(qtbot, conn):
     tab.punkte_eintragen(tab.zeile_von(erster), "Flächensuche", suche=50, anzeige=30)
     tab.alle_speichern(meldungen=False)
     assert "Weiter disqualifiziert" not in tab.status_label.text()
+
+
+def test_ergebnis_dq_ruecknahme_nennt_teilnehmenden_start(qtbot, conn, monkeypatch):
+    """A1 (UX-Test 12/2026): Nach der Rücknahme nennt der Desktop wie das Web auch einen teilnehmenden Start
+    desselben Hundes, der disqualifiziert bleibt - in der Statuszeile und als Meldung. Nimmt dasselbe Speichern
+    beide Starts zurück, gibt es keinen Hinweis."""
+    from db import get_ergebnis, setze_ergebnis_status
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    assert setze_ergebnis_status(conn, erster, True, False) == [zweiter]
+    infos = meldungen_sammeln(monkeypatch, "information", merke="titel_text")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.alle_speichern()
+    assert get_ergebnis(conn, zweiter)["disqualifiziert"]
+    satz = ("Weiter disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld). Die Rücknahme gilt nur für "
+            "diesen Start; bei Bedarf dort einzeln zurücknehmen.")
+    assert satz in tab.status_label.text()
+    assert infos == [("Disqualifikation", satz)]
+
+    # Beide Starts im selben Speichern zurückgenommen (der erste wieder disqualifiziert, dann beide zurück).
+    setze_ergebnis_status(conn, erster, True, False)
+    tab.aktualisieren()
+    infos.clear()
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.status_setzen(tab.zeile_von(zweiter), dq=False)
+    tab.alle_speichern()
+    assert "Weiter disqualifiziert" not in tab.status_label.text()
+    assert infos == []
+
+
+def test_ergebnis_dq_ruecknahme_vor_teilfehler_wird_genannt(qtbot, conn, monkeypatch):
+    """A1 (Verifikation): Ohne Sammelmodus bleibt eine Rücknahme vor dem Datenbankfehler gespeichert; der weiter
+    disqualifizierte Start steht dann in der Statuszeile und im Fehlerfenster (kein zweites Fenster)."""
+    from db import get_ergebnis, setze_ergebnis_status
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
+    setze_ergebnis_status(conn, erster, True, False)
+    fehlerfenster = []
+    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda _p, _e, text: fehlerfenster.append(text))
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.status_setzen(tab.zeile_von(anderer), abbruch=True)
+    echt = desktop_ergebnis_speichern.setze_ergebnis_status
+
+    def anderer_scheitert(conn_, tid, *args, **kwargs):
+        if tid == anderer:
+            _schreibfehler()
+        return echt(conn_, tid, *args, **kwargs)
+
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", anderer_scheitert)
+    tab.alle_speichern()
+    assert not get_ergebnis(conn, erster)["disqualifiziert"]
+    assert get_ergebnis(conn, zweiter)["disqualifiziert"]
+    satz = "Weiter disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld)."
+    assert satz in tab.status_label.text()
+    assert len(fehlerfenster) == 1 and satz in fehlerfenster[0] and infos == []
+
+
+def test_ergebnis_dq_ruecknahme_teilnehmend_kein_hinweis_nach_rollback_und_alter_po(qtbot, conn, monkeypatch):
+    """A1: Kein Hinweis auf weiter disqualifizierte Starts, wenn das Speichern scheitert, und nicht nach alter PO."""
+    from db import get_ergebnis, setze_ergebnis_status
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
+    setze_ergebnis_status(conn, erster, True, False)
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 1)
+    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *a, **k: None)
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.status_setzen(tab.zeile_von(anderer), abbruch=True)
+    echt = desktop_ergebnis_speichern.setze_ergebnis_status
+
+    def anderer_scheitert(conn_, tid, *args, **kwargs):
+        if tid == anderer:
+            _schreibfehler()
+        return echt(conn_, tid, *args, **kwargs)
+
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", anderer_scheitert)
+    tab.alle_speichern()
+    assert get_ergebnis(conn, erster)["disqualifiziert"]
+    assert "Weiter disqualifiziert" not in tab.status_label.text() and infos == []
+
+    # Alte PO: beide Starts von Hand disqualifiziert, einer zurückgenommen - kein Hinweis.
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", echt)
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-12")
+    setze_ergebnis_status(conn, zweiter, True, False)
+    tab.aktualisieren()
+    tab.status_setzen(tab.zeile_von(erster), dq=False)
+    tab.alle_speichern()
+    assert not get_ergebnis(conn, erster)["disqualifiziert"] and get_ergebnis(conn, zweiter)["disqualifiziert"]
+    assert "Weiter disqualifiziert" not in tab.status_label.text() and infos == []
+
+
+def test_ergebnis_dq_uebertrag_als_meldung(qtbot, conn, monkeypatch):
+    """B4 (UX-Test 12/2026): Der Übertrag der DQ auf weitere Starts erscheint auch als Meldung. Steht im selben
+    Speichern ein Eingabefehler (zu hoher Wert), stehen beide in EINEM Fenster - die Fehlermeldung lenkte vom
+    Übertrag ab -, mit dem Rat, beim Richter nachzufragen (B9e). dq_meldung=False (Demo) zeigt kein Fenster."""
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
+    andere = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, nachname="Lotte", rufname_hund="Rex")
+    infos = meldungen_sammeln(monkeypatch, "information", merke="titel_text")
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(tab.zeile_von(erster), dq="sozialvertraeglichkeit")
+    tab.alle_speichern()
+    satz = "Auch disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld)."
+    assert infos == [("Disqualifikation", satz)] and warnungen == []
+
+    # Neu disqualifiziert und zugleich ein zu hoher Wert: eine Warnung mit beidem.
+    from db import setze_ergebnis_status
+    setze_ergebnis_status(conn, erster, False, False)
+    setze_ergebnis_status(conn, tab.teilnehmer_der_zeile(1)["id"], False, False)
+    tab.aktualisieren()
+    infos.clear()
+    tab.status_setzen(tab.zeile_von(erster), dq=True)
+    tab.punkte_eintragen(tab.zeile_von(andere), "Trümmerfeld", suche=65, anzeige=30)
+    tab.alle_speichern()
+    assert infos == []
+    (warnung,) = warnungen
+    assert "Suche höchstens 60 Punkte (eingegeben: 65)" in warnung
+    assert "bitte beim Richter nachfragen" in warnung
+    assert "Zur Disqualifikation:\n" + satz in warnung
+
+    # Demo: kein Fenster, die Statuszeile nennt den Übertrag weiter.
+    setze_ergebnis_status(conn, erster, False, False)
+    setze_ergebnis_status(conn, tab.teilnehmer_der_zeile(1)["id"], False, False)
+    tab.aktualisieren()
+    warnungen.clear()
+    tab.status_setzen(tab.zeile_von(erster), dq=True)
+    tab.alle_speichern(dq_meldung=False)
+    assert infos == [] and warnungen == []
+    assert satz in tab.status_label.text()
+
+
+def test_ergebnis_zu_hoch_rat_richter_nachfragen(qtbot, conn):
+    """B9e (UX-Test 12/2026): Beim zu hohen Wert rät der rote Hinweis, beim Richter nachzufragen."""
+    _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(0, "Flächensuche", suche=30, anzeige=41)
+    assert "bitte beim Richter nachfragen" in tab.zu_hoch_label.text()
+
+
+def test_ergebnis_dq_mit_punkten_fragt_vorher(qtbot, conn, monkeypatch):
+    """B4 (UX-Test 12/2026, Marco 16.12.2026): Wer „Disqualifiziert“ wählt, während Punkte in der Zeile stehen,
+    wird gefragt (Vorgabe „Nein“). „Nein“ lässt Zelle und Punkte stehen; ohne Punkte und über status_setzen
+    (Demo, Übertrag) keine Frage."""
+    _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2, rufname_hund="Rex")
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, QMessageBox.Yes, merke="args")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(0, "Flächensuche", suche=47, anzeige=33)
+
+    _abbruch_auswahl(qtbot, tab, 0, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
+    assert len(fragen) == 1
+    _, titel, text, _, vorgabe = fragen[0]
+    assert titel == "Disqualifizieren" and vorgabe == QMessageBox.No
+    assert text == ("Die eingetragenen Punkte (Flächensuche 47/33) werden bei einer Disqualifikation nicht gewertet. "
+                    "Nimmst du die Disqualifikation zurück, zählen sie wieder. Disqualifizieren?")
+    assert tab.dq_grund(0) is None
+    assert tab.punkte(0, "Flächensuche") == ("47", "33") and not tab.zelle_gesperrt(0, "Flächensuche")
+
+    _abbruch_auswahl(qtbot, tab, 0, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
+    assert len(fragen) == 2
+    assert tab.dq_grund(0) == "ohne_grund" and tab.zelle_gesperrt(0, "Flächensuche")
+
+    _abbruch_auswahl(qtbot, tab, 1, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)  # ohne Punkte
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50)
+    tab.status_setzen(1, dq=False)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50)
+    tab.status_setzen(1, dq=True)  # über die Schnittstelle: keine Frage
+    assert len(fragen) == 2 and tab.dq_grund(1) == "ohne_grund"
+
+
+def test_ergebnis_dq_merkt_getippte_punkte_bis_zum_speichern(qtbot, conn, monkeypatch):
+    """B4 (Marco 16.12.2026, „Getippte Punkte merken“): Getippte, noch nicht gespeicherte Punkte kommen bei der
+    Rücknahme der DQ vor dem Speichern wieder. Gespeichert wird bei DQ ohne sie; danach bringt die Rücknahme
+    den gespeicherten Stand zurück (wie bisher)."""
+    from db import get_ergebnis
+
+    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
+    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2, rufname_hund="Rex")
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(0, "Flächensuche", suche=47, anzeige=33)
+    _abbruch_auswahl(qtbot, tab, 0, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
+    assert tab.zelle_gesperrt(0, "Flächensuche") and tab.punkte(0, "Flächensuche") == ("", "")
+    _abbruch_auswahl(qtbot, tab, 0, "nicht disqualifiziert", spalte=_DQ_SPALTE)
+    assert tab.punkte(0, "Flächensuche") == ("47", "33") and tab.zeile_ungespeichert(0)
+
+    # Mit DQ gespeichert: ohne die getippten Punkte; die Rücknahme danach bringt den gespeicherten Stand.
+    _abbruch_auswahl(qtbot, tab, 0, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
+    tab.alle_speichern(meldungen=False)
+    e = get_ergebnis(conn, erster)
+    assert e["disqualifiziert"] and e["suche_flaechensuche"] is None
+    _abbruch_auswahl(qtbot, tab, 0, "nicht disqualifiziert", spalte=_DQ_SPALTE)
+    assert tab.punkte(0, "Flächensuche") == ("", "")
+
+    # Gespeicherte Punkte kommen wie bisher zurück.
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
+    tab.alle_speichern(meldungen=False)
+    _abbruch_auswahl(qtbot, tab, 1, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
+    tab.alle_speichern(meldungen=False)
+    assert get_ergebnis(conn, zweiter)["disqualifiziert"]
+    _abbruch_auswahl(qtbot, tab, 1, "nicht disqualifiziert", spalte=_DQ_SPALTE)
+    assert tab.punkte(1, "Trümmerfeld") == ("50", "30")
 
 
 def test_ergebnis_dq_ruecknahme_alte_po_ohne_hinweis(qtbot, conn):
@@ -2388,8 +2740,10 @@ def test_ergebnis_dq_gescheitertes_sammelspeichern_setzt_mit_disqualifizierte_ze
 
 def test_dq_bezeichnung_zeigt_den_kurzen_namen_des_grundes():
     """Mutationsprüfung 15.12.2026: die Zelle zeigt den kurzen Namen, nicht die Erklärung (Tooltip)."""
-    assert desktop_ergebnis_zellen._dq_bezeichnung("sozialvertraeglichkeit") == "Sozialverträglichkeit"
-    assert desktop_ergebnis_zellen._dq_bezeichnung("fehlverhalten_hf") == "Fehlverhalten HF"
+    from shs_core import DQ_GRUENDE  # Listentexte nach PO-Wortlaut (A6)
+    assert desktop_ergebnis_zellen._dq_bezeichnung("sozialvertraeglichkeit") == DQ_GRUENDE["sozialvertraeglichkeit"][0]
+    assert desktop_ergebnis_zellen._dq_bezeichnung("fehlverhalten_hf") == DQ_GRUENDE["fehlverhalten_hf"][0]
+    assert DQ_GRUENDE["sozialvertraeglichkeit"][0] != DQ_GRUENDE["sozialvertraeglichkeit"][1]  # nicht der Eintrag
     assert desktop_ergebnis_zellen._dq_bezeichnung("ohne_grund") == "ja"
     assert desktop_ergebnis_zellen._dq_bezeichnung(None) == ""
 

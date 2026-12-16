@@ -428,14 +428,38 @@ class TestGruendeAbbruchDq(unittest.TestCase):
         self.assertIsNone(dq_code({"disqualifiziert": 1, "dq_grund": "unbekannt"}))
         self.assertIsNone(dq_code({"disqualifiziert": 1}))
 
+    def test_abbruch_statustext_ohne_teilbewertung(self):
+        """A6 (Marco 16.12.2026): Status- und Berichtstexte setzen den Grund selbst in Klammern, deshalb ohne
+        „(Teilbewertung)“; die Auswahlliste behält den Zusatz. Andere Gründe bleiben unverändert."""
+        from shs_core import abbruch_statustext
+
+        self.assertEqual(abbruch_statustext("fehlverhalten"), "Fehlverhalten des Hundes/Hundeführers")
+        self.assertTrue(abbruch_listentext("fehlverhalten").endswith("(Teilbewertung)"))
+        self.assertIsNone(abbruch_statustext(None))
+        self.assertIsNone(abbruch_statustext("unbekannt"))
+        for code in ABBRUCH_GRUENDE:
+            self.assertEqual(abbruch_statustext(code), abbruch_listentext(code))
+
     def test_abbruch_listentext(self):
         self.assertIsNone(abbruch_listentext(None))
         self.assertIsNone(abbruch_listentext("unbekannt"))
-        self.assertEqual(abbruch_listentext("fehlverhalten"), "Fehlverhalten")
+        self.assertEqual(abbruch_listentext("fehlverhalten"), "Fehlverhalten des Hundes/Hundeführers (Teilbewertung)")
         for code, (text, _eintrag) in ABBRUCH_GRUENDE.items():
             self.assertEqual(abbruch_listentext(code), text)
         for code, (text, _eintrag) in ABBRUCH_GRUENDE_2027.items():
             self.assertEqual(abbruch_listentext(code), text)
+
+    def test_listentexte_nach_po_wortlaut(self):
+        """A6 (Marco 16.12.2026): Auswahltexte nach PO-Wortlaut, Codes und Einträge unverändert."""
+        self.assertEqual({code: texte[0] for code, texte in DQ_GRUENDE.items()},
+                         {"sozialvertraeglichkeit": "Mangelhafte Sozialverträglichkeit",
+                          "fehlverhalten_hf": "Unsportliches Verhalten des Hundeführers"})
+        self.assertEqual({code: texte[1] for code, texte in DQ_GRUENDE.items()},
+                         {"sozialvertraeglichkeit": "Disqualifikation wegen mangelhafter Sozialverträglichkeit",
+                          "fehlverhalten_hf": "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers"})
+        self.assertEqual(ABBRUCH_GRUENDE_2027["fehlverhalten"],
+                         ("Fehlverhalten des Hundes/Hundeführers (Teilbewertung)",
+                          "Abbruch wegen Fehlverhalten des Hundes/Hundeführers"))
 
     def test_dq_eintrag_nach_po(self):
         """QS-Befund 15.12.2026: vor dem Stichtag der Eintrag der bisherigen PO, ab dann der neuen."""

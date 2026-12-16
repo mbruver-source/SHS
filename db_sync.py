@@ -21,7 +21,7 @@ from db_ergebnisse import (
     setze_skizze,
     skizzen_spalten,
 )
-from shs_core import ABBRUCH_GRUENDE_NUR_NEU, ALLE_ABBRUCH_CODES, DQ_GRUENDE, abbruch_code, abbruch_listentext, dq_code
+from shs_core import ABBRUCH_GRUENDE_NUR_NEU, ALLE_ABBRUCH_CODES, DQ_GRUENDE, abbruch_code, abbruch_statustext, dq_code
 from db_stamm import (
     add_teilnehmer,
     get_veranstaltung,
@@ -76,7 +76,25 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
     ziel_conn sollte auf ein leeres Schema/eine leere Datenbank zeigen (z. B. direkt nach
     erstelle_termin_postgres()) - vorhandene Teilnehmer dort werden NICHT gelöscht, die
     kopierten kommen einfach hinzu. Liefert die Zuordnung alte Teilnehmer-ID (in
-    quelle_conn) -> neue Teilnehmer-ID (in ziel_conn)."""
+    quelle_conn) -> neue Teilnehmer-ID (in ziel_conn).
+
+    L6 (Lasttest 12/2026, Marco 16.12.2026): alles in EINER Transaktion mit einem Commit am Ende, ganz oder
+    gar nicht. Vorher committete jeder Teilnehmer, jedes Ergebnis und jeder Status einzeln (1929 Commits bei
+    1000 Meldungen). Bei einem Fehler wird die Transaktion in ziel_conn zurückgerollt und der Fehler
+    weitergereicht; im Ziel bleibt dann nichts von diesem Aufruf."""
+    try:
+        id_zuordnung = _kopiere_termin_daten_ohne_commit(quelle_conn, ziel_conn)
+        ziel_conn.commit()
+    except BaseException:
+        with suppress(Exception):
+            ziel_conn.rollback()
+        raise
+    return id_zuordnung
+
+
+def _kopiere_termin_daten_ohne_commit(quelle_conn, ziel_conn) -> dict[int, int]:
+    """Der eigentliche Kopiervorgang von kopiere_termin_daten(), ohne Commit (jeder Schreibaufruf mit
+    commit=False)."""
     veranstaltung = get_veranstaltung(quelle_conn)
     if veranstaltung:
         set_veranstaltung(
@@ -106,6 +124,7 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
             lr_abrechnung=veranstaltung.get("lr_abrechnung"),
             checkliste=veranstaltung.get("checkliste"),
             checkliste_eigene=veranstaltung.get("checkliste_eigene"),
+            commit=False,
         )
 
     id_zuordnung: dict[int, int] = {}
@@ -133,7 +152,7 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
             halter_mitgliedsverein=alt.get("halter_mitgliedsverein"),
             halter_mitgliedsnummer=alt.get("halter_mitgliedsnummer"), halter_lu_nr=alt.get("halter_lu_nr"),
         )
-        neue_id = add_teilnehmer(ziel_conn, neu)
+        neue_id = add_teilnehmer(ziel_conn, neu, commit=False)
         id_zuordnung[alt["id"]] = neue_id
 
         alte_ergebnisse = get_ergebnis(quelle_conn, alt["id"])
@@ -141,7 +160,7 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
             for disziplin, (spalte_suche, spalte_anzeige) in DISZIPLIN_SPALTEN.items():
                 suche, anzeige = alte_ergebnisse[spalte_suche], alte_ergebnisse[spalte_anzeige]
                 if suche is not None or anzeige is not None:
-                    eintragen_ergebnis(ziel_conn, neue_id, disziplin, suche, anzeige)
+                    eintragen_ergebnis(ziel_conn, neue_id, disziplin, suche, anzeige, commit=False)
             # Disqualifikation/Abbruch (inkl. Grund) mitnehmen (Marco 18.11.2026): nach dem Export ist das
             # Web der führende Stand, ein hier fehlender Status würde sonst beim Zurückholen zurückgenommen.
             if alte_ergebnisse.get("disqualifiziert") or alte_ergebnisse.get("abbruch"):
@@ -149,20 +168,31 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
                     ziel_conn, neue_id, bool(alte_ergebnisse.get("disqualifiziert")),
                     bool(alte_ergebnisse.get("abbruch")), abbruch_grund=abbruch_code(alte_ergebnisse),
                     dq_grund=dq_code(alte_ergebnisse), weitergeben=False,  # Stand 1:1, ohne PO3-Weitergabe
+                    commit=False,
                 )
             # Notizen zum Bewertungsbogen mitnehmen (Marco 18.11.2026), aus demselben Grund wie der Status.
             for disziplin, spalte in NOTIZ_SPALTEN.items():
                 if alte_ergebnisse.get(spalte):
-                    setze_notiz(ziel_conn, neue_id, disziplin, alte_ergebnisse[spalte])
+                    setze_notiz(ziel_conn, neue_id, disziplin, alte_ergebnisse[spalte], commit=False)
             # Skizzen-Angaben (B21, Marco 05.12.2026) ebenso. Werte außerhalb der LK (Teilnehmer danach
-            # umgestuft) werden nicht mitgenommen, damit das Veröffentlichen nicht scheitert.
+            # umgestuft) werden nicht mitgenommen, damit das Veröffentlichen nicht scheitert. Vorher prüfen
+            # statt den ValueError von setze_skizze abzufangen: Dessen _mit_rollback würde sonst die ganze
+            # offene Transaktion (L6) zurückrollen.
             for disziplin in POSITION_SPALTEN:
                 werte = [alte_ergebnisse.get(s) for s in skizzen_spalten(disziplin)]
-                if any(w is not None for w in werte):
-                    with suppress(ValueError):
-                        setze_skizze(ziel_conn, neue_id, disziplin, *werte)
+                if any(w is not None for w in werte) and _skizze_gueltig(disziplin, alt["stufe"], werte):
+                    setze_skizze(ziel_conn, neue_id, disziplin, *werte, commit=False)
 
     return id_zuordnung
+
+
+def _skizze_gueltig(disziplin: str, stufe, werte: list) -> bool:
+    """Passen die Skizzen-Angaben zur LK (pruefe_skizze)? Für kopiere_termin_daten (L6)."""
+    try:
+        pruefe_skizze(disziplin, stufe, *werte)
+    except ValueError:
+        return False
+    return True
 
 def exportiere_termin_nach_postgres(sqlite_conn: sqlite3.Connection, postgres_conn) -> TerminInfoPostgres:
     """Veröffentlicht einen bestehenden SQLite-Termin (Desktop) als neuen, eigenständigen
@@ -187,14 +217,12 @@ def exportiere_termin_nach_postgres(sqlite_conn: sqlite3.Connection, postgres_co
     try:
         kopiere_termin_daten(sqlite_conn, postgres_conn)
     except Exception:
-        # kopiere_termin_daten() committet über add_teilnehmer()/eintragen_ergebnis() PRO
-        # TEILNEHMER einzeln (diese beiden Funktionen committen selbst - so gewollt für den
-        # normalen Desktop-Einzelbetrieb, siehe dortige Kommentare). Bricht das Kopieren
-        # mittendrin ab, sind dadurch bereits mehrere Teilnehmer committet - ein echtes
-        # Rollback des bisher Kopierten ist an dieser Stelle also nicht mehr möglich.
-        # Stattdessen KOMPENSIERENDE Bereinigung: den gerade erst angelegten, dadurch nur
-        # teilweise befüllten Termin komplett wieder entfernen, statt ihn als scheinbar
-        # vollständigen Termin in der Web-Terminauswahl stehen zu lassen (siehe Fund
+        # kopiere_termin_daten() schreibt seit L6 (Lasttest 12/2026) in einer Transaktion und
+        # rollt sie bei einem Fehler selbst zurück; vorher committete es je Teilnehmer. Das neue
+        # Schema hat erstelle_termin_postgres() aber schon committet. Deshalb weiterhin
+        # KOMPENSIERENDE Bereinigung: den gerade erst angelegten, leeren bzw. (bei einem Fehler
+        # im Commit selbst) unvollständigen Termin komplett wieder entfernen, statt ihn als
+        # scheinbar vollständigen Termin in der Web-Terminauswahl stehen zu lassen (siehe Fund
         # "Postgres-Export nicht atomar", Codeprüfung 21.09.). Die ursprüngliche Exception
         # wird danach unverändert weitergereicht, damit der Aufrufer (sync_termin.py/
         # app_web.py) den Fehlschlag wie bisher meldet.
@@ -269,7 +297,8 @@ def _status_text(disqualifiziert: bool, abbruch: bool, grund, dq_grund=None) -> 
     if disqualifiziert:
         teile.append("disqualifiziert" + (f" ({DQ_GRUENDE[dq_grund][0]})" if dq_grund in DQ_GRUENDE else ""))
     if abbruch:
-        text = abbruch_listentext(grund) if grund in ALLE_ABBRUCH_CODES else None
+        # ohne „(Teilbewertung)“, sonst doppelte Klammern (A6, Marco 16.12.2026)
+        text = abbruch_statustext(grund) if grund in ALLE_ABBRUCH_CODES else None
         teile.append("Abbruch" + (f" ({text})" if text else ""))
     return " und ".join(teile) or "ohne Status"
 

@@ -16,7 +16,20 @@
      kräftigem Rahmen in Tinte und Ziffern gleicher Breite, auch draußen in der Sonne gut lesbar. */
   .bogen-punkte input[type=number] { font-size: 1.9em; font-weight: 600; text-align: center;
                                      border: 2px solid var(--text); font-variant-numeric: tabular-nums; }
-  .bogen-punkte input[readonly] { background: var(--grau-hell); color: var(--gedaempft); border-color: var(--rand); }
+  /* UX-Test Web 12/2026 (W11): gesperrt sind die Punkte wie auf der Einzelseite (Funktionstest B2) nur per
+     CSS, solange „Disqualifiziert“ angehakt ist (alte PO: auch bei „Abbruch ohne Grund“) - ohne `readonly`,
+     damit Rücknahme und neue Punkte in EINEM Speichern gehen. Der Server ignoriert Punkte eines gesperrten
+     Starts und sagt das (app_web.bewertungsbogen). Browser ohne :has() zeigen die Felder offen. */
+  form.bogen:has(input[name^=dq_]:checked) .bogen-punkte input{% if not neue_po %},
+  form.bogen:has(select[name^=abbruch_] option[value=ohne_grund]:checked) .bogen-punkte input{% endif %} {
+    background: var(--grau-hell); color: var(--gedaempft); border-color: var(--rand); pointer-events: none;
+  }
+  /* Der Hinweis dazu folgt dem Häkchen; ohne :has() gilt der gespeicherte Stand (Klasse versteckt). */
+  .sperr-hinweis.versteckt { display: none; }
+  form.bogen:has(input[name^=dq_]:checked) .sperr-hinweis-dq { display: block; }
+  form.bogen:not(:has(input[name^=dq_]:checked)) .sperr-hinweis-dq { display: none; }
+  form.bogen:has(select[name^=abbruch_] option[value=ohne_grund]:checked) .sperr-hinweis-ohne-grund { display: block; }
+  form.bogen:not(:has(select[name^=abbruch_] option[value=ohne_grund]:checked)) .sperr-hinweis-ohne-grund { display: none; }
   textarea.notiz { font: inherit; padding: 0.55em; border: 1px solid var(--rand); border-radius: 4px;
                    background: var(--karte); color: var(--text); width: 100%; box-sizing: border-box; min-height: 6em; }
   .bogen-gesamt { border: 2px solid var(--grau-rand); border-radius: 6px; padding: 0.8em 1em; margin: 1em 0; }
@@ -68,7 +81,7 @@
 {% if zeile.fehler %}<div class="fehler" role="alert">Es wurde nichts gespeichert: {{ zeile.fehler }}</div>{% endif %}
 {% if zeile.konflikt %}<div class="fehler warnung" role="alert">{{ zeile.konflikt | join(' ') }}</div>{% endif %}
 
-<form class="karte" method="post" action="{{ speichern_url }}">
+<form class="karte bogen" method="post" action="{{ speichern_url }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   {# Versteckte Felder mit dem beim Laden sichtbaren Stand: Grundlage des Lost-Update-Schutzes
      (siehe app_web.bewertungsbogen) - unveränderte Werte werden beim Speichern nicht angefasst. #}
@@ -76,21 +89,29 @@
   <input type="hidden" name="geladen_notiz_{{ zeile.id }}" value="{{ notiz_geladen }}">
 
   <h2 class="ohne-abstand">Bewertung {{ disziplin }}</h2>
-  {# Verleitungs-Hinweis wie auf dem Papierbogen (B21; LK 1 hat keinen). #}
-  {% if verleitung %}<p class="verleitung">{{ verleitung }}</p>{% endif %}
+  {# Verleitungs-Hinweis wie auf dem Papierbogen (B21; LK 1 hat keinen - UX-Test Web 12/2026, W9: das steht
+     jetzt auch da, damit niemand einen fehlenden Text vermutet). #}
+  {% if verleitung %}<p class="verleitung">{{ verleitung }}</p>
+  {% elif teilnehmer.stufe == 1 %}<p class="verleitung">LK 1: keine Verleitungen</p>{% endif %}
   <div class="bogen-punkte">
     <div>
       <label for="suche">Suchleistung – Punktzahl (0-{{ suche_max }})</label>
-      {{ b.zahlenfeld("suche", "suche_" ~ disziplin ~ "_" ~ zeile.id, suche_max, punkte.suche, "hinweis-suche",
-                      zeile.gesperrt) }}
+      {{ b.zahlenfeld("suche", "suche_" ~ disziplin ~ "_" ~ zeile.id, suche_max, punkte.suche, "hinweis-suche") }}
     </div>
     <div>
       <label for="anzeige">Anzeige – Punktzahl (0-{{ anzeige_max }})</label>
-      {{ b.zahlenfeld("anzeige", "anzeige_" ~ disziplin ~ "_" ~ zeile.id, anzeige_max, punkte.anzeige, "hinweis-anzeige",
-                      zeile.gesperrt) }}
+      {{ b.zahlenfeld("anzeige", "anzeige_" ~ disziplin ~ "_" ~ zeile.id, anzeige_max, punkte.anzeige, "hinweis-anzeige") }}
     </div>
   </div>
-  {% if zeile.gesperrt %}<p><small>Die Punkte werden zurzeit nicht gewertet und beim Speichern nicht verändert.</small></p>{% endif %}
+  {# W11: Hinweise zur Sperre, sichtbar je nach Häkchen bzw. Auswahl (CSS oben). #}
+  <p class="sperr-hinweis sperr-hinweis-dq{% if not zeile.dq %} versteckt{% endif %}"><small>Die Punkte werden zurzeit
+    nicht gewertet und beim Speichern nicht verändert. Zum Eintragen von Punkten das Häkchen bei „Disqualifiziert“
+    entfernen; Rücknahme und Punkte werden dann zusammen gespeichert.</small></p>
+  {% if not neue_po %}
+  <p class="sperr-hinweis sperr-hinweis-ohne-grund{% if zeile.dq or zeile.abbruch != 'ohne_grund' %} versteckt{% endif %}"><small>Die
+    Punkte werden zurzeit nicht gewertet und beim Speichern nicht verändert. Zum Eintragen von Punkten einen Grund
+    für den Abbruch wählen.</small></p>
+  {% endif %}
 
   <div class="status-auswahl">
     <label class="dq"><input type="checkbox" name="dq_{{ zeile.id }}" value="1"{% if zeile.dq %} checked{% endif %}> Disqualifiziert</label>
@@ -153,10 +174,16 @@
   <div class="bogen-knoepfe">
     <div class="naechster">
       <button type="submit" name="weiter" value="naechster" aria-describedby="naechster-hinweis">Speichern, nächster Start</button>
-      <p class="naechster-hinweis" id="naechster-hinweis">{% if naechster %}Danach: {% if naechster.startnummer %}Start-Nr. {{ naechster.startnummer }}, {% endif %}{{ naechster.nachname }}, {{ naechster.vorname }} ({{ naechster.rufname_hund }}){% else %}Das ist der letzte Start in dieser Disziplin - danach geht es zurück {{ zurueck_ziel }}.{% endif %}</p>
+      {# W8 (UX-Test Web 12/2026): ein schon erledigter nächster Start ist gekennzeichnet. #}
+      <p class="naechster-hinweis" id="naechster-hinweis">{% if naechster %}Danach: {% if naechster.startnummer %}Start-Nr. {{ naechster.startnummer }}, {% endif %}{{ naechster.nachname }}, {{ naechster.vorname }} ({{ naechster.rufname_hund }}){% if naechster_zusatz %} – {{ naechster_zusatz }}{% endif %}{% else %}Das ist der letzte Start in dieser Disziplin - danach geht es zurück {{ zurueck_ziel }}.{% endif %}</p>
     </div>
     <button type="submit" name="weiter" value="tabelle" class="knopf-sekundaer">Speichern und zurück {{ zurueck_ziel }}</button>
     <button type="submit" name="weiter" value="bogen" class="knopf-sekundaer">Nur speichern</button>
+    {# W8: beim Dreikampf die beiden anderen Disziplinen desselben Hundes - als Absendeknöpfe, die vorher
+       speichern (wie „Bogen“ in der Tabelle, C3); sie stehen hinter dem Hauptknopf (Eingabetaste). #}
+    {% for d in andere_disziplinen %}
+    <button type="submit" name="weiter" value="disziplin:{{ d }}" class="knopf-sekundaer">Speichern, weiter mit {{ d }}</button>
+    {% endfor %}
   </div>
   <p class="abbrechen"><a href="{{ tabelle_url }}">Abbrechen / Zurück (ohne Speichern)</a></p>
 </form>
@@ -164,8 +191,12 @@
 <div class="karte bogen-gesamt" aria-live="polite">
   <p>Gesamtpunktzahl {{ disziplin }}:
     <strong>{% if zusammenfassung.gesamt is not none %}{{ zusammenfassung.gesamt }}{% else %}–{% endif %}</strong>
-    {% if zusammenfassung.gesamt is none %}<small>(sobald Suche und Anzeige gespeichert sind)</small>{% endif %}</p>
+    {#- W12 (UX-Test Web 12/2026): bei Disqualifikation stehen die Punkte da, zählen aber nicht. #}
+    {% if zusammenfassung.gesamt is none %}<small>(sobald Suche und Anzeige gespeichert sind)</small>
+    {%- elif zusammenfassung.dq %}(wird nicht gewertet){% endif %}</p>
   <p>Status: <span class="status {% if zusammenfassung.status == 'gespeichert' %}status-fertig{% else %}status-offen{% endif %}">{{ zusammenfassung.status }}</span></p>
+  {# W13: woher eine übertragene Disqualifikation kommt, beim Anzeigen ermittelt (app_web._weitere_dq_starts). #}
+  {% if weitere_dq %}<p>Gleicher Hund auch disqualifiziert in {% for v in weitere_dq %}{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
   {# Funktionstest 12/2026 (B5): Teilbewertung des Dreikampfs nach einem Abbruch, wie im PDF-Bogen. #}
   {% if zusammenfassung.teilbewertung %}
     <p>Teilbewertung Dreikampf: <strong>{{ zusammenfassung.teilbewertung.gesamt }} Punkte</strong>

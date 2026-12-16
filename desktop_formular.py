@@ -315,15 +315,18 @@ class FormularImportTab(QWidget):
         except sqlite3.Error as exc:
             _import_db_fehler_melden(self, exc, self.conn, vorher)
             return
-        _import_ergebnis_melden(self, ergebnis)
+        # A2 (UX-Test 12/2026): nach gemeldeten Doppel- oder Mehrfachmeldungen desselben Hundes fragt die Vergabe
+        # mit Vorgabe „Nein“.
+        doppelmeldung_offen = _import_ergebnis_melden(self, ergebnis)
         if ergebnis.importiert:
-            _startnummern_nach_import_anbieten(self, self.conn, vorher_ohne)
+            _startnummern_nach_import_anbieten(self, self.conn, vorher_ohne, doppelmeldung_offen)
 
     def _anmeldeformulare_importieren(self) -> None:
         """Liest ausgefüllte Anmeldeformulare (siehe pdf_export.erstelle_anmeldeformular_pdf)
         über db_import.importiere_anmeldeformular_pdf ein - eine Datei je Hund, mehrere Dateien auf
         einmal wählbar (Nutzerwunsch 28.09.2026). Meist ergibt eine Datei eine Meldung; ab der neuen PO
-        (Termin ab 01.01.2027) mit zwei verschiedenen Einzeldisziplinen zwei (Marco 15.12.2026)."""
+        (Termin ab 01.01.2027) mit zwei verschiedenen Einzeldisziplinen zwei (Marco 15.12.2026), ebenso mit
+        Dreikampf und Einzeldisziplin - dann mit Hinweis, laut PO nicht zulässig (A5, Marco 16.12.2026)."""
         pfade, _ = QFileDialog.getOpenFileNames(
             # UX-Test 03.11.2026, X15: dass mehrere Dateien auf einmal gehen, stand nirgends.
             self, "Anmeldeformulare importieren (mehrere mit Strg-Klick markieren)", _import_startordner(),
@@ -342,6 +345,7 @@ class FormularImportTab(QWidget):
         except sqlite3.Error as exc:
             _import_db_fehler_melden(self, exc, self.conn, vorher)
             return
-        _import_ergebnis_melden(self, ergebnis, "Datei(en) nicht importiert:")
+        doppelmeldung_offen = _import_ergebnis_melden(self, ergebnis, "Datei(en) nicht importiert:",
+                                                  gelesen_einheit=("Formular", "Formulare"))
         if ergebnis.importiert:
-            _startnummern_nach_import_anbieten(self, self.conn, vorher_ohne)
+            _startnummern_nach_import_anbieten(self, self.conn, vorher_ohne, doppelmeldung_offen)

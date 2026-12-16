@@ -11,7 +11,10 @@
     <input type="text" id="benutzername" name="benutzername" autocomplete="off" required
            autocapitalize="none" autocorrect="off" spellcheck="false">
     <label for="passwort">Passwort</label>
-    <input type="password" id="passwort" name="passwort" autocomplete="new-password" minlength="8" required>
+    {# UX-Test Web 12/2026 (W24): die Mindestlänge steht am Feld (der Server prüft sie auch). #}
+    <input type="password" id="passwort" name="passwort" autocomplete="new-password" minlength="8" required
+           aria-describedby="passwort-hinweis">
+    <small id="passwort-hinweis">mindestens 8 Zeichen</small>
     <label for="passwort_wiederholung">Passwort wiederholen</label>
     <input type="password" id="passwort_wiederholung" name="passwort_wiederholung"
            autocomplete="new-password" minlength="8" required>

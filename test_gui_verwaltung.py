@@ -441,3 +441,49 @@ def test_verwaltung_checkliste_knoepfe_je_art(qtbot, conn):
     texte = [b.text() for b in tab.findChildren(QPushButton)]
     assert texte.count("Kategorie ausblenden") == 7  # eine je fester Kategorie
     assert "Kategorie löschen" not in texte
+
+
+# --- Datensicherung (UX-Test 2026-12) -------------------------------------------------
+
+
+def test_sicherung_meldung_raet_zu_anderem_datentraeger(qtbot, tmp_path, monkeypatch, gespeichert_meldungen):
+    """UX-Test 2026-12, B9d: Die Abschlussmeldung sagt, dass die Datei auf einen USB-Stick oder
+    anderen Rechner gehört und wie sie dort zurückkommt; nicht lesbare Dateien folgen danach."""
+    import gui_hilfen
+    from PySide6.QtWidgets import QDialog
+
+    from desktop_verwaltung import DatensicherungTab
+
+    ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)
+
+    class _Dialog:
+        def __init__(self, _parent):
+            pass
+
+        def exec(self):
+            return QDialog.Accepted
+
+        def passwort(self):
+            return None
+
+    roh: list[str] = []
+    monkeypatch.setattr("desktop_verwaltung.SicherungErstellenDialog", _Dialog)
+    filter_ = []
+    monkeypatch.setattr("app.QFileDialog.getSaveFileName",
+                        lambda *a: filter_.append(a[3]) or (str(tmp_path / "s.zip"), ""))
+    monkeypatch.setattr("desktop_verwaltung.sicherung_erstellen",
+                        lambda pfad, roh_gesichert, **_k: roh_gesichert.extend(roh) or 2)
+    tab = DatensicherungTab()
+    qtbot.addWidget(tab)
+    tab._sicherung_erstellen()
+    satz = ("Kopiere die Datei auf einen USB-Stick oder einen anderen Rechner; dort holst du die Termine "
+            "über „Sicherung wiederherstellen…“ zurück.")
+    assert gespeichert_meldungen[-1][1] == "Sicherung erstellt (2 Termin(e))"
+    assert gui_hilfen.meldungen_hinweise[-1] == satz
+    # B9e: „ZIP“ ist im Dateidialog kurz erklärt, das Muster bleibt *.zip.
+    assert filter_ == ["Sicherungsdatei – ZIP, eine gepackte Datei mit allen Terminen (*.zip)"]
+
+    roh.append("kaputt.sqlite")
+    tab._sicherung_erstellen()
+    assert gui_hilfen.meldungen_hinweise[-1].startswith(satz + "\n\nDiese Dateien ließen sich nicht")
+    assert gui_hilfen.meldungen_hinweise[-1].endswith("• kaputt.sqlite")

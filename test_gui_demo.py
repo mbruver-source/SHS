@@ -23,6 +23,68 @@ from desktop_gemeinsam import symbol
 from gui_hilfen import *  # noqa: F401,F403
 
 
+def _demo_datum(monkeypatch, heute: datetime.date) -> None:
+    """Die Demo spielt „heute“ - hier an einem festen Tag."""
+    import types
+
+    import desktop_demo
+
+    class _Datum(datetime.date):
+        @classmethod
+        def today(cls):
+            return heute
+
+    monkeypatch.setattr(desktop_demo, "datetime", types.SimpleNamespace(date=_Datum))
+
+
+def _countdown_demo(qtbot, termin, monkeypatch, sekunden=3):
+    """_demo_mit_countdown an einem Tag nach dem Stichtag: Dort gibt es keine Wahl der PO, die den Countdown
+    in der Einführung anhält (B5/B8, UX-Test 12/2026) - die Countdown-Tests hängen so nicht vom Datum ab."""
+    _demo_datum(monkeypatch, datetime.date(2027, 1, 2))
+    return _demo_mit_countdown(qtbot, termin, monkeypatch, sekunden=sekunden)
+
+
+def test_demo_wahl_der_po_vor_dem_countdown(qtbot, termin, demo_umgebung, monkeypatch):
+    """B5/B8 (UX-Test 12/2026): Vor dem Stichtag steht die Wahl der PO am Anfang der Einführung, und der Countdown
+    läuft erst danach: „Neue PO vorführen“ zeigt die Einführung der neuen PO mit Countdown, „Weiter“ wählt die
+    bisherige PO."""
+    _demo_datum(monkeypatch, datetime.date(2026, 12, 16))
+    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    panel = tour._panel
+    assert tour.po_wahl_offen and not tour._countdown.isActive()
+    assert panel.text_label.text().startswith("Zuerst die Wahl der Prüfungsordnung")
+    assert panel.weiter_btn.text() == "Weiter"
+    panel.auto_box.setChecked(False)
+    panel.auto_box.setChecked(True)  # auch das Umschalten startet ihn nicht
+    assert not tour._countdown.isActive()
+
+    panel.extra_btn.click()
+    assert tour.neue_po and tour._index == 0 and not tour.po_wahl_offen
+    assert panel.text_label.text().startswith("Die Demo spielt eine Prüfung am 02.01.2027")
+    assert tour._countdown.isActive()
+    tour.beenden()
+
+    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour.weiter()  # bisherige PO
+    assert tour._index == 1 and not tour.neue_po and tour._countdown.isActive()
+    tour.beenden()
+
+
+def test_demo_enter_in_der_einfuehrung_ist_weiter(qtbot, termin, demo_umgebung, monkeypatch):
+    """B5 (UX-Test 12/2026): Direkt nach dem Öffnen lag der Fokus auf „Neue PO vorführen“, Enter führte die neue
+    PO vor statt „Weiter“. Jetzt liegt er auf „Weiter“; Enter wählt die bisherige PO."""
+    _demo_datum(monkeypatch, datetime.date(2026, 12, 16))
+    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    panel = tour._panel
+    assert panel.extra_btn.isVisible() and panel.extra_btn.text() == "Neue PO vorführen"
+    assert panel.focusWidget() is panel.weiter_btn
+    # Wie das Kürzel auslöst (offscreen kommt ein simulierter Tastendruck nicht verlässlich an).
+    (enter,) = [k for k in panel.findChildren(QShortcut) if k.key() == QKeySequence(Qt.Key_Return)]
+    enter.activated.emit()
+    assert tour._index == 1 and not tour.neue_po
+    tour.beenden()
+
+
 def test_demo_markiert_die_ergebniszelle(qtbot, termin):
     """O8: die Demo markiert das Zellenrechteck (keine Eingabe-Widgets mehr)."""
     conn, pfad = termin
@@ -145,6 +207,9 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
     assert not fenster.wechseln_btn.isEnabled()
     assert "Erklärfenster" in fenster.demo_btn.text()
     gesehen = []
+    reiter = []  # B8: welche Reiter die Demo zeigt
+    reiter_zeigen = tour._reiter_zeigen
+    monkeypatch.setattr(tour, "_reiter_zeigen", lambda widget: (reiter.append(widget), reiter_zeigen(widget))[1])
 
     def pruefen(titel):
         gesehen.append(titel.split(".")[0] if titel[0].isdigit() else "")
@@ -176,8 +241,13 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
             assert ("Freitag" in tour._schritte[tour._index].text) == freitag
             erster = min(z["start"] for plan in berechne_zeitplan(demo_conn) for z in plan["zeilen"])
             assert erster.strftime("%H:%M") == ("12:00" if freitag else "09:00")
+        elif titel.startswith("9."):
+            # B8 (UX-Test 12/2026): Frieda ist mit Grund disqualifiziert, und der Text nennt ihn.
+            assert "Felix Fischer mit Frieda (Behältnisstrecke LK 2) disqualifiziert" in tour._schritte[tour._index].text
         elif titel.startswith("10."):
             assert not fenster.ergebnis_tab.hat_ungespeicherte_aenderungen()
+            (fischer,) = [t for t in list_teilnehmer(demo_conn) if t["nachname"] == "Fischer"]
+            assert get_ergebnis(demo_conn, fischer["id"])["dq_grund"] == "fehlverhalten_hf"
         elif titel.startswith("12."):
             fertig, ausstehend = berechne_auswertung(demo_conn)
             assert ausstehend == []
@@ -197,9 +267,17 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
                 assert {t.name: t.platzierung for t in fertig if t.name.split(",")[0] in ("Dietrich", "Jansen")} == {
                     "Dietrich, Daniel": 1, "Jansen, Jonas": 1}
             assert get_veranstaltung(demo_conn)["datum"] == datum.isoformat()
+            assert fenster.teilnehmer_uebersicht_tab not in reiter
         elif titel.startswith("13."):
+            assert fenster.teilnehmer_uebersicht_tab in reiter  # B8: Übersicht kurz gezeigt
             assert tour.pdf_pfad and os.path.isfile(tour.pdf_pfad)
             assert tour.pdf_pfad.startswith(demo_ordner)
+            # B8: Übersicht gezeigt (vorher), Bewertungsbogen erzeugt; B1: Text zur Voreinstellung.
+            assert tour.bogen_pfad and os.path.isfile(tour.bogen_pfad) and tour.bogen_pfad.startswith(demo_ordner)
+            assert ("Lorenz" if neue_po else "Gerdes") in os.path.basename(tour.bogen_pfad)
+            text = tour._schritte[tour._index].text
+            assert "Ab Werk speichert das Programm jede Datei ohne Nachfrage im Ablageort" in text
+            assert "Menü „Einstellungen“" in text and "fragt das Programm, wo" not in text
 
     _demo_bis(tour, None, pruefen)
 
@@ -271,6 +349,10 @@ def test_demo_bereiche_passen_zur_anzahl_und_schritt_3_nennt_pruefung():
         _mit_stechen = True
         _heute = datetime.date(2026, 12, 16)  # Schritt 7 fragt nach dem Freitag (N3)
         _po_satz = desktop_demo.DemoTour._po_satz
+        _frieda_satz = staticmethod(desktop_demo.DemoTour._frieda_satz)
+
+        def _bogen_teilnehmer(self):
+            return "Gerdes", "Greta Gerdes"
 
         def __getattr__(self, _name):
             return lambda *a, **k: []
@@ -701,8 +783,20 @@ def test_demo_weiter_knopf_bleibt_an_derselben_stelle(qtbot, termin, demo_umgebu
     import desktop_darstellung
 
     # Mit der Programmschrift wie im echten Programm (im Gesamtlauf setzt sie ohnehin ein
-    # früherer Test; einzeln lief der Test sonst mit der schmaleren Systemschrift).
-    desktop_darstellung._programmschrift_anwenden(QApplication.instance())
+    # früherer Test; einzeln lief der Test sonst mit der schmaleren Systemschrift). Danach gilt wieder
+    # die vorige Schrift, damit spätere Tests nicht von der Reihenfolge abhängen (UX-Test 12/2026).
+    app = QApplication.instance()
+    schrift_vorher = app.font()
+    desktop_darstellung._programmschrift_anwenden(app)
+    try:
+        _weiter_knopf_lagen_pruefen(qtbot, termin)
+    finally:
+        app.setFont(schrift_vorher)
+
+
+def _weiter_knopf_lagen_pruefen(qtbot, termin):
+    from PySide6.QtCore import QPoint
+
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
@@ -883,7 +977,7 @@ def test_demo_wartezeit_waechst_mit_der_textlaenge(qtbot, termin, demo_umgebung,
 
     import math
 
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch, sekunden=10)
+    tour = _countdown_demo(qtbot, termin, monkeypatch, sekunden=10)
     je_wort = 0.35
     monkeypatch.setattr(desktop_demo.DemoTour, "LESEZEIT_JE_WORT_S", je_wort)
     hoechstens = desktop_demo.DemoTour.LESEZEIT_MAX_S
@@ -900,7 +994,7 @@ def test_demo_vorheriger_text_haelt_an_und_kehrt_zurueck(qtbot, termin, demo_umg
     """UX-Test 03.11.2026, X6 (Marco: nur Text zurück): „Vorheriger Text“ zeigt die frühere
     Erklärung und hält das automatische Weiter an; „Aktueller Schritt“ führt zurück, ohne
     weiterzuschalten. Enter wirkt wie „Weiter“."""
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch, sekunden=3)
+    tour = _countdown_demo(qtbot, termin, monkeypatch, sekunden=3)
     panel = tour._panel
     assert not panel.zurueck_btn.isVisible()
     tour.weiter()
@@ -931,7 +1025,7 @@ def test_demo_rueckblick_randfaelle(qtbot, termin, demo_umgebung, monkeypatch):
     zurück; „Automatisch weiter“ umschalten startet keinen Countdown über altem Text; die
     Hinweiszeile des laufenden Schritts ist im Rückblick ausgeblendet; Enter löst den
     fokussierten Knopf aus."""
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch, sekunden=3)
+    tour = _countdown_demo(qtbot, termin, monkeypatch, sekunden=3)
     panel = tour._panel
     tour.weiter()
     tour.weiter()
@@ -953,7 +1047,7 @@ def test_demo_rueckblick_randfaelle(qtbot, termin, demo_umgebung, monkeypatch):
 
 
 def test_demo_enter_loest_fokussierten_knopf_aus(qtbot, termin, demo_umgebung, monkeypatch):
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch, sekunden=3)
+    tour = _countdown_demo(qtbot, termin, monkeypatch, sekunden=3)
     panel = tour._panel
     tour.weiter()
     panel.zurueck_btn.setFocus()
@@ -966,7 +1060,7 @@ def test_demo_enter_loest_fokussierten_knopf_aus(qtbot, termin, demo_umgebung, m
 def test_demo_zaehlt_nach_fertigem_schritt_herunter_und_schaltet_weiter(qtbot, termin, demo_umgebung, monkeypatch):
     """Marcos Wunsch 05.10.2026: Ist ein Schritt fertig, zählt „Weiter“ herunter und
     schaltet dann von allein weiter (Tick hier direkt statt nach je 1 s)."""
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch, sekunden=3)
+    tour = _countdown_demo(qtbot, termin, monkeypatch, sekunden=3)
     assert tour._index == 0 and tour._countdown.isActive()
     assert tour._panel.weiter_btn.text() == "Weiter (3)"
 
@@ -985,7 +1079,7 @@ def test_demo_countdown_startet_erst_wenn_der_schritt_fertig_ist(qtbot, termin, 
     import desktop_demo
 
     monkeypatch.setattr(desktop_demo.DemoTour, "TEMPO", 1.0)
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     tour._countdown_stoppen()
     tour._schritt_zeigen(1)  # „1. Neuen Termin anlegen“ tippt mit Pausen
     assert tour._offen and not tour._countdown.isActive()
@@ -998,7 +1092,7 @@ def test_demo_countdown_startet_erst_wenn_der_schritt_fertig_ist(qtbot, termin, 
 
 
 def test_demo_klick_auf_weiter_waehrend_des_countdowns_geht_genau_einen_schritt(qtbot, termin, demo_umgebung, monkeypatch):
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     tour._countdown_tick()
 
     qtbot.mouseClick(tour._panel.weiter_btn, Qt.MouseButton.LeftButton)
@@ -1009,7 +1103,7 @@ def test_demo_klick_auf_weiter_waehrend_des_countdowns_geht_genau_einen_schritt(
 
 
 def test_demo_automatisch_weiter_abschaltbar(qtbot, termin, demo_umgebung, monkeypatch):
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     assert tour._panel.auto_box.isChecked()
 
     tour._panel.auto_box.setChecked(False)
@@ -1023,13 +1117,13 @@ def test_demo_automatisch_weiter_abschaltbar(qtbot, termin, demo_umgebung, monke
 
 
 def test_demo_kein_countdown_im_letzten_schritt_und_nach_fehler(qtbot, termin, demo_umgebung, monkeypatch):
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     _demo_bis(tour, "17.")
     assert not tour._countdown.isActive()
     assert tour._panel.weiter_btn.text() == "Fertig"
     tour.beenden()
 
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     protokolliert, angezeigt = [], []
     monkeypatch.setattr("desktop_gemeinsam.fehler_protokollieren", protokolliert.append)
     panel_fehler = tour._panel.fehler
@@ -1048,13 +1142,15 @@ def test_demo_kein_countdown_im_letzten_schritt_und_nach_fehler(qtbot, termin, d
 def test_demo_pdf_oeffnen_haelt_den_countdown_an(qtbot, termin, demo_umgebung, monkeypatch):
     geoeffnet = []
     monkeypatch.setattr("desktop_gemeinsam.QDesktopServices.openUrl", lambda url: geoeffnet.append(url) or True)
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     _demo_bis(tour, "13.")
     assert tour._countdown.isActive() and tour._panel.extra_btn.isVisible()
 
     qtbot.mouseClick(tour._panel.extra_btn, Qt.MouseButton.LeftButton)
 
-    assert len(geoeffnet) == 1
+    # B8 (UX-Test 12/2026): „PDFs öffnen“ zeigt Ergebnisliste und Bewertungsbogen.
+    assert [url.toLocalFile() for url in geoeffnet] == [
+        tour.pdf_pfad.replace(os.sep, "/"), tour.bogen_pfad.replace(os.sep, "/")]
     assert not tour._countdown.isActive() and tour._panel.weiter_btn.text() == "Weiter"
     # Verifikation 05.10.2026, Punkt 4: sichtbarer Hinweis, warum es nicht weitergeht.
     assert not tour._panel.pause_label.isHidden()
@@ -1070,7 +1166,7 @@ def test_demo_pdf_oeffnen_haelt_den_countdown_an(qtbot, termin, demo_umgebung, m
 def test_demo_countdown_wartet_solange_ein_sperrendes_fenster_offen_ist(qtbot, termin, demo_umgebung, monkeypatch):
     """Verifikation 05.10.2026, Befund 1: Öffnet der Anwender selbst ein modales Fenster,
     darf die Demo darunter nicht weiterlaufen."""
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch, sekunden=2)
+    tour = _countdown_demo(qtbot, termin, monkeypatch, sekunden=2)
     modal = {"offen": True}
     monkeypatch.setattr("desktop_demo.QApplication.activeModalWidget", lambda: object() if modal["offen"] else None)
 
@@ -1093,7 +1189,7 @@ def test_demo_countdown_wartet_solange_ein_sperrendes_fenster_offen_ist(qtbot, t
 def test_demo_eigene_eingabe_im_demo_dialog_haelt_den_countdown_an(qtbot, termin, demo_umgebung, monkeypatch):
     """Verifikation 05.10.2026, Punkt 5: Tippt der Anwender selbst in den Dialog der Demo,
     greift das automatische Weiter nicht mitten in seine Eingabe ein."""
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     tour.weiter()  # „1. Neuen Termin anlegen“ - Dialog offen, Schritt fertig (TEMPO 0)
     assert tour._dialog is not None and tour._countdown.isActive()
     feld = tour._dialog.findChildren(QLineEdit)[0]
@@ -1116,7 +1212,7 @@ def test_demo_eigene_eingabe_im_demo_dialog_haelt_den_countdown_an(qtbot, termin
 
 def test_demo_entfernt_ihren_ereignisfilter_beim_beenden(qtbot, termin, demo_umgebung, monkeypatch):
     entfernt = []
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     original = QApplication.instance().removeEventFilter
     monkeypatch.setattr(
         QApplication.instance(), "removeEventFilter", lambda obj: entfernt.append(obj) or original(obj)
@@ -1128,7 +1224,7 @@ def test_demo_entfernt_ihren_ereignisfilter_beim_beenden(qtbot, termin, demo_umg
 
 
 def test_demo_beenden_waehrend_des_countdowns(qtbot, termin, demo_umgebung, monkeypatch):
-    tour = _demo_mit_countdown(qtbot, termin, monkeypatch)
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
     assert tour._countdown.isActive()
 
     tour.beenden()

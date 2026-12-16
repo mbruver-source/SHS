@@ -84,6 +84,13 @@ class CsvImportErgebnis:
     # Oberfläche zeigt dann eine Warnung statt "Import abgeschlossen" (Desktop-Prüfung
     # 14.10.2026, Teil 5 Nr. 2).
     abbruch: str | None = None
+    # UX-Test 12/2026 (B2, Marco 16.12.2026): wie viele Datensätze gelesen wurden (Formulare bzw. Zeilen mit Inhalt),
+    # für die erste Zeile der Abschlussmeldung „… gelesen, … Meldungen angelegt“; None = nicht gezählt.
+    gelesen: int | None = None
+    # B2: Hund und Hundeführer zu einem Eintrag in `fehler` (Index -> „Rex (Anna Muster)“), soweit die Datei sie
+    # nennt - beim Formular-Import steht sonst nur der Dateiname da. Getrennt vom Fehlertext, damit Rat und
+    # Vergleich (rat_bei_ablehnung) unverändert über den Grund laufen.
+    fehler_wer: dict[int, str] = field(default_factory=dict)
 
 
 # UX-Test 02.10.2026, U4/K8: CSV- und OMA-Import lehnen wie der PDF-Import Meldungen für
@@ -532,6 +539,7 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
     # still, reader.line_num zählt sie mit (bei mehrzeiligen Feldern: letzte Zeile des Satzes).
     iterator = ((reader.line_num + fuehrende_leerzeilen, zeile) for zeile in reader)
     excel_hinweise: list[str] = []
+    gelesen = 0  # B2: Zeilen mit Inhalt
     letzte_zeile += fuehrende_leerzeilen
     while True:
         try:
@@ -555,6 +563,7 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
             # Nur Trennzeichen (";;;;") - z. B. eine in Excel nur formatierte Zeile; wie eine
             # Leerzeile still überspringen (Teil 5 Nr. 3).
             continue
+        gelesen += 1
         bezeichnung = _zeilen_bezeichnung(zeilennummer, _csv_wert(zeile, "vorname"), _csv_wert(zeile, "nachname"))
         try:
             teilnehmer = _csv_zeile_zu_teilnehmer(zeile)
@@ -581,6 +590,7 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
         importiert=importiert, fehler=fehler, uebersprungen=uebersprungen,
         hinweise=(_hinweise_ergaenzen(hinweise, nicht_angeboten) + excel_hinweise
                   + ([_GEGENSTAENDE_NACHTRAGEN] if importiert else [])),
+        gelesen=gelesen,
     )
 
 
@@ -765,6 +775,7 @@ def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImp
         importiert=importiert, fehler=fehler, uebersprungen=uebersprungen,
         hinweise=(_hinweise_ergaenzen(hinweise, nicht_angeboten)
                   + ([_GEGENSTAENDE_NACHTRAGEN] if importiert else [])),
+        gelesen=len(zeilen) - 1,  # B2: ohne Kopfzeile (Leerzeilen und Metazeile sind schon weg)
     )
 
 
@@ -889,6 +900,54 @@ def _zwei_einzeldisziplinen(angekreuzt: list[str]) -> list | None:
     return sorted(pruefungen, key=ALLE_PRUEFUNGEN.index)
 
 
+def _dreikampf_und_einzeldisziplin(angekreuzt: list[str]) -> list | None:
+    """UX-Test 12/2026 (A5, Marco 16.12.2026): [Dreikampf, Einzeldisziplin], wenn genau ein Dreikampf und eine
+    Einzeldisziplin angekreuzt sind, sonst None. Nach der neuen PO 6.1 ist das nicht zulässig; der Import übernimmt
+    es trotzdem wie der CSV-Import (Hinweis statt Sperre)."""
+    if len(angekreuzt) != 2:
+        return None
+    pruefungen = [pruefung_nach_kuerzel(k) for k in angekreuzt]
+    if any(p is None for p in pruefungen) or sorted(p.art for p in pruefungen) != ["DK", "ED"]:
+        return None
+    return sorted(pruefungen, key=ALLE_PRUEFUNGEN.index)
+
+
+#: A5: Rat im Hinweis zu Dreikampf + Einzeldisziplin; die Abschlussmeldung erkennt den Hinweis daran (A2: dann
+#: steht die Startnummern-Frage auf „Nein“).
+DK_UND_ED_RAT = "bitte mit dem Teilnehmer klären und eine überzählige Meldung im Reiter „Teilnehmer“ löschen"
+#: A5: Hinweis im Import-Ergebnis, wenn Dreikampf und Einzeldisziplin auf einem Formular angekreuzt sind.
+_DK_UND_ED_HINWEIS = ("{pruefungen} angekreuzt – laut Prüfungsordnung nicht zulässig (" + _PO2027_MEHRERE_PRUEFUNGEN
+                      + "). Übernommen wie angekreuzt: " + DK_UND_ED_RAT)
+
+
+def _dreikampf_und_einzeldisziplin_zu_teilnehmern(werte: dict, pruefungen: list,
+                                                   ) -> tuple[list[NeuerTeilnehmer], list[_FormularHinweis]]:
+    """A5: Dreikampf und Einzeldisziplin auf einem Formular -> zwei Teilnehmer mit Hinweis. Welcher Gegenstand zu
+    welcher Prüfung gehört, ist dann nicht eindeutig: keiner wird zugeordnet, der Hinweis nennt die eingetragenen."""
+    teilnehmer_liste = [_formular_teilnehmer(werte, pruefung) for pruefung in pruefungen]
+    hinweise: list[_FormularHinweis] = [
+        (None, _DK_UND_ED_HINWEIS.format(pruefungen=" und ".join(p.bezeichnung for p in pruefungen)))]
+    eingetragen = [g for stufe in sorted({p.stufe for p in pruefungen})
+                   for g in _formular_gegenstaende(werte, stufe, neue_po=True) if g]
+    if eingetragen:
+        hinweise.append((None, "Gegenstände nicht zugeordnet – nach der Klärung nachtragen: "
+                         + ", ".join(f"„{kurzer_text(g)}“" for g in eingetragen)))
+    return teilnehmer_liste, hinweise
+
+
+def _formular_wer(werte: dict) -> str:
+    """B2: Hund und Hundeführer eines Formulars für die Liste der abgelehnten Dateien, z. B. „Rex (Anna Muster)“;
+    leer, wenn das Formular keine Namen enthält. Ohne Doppelpunkt (der trennt in der Meldung den Grund ab)."""
+    def text(feld):
+        return kurzer_text(" ".join(_pdf_text(werte, feld).replace(":", " ").split()), 60)
+
+    person = " ".join(t for t in (text("vorname"), text("nachname")) if t)
+    hund = text("rufname_hund")
+    if hund and person:
+        return f"{hund} ({person})"
+    return hund or person
+
+
 #: Hinweis zum Import-Ergebnis: (Index des Teilnehmers, zu dem er gehört, oder None für die ganze Datei; Text).
 _FormularHinweis = tuple[int | None, str]
 
@@ -911,6 +970,10 @@ def _anmeldeformular_zu_teilnehmer(werte: dict, neue_po: bool = False,
     if not angekreuzt:
         raise ValueError("keine Prüfung angekreuzt")
     zwei_ed = _zwei_einzeldisziplinen(angekreuzt) if neue_po else None
+    dk_und_ed = _dreikampf_und_einzeldisziplin(angekreuzt) if neue_po else None
+    if dk_und_ed is not None:
+        teilnehmer_liste, hinweise = _dreikampf_und_einzeldisziplin_zu_teilnehmern(werte, dk_und_ed)
+        return teilnehmer_liste, hinweise + _kennzeichnung_hinweis(werte, None)
     if len(angekreuzt) > 1 and zwei_ed is None:
         bezeichnungen = [
             p.bezeichnung if (p := pruefung_nach_kuerzel(k)) else k for k in angekreuzt
@@ -1055,6 +1118,7 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
     angebotene = {p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(conn))}
     neue_po = neue_po_gilt_fuer_veranstaltung(conn)  # zwei Einzeldisziplinen je Formular erst ab 2027
     fehler: list[str] = []
+    fehler_wer: dict[int, str] = {}
     nicht_angeboten = False
     uebersprungen: list[str] = []
     hinweise: list[str] = []
@@ -1088,6 +1152,7 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
         if not werte:
             fehler.append(f"{name}: die PDF enthält keine Formularfelder (kein ausfüllbares Anmeldeformular)")
             continue
+        fehler_anfang = len(fehler)
         try:
             teilnehmer_liste, datei_hinweise = _anmeldeformular_zu_teilnehmer(werte, neue_po)
             # Ab der neuen PO bis zu zwei Teilnehmer je Formular (zwei Einzeldisziplinen): erst alle
@@ -1128,6 +1193,11 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
                                       "nicht wieder entfernen – bitte in der Teilnehmerliste prüfen")
                 raise
         except (ValueError, OverflowError, sqlite3.IntegrityError) as exc:
+            wer = _formular_wer(werte)
+            if wer:
+                # B2: auch für die schon vorher angefügte Zeile „ließ sich nicht wieder entfernen“.
+                for index in range(fehler_anfang, len(fehler) + 1):
+                    fehler_wer[index] = wer
             fehler.append(f"{name}: {exc}")
             nicht_angeboten |= isinstance(exc, NichtAngebotenError)
             continue
@@ -1139,7 +1209,7 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
         hinweise.extend(f"{name}: {text}" for index, text in datei_hinweise if index is None or index in angelegt)
     return CsvImportErgebnis(
         importiert=importiert, fehler=fehler, uebersprungen=uebersprungen,
-        hinweise=_hinweise_ergaenzen(hinweise, nicht_angeboten),
+        hinweise=_hinweise_ergaenzen(hinweise, nicht_angeboten), gelesen=len(pfade), fehler_wer=fehler_wer,
     )
 
 

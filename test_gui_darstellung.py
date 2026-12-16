@@ -159,12 +159,78 @@ def test_hilfe_po_stand_oben_nach_termin_datum(qtbot, neue_po, erwartet, nicht):
     text = " ".join(dialog.anzeige.toPlainText().split())
     assert erwartet in text and nicht not in text
     assert text.index("Inhalt: PO Stand ·") < text.index("Erste Schritte")
+    # UX-Test 2026-12, A10: die Änderungen ab 2027 auch im Abschnitt der Hilfe (findet die Suche „Ummeld“).
+    assert "Ummeldung in eine andere Leistungsklasse bis spätestens 6 Tage vor der Prüfung" in text
     html = _hilfe_mit_po_stand(neue_po)
+    po_stand = html.index("<h3>PO Stand</h3>")
+    assert po_stand < html.index("Was ist ab 01.01.2027 anders?") < html.index("<h3>", po_stand + 1)
     import re
     titel = re.findall(r"<h3>(.*?)</h3>", html)
     assert titel[0] == "PO Stand"
     anker = _hilfe_anker('Reiter "Teilnehmer"', html)
     assert 'Reiter "Teilnehmer"' in titel[int(anker.removeprefix("abschnitt"))]
+
+
+def test_hilfe_suche_behandelt_pc_computer_rechner_gleich(qtbot):
+    """UX-Test 2026-12, B9d: „anderen PC“ fand nichts, die Hilfe sagt „Rechner“. PC, Computer und
+    Rechner stehen in der Suche füreinander; der übrige Suchtext bleibt wörtlich."""
+    from desktop_hilfe import _such_muster
+
+    dialog = HilfeDialog()
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.suchfeld.setText("Rechner")
+    anzahl = len(dialog.anzeige.extraSelections())
+    assert anzahl > 0
+    for wort in ("pc", "Computer", "COMPUTER"):
+        dialog.suchfeld.setText(wort)
+        assert len(dialog.anzeige.extraSelections()) == anzahl, wort
+    dialog.suchfeld.setText("vom PC")
+    treffer = [a.cursor.selectedText() for a in dialog.anzeige.extraSelections()]
+    assert treffer and all(t == "vom Rechner" for t in treffer)
+    assert _such_muster("a.b") == "a\\.b"  # Sonderzeichen weiter wörtlich
+    assert _such_muster("PCR") == "PCR"  # nur ganze Wörter
+
+
+def test_hilfe_uebersicht_nennt_mindestens_noetige_richter():
+    """UX-Test 2026-12, B6: Die Hilfe zum Reiter „Übersicht“ spricht wie der Reiter von mindestens nötigen Richtern
+    und nennt den Hinweis zu weniger als 8 Starts ausdrücklich kein Verbot."""
+    from desktop_hilfe import _HILFE_HTML
+
+    abschnitt = " ".join(_HILFE_HTML.split('<h3>Reiter "Übersicht"</h3>')[1].split("<h3>")[0].split())
+    assert "Anzahl benötigter Richter" not in abschnitt
+    assert "mindestens nötigen Richter" in abschnitt and "weniger als 8 Starts" in abschnitt
+    assert "kein Verbot, das Programm sperrt nichts" in abschnitt
+
+
+def test_hilfe_formular_import_ohne_widerspruch_zur_neuen_po():
+    """UX-Test 2026-12, B9e: „kreuzen genau eine Prüfung an“ stand im selben Absatz wie die 2027-Regel mit zwei
+    Einzeldisziplinen. Jetzt ein eigener Absatz, der beide Fassungen nennt."""
+    from desktop_hilfe import _HILFE_HTML
+
+    abschnitt = _HILFE_HTML.split('<h3>Reiter "Formular-Import"</h3>')[1].split("<h3>")[0]
+    flach = " ".join(abschnitt.split())
+    assert "genau eine Prüfung an" not in flach
+    assert ("<b>Wie viele Prüfungen je Formular:</b> Bei Prüfungen bis 31.12.2026 genau eine. Ab der "
+            "Prüfungsordnung 2027 dürfen auch zwei verschiedene Einzeldisziplinen angekreuzt sein") in flach
+    # A5/A6-Nachtrag: Dreikampf + Einzeldisziplin wird mit Warnung angelegt, andere Kombinationen abgelehnt.
+    assert ("Sind ein Dreikampf und eine Einzeldisziplin angekreuzt (laut Prüfungsordnung nicht zulässig), legt "
+            "der Import beide Meldungen trotzdem an und warnt") in flach
+    assert "Andere Kombinationen werden abgelehnt." in flach
+
+
+def test_hilfe_nennt_gruende_wie_die_auswahllisten():
+    """UX-Test 2026-12, A6: Die Hilfe zur Ergebniserfassung nennt die Gründe mit den Listentexten aus shs_core
+    statt der alten Kurznamen („Sozialverträglichkeit“, „Fehlverhalten HF“)."""
+    from desktop_hilfe import _HILFE_HTML
+    from shs_core import ABBRUCH_GRUENDE_2027, DQ_GRUENDE
+
+    abschnitt = " ".join(_HILFE_HTML.split('<h3>Reiter "Ergebniserfassung"</h3>')[1].split("<h3>")[0].split())
+    for liste, _eintrag in DQ_GRUENDE.values():
+        assert f'"{liste}"' in abschnitt, liste
+    assert f'"{ABBRUCH_GRUENDE_2027["fehlverhalten"][0]}"' in abschnitt
+    assert "Fehlverhalten HF" not in abschnitt and '"Fehlverhalten" hinzu' not in abschnitt
+    assert '"… (Teilbewertung)"' in abschnitt
 
 
 def test_hilfe_suche_bevorzugt_wortanfaenge_und_kennt_tastenkuerzel(qtbot):
@@ -287,6 +353,12 @@ def test_menue_po_stand_zeigt_po_nach_termin_datum(qtbot, termin, monkeypatch, d
     assert len(gesehen) == 1
     titel, text = gesehen[0]
     assert titel == "PO Stand" and erwartet in text and nicht not in text
+    # UX-Test 2026-12, A10: darunter die wichtigsten Änderungen ab 2027 mit Verweis aufs Handbuch.
+    for teil in ("Was ist ab 01.01.2027 anders?", "zwei verschiedene Einzeldisziplinen",
+                 "Disqualifikation gilt für alle Starts des Hundes an diesem Prüfungstag", "Teilbewertung",
+                 "entscheiden die Suchpunkte", "Beginn frühestens 12:00 Uhr", "spätestens 6 Tage vor der Prüfung",
+                 "Neue Verleitungen", "Einzelheiten stehen im Handbuch"):
+        assert teil in text, teil
 
     # Funktionstest 16.12.2026 (N1): ein nicht lesbares Datum (alte Versionen) wird genannt.
     conn.execute("UPDATE veranstaltung SET datum = ?", ("Anfang Januar",))
@@ -1847,7 +1919,7 @@ def test_kopfbalken_zeigt_termin_und_aktualisiert_teilnehmerzahl(qtbot, termin, 
     assert kopf.objectName() == "kopfBalken"
     assert kopf.titel_label.text() == "Musterverein"
     # Nur Teilnehmende zählen („keine Teilnahme“ nicht).
-    assert kopf.unterzeile_label.text() == "Sa 14.11.2026  ·  Musterstadt  ·  1 Teilnehmer"
+    assert kopf.unterzeile_label.text() == "Sa 14.11.2026  ·  Musterstadt  ·  1 Start · 1 Hund · 1 Hundeführer"
     assert not kopf.bild_label.pixmap().isNull()
 
     # Anlegen über den Reiter „Teilnehmer“ - der Kopf zählt sofort mit.
@@ -1857,7 +1929,7 @@ def test_kopfbalken_zeigt_termin_und_aktualisiert_teilnehmerzahl(qtbot, termin, 
 
     ueberall_ersetzen(monkeypatch, "_ausfuehren", _anlegen)
     fenster.teilnehmer_tab._teilnehmer_hinzufuegen()
-    assert kopf.unterzeile_label.text().endswith("2 Teilnehmer")
+    assert kopf.unterzeile_label.text().endswith("2 Starts · 2 Hunde · 2 Hundeführer")
 
     # Geänderte Veranstaltungsdaten (Reiter „Verwaltung“) landen ebenfalls im Kopf.
     set_veranstaltung(conn, "Anderer Verein", "2026-11-15", ort="Neustadt")
@@ -1870,10 +1942,83 @@ def test_kopfbalken_aktualisiert_beim_reiterwechsel(qtbot, termin):
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    assert fenster.kopf.unterzeile_label.text().endswith("0 Teilnehmer")
+    assert fenster.kopf.unterzeile_label.text().endswith("0 Starts · 0 Hunde · 0 Hundeführer")
     _teilnehmer_anlegen(conn, nachname="Still", startnummer=1)  # z. B. aus dem Formular-Import
     fenster._tabs.setCurrentWidget(fenster.zeitplan_tab)
-    assert fenster.kopf.unterzeile_label.text().endswith("1 Teilnehmer")
+    assert fenster.kopf.unterzeile_label.text().endswith("1 Start · 1 Hund · 1 Hundeführer")
+
+
+def test_startdialog_enter_im_suchfeld_oeffnet_markierten_termin(qtbot, tmp_path, monkeypatch):
+    """UX-Test 2026-12, B9e: Ist ein Termin markiert, ist „Öffnen“ der Standardknopf - Enter öffnet ihn auch,
+    wenn der Fokus im Suchfeld steht. Ohne Markierung bleibt es „Neuen Termin anlegen…“."""
+    start = _startdialog_mit_terminen(qtbot, tmp_path, monkeypatch)
+    neu = []
+    monkeypatch.setattr(start, "_neuer_termin", lambda: neu.append(True))
+    start.show()
+    qtbot.waitExposed(start)
+    assert start.neu_btn.isDefault() and not start.oeffnen_btn.isDefault()
+    start.suche_feld.setFocus()
+    qtbot.keyClick(start.suche_feld, Qt.Key_Return)  # nichts markiert: Enter legt einen neuen Termin an
+    assert neu == [True] and start.isVisible()
+    neu.clear()
+    start.tabelle.selectRow(1)
+    assert start.oeffnen_btn.isDefault() and not start.neu_btn.isDefault()
+    start.suche_feld.setText("gibt es nicht")  # Liste leer: wieder „Neuen Termin anlegen…“
+    assert start.neu_btn.isDefault() and not start.oeffnen_btn.isDefault()
+    start.suche_feld.clear()
+    start.tabelle.selectRow(1)
+    start.suche_feld.setFocus()
+    qtbot.keyClick(start.suche_feld, Qt.Key_Return)
+    assert start.pfad == str(tmp_path / "b.sqlite") and neu == []
+
+
+def test_beenden_nach_loeschen_nennt_meldungen_und_rueckgaengig(qtbot, termin, monkeypatch):
+    """UX-Test 2026-12, B9d: Die Rückfrage beim Beenden nach einem Löschen nennt die gelöschten Meldungen
+    (Start-Nr., Name, Hund) und verweist auf „Rückgängig“ im Reiter Teilnehmer. Die Liste liefert der Reiter
+    über `geloeschte_meldungen` (hier ersetzt); ohne sie bleibt der allgemeine Satz."""
+    from app import beenden_nach_loeschen_text
+
+    schluss = ("\n\nBis zum Beenden holst du sie im Reiter „Teilnehmer“ mit „Rückgängig“ (Strg+Z) zurück, "
+               "danach nicht mehr.\n\nProgramm trotzdem beenden?")
+    assert beenden_nach_loeschen_text([]) == "Du hast Teilnehmer gelöscht." + schluss
+    eine = {"startnummer": 7, "vorname": "Anna", "nachname": "Adler", "rufname_hund": "Bello"}
+    assert beenden_nach_loeschen_text([eine]) == "Du hast diese Meldung gelöscht:\n• Start-Nr. 7: Anna Adler mit Bello" + schluss
+    viele = [dict(eine, startnummer=nr) for nr in range(1, 12)] + [{"nachname": "Berg", "startnummer": None}]
+    text = beenden_nach_loeschen_text(viele)
+    assert text.startswith("Du hast diese Meldungen gelöscht:\n• Start-Nr. 1: Anna Adler mit Bello\n")
+    assert "• Start-Nr. 10: Anna Adler mit Bello\n… und 2 weitere" + schluss == text.split("\n", 10)[-1]
+
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    monkeypatch.setattr(fenster.teilnehmer_tab, "loeschung_noch_rueckgaengig", lambda: True)
+    monkeypatch.setattr(fenster.teilnehmer_tab, "geloeschte_meldungen",
+                        lambda: [{"startnummer": None, "nachname": "Berg", "vorname": "", "rufname_hund": ""}],
+                        raising=False)
+    fragen = []
+    ueberall_ersetzen(monkeypatch, "_ja_nein", lambda parent, titel, text: fragen.append((titel, text)) or False)
+    assert fenster._beenden_vorbereiten() is False
+    assert fragen == [("Beenden nach dem Löschen", "Du hast diese Meldung gelöscht:\n• ohne Start-Nr.: Berg" + schluss)]
+
+
+def test_kopf_zaehlt_starts_hunde_und_hundefuehrer():
+    """UX-Test 2026-12, B9a: Starts, Hunde und Hundeführer getrennt, Hunde wie überall über Kennzeichnung bzw.
+    Hundeführer + Rufname erkannt; nicht zuzuordnende Meldungen zählen einzeln."""
+    from app import kopf_zaehlung
+
+    def meldung(nachname, vorname, hund, chip=None):
+        return {"nachname": nachname, "vorname": vorname, "rufname_hund": hund, "chip_nr": chip}
+
+    teilnehmer = [
+        meldung("Adler", "Anna", "Bello"), meldung("adler ", "Anna", "bello"),     # ein Hund, zwei Starts
+        meldung("Adler", "Anna", "Cora"),                                           # zweiter Hund derselben Person
+        meldung("Berg", "Bernd", "Rex", "276098100000001"),
+        meldung("Berg", "Bernd", "Rexi", "276 098 100 000 001"),                     # gleicher Chip = gleicher Hund
+        meldung("Cramer", "Clara", ""), meldung("Cramer", "Clara", ""),             # ohne Rufname: je ein Hund
+        meldung("", "", "Fips"),                                                    # ohne Nachname: eigener HF
+    ]
+    assert kopf_zaehlung(teilnehmer) == "8 Starts · 6 Hunde · 4 Hundeführer"
+    assert kopf_zaehlung([]) == "0 Starts · 0 Hunde · 0 Hundeführer"
 
 
 def test_kopfbalken_knoepfe_mit_symbolen_und_demo_kennzeichnung(qtbot, termin):

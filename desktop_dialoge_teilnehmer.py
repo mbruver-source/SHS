@@ -35,6 +35,7 @@ from db import (
     lies_pruefungsdatum,
     gleicher_hund,
     hund_alter_in_monaten,
+    leistungsklasse_label,
     MINDESTALTER_HUND_MONATE,
     normalisiere_datum,
     pruefung_nach_kuerzel,
@@ -96,9 +97,19 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         stichtag: str | None = None,
         andere_meldungen: list[dict] | None = None,
         hat_ergebnisse: bool = False,
+        neue_po: bool = False,
+        vorlage: dict | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("Teilnehmer bearbeiten" if vorhandener else "Teilnehmer erfassen")
+        # UX-Test 12/2026 (A4, Marco 16.12.2026): `vorlage` = vorhandene Meldung, aus der eine neue Meldung für
+        # denselben Hund entsteht (Personen- und Hundedaten vorbelegt, Prüfung und Gegenstand neu). Nur bei einer
+        # Neuanlage; Startnummer, Bezahlt und Gegenstände übernimmt sie nicht.
+        if vorhandener:
+            vorlage = None
+        self.setWindowTitle("Teilnehmer bearbeiten" if vorhandener
+                            else "Weitere Disziplin für diesen Hund" if vorlage else "Teilnehmer erfassen")
+        # A5: Prüfungsordnung ab 01.01.2027 (Dreikampf und Einzeldisziplin für denselben Hund nur nach Rückfrage).
+        self._neue_po = neue_po
         # Marco 16.12.2026: Hat der Teilnehmer schon gespeicherte Ergebnisse, bekommt er bei einer Ummeldung keine
         # neue Nummer von selbst (Ergebnisse im Web werden über die Startnummer zugeordnet), nur einen Hinweis.
         self._hat_ergebnisse = hat_ergebnisse
@@ -151,6 +162,9 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             # UX-Test 03.11.2026, X12 (Marco: vorbelegen + markieren): mit der ersten im
             # Termin angebotenen Prüfung beginnen statt immer mit ED/1/Trümmerfeld.
             erste = next((p for p in ALLE_PRUEFUNGEN if p.kuerzel in self._angebotene), None)
+            if vorlage:
+                self._person_und_hund_uebernehmen(vorlage)
+                erste = self._weitere_disziplin_vorschlag(vorlage) or erste
             if erste is not None:
                 self.art.setCurrentText(erste.art)
                 self.stufe.setCurrentText(str(erste.stufe))
@@ -464,6 +478,43 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         self.gruppe_halter.setLayout(form_halter)
         self.gruppe_halter.setVisible(False)  # nur bei Bedarf eingeblendet, siehe _layout_aufbauen
 
+    def _weitere_disziplin_vorschlag(self, vorlage: dict):
+        """A4: die Einzeldisziplin, die für die weitere Meldung vorgewählt wird - die erste (in der Reihenfolge des
+        Formulars) angebotene, deren Disziplin der Hund noch nicht läuft, bevorzugt in der LK der Vorlage; None,
+        wenn keine passt (dann gilt die erste angebotene Prüfung)."""
+        belegt = {t.get("disziplin") for t in self._andere_meldungen if gleicher_hund(vorlage, t)}
+        belegt.add(vorlage.get("disziplin"))
+        frei = [p for p in ALLE_PRUEFUNGEN if p.art == "ED" and p.disziplin not in belegt
+                and (not self._angebotene or p.kuerzel in self._angebotene)]
+        return next((p for p in frei if p.stufe == vorlage.get("stufe")), frei[0] if frei else None)
+
+    def _person_und_hund_uebernehmen(self, vorlage: dict) -> None:
+        """A4: Personen-, Hunde- und Halterdaten einer vorhandenen Meldung in die Felder (ohne Prüfung, Startnummer,
+        Gegenstände und Bezahlt)."""
+        for feld, spalte in (
+            (self.nachname, "nachname"), (self.vorname, "vorname"), (self.verein, "verein"),
+            (self.verband, "verband"), (self.mitgliedsnummer, "mitgliedsnummer"), (self.strasse, "strasse"),
+            (self.hausnummer, "hausnummer"), (self.plz, "plz"), (self.ort, "ort"), (self.email, "email"),
+            (self.telefon, "telefon"), (self.zwingername, "zwingername"), (self.rufname_hund, "rufname_hund"),
+            (self.chip_nr, "chip_nr"), (self.rasse, "rasse"),
+            (self.halter_vorname, "halter_vorname"), (self.halter_nachname, "halter_nachname"),
+            (self.halter_strasse, "halter_strasse"), (self.halter_hausnummer, "halter_hausnummer"),
+            (self.halter_plz, "halter_plz"), (self.halter_ort, "halter_ort"),
+            (self.halter_mitgliedsverein, "halter_mitgliedsverein"),
+            (self.halter_mitgliedsnummer, "halter_mitgliedsnummer"), (self.halter_lu_nr, "halter_lu_nr"),
+        ):
+            feld.setText(vorlage.get(spalte) or "")
+        for feld, spalte in ((self.geburtsdatum, "geburtsdatum"), (self.wurftag, "wurftag"),
+                             (self.tollwutimpfung_bis, "tollwutimpfung_bis")):
+            feld.setText(datum_anzeige(vorlage.get(spalte)))
+        self.geschlecht.setCurrentText(vorlage.get("geschlecht") or _GESCHLECHT_UNBEKANNT)
+        self.schulterhoehe.setValue(vorlage.get("schulterhoehe_cm") or 0)
+        self.halter_weicht_ab.setChecked(any(vorlage.get(s) for s in (
+            "halter_vorname", "halter_nachname", "halter_strasse", "halter_hausnummer", "halter_plz", "halter_ort",
+            "halter_mitgliedsverein", "halter_mitgliedsnummer", "halter_lu_nr")))
+        # Der Wurftag ist schon bei der ersten Meldung geprüft (R10): nicht noch einmal „Hund zu jung“ fragen.
+        self._wurftag_gespeichert = vorlage.get("wurftag")
+
     def _vorbelegung_uebernehmen(self, vorhandener: dict) -> None:
         """Übernimmt beim Bearbeiten eines vorhandenen Teilnehmers dessen Werte in die
         zuvor per _felder_erstellen angelegten Eingabefelder."""
@@ -585,9 +636,12 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         pruefung = pruefung_nach_kuerzel(kuerzel)
         name = pruefung.bezeichnung if pruefung else kuerzel
         if self._umgemeldete_nummer is not None:
+            # UX-Test 12/2026 (B9e): „im Web veröffentlicht“ verstand niemand - gemeint ist die Ergebniserfassung
+            # der Richter im Browser, die Ergebnisse über die Startnummer zuordnet.
             hinweis = (f"Neue Startnummer {neu} aus dem Bereich {bereich[0]}–{bereich[1]} für „{name}“ "
-                       f"(bisher {alte_nummer}). Ist der Termin schon im Web veröffentlicht, die bisherige "
-                       "Nummer behalten.")
+                       f"(bisher {alte_nummer}). Nur falls die Richter schon im Browser Ergebnisse erfassen "
+                       "(Termin im Web veröffentlicht): die bisherige Nummer behalten – dort werden die "
+                       "Ergebnisse über die Startnummer zugeordnet.")
         elif ausserhalb and self._hat_ergebnisse:
             hinweis = (f"Startnummer {alte_nummer} bleibt, weil schon Ergebnisse gespeichert sind; sie liegt "
                        f"außerhalb des Bereichs {bereich[0]}–{bereich[1]} für „{name}“.")
@@ -808,10 +862,11 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             return True
         if not ummeldung_zu_spaet(lies_pruefungsdatum(self._stichtag), _heute()):
             return True
+        # UX-Test 12/2026 (A9, Marco 16.12.2026): Frist mit Fundstelle und wer entscheidet.
         if _ja_nein(
             self, "Ummeldung zu spät",
-            f"Ummeldung in eine andere Leistungsklasse laut Prüfungsordnung spätestens "
-            f"{UMMELDUNG_FRIST_TAGE} Tage vor der Prüfung. Trotzdem ändern?",
+            f"Ummeldung weniger als {UMMELDUNG_FRIST_TAGE} Tage vor der Prüfung (PO 6.1). Ob sie noch "
+            "angenommen wird, entscheidet die Prüfungsleitung. Trotzdem ändern?",
         ):
             return True
         self.stufe.setFocus()
@@ -968,12 +1023,29 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             frage = (f"{hund} ist schon in „{bisher_name}“ gemeldet. Für eine Ummeldung nach „{name}“ bitte "
                      "die bestehende Meldung ändern („Bearbeiten…“), statt eine zweite anzulegen.\n\n"
                      "Trotzdem zusätzlich anlegen?")
+        elif mischung := self._dreikampf_und_einzeldisziplin(gleiche, art):
+            # UX-Test 12/2026 (A5, Marco 16.12.2026): von Hand eine Rückfrage wie die Hinweise beim Import - vorher
+            # wurde ohne Meldung gespeichert („Ich dachte, dann ist das erlaubt.“).
+            andere = pruefung_nach_kuerzel(pruefungs_kuerzel(mischung["art"], mischung["stufe"], mischung["disziplin"]))
+            andere_name = andere.bezeichnung if andere else leistungsklasse_label(mischung)
+            titel = "Laut PO nicht zulässig"
+            frage = (f"{hund} ist schon in „{andere_name}“ gemeldet. Dreikampf und Einzeldisziplin für denselben "
+                     "Hund sind laut Prüfungsordnung nicht zulässig (je Hund ein Dreikampf oder bis zu zwei "
+                     "verschiedene Einzeldisziplinen).\n\nTrotzdem speichern?")
         else:
             return True
         if _ja_nein(self, titel, frage):
             return True
         self.rufname_hund.setFocus()
         return False
+
+    def _dreikampf_und_einzeldisziplin(self, gleiche: list[dict], art: str) -> dict | None:
+        """A5: eine andere teilnehmende Meldung desselben Hundes, die mit der eingegebenen Dreikampf und
+        Einzeldisziplin mischt - nur nach der neuen PO (6.1), sonst None."""
+        if not self._neue_po:
+            return None
+        return next((t for t in gleiche if not t.get("keine_teilnahme") and t.get("art") in ("DK", "ED")
+                     and t["art"] != art), None)
 
     def _pruefen_und_akzeptieren(self) -> None:
         if not (self._pflichtfelder_pruefen() and self._datumsfelder_pruefen()

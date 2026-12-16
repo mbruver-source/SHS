@@ -2,6 +2,71 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 16.12.2026: UX- und Lasttest der neuen PO (Marco)
+
+Marco wollte vor dem Build einen ausführlichen UX- und Lasttest (Arbeitsstand 7f68648). Umfang mit ihm
+abgestimmt: sechs Desktop-Personas (mit/ohne Handbuch) und vier Web-Personas wie im November, Szenario mit
+der neuen PO (Termin 06.03.2027), Lasttest nur Desktop mit 200/500/1000 Meldungen; vier Sessions parallel,
+ohne Änderungen am Programm. Berichte: `berichte/UX-Test-2026-12/` (Bericht-Desktop-A, Bericht-Desktop-B,
+Bericht-Web, Persona-Protokolle) und `berichte/Lasttest-2026-12/Bericht.md`. Keine Funde mit
+Sicherheitsbezug.
+
+- **Noten:** Web gleich oder besser als im November (2,1–2,3). Desktop mit Handbuch 2 / 2–3 / 3, ohne
+  Handbuch 2–3 bei allen; der Abstand kommt fast nur von den neuen PO-Sonderfällen, keine Aufgabe ist
+  gescheitert. Desktop- und Web-Ergebnisse stimmen beim Abgleich überein.
+- **Lasttest:** Bis 500 Meldungen alle Ziele eingehalten; bei 1000 liegen Neuaufbau, Sortieren und
+  Ansichtswechsel darüber (Rückgang zwischen 19.10. und 1.0.62, nicht durch die neue PO).
+- **Zusammengeführte Funde zur Planung:** `berichte/UX-Test-2026-12/aufgaben.md` (A1–A11 neue PO,
+  B1–B11 Bedienung, W Web, L1–L6 Lasttest). Nachgeprüft: A1 (Desktop nennt nach einer DQ-Rücknahme nur
+  zurückgezogene weitere Starts, das Web alle). Status: werden einzeln mit Marco geplant und erst
+  danach umgesetzt.
+- **Block A geplant (Marco 16.12.2026):** alle elf Punkte umsetzen, Einzelheiten in `aufgaben.md`
+  unter „Entscheidungen … zu Block A“. Abweichend vom Vorschlag: A2 nur Vorgabe „Nein“ (kein Knopf
+  „Als Ummeldung übernehmen“), A3 Freitag nur melden (keine Anhebung auf 12:00), A7 nur Texte.
+  Blöcke B, W und L sind noch offen.
+- **Block B geplant (Marco 16.12.2026):** alle Punkte wie vorgeschlagen umsetzen, Einzelheiten in
+  `aufgaben.md` unter „Entscheidungen … zu Block B“. Zurückgestellt: bessere Verteilung um die
+  Mittagspause (B9c, Wunsch für OFFEN.md). B10 ist ein Textwunsch, kein Sicherheitsfund. B11 wird bei
+  der Umsetzung nachgestellt. Blöcke W und L sind noch offen.
+- **Block W geplant (Marco 16.12.2026):** alle Punkte wie vorgeschlagen umsetzen, Einzelheiten in
+  `aufgaben.md` unter „Entscheidungen … zu Block W“. W3 (alles oder nichts) bleibt. Anrede im Web
+  einheitlich „Sie“, auch auf der Anmeldeseite.
+- **Block L geplant (Marco 16.12.2026):** alle Punkte wie vorgeschlagen (L1/L2 beschleunigen, L3 Ursache
+  per Bisektion suchen und mit Vorschlag zurück, L4 Werkzeug reparieren, L5 Handbuch-Satz, L6 ein Commit je
+  Export). Damit sind alle Blöcke (A, B, W, L) geplant; die Umsetzung wartet auf Marcos Go.
+- **Umsetzung (Marco: „in Sessions“):** sechs Sessions nach Dateibereichen (Daten/PDF/Sync,
+  Teilnehmer/Termin/Import, Ergebniserfassung/Demo, Übersicht/Zeitplan/Sicherung/Hilfe, Web, Lasttest).
+  Alle Punkte umgesetzt, je mit Test und Gegenprobe und eigener Verifikation; Messwerte: L1 Import-Abschluss
+  bei 1000 Meldungen 5,2 s → 0,19 s, L2 je DQ 120–137 ms → 14–16 ms, L6 Export 8–11 s → 0,3 s (SQLite).
+  B11a bestätigt und behoben (Pausen-Vorbelegung auch ohne eingefügte Pause); B11b ist kein Widerspruch
+  (T7 vom 04.11.2026 gilt). L3: kein einzelner Commit, belegt sind 1.0.53 (+0,12 s) und 1.0.58 (+0,06 s),
+  Bericht `berichte/Lasttest-2026-12/L3-Ursache.md`. Nachfragen aus der Umsetzung hat Marco entschieden
+  (Liste in `aufgaben.md`, „Nachfragen aus der Umsetzung“); die Nachträge laufen in denselben Sessions.
+- **Nachträge umgesetzt:** A6 Statustexte ohne „(Teilbewertung)“ (`shs_core.abbruch_statustext`, Desktop,
+  Web, Sync-Bericht); bei wenig Platz zeigt die Abbruch-Zelle den Grund ohne Zusatz (Tooltip vollständig),
+  damit die Ergebnistabelle bei 1280 px und „Sehr groß“ nicht querscrollt. B3, B4, B7, B8, B9b (auch
+  Vordruck), B6 (auch Richter-Bedarf-PDF), B9e „(Teilbewertung)“ in Auswertung und Ergebnisliste, A4
+  bei Dreikampf gesperrt, W13 nur neue PO. L3: verborgene Reiter laden erst beim Anzeigen, Kopfbalken ohne
+  zweites Einlesen (neue Testdatei `test_gui_reiter_nachladen.py`); Ansichtswechsel unter Last 500
+  Meldungen 0,83 → 0,50 s, 1000 Meldungen 1,11 → 0,78 s; C25 damit neu bewertet und akzeptiert. A8 und das
+  stille Mitspeichern beim Beenden (ohne DQ-Fenster) in `app.py` angeschlossen. Mittagspause-Wunsch als B25
+  zurückgestellt. Neue Namen in `db.py` eingetragen. Gesamte Test-Suite grün (2147).
+- **Arbeitsregel (Marco 16.12.2026):** Fachfragen gebündelt vorab klären (`CLAUDE.md`, Abschnitt
+  „Fachfragen gebündelt klären, bevor umgesetzt wird“).
+- **Doku nachgezogen:** Handbuch, README, UML, Modulreferenz, Architektur, `PO_01012027.md` (R18).
+- **Verifikation (16.12.2026):** Übergänge zwischen den Sessions, wiederhergestellte Dateien, PO-Umschaltung,
+  Anrede und Namen in Ordnung. Nacharbeit: A7 (Texte zum Behältnis-Bedarf) und „des Hundeführers“ fehlten;
+  B4 verlor ungespeicherte Punkte bei DQ und Rücknahme; Demo-Schritt 13 sprang am echten Bildschirm dreimal
+  (offscreen grün). Marcos Entscheidungen: Punkte merken; A2 auf alle Hunde-Hinweise des Imports; zwei
+  Handbuch-Sätze (Reihenfolge im Block, läufige Hündinnen) bleiben; Richter-Bedarf-PDF wie der Reiter.
+- **Nacharbeiten umgesetzt:** B4 merkt getippte Punkte bis zum Speichern; Demo-Schritt 13 mit einzeiligem
+  Hinweis und gestrafftem Text (am echten Bildschirm grün); A2 bei Ummeldung, „öfter gemeldet als erlaubt“
+  und Dreikampf + Einzeldisziplin (`db_import.DK_UND_ED_RAT`); A7 Spaltenkopf „gesamt bereitzustellen“,
+  neuer Hinweis unter der Behältnis-Tabelle und Handbuch-Beispiel 12/21, Spalten des Richter-Bedarf-PDF neu
+  aufgeteilt; Richter-Zeile im PDF wie im Reiter; „des Hundeführers“ in den Verleitungstexten; Reiter
+  Übersicht nutzt `mindestzahl_hinweis`. Gesamte Test-Suite grün (2153).
+  Noch offen: Screenshots (mit dem Build).
+
 ## 16.12.2026: Demoprüfung nach der neuen PO (Marco)
 
 Marco möchte vor dem Build alles selbst testen und hat zuerst eine aktualisierte Demo gewünscht. Entscheidungen

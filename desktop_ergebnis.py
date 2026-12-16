@@ -51,6 +51,8 @@ from shs_core import (
     ANZEIGE_MAX,
     DQ_GRUENDE,
     SUCHE_MAX,
+    TEILBEWERTUNG_ZUSATZ,
+    abbruch_statustext,
 )
 from desktop_darstellung import (
     _farbe,
@@ -59,6 +61,7 @@ from desktop_darstellung import (
 )
 from desktop_ergebnis_speichern import _ErgebnisSpeichernMixin
 from desktop_ergebnis_zellen import (
+    DQ_KURZTEXTE,
     _ABBRUCH_OHNE_GRUND,
     _NOTIZ_ROLLE,
     _NotizDialog,
@@ -67,7 +70,6 @@ from desktop_ergebnis_zellen import (
     _SORTIERSPALTEN_AUS_STAMMDATEN,
     _UNGESPEICHERT_ROLLE,
     _ZU_HOCH_ROLLE,
-    _abbruch_bezeichnung,
     _abbruch_grund_aus_db,
     _ablehnungsgrund,
     _AbbruchDelegate,
@@ -130,12 +132,19 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # (DQ-Grund, Abbruchgrund) - je None, "ohne_grund" oder ein Code.
         self._status_boxen_je_zeile: list[tuple[_DqItem, _AbbruchItem]] = []
         self._status_geladen_je_zeile: list[tuple[str | None, str | None]] = []
+        # B4 (Marco 16.12.2026, „Getippte Punkte merken“): Punktetexte je Zeile, die beim Sperren (DQ, Abbruch
+        # ohne Grund) in den Zellen standen - die Rücknahme vor dem Speichern setzt sie wieder ein.
+        self._gesperrte_punkte: dict[int, dict[str, tuple[str, str]]] = {}
         # PO1-PO5: gilt für den geöffneten Termin die neue PO? Bei jedem Laden neu bestimmt.
         self._neue_po = False
         # PO3: Namen der beim letzten Speichern automatisch mit disqualifizierten Starts.
         self._auch_disqualifiziert: list[str] = []
         # Zurückgezogene Starts, die nach einer DQ-Rücknahme disqualifiziert bleiben (Verifikation 16.12.2026).
         self._zurueckgezogen_noch_dq: list[str] = []
+        # A1 (UX-Test 12/2026): teilnehmende Starts, die nach einer Rücknahme disqualifiziert bleiben.
+        self._teilnehmend_noch_dq: list[str] = []
+        self._dq_zurueckgenommen: list[int] = []
+        self._zu_hoch_beim_speichern = False
         # Zählt jeden Neuaufbau der Zeilen (offene Punkte O7): Tests prüfen damit „nicht neu
         # aufgebaut“, ohne sich auf einzelne Eingabe-Widgets zu verlassen.
         self.aufbau_kennung = 0
@@ -195,7 +204,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         for spalte in sorted(_PUNKTESPALTEN):
             self.tabelle.setItemDelegateForColumn(spalte, punkte_delegate)
         # PO5 (Marco 15.12.2026): Disqualifiziert mit Grund - Auswahlliste wie beim Abbruch.
-        self.tabelle.setItemDelegateForColumn(_DQ_SPALTE, _DqDelegate(self.tabelle, neue_po=lambda: self._neue_po))
+        self.tabelle.setItemDelegateForColumn(_DQ_SPALTE, _DqDelegate(
+            self.tabelle, neue_po=lambda: self._neue_po, disqualifizieren_bestaetigen=self._dq_rueckfrage))
         self.tabelle.setItemDelegateForColumn(
             _ABBRUCH_SPALTE, _AbbruchDelegate(self.tabelle, neue_po=lambda: self._neue_po))
         # UX-Test 03.11.2026, X5: Die Abbruch-Auswahl öffnet schon beim ERSTEN Klick (vorher
@@ -609,6 +619,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self._geladen_je_zeile = []
         self._status_boxen_je_zeile = []
         self._status_geladen_je_zeile = []
+        self._gesperrte_punkte = {}
         self.aufbau_kennung += 1
         # X7: neu aufbauen - jede Zeile meldet sich beim Füllen selbst wieder an.
         self._zu_hoch_je_teilnehmer.clear()
@@ -854,26 +865,31 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 minima.append(max(minimum_punkte, header_zeilen_breite(c)))
                 harte_minima.append(minimum_punkte)
             elif c == _DQ_SPALTE:
-                # PO5: Auswahlliste wie beim Abbruch. Mindestens „ja“ mit Pfeil; ein längerer
-                # Grund endet bei wenig Platz mit „…“ (voll im Tooltip), damit die Tabelle weiter
-                # ohne Querscrollen passt.
-                dq_breite = max(44, self.tabelle.fontMetrics().horizontalAdvance("ja") + 48)
-                natuerlich[c] = max(natuerlich[c], max(
-                    self.tabelle.fontMetrics().horizontalAdvance(text) for text, _ in DQ_GRUENDE.values()) + 48)
-                minima.append(max(dq_breite, header_zeilen_breite(c)))
-                harte_minima.append(dq_breite)
+                # PO5: Auswahlliste wie beim Abbruch (voller Grund auch im Tooltip).
+                # B9e (UX-Test 12/2026): „Sozialverträglichk…“ war bei großer Schrift abgeschnitten. Mindestbreite
+                # ist jetzt der längste Grund im PO-Wortlaut (wie beim Abbruch). Passen die Mindestbreiten aller
+                # Spalten nicht, bleibt die längste Kurzform (harte_minima; die Zelle zeigt dann DQ_KURZTEXTE).
+                metrik = self.tabelle.fontMetrics()
+                grund_breite = max(metrik.horizontalAdvance(text) for text, _ in DQ_GRUENDE.values()) + 48
+                kurz_breite = max(metrik.horizontalAdvance(text) for text in DQ_KURZTEXTE.values()) + 48
+                natuerlich[c] = max(natuerlich[c], grund_breite)
+                minima.append(max(grund_breite, header_zeilen_breite(c)))
+                harte_minima.append(kurz_breite)
             elif c == _ABBRUCH_SPALTE:
                 # R7: Platz für den Grund ("Verletzung Hund").
                 # + Pfeil der offenen Auswahlliste (Verifikation R7, Befund 8).
                 # UX-Test 03.11.2026, X5: + Platz für den Pfeil der zugeklappten Zelle.
                 # UX-Test 2026-11, T3: längster Grund aus der Liste statt eines festen Textes
                 # (PO4: aus der alten und der neuen PO).
-                abbruch_breite = max(
-                    self.tabelle.fontMetrics().horizontalAdvance(text)
-                    for text, _ in (*ABBRUCH_GRUENDE.values(), *ABBRUCH_GRUENDE_2027.values())
-                ) + 48
+                texte = [text for text, _ in (*ABBRUCH_GRUENDE.values(), *ABBRUCH_GRUENDE_2027.values())]
+                metrik = self.tabelle.fontMetrics()
+                abbruch_breite = max(metrik.horizontalAdvance(text) for text in texte) + 48
                 minima.append(max(abbruch_breite, header_zeilen_breite(c)))
-                harte_minima.append(abbruch_breite)
+                # A6 (16.12.2026): Mit „(Teilbewertung)“ querscrollte die Tabelle bei 1280 px und „Sehr groß“
+                # (mit dem Programm-Stylesheet). Wird es eng, zeigt die Zelle den Grund ohne den Zusatz
+                # (_AbbruchDelegate.kurztext) - das harte Minimum ist deshalb der längste Grund ohne ihn.
+                harte_minima.append(max(
+                    metrik.horizontalAdvance(text.removesuffix(TEILBEWERTUNG_ZUSATZ)) for text in texte) + 48)
             else:
                 # Start-Nr./Name/Hund/Art-LK: reiner Text ohne Eingabefeld, schrumpft nicht
                 # unter die eigene natürliche Breite (soll nicht abgeschnitten werden).
@@ -1136,18 +1152,50 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         die Felder zuvor wieder mit dem zuletzt aus der DB geladenen Stand befüllt statt leer
         zu bleiben - die Punkte wurden beim Sperren NICHT gelöscht (siehe alle_speichern).
         Bleibt die Zeile offen (z. B. ein Abbruchgrund gewählt oder gewechselt), bleiben
-        ungespeicherte Eingaben unangetastet (Verifikation R7, Befund 1)."""
+        ungespeicherte Eingaben unangetastet (Verifikation R7, Befund 1).
+        B4 (Marco 16.12.2026): Getippte, noch nicht gespeicherte Punkte merkt sich die Zeile beim Sperren und
+        setzt sie bei der Rücknahme wieder ein (gespeichert wird bei DQ weiter ohne sie)."""
         sperren = self._punkte_gesperrt(self._status_der_zeile(row))
         war_gesperrt = not any(f.isEnabled() for paar in self._boxen_je_zeile[row].values() for f in paar)
         with self._intern():
+            if sperren and not war_gesperrt:
+                self._gesperrte_punkte[row] = {
+                    disziplin: (suche_feld.text(), anzeige_feld.text())
+                    for disziplin, (suche_feld, anzeige_feld) in self._boxen_je_zeile[row].items()
+                }
             if not sperren and war_gesperrt:
                 geladen = self._geladen_je_zeile[row]
+                gemerkt = self._gesperrte_punkte.pop(row, {})
                 for disziplin, (suche_feld, anzeige_feld) in self._boxen_je_zeile[row].items():
-                    suche_wert, anzeige_wert = geladen[disziplin]
-                    suche_feld.setText("" if suche_wert is None else str(suche_wert))
-                    anzeige_feld.setText("" if anzeige_wert is None else str(anzeige_wert))
+                    if disziplin in gemerkt:
+                        suche_text, anzeige_text = gemerkt[disziplin]
+                    else:
+                        suche_wert, anzeige_wert = geladen[disziplin]
+                        suche_text = "" if suche_wert is None else str(suche_wert)
+                        anzeige_text = "" if anzeige_wert is None else str(anzeige_wert)
+                    suche_feld.setText(suche_text)
+                    anzeige_feld.setText(anzeige_text)
             self._punkteeingabe_sperren(row, sperren)
             self._aktualisiere_zeilenstatus(row)
+
+    def _dq_rueckfrage(self, row: int) -> bool:
+        """B4 (UX-Test 12/2026, Marco 16.12.2026): Wer in der Auswahlliste „Disqualifiziert“ wählt, während
+        in der Zeile Punkte stehen, wird vorher gefragt (Vorgabe „Nein“) - die Disqualifikation leert die
+        Punktezellen, versehentlich gesetzt musste man sie sonst vom Richterzettel neu eintippen. Nur bei
+        der Auswahl von Hand (_DqDelegate); status_setzen fragt nicht. True = disqualifizieren."""
+        if not 0 <= row < len(self._boxen_je_zeile):
+            return True
+        punkte = []
+        for disziplin, (suche_feld, anzeige_feld) in self._boxen_je_zeile[row].items():
+            suche, anzeige = suche_feld.text().strip(), anzeige_feld.text().strip()
+            if suche or anzeige:
+                punkte.append(f"{disziplin} {suche or '–'}/{anzeige or '–'}")
+        if not punkte:
+            return True
+        # Wortlaut Marco 16.12.2026: gespeicherte Punkte bleiben erhalten und zählen nach einer Rücknahme wieder.
+        return _ja_nein(self, "Disqualifizieren",
+                        f"Die eingetragenen Punkte ({', '.join(punkte)}) werden bei einer Disqualifikation nicht "
+                        "gewertet. Nimmst du die Disqualifikation zurück, zählen sie wieder. Disqualifizieren?")
 
     def _punkteeingabe_sperren(self, row: int, sperren: bool) -> None:
         """Sperrt (und leert) die Punktezellen einer Zeile, solange Disqualifiziert
@@ -1296,8 +1344,9 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         if len(eintraege) > 3:
             eintraege = eintraege[:3] + [f"… und {len(eintraege) - 3} weitere"]
         self.zu_hoch_label.setStyleSheet(f"color: {_farbe('fehler').name()}; font-weight: bold;")
-        self.zu_hoch_label.setText("Rot umrandet, so nicht speicherbar - bitte korrigieren: "
-                                   + "; ".join(eintraege))
+        # B9e (UX-Test 12/2026): Ein unmöglicher Wert steht meist schon so auf dem Richterzettel.
+        self.zu_hoch_label.setText("Rot umrandet, so nicht speicherbar - bitte beim Richter nachfragen und "
+                                   "korrigieren: " + "; ".join(eintraege))
         self.zu_hoch_label.show()
 
     def _zeilenstatus_setzen(self, row: int) -> None:
@@ -1382,7 +1431,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         if grund == _ABBRUCH_OHNE_GRUND:
             return "Abbruch"
         if grund:
-            return f"Abbruch: {_abbruch_bezeichnung(grund)}"
+            return f"Abbruch: {abbruch_statustext(grund) or grund}"
         return "gespeichert"
 
     def _zeile_ist_leer(self, row: int) -> bool:

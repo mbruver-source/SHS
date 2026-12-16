@@ -103,7 +103,11 @@ ABBRUCH_GRUENDE_2027: dict[str, tuple[str, str]] = {
     "verletzung_hund": ("Verletzung Hund", "Abbruch wegen Krankheit des Hundes"),
     "krankheit": ("Krankheit", "Abbruch wegen Krankheit des Hundes"),
     "verletzung_hf": ("Verletzung HF", "Abbruch wegen Krankheit des Hundeführers"),
-    "fehlverhalten": ("Fehlverhalten", "Abbruch wegen Fehlverhalten des Hundes/Hundeführers"),
+    # Listentext nach PO-Wortlaut (A6, Marco 16.12.2026), nicht mit der DQ wegen unsportlichen
+    # Verhaltens zu verwechseln.
+    # Zusatz = TEILBEWERTUNG_ZUSATZ (unten); Statustexte lassen ihn weg (abbruch_statustext).
+    "fehlverhalten": ("Fehlverhalten des Hundes/Hundeführers (Teilbewertung)",
+                      "Abbruch wegen Fehlverhalten des Hundes/Hundeführers"),
 }
 
 #: Codes, die die Spalte ergebnisse.abbruch_grund nicht annimmt (CHECK seit 1.0.55) und die deshalb
@@ -114,11 +118,12 @@ ABBRUCH_GRUENDE_NUR_NEU = frozenset(ABBRUCH_GRUENDE_2027) - frozenset(ABBRUCH_GR
 ALLE_ABBRUCH_CODES = frozenset(ABBRUCH_GRUENDE) | frozenset(ABBRUCH_GRUENDE_2027)
 
 #: PO5 (neue PO 13.1/13.2, Marco 15.12.2026): Grund einer Disqualifikation - Code in
-#: ergebnisse.dq_grund -> (Text der Auswahlliste, Eintrag laut PO). NULL = ohne Grund.
+#: ergebnisse.dq_grund -> (Text der Auswahlliste, Eintrag laut PO). NULL = ohne Grund. Die Listentexte
+#: folgen dem PO-Wortlaut (A6, Marco 16.12.2026; Desktop und Web lesen sie von hier); die Codes bleiben.
 DQ_GRUENDE: dict[str, tuple[str, str]] = {
-    "sozialvertraeglichkeit": ("Sozialverträglichkeit",
+    "sozialvertraeglichkeit": ("Mangelhafte Sozialverträglichkeit",
                                "Disqualifikation wegen mangelhafter Sozialverträglichkeit"),
-    "fehlverhalten_hf": ("Fehlverhalten HF",
+    "fehlverhalten_hf": ("Unsportliches Verhalten des Hundeführers",
                          "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers"),
 }
 
@@ -165,6 +170,17 @@ def abbruch_listentext(code: str | None) -> str | None:
     if code is None:
         return None
     return ABBRUCH_GRUENDE_2027.get(code, ABBRUCH_GRUENDE.get(code, (None, None)))[0]
+
+
+#: Zusatz am Listentext „Fehlverhalten des Hundes/Hundeführers (Teilbewertung)“ (A6); nur für die Auswahlliste.
+TEILBEWERTUNG_ZUSATZ = " (Teilbewertung)"
+
+
+def abbruch_statustext(code: str | None) -> str | None:
+    """Abbruchgrund für Status- und Berichtstexte, die ihn selbst in Klammern setzen („Abbruch (…)“): der
+    Listentext ohne TEILBEWERTUNG_ZUSATZ, damit keine doppelten Klammern entstehen (Marco 16.12.2026)."""
+    text = abbruch_listentext(code)
+    return text.removesuffix(TEILBEWERTUNG_ZUSATZ) if text else text
 
 
 def dq_code(ergebnis: dict | None) -> str | None:

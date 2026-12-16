@@ -116,10 +116,12 @@ def test_uebersicht_zeigt_teilnehmerzahlen_und_leistungsrichter_bedarf(qtbot, co
 
     assert tab.teilnehmer_label.text() == "Teilnehmer gesamt: 17"
     assert tab.abteilungen_label.text() == "Abteilungen gesamt: 25"
-    assert tab.richter_label.text() == "Anzahl benötigter Richter: 1"
+    # UX-Test 2026-12, B6: Untergrenze mit Rechengrundlage, Hinweis ausdrücklich kein Verbot.
+    assert tab.richter_label.text() == "Mindestens nötige Richter: 1 (bis 36 Einheiten je Richter)"
     # R18: ED LK 1 hat 13 (genug), DK LK 1 und DK LK 2 je 2 Teilnehmer (zu wenig).
     assert not tab.mindestzahl_label.isHidden()
-    assert tab.mindestzahl_label.text().endswith("Darunter: DK LK 1 (2), DK LK 2 (2).")
+    assert tab.mindestzahl_label.text() == (
+        "Hinweis (kein Verbot): Prüfungen mit weniger als 8 Starts: DK LK 1 (2), DK LK 2 (2).")
 
     # ED LK 1 (Zeile 0): 13 Teilnehmer, alle Trümmerfeld, 13 Abteilungen.
     assert tab.tabelle.item(0, 0).text() == "ED LK 1"
@@ -663,7 +665,8 @@ def test_auswertung_zeigt_teilbewertung(qtbot, conn):
     qtbot.addWidget(tab)
     tab.aktualisieren()
     zeile = [tab.tabelle.item(0, c).text() for c in range(tab.tabelle.columnCount())]
-    assert "40" in zeile
+    # UX-Test 2026-12, B9e: die Teilpunkte sind gekennzeichnet.
+    assert zeile[4] == "40 (Teilbewertung)"
     assert "Abbruch wegen Krankheit" in zeile
     assert "–" not in zeile
     assert zeile[-1].startswith("Abbruch (von 1 Starter")

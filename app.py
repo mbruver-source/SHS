@@ -34,10 +34,12 @@ import os
 import sqlite3
 import sys
 import traceback
+import weakref
 
 from PySide6.QtCore import (
     QEvent,
     QFile,
+    QObject,
     QSettings,
     Qt,
     QTimer,
@@ -72,6 +74,8 @@ from db import (
     datum_anzeige,
     entfernte_fremdobjekte,
     get_veranstaltung,
+    hunde_gruppieren,
+    _hundefuehrer_schluessel,
     init_db,
     liste_termine,
     list_teilnehmer,
@@ -122,6 +126,7 @@ from desktop_gemeinsam import (
     _pfad_anzeige,
     ResponsiveSchriftMixin,
     KopfBalken,
+    kopf_unterzeile,
     symbol_setzen,
     symbole_auffrischen,
 )
@@ -194,6 +199,31 @@ def _fremdobjekte_melden(parent) -> None:
         )
 
 
+class _ReiterAnzeigeWaechter(QObject):
+    """Lasttest 16.12.2026 (L3, Vorschlag 1): Ein beim Ansichtswechsel als veraltet gemerkter Reiter wird
+    neu geladen, sobald er sichtbar wird - auch wenn das ohne `currentChanged` geschieht (die Demo schaltet
+    Reiter mit blockierten Signalen um). Zurückgestellt bis zur Ereignisschleife: Kommt der Wechsel über
+    `_tab_gewechselt`, hat der den Reiter dann schon geladen und den Merker gelöscht. Das Fenster nur als
+    schwache Referenz: sonst hielte Fenster -> Wächter -> Fenster geschlossene Hauptfenster am Leben."""
+
+    def __init__(self, fenster: "HauptFenster"):
+        super().__init__(fenster)
+        self._fenster = weakref.ref(fenster)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        fenster = self._fenster()
+        if fenster is not None and event.type() == QEvent.Show and obj in fenster._veraltete_reiter:
+            QTimer.singleShot(0, fenster, lambda reiter=obj: _veralteten_reiter_nachladen(self._fenster, reiter))
+        return False
+
+
+def _veralteten_reiter_nachladen(fenster_ref, reiter) -> None:
+    """Rückruf des Wächters ohne starke Referenz auf das Fenster in der Lambda-Funktion."""
+    fenster = fenster_ref()
+    if fenster is not None:
+        fenster._veralteten_reiter_nachladen(reiter)
+
+
 def _auswahl_menue_aufbauen(besitzer, menue, eintraege: dict, aktiv: str, slot) -> dict[str, QAction]:
     """Menü mit genau einer wählbaren Möglichkeit (Design, Schriftgröße) -
     gemeinsam für das Hauptfenster und den Startbildschirm (Marco 10.11.2026)."""
@@ -210,6 +240,48 @@ def _auswahl_menue_aufbauen(besitzer, menue, eintraege: dict, aktiv: str, slot) 
         gruppe.addAction(action)
         actions[schluessel] = action
     return actions
+
+
+def kopf_zaehlung(teilnehmer: list[dict]) -> str:
+    """UX-Test 2026-12, B9a: „16 Starts · 14 Hunde · 13 Hundeführer“ für den Kopfbalken. Ein Start ist eine
+    Meldung; die Hunde erkennt hunde_gruppieren wie Teilnehmerliste, Zeitplan und DQ-Übertrag (Kennzeichnung,
+    sonst Hundeführer + Rufname), die Hundeführer _hundefuehrer_schluessel wie die Überschneidungsprüfung.
+    Eine Meldung, die sich keinem Hund bzw. Hundeführer zuordnen lässt (ohne Rufname und Kennzeichnung bzw.
+    ohne Nachname), zählt als eigener."""
+    gruppen = hunde_gruppieren(teilnehmer)
+    zugeordnet = {id(t) for gruppe in gruppen for t in gruppe}
+    hunde = len(gruppen) + sum(1 for t in teilnehmer if id(t) not in zugeordnet)
+    schluessel = [_hundefuehrer_schluessel(t) for t in teilnehmer]
+    hundefuehrer = len({s for s in schluessel if s is not None}) + schluessel.count(None)
+    starts = len(teilnehmer)
+    return (f"{starts} {'Start' if starts == 1 else 'Starts'} · {hunde} {'Hund' if hunde == 1 else 'Hunde'} · "
+            f"{hundefuehrer} Hundeführer")
+
+
+#: B9d: so viele gelöschte Meldungen nennt die Rückfrage beim Beenden einzeln, der Rest als Zahl.
+_BEENDEN_LOESCHUNGEN_MAX = 10
+
+
+def beenden_nach_loeschen_text(geloescht: list[dict]) -> str:
+    """UX-Test 2026-12, B9d (Marco 16.12.2026): Text der Rückfrage beim Beenden nach einem Löschen - nennt die
+    gelöschten Meldungen (Start-Nr., Name, Hund) und verweist auf „Rückgängig“ im Reiter Teilnehmer. Ohne Liste
+    (nicht bekannt) der allgemeine Satz."""
+    def zeile(t: dict) -> str:
+        nummer = f"Start-Nr. {t['startnummer']}" if t.get("startnummer") is not None else "ohne Start-Nr."
+        name = f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip() or "ohne Namen"
+        hund = (t.get("rufname_hund") or "").strip()
+        return f"• {nummer}: {name}" + (f" mit {hund}" if hund else "")
+
+    if geloescht:
+        zeilen = [zeile(t) for t in geloescht[:_BEENDEN_LOESCHUNGEN_MAX]]
+        if len(geloescht) > _BEENDEN_LOESCHUNGEN_MAX:
+            zeilen.append(f"… und {len(geloescht) - _BEENDEN_LOESCHUNGEN_MAX} weitere")
+        einleitung = ("Du hast diese Meldung gelöscht:" if len(geloescht) == 1
+                      else "Du hast diese Meldungen gelöscht:") + "\n" + "\n".join(zeilen)
+    else:
+        einleitung = "Du hast Teilnehmer gelöscht."
+    return (f"{einleitung}\n\nBis zum Beenden holst du sie im Reiter „Teilnehmer“ mit „Rückgängig“ (Strg+Z) "
+            "zurück, danach nicht mehr.\n\nProgramm trotzdem beenden?")
 
 
 class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
@@ -249,6 +321,14 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self._tabs = QTabWidget()
         self._tabs.currentChanged.connect(self._tab_gewechselt)
         self._vorheriger_tab_index = 0
+        # L3 (Lasttest 16.12.2026): beim Ansichtswechsel nicht neu geladene, verborgene Reiter.
+        self._veraltete_reiter: set = set()
+        self._reiter_waechter = _ReiterAnzeigeWaechter(self)
+        # L3, Vorschlag 2: True, solange das Fenster selbst den Reiter Teilnehmer neu lädt und den
+        # Kopfbalken danach aus dessen Liste füllt (kein zweites Einlesen über das Signal).
+        self._kopf_aus_reiter = False
+        # L3: True während der Rückfrage zu ungespeicherten Ergebnissen beim Reiterwechsel.
+        self._reiterwechsel_rueckfrage_offen = False
 
         self.wechseln_btn = QPushButton("Anderen Termin öffnen…")
         self.wechseln_btn.clicked.connect(self._termin_wechseln)
@@ -448,10 +528,60 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
     def _farben_auffrischen(self) -> None:
         """Färbt Tabelleninhalte nach einem Darstellungswechsel neu. Teilnehmer,
         Auswertung und Zeitplan laden dafür neu (keine ungespeicherten Eingaben dort);
-        die Ergebniserfassung färbt nur um, damit ungespeicherte Punkte erhalten bleiben."""
+        die Ergebniserfassung färbt nur um, damit ungespeicherte Punkte erhalten bleiben.
+
+        Lasttest 16.12.2026 (L3, Vorschlag 1, Marco 16.12.2026): Nur der sichtbare dieser drei Reiter lädt
+        sofort neu, die verborgenen erst beim Anzeigen (bei 1000 Meldungen rund 40 % des Wechsels).
+        `_tab_gewechselt` lädt den angezeigten Reiter ohnehin; für ein Anzeigen ohne `currentChanged`
+        sorgt `_ReiterAnzeigeWaechter`."""
+        aktuell = self._tabs.currentWidget()
         for tab in (self.teilnehmer_tab, self.auswertung_tab, self.zeitplan_tab):
-            tab.aktualisieren()
+            if tab is aktuell:
+                self._reiter_neu_laden(tab)
+            else:
+                self._veraltete_reiter.add(tab)
         self.ergebnis_tab.farben_auffrischen()
+
+    def _reiter_neu_laden(self, tab) -> None:
+        """Lädt einen Reiter neu und löscht seinen Merker „veraltet“. Beim Reiter Teilnehmer füllt
+        der Kopfbalken danach seine Zahlen aus der gerade geladenen Liste (L3, Vorschlag 2). Der Merker
+        fällt erst nach erfolgreichem Laden weg (scheitert es, lädt das nächste Anzeigen erneut)."""
+        if tab is not self.teilnehmer_tab:
+            tab.aktualisieren()
+            self._veraltete_reiter.discard(tab)
+            return
+        self._kopf_aus_reiter = True
+        try:
+            tab.aktualisieren()
+        finally:
+            self._kopf_aus_reiter = False
+        self._veraltete_reiter.discard(tab)
+        self._kopf_aktualisieren(teilnehmer=self._teilnehmende_aus_reiter())
+
+    def _veralteten_reiter_nachladen(self, tab) -> None:
+        """Rückruf von _ReiterAnzeigeWaechter: lädt nach, falls der Reiter noch als veraltet gilt und
+        noch zu diesem Fenster gehört (nach einem Terminwechsel ist er ersetzt). Nicht während der
+        Rückfrage zu ungespeicherten Ergebnissen in `_tab_gewechselt` - danach lädt der Wechsel selbst
+        (bzw. bei „Abbrechen“ bleibt der Reiter verborgen und veraltet)."""
+        if self._reiterwechsel_rueckfrage_offen:
+            return
+        if tab in self._veraltete_reiter and self._tabs.indexOf(tab) >= 0 and tab.isVisible():
+            self._reiter_neu_laden(tab)
+
+    def _teilnehmende_aus_reiter(self) -> list[dict] | None:
+        """Die Meldungen ohne „keine Teilnahme“ aus der Liste, die der Reiter Teilnehmer zuletzt geladen
+        hat (`list_teilnehmer` in Datenbank-Reihenfolge) - wie `list_teilnehmer(nur_teilnehmende=True)`.
+        None, wenn der Reiter keine solche Liste anbietet."""
+        liste = getattr(self.teilnehmer_tab, "_teilnehmer_je_zeile", None)
+        if liste is None:
+            return None
+        return [t for t in liste if not t.get("keine_teilnahme")]
+
+    def _teilnehmer_geaendert(self) -> None:
+        """Signal `teilnehmer_geaendert` (der Reiter Teilnehmer lädt gerade neu, z. B. nach Anlegen
+        oder Löschen). Lädt das Fenster den Reiter selbst, füllt es den Kopfbalken danach (L3)."""
+        if not self._kopf_aus_reiter:
+            self._kopf_aktualisieren()
 
     def _hilfe_zum_reiter(self) -> None:
         reiter = self._tabs.tabText(self._tabs.currentIndex()).replace("&", "")
@@ -550,7 +680,8 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             # Freigabe doch abgebrochen werden; inzwischen getippte Ergebnisse dann still
             # mitspeichern statt sie zu verlieren (unter Windows ist das ein No-op).
             if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
-                self.ergebnis_tab.alle_speichern()
+                # Stilles Mitspeichern beim Beenden: kein Fenster zum DQ-Übertrag (Marco 16.12.2026).
+                self.ergebnis_tab.alle_speichern(dq_meldung=False)
             event.accept()
             return
         if self._beenden_vorbereiten():
@@ -590,12 +721,10 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         # („Rückgängig“ gilt nur bis dahin). Gefragt wird nur, solange es noch offen ist - nicht
         # bei jedem Beenden - und nie beim Beenden durch Windows/Setup (keine Meldungsfenster).
         if rueckfrage_moeglich and self.teilnehmer_tab.loeschung_noch_rueckgaengig():
-            return _ja_nein(
-                self,
-                "Beenden nach dem Löschen",
-                "Du hast Teilnehmer gelöscht. Nach dem Beenden lässt sich das nicht mehr "
-                "rückgängig machen.\n\nProgramm trotzdem beenden?",
-            )
+            # UX-Test 2026-12, B9d: Die Frage nennt die gelöschten Meldungen und sagt, wo „Rückgängig“ ist.
+            # `geloeschte_meldungen` liefert der Reiter Teilnehmer (Teilnehmer-Dicts der offenen Löschung).
+            geloescht = self.teilnehmer_tab.geloeschte_meldungen()
+            return _ja_nein(self, "Beenden nach dem Löschen", beenden_nach_loeschen_text(geloescht))
         return True
 
     def _sitzungsende_pruefen(self, manager) -> None:
@@ -696,7 +825,11 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             self._tabs.blockSignals(False)
         self.verwaltung_tab.veranstaltung_geaendert.connect(self._titel_aktualisieren)
         self.datensicherung_tab.ergebnisse_aus_web_uebernommen.connect(self._ergebnisse_aus_web_uebernommen)
-        self.teilnehmer_tab.teilnehmer_geaendert.connect(self._kopf_aktualisieren)
+        self.teilnehmer_tab.teilnehmer_geaendert.connect(self._teilnehmer_geaendert)
+        # L3: neue Reiter, also nichts mehr veraltet; die drei beim Ansichtswechsel aufgeschobenen überwachen.
+        self._veraltete_reiter.clear()
+        for tab in (self.teilnehmer_tab, self.auswertung_tab, self.zeitplan_tab):
+            tab.installEventFilter(self._reiter_waechter)
         self.export_tab.ohne_nachfrage_check.toggled.connect(self._ohne_nachfrage_vom_reiter)
         self._ohne_nachfrage_action.setChecked(self.export_tab.ohne_nachfrage_check.isChecked())
         self.setWindowTitle(fenstertitel)
@@ -723,15 +856,23 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self.setWindowTitle(_fenstertitel(self.conn, self.pfad, getattr(self, "_demo_termin", False)))
         self._kopf_aktualisieren()
 
-    def _kopf_aktualisieren(self) -> None:
+    def _kopf_aktualisieren(self, teilnehmer: list[dict] | None = None) -> None:
         """Kopfbalken: Verein (ohne Verein der Dateiname wie im Fenstertitel), Datum, Ort und
-        Zahl der Teilnehmenden (ohne „keine Teilnahme“). Nach Terminwechsel, „Veranstaltungs-
-        daten bearbeiten…“ und bei jedem Reiterwechsel (Teilnehmer angelegt/gelöscht)."""
+        Starts, Hunde und Hundeführer (ohne „keine Teilnahme“, B9a). Nach Terminwechsel, „Veranstaltungs-
+        daten bearbeiten…“ und bei jedem Reiterwechsel (Teilnehmer angelegt/gelöscht).
+
+        `teilnehmer`: die gerade geladenen Meldungen ohne „keine Teilnahme“ (L3, Vorschlag 2: kein
+        zweites Einlesen nach dem Neuladen des Reiters Teilnehmer); sonst aus der Datenbank."""
         veranstaltung = get_veranstaltung(self.conn) or {}
         verein = veranstaltung.get("verein") or os.path.basename(self.pfad or "") or "Termin"
-        anzahl = len(list_teilnehmer(self.conn, nur_teilnehmende=True))
-        self.kopf.termin_setzen(verein, veranstaltung.get("datum"), veranstaltung.get("ort"),
-                                anzahl, getattr(self, "_demo_termin", False))
+        # UX-Test 2026-12, B9a (Marco 16.12.2026): „16 Teilnehmer“ zählte Meldungen - jetzt Starts,
+        # Hunde und Hundeführer getrennt.
+        zeile = kopf_unterzeile(veranstaltung.get("datum"), veranstaltung.get("ort"), None,
+                                getattr(self, "_demo_termin", False))
+        if teilnehmer is None:
+            teilnehmer = list_teilnehmer(self.conn, nur_teilnehmende=True)
+        zahlen = kopf_zaehlung(teilnehmer)
+        self.kopf.text_setzen(verein, f"{zeile}  ·  {zahlen}" if zeile else zahlen)
 
     def laufwerk_hinweis_zeigen(self) -> None:
         """Liegt der Termin auf einem USB-Stick oder Netzlaufwerk, einmal darauf hinweisen
@@ -769,6 +910,7 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self.ergebnis_tab.aktualisieren()
         for tab in (self.auswertung_tab, self.teilnehmer_uebersicht_tab):
             tab.aktualisieren()
+        self._veraltete_reiter.discard(self.auswertung_tab)  # L3: frisch geladen, nicht noch einmal
         self._kopf_aktualisieren()
 
     def _termin_wechseln(self) -> None:
@@ -907,7 +1049,13 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         # nachfragen, statt sie stillschweigend zu verwerfen.
         voriges_widget = self._tabs.widget(self._vorheriger_tab_index)
         if voriges_widget is self.ergebnis_tab and self.ergebnis_tab.hat_ungespeicherte_aenderungen():
-            antwort = self._rueckfrage_ungespeichert(verwerfen=False)
+            # L3: Der Zielreiter ist schon sichtbar; der Wächter soll ihn nicht während der Rückfrage
+            # (eigene Ereignisschleife) laden, sondern erst dieser Wechsel nach dem Speichern.
+            self._reiterwechsel_rueckfrage_offen = True
+            try:
+                antwort = self._rueckfrage_ungespeichert(verwerfen=False)
+            finally:
+                self._reiterwechsel_rueckfrage_offen = False
             if antwort == "abbrechen":
                 # In der Ergebniserfassung bleiben (ohne erneute Rückfrage).
                 self._tabs.blockSignals(True)
@@ -918,9 +1066,13 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
                 self.ergebnis_tab.alle_speichern()
 
         self._vorheriger_tab_index = index
+        widget = self._tabs.widget(index)
+        if widget is self.teilnehmer_tab:
+            # L3: Reiter laden und Kopfbalken aus dessen Liste füllen (ein Einlesen statt drei).
+            self._reiter_neu_laden(widget)
+            return
         # Teilnehmerzahl im Kopfbalken (z. B. nach dem Anlegen im Reiter „Teilnehmer“).
         self._kopf_aktualisieren()
-        widget = self._tabs.widget(index)
         if widget is self.ergebnis_tab and self.ergebnis_tab.hat_ungespeicherte_aenderungen():
             # Speichern wurde bewusst abgelehnt - neu laden, ohne diese Eingaben zu
             # verwerfen (z. B. damit ein inzwischen als "keine Teilnahme" markierter
@@ -930,7 +1082,9 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         if widget is self.ergebnis_tab:
             self.ergebnis_tab.aktualisieren_falls_geaendert()
             return
-        if hasattr(widget, "aktualisieren"):
+        if widget in self._veraltete_reiter:
+            self._reiter_neu_laden(widget)  # löscht auch den Merker „veraltet“
+        elif hasattr(widget, "aktualisieren"):
             widget.aktualisieren()
 
 
@@ -1010,8 +1164,9 @@ class StartDialog(ResponsiveSchriftMixin, QDialog):
             "suche_feld": "Suche nach Verein, Ort oder Datum",
         })
 
-        neu_btn = QPushButton("Neuen Termin anlegen…")
+        self.neu_btn = neu_btn = QPushButton("Neuen Termin anlegen…")
         neu_btn.setObjectName("primaerButton")  # Haupt-Aktion des Startdialogs, siehe _QSS_TEMPLATE
+        neu_btn.setDefault(True)  # B9e: wechselt zu „Öffnen“, solange ein Termin markiert ist
         symbol_setzen(neu_btn, "plus", "AKZENT_TEXT")  # Schriftfarbe auf dem Akzent
         neu_btn.clicked.connect(self._neuer_termin)
         self.oeffnen_btn = QPushButton("Öffnen")
@@ -1176,6 +1331,10 @@ class StartDialog(ResponsiveSchriftMixin, QDialog):
         hat_auswahl = self._ausgewaehlter_termin() is not None
         self.oeffnen_btn.setEnabled(hat_auswahl)
         self.loeschen_btn.setEnabled(hat_auswahl)
+        # UX-Test 2026-12, B9e: Enter öffnet den markierten Termin auch, wenn der Fokus nicht in der
+        # Liste steht (z. B. im Suchfeld) - der Standardknopf wechselt zu „Öffnen“.
+        self.oeffnen_btn.setDefault(hat_auswahl)
+        self.neu_btn.setDefault(not hat_auswahl)
 
     def _neuer_termin(self) -> None:
         # Nutzerwunsch (20.09., Anmerkung Punkt 2): Verein/Vereins-Nr./Ort müssen nicht
@@ -1203,7 +1362,9 @@ class StartDialog(ResponsiveSchriftMixin, QDialog):
                 # Marco 09.11.2026: eigene Kategorien/Punkte der Checkliste (ohne Haken).
                 "checkliste_eigene": letzter.checkliste_eigene,
             }
-        dialog = VeranstaltungsDialog(self, vorbelegung=vorbelegung, speichern=_termin_datei_anlegen)
+        # UX-Test 12/2026 (A8, Marco 16.12.2026): Richter und Angebot aus einem vorhandenen Termin übernehmbar.
+        dialog = VeranstaltungsDialog(self, vorbelegung=vorbelegung, speichern=_termin_datei_anlegen,
+                                      vorlagen=self._termine)
         if _ausfuehren(dialog) != QDialog.Accepted:
             return
         pfad = dialog.pfad_feld.text().strip()

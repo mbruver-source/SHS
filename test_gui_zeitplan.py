@@ -598,6 +598,90 @@ def test_verteilen_nennt_tatsaechliche_pausenzeit_und_braucht_teilnehmer(qtbot, 
     assert meldungen[-1].endswith("\n\nMittagspause (30 Min.) um 09:10 Uhr bei 1 Richter(n) eingeplant.")
 
 
+@pytest.mark.parametrize("datum, start, verstoss", [
+    ("2027-01-08", "09:00", True),    # Freitag, neue PO, vor 12:00
+    ("2027-01-08", "12:00", False),   # Freitag ab 12:00
+    ("2027-01-09", "09:00", False),   # Samstag
+    ("2026-12-25", "09:00", False),   # Freitag, alte PO
+])
+def test_verteilen_meldet_freitag_vor_zwoelf_uhr(qtbot, termin, monkeypatch, datum, start, verstoss):
+    """UX-Test 2026-12, A3 (Marco 16.12.2026): An einem Freitag nach der neuen PO plant
+    „Automatisch verteilen…“ wie eingestellt (keine Anhebung), meldet bei Beginn vor 12:00 aber
+    den Verstoß gegen PO 8.2 statt der reinen Erfolgsmeldung."""
+    from db import berechne_zeitplan_bloecke
+
+    conn, pfad = termin
+    for nr in range(1, 4):
+        _teilnehmer_anlegen(conn, nachname=f"T{nr}", startnummer=nr)
+    set_veranstaltung(conn, verein="V", datum=datum, zeitplan_start=start)
+    add_zeitplan_richter(conn)
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    tab = fenster.zeitplan_tab
+    verteilen_dialog_bestaetigen(monkeypatch)
+    infos = meldungen_sammeln(monkeypatch, "information")
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    tab._automatisch_verteilen()
+    erster = min(b["start"] for spur in berechne_zeitplan_bloecke(conn) for b in spur["bloecke"])
+    assert erster.strftime("%H:%M") == start  # keine automatische Anhebung
+    if verstoss:
+        assert infos == [] and len(warnungen) == 1
+        assert warnungen[0] == (
+            "Die Prüfung mit 3 Teilnehmern ist eingeplant, und es gibt keine Überschneidungen.\n"
+            "Freitagsprüfung: Der Plan beginnt um 09:00 Uhr, laut Prüfungsordnung (PO 8.2) frühestens "
+            "um 12:00 Uhr. Bitte die Startzeit oben ändern und neu verteilen.")
+        assert tab.status_label.text() == "Zeitplan erstellt – Freitagsprüfung beginnt vor 12:00 Uhr (Hinweis oben)."
+    else:
+        assert warnungen == [] and len(infos) == 1 and "Freitag" not in infos[0]
+
+
+def test_verteilen_belegt_nicht_eingefuegte_mittagspause_vor(qtbot, termin, monkeypatch):
+    """UX-Test 2026-12, B11 (Entscheidung B5 vom 04.11.2026): Endet der Plan vor der gewählten
+    Mittagspause, wird sie nirgends eingefügt - beim nächsten „Automatisch verteilen…“ sind
+    Haken, Uhrzeit, Dauer und „genau“ trotzdem wie zuletzt gewählt vorbelegt. Ohne Pause im
+    letzten Lauf bleibt der Haken leer."""
+    conn, pfad = termin
+    for nr in range(1, 4):
+        _teilnehmer_anlegen(conn, nachname=f"T{nr}", startnummer=nr)
+    add_zeitplan_richter(conn)
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    tab = fenster.zeitplan_tab
+    meldungen_sammeln(monkeypatch, "information")
+    meldungen_sammeln(monkeypatch, "warning")
+
+    def _exec_mit_genau(dialog):
+        dialog.mit_pause.setChecked(True)
+        dialog.uhrzeit.setText("12:00")
+        dialog.dauer_minuten.setValue(45)
+        dialog.pause_genau.setChecked(True)
+        return QDialog.Accepted
+
+    monkeypatch.setattr("desktop_dialoge.VerteilenDialog.exec", _exec_mit_genau)
+    tab._automatisch_verteilen()  # Plan ist um 12:00 längst zu Ende: keine Pause eingefügt
+    assert tab._mittagspause_im_plan() is None
+
+    vorbelegt = []
+    monkeypatch.setattr("desktop_dialoge.VerteilenDialog.exec", lambda d: vorbelegt.append(
+        (d.mit_pause.isChecked(), d.uhrzeit.text(), d.dauer_minuten.value(), d.pause_genau.isChecked()))
+        or QDialog.Accepted)
+    tab._automatisch_verteilen()
+    assert vorbelegt == [(True, "12:00", 45, True)]
+
+    # Dieser zweite Lauf übernahm die vorbelegte Pause - sie bleibt beim dritten vorbelegt.
+    tab._automatisch_verteilen()
+    assert vorbelegt[-1] == (True, "12:00", 45, True)
+
+    # Ohne Pause verteilt: danach ist der Haken leer.
+    verteilen_dialog_bestaetigen(monkeypatch)
+    tab._automatisch_verteilen()
+    monkeypatch.setattr("desktop_dialoge.VerteilenDialog.exec", lambda d: vorbelegt.append(
+        (d.mit_pause.isChecked(), d.uhrzeit.text(), d.dauer_minuten.value(), d.pause_genau.isChecked()))
+        or QDialog.Accepted)
+    tab._automatisch_verteilen()
+    assert vorbelegt[-1] == (False, "12:00", 45, False)
+
+
 def test_pause_bei_allen_hinweis_und_titel(qtbot, termin, monkeypatch):
     """Abschluss-QS B11: der gemeinsame Hinweis für beide Pausen-Wege; der Titel der Meldung
     bei „Pause bei allen Richtern“ bleibt „Pause eingefügt“ bzw. „Keine Pause eingefügt“."""

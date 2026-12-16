@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 from shs_core import (
     ALLE_ABBRUCH_CODES,
     DQ_GRUENDE,
+    TEILBEWERTUNG_ZUSATZ,
     abbruch_code,
     abbruch_eintrag,
     abbruch_gruende,
@@ -206,6 +207,14 @@ _ABBRUCH_OHNE_GRUND = "ohne_grund"
 
 #: PO5 (Marco 15.12.2026): Disqualifiziert ohne Grund - anders als beim Abbruch immer wählbar.
 _DQ_OHNE_GRUND = "ohne_grund"
+
+#: B9e (UX-Test 12/2026): Kurzform des DQ-Grunds für die Zelle der Ergebniserfassung, wenn der Listentext
+#: (PO-Wortlaut, A6) nicht in die Spalte passt - statt „Sozialverträglichk…“. Auswahlliste und Tooltip
+#: nennen weiter den vollen Wortlaut; die Spalte ist mindestens so breit wie die längste Kurzform.
+DQ_KURZTEXTE: dict[str, str] = {
+    "sozialvertraeglichkeit": "Sozialverträglichkeit",
+    "fehlverhalten_hf": "Unsportliches Verhalten",
+}
 
 
 def _abbruch_bezeichnung(grund: str | None) -> str:
@@ -386,6 +395,9 @@ class _AbbruchDelegate(QStyledItemDelegate):
             painter.setFont(opt.font)
             painter.setPen(textfarbe)
             textfeld = feld.adjusted(self.TEXT_LINKS, 0, -self.TEXT_RECHTS, 0)
+            kurz = self.kurztext(index.data(Qt.UserRole) or "", text)
+            if kurz and painter.fontMetrics().horizontalAdvance(text) > int(textfeld.width()):
+                text = kurz  # B9e (UX-Test 12/2026): Kurzform statt „Sozialverträglichk…“
             # UX-Test 2026-11, T3: reicht der Platz nicht, endet der Grund mit „…“ statt
             # beidseitig abgeschnitten („letzung H“); der Tooltip nennt ihn vollständig.
             text = painter.fontMetrics().elidedText(text, Qt.ElideRight, int(textfeld.width()))
@@ -399,6 +411,13 @@ class _AbbruchDelegate(QStyledItemDelegate):
         super().__init__(parent)
         # PO4: liefert, ob für den geöffneten Termin die neue PO gilt (Auswahl der Gründe).
         self._neue_po = neue_po
+
+    def kurztext(self, _code: str, text: str) -> str | None:
+        """Kürzere Beschriftung der Zelle, wenn der Listentext `text` nicht hineinpasst (None: keine). Beim
+        Abbruch der Grund ohne „(Teilbewertung)“ (A6): mit dem Zusatz war die Spalte bei 1280 px und „Sehr groß“
+        so breit, dass die Tabelle querscrollte; der Tooltip nennt den Eintrag vollständig."""
+        kurz = text.removesuffix(TEILBEWERTUNG_ZUSATZ)
+        return kurz if kurz != text else None
 
     def eintraege(self, aktuell: str) -> list[tuple[str, str, str | None]]:
         """(Text, Code, Tooltip) der Auswahlliste; `aktuell` ist der Wert der Zelle."""
@@ -444,6 +463,30 @@ class _DqDelegate(_AbbruchDelegate):
     aus DQ_GRUENDE; gezeichnet und bedient wie die Abbruch-Auswahl."""
 
     AUSWAHL_NAME = "Disqualifikation"
+
+    def __init__(self, parent=None, neue_po=lambda: False, disqualifizieren_bestaetigen=lambda _zeile: True):
+        super().__init__(parent, neue_po=neue_po)
+        # B4 (UX-Test 12/2026): Rückfrage, bevor eine Disqualifikation eingetragene Punkte aus der Wertung nimmt
+        # (ErgebnisTab._dq_rueckfrage); False lässt die Zelle unverändert.
+        self._disqualifizieren_bestaetigen = disqualifizieren_bestaetigen
+        self._fragt = False
+
+    def kurztext(self, code: str, _text: str) -> str | None:
+        return DQ_KURZTEXTE.get(code)
+
+    def setModelData(self, editor, model, index):  # noqa: N802
+        neu = editor.currentData() or ""
+        if neu and not (index.data(Qt.UserRole) or ""):
+            if self._fragt:
+                # Die Rückfrage nimmt dem Feld den Fokus; Qt übernimmt es dabei ein zweites Mal.
+                return
+            self._fragt = True
+            try:
+                if not self._disqualifizieren_bestaetigen(index.row()):
+                    return
+            finally:
+                self._fragt = False
+        super().setModelData(editor, model, index)
 
     def eintraege(self, aktuell: str) -> list[tuple[str, str, str | None]]:
         return ([("nicht disqualifiziert", "", None),

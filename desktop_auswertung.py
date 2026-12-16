@@ -43,6 +43,7 @@ from db import (
     berechne_behaeltnis_bedarf,
     berechne_teilnehmer_lk_uebersicht,
     leistungsklasse_label,
+    LR_EINHEITEN_PRO_RICHTER,
     mindestzahl_hinweis,
     neue_po_gilt_fuer_veranstaltung,
     pruefung_sortierschluessel,
@@ -421,7 +422,10 @@ class AuswertungTab(QWidget):
             # (ohne Grund ist notentext „Disqualifiziert“).
             wertnote_text = (t.wertnote.notentext if t.wertnote.teilbewertung
                              or (ist_disqualifiziert and t.wertnote.notentext) else status_text)
-            punkte_text = str(t.gesamtpunkte) if t.wertnote.teilbewertung else "–"
+            # UX-Test 2026-12, B9e (Marco 16.12.2026): Teilpunkte eines Abbruchs gekennzeichnet, „177“ allein
+            # sah wie ein vollständiges Ergebnis aus.
+            punkte_text = ((f"{t.gesamtpunkte} (Teilbewertung)" if ist_abbruch else str(t.gesamtpunkte))
+                           if t.wertnote.teilbewertung else "–")
         else:
             # nicht bestanden (mind. eine Disziplin unter 70 Punkten) -> keine
             # Platzierung, entspricht im Original dem Kürzel "nB" in der Rankingliste.
@@ -545,7 +549,7 @@ class AuswertungTab(QWidget):
 
 class TeilnehmerUebersichtTab(QWidget):
     """Zeigt Teilnehmerzahlen je Art/Leistungsklasse inkl. der ED-Disziplin-Aufschlüsselung
-    sowie die daraus abgeleitete Anzahl benötigter Richter - entspricht der Sicht
+    sowie die daraus abgeleitete Mindestzahl nötiger Richter - entspricht der Sicht
     "Übersicht Teilnehmer" aus der ursprünglichen Excel-Vorlage (siehe Grobkonzept.md), hier
     mit "SH-R" durch den in diesem Programm sonst verwendeten Begriff "Richter"
     ersetzt. Datenquelle ist db.berechne_teilnehmer_lk_uebersicht() - wie bei AuswertungTab
@@ -668,7 +672,11 @@ class TeilnehmerUebersichtTab(QWidget):
 
         self.teilnehmer_label.setText(f"Teilnehmer gesamt: {daten['teilnehmer_gesamt']}")
         self.abteilungen_label.setText(f"Abteilungen gesamt: {daten['abteilungen_gesamt']}")
-        self.richter_label.setText(f"Anzahl benötigter Richter: {daten['leistungsrichter_benoetigt']}")
+        # UX-Test 2026-12, B6 (Marco 16.12.2026): die Zahl ist eine Untergrenze, keine Vorgabe,
+        # und der R18-Hinweis kein Verbot - beides stand missverständlich da. Den Hinweis liefert
+        # mindestzahl_hinweis, gemeinsam mit dem Richter-Bedarf-PDF.
+        self.richter_label.setText(f"Mindestens nötige Richter: {daten['leistungsrichter_benoetigt']} "
+                                   f"(bis {LR_EINHEITEN_PRO_RICHTER} Einheiten je Richter)")
         hinweis = mindestzahl_hinweis(daten)
         self.mindestzahl_label.setText(hinweis or "")
         self.mindestzahl_label.setVisible(hinweis is not None)

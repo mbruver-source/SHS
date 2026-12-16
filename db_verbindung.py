@@ -376,12 +376,12 @@ VERLEITUNGEN_2027 = {
     ("Trümmerfeld", 2): "5 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
                         "Eigengeruchsverleitung, der SHS-R bestimmt, welches Versteck durch den Hundeführer "
                         "anzufassen ist. Mit beiden Händen (Handinnenflächen) muss das genannte Versteck ca. 3 Sek. "
-                        "mit dem Eigengeruch des Hundeführer bis zur Richtererwiderung kontaminiert werden.",
+                        "mit dem Eigengeruch des Hundeführers bis zur Richtererwiderung kontaminiert werden.",
     ("Trümmerfeld", 3): "10 verschiedene Verleitungen (5 Spielzeug und 5 Ausbildungsgegenstände) • "
                         "drei materialähnliche Gegenstände zur Differenzierung • "
                         "Eigengeruchsverleitung, der SHS-R bestimmt, welches Versteck durch den Hundeführer "
                         "anzufassen ist. Mit beiden Händen (Handinnenflächen) muss das genannte Versteck ca. 5 Sek. "
-                        "mit dem Eigengeruch des Hundeführer, bis Richtererwiderung kontaminiert werden.",
+                        "mit dem Eigengeruch des Hundeführers, bis Richtererwiderung kontaminiert werden.",
     ("Flächensuche", 1): None,
     ("Flächensuche", 2): "5 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände)",
     ("Flächensuche", 3): "drei materialähnliche Gegenstände zur Differenzierung • "
@@ -391,14 +391,14 @@ VERLEITUNGEN_2027 = {
                              "die Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen, "
                              "wobei der SHS-R bestimmt, welcher Eimer anzufassen ist. Mit beiden Händen "
                              "(Handinnenflächen) muss der genannte Eimer ca. 3 Sek. mit dem Eigengeruch des "
-                             "Hundeführer bis zur Richtererwiderung kontaminiert werden. • "
+                             "Hundeführers bis zur Richtererwiderung kontaminiert werden. • "
                              "die Verleitungseimer werden variabel in der Behältnisstrecke positioniert",
     ("Behältnisstrecke", 3): "drei materialähnliche Gegenstände zur Differenzierung, die sich in drei Behältnissen "
                              "befinden • 4 verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände) • "
                              "die Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen, "
                              "wobei der SHS-R bestimmt, welches Behältnis anzufassen ist. Mit beiden Händen "
                              "(Handinnenflächen) muss das genannte Behältnis ca. 5 Sek. mit dem Eigengeruch des "
-                             "Hundeführer bis zur Richtererwiderung kontaminiert werden. • "
+                             "Hundeführers bis zur Richtererwiderung kontaminiert werden. • "
                              "die Verleitungsbehältnisse werden variabel in der Behältnisstrecke positioniert",
 }
 

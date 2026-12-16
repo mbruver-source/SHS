@@ -217,7 +217,7 @@ def test_loeschen_nennt_markierten_statt_aktuellen_teilnehmer(qtbot, conn, monke
     assert tab.tabelle.currentRow() == 1 and tab._ausgewaehlte_id() == a
     fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="text_vorgabe")
     tab._teilnehmer_loeschen()
-    assert "„A, Max“" in fragen[0][0]
+    assert "Nr. 1: A, Max mit Bello" in fragen[0][0]  # Wortlaut seit B3 (UX-Test 12/2026)
     # Desktop-Prüfung 14.10.2026, Teil 1 Nr. 3: Vorgabe „Nein“.
     assert fragen[0][1] == QMessageBox.No
 
@@ -282,10 +282,27 @@ def test_teilnehmer_knopfleiste_zweizeilig(qtbot, conn):
     qtbot.addWidget(tab)
     tab.show()
     oben = tab.bearbeiten_btn.geometry().y()
-    assert tab.bewertungsbogen_btn.geometry().y() == oben
+    # A4 (UX-Test 12/2026): „Bewertungsbogen (PDF)…“ unten neben „Ablageort öffnen“, Platz für „Weitere Disziplin“.
+    assert tab.bewertungsbogen_btn.geometry().y() == tab.ablageort_btn.geometry().y() > oben
     # Nach 1.0.56: „Startnummer tauschen…“ oben, damit die untere Zeile auf 1366 px passt.
     assert tab.tauschen_btn.geometry().y() == oben
     assert tab.vergeben_btn.geometry().y() > oben
+
+
+def test_a4_teilnehmer_reiter_passt_bei_sehr_grosser_schrift_auf_1366_px(qtbot, termin, darstellung_speicher):
+    """A4: Mit dem Knopf „Weitere Disziplin für diesen Hund…“ (neue PO) war die obere Knopfzeile bei „Sehr groß“
+    1501 px breit. Der Reiter muss samt Fensterrahmen auf einen 1366-px-Bildschirm passen."""
+    import desktop_darstellung
+
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="SGV", datum="2027-02-06")
+    darstellung_speicher["schrift"] = "sehr_gross"
+    desktop_darstellung._darstellung_anwenden(QApplication.instance())
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert tab.weitere_disziplin_btn.isVisible()
+    assert tab.minimumSizeHint().width() <= 1300
 
 
 def test_keine_teilnahme_fehlt_in_ergebnis_tab(qtbot, conn):
@@ -790,7 +807,9 @@ def test_formular_import_tab_csv_import_legt_teilnehmer_an_und_zeigt_zusammenfas
 
     namen = {t["nachname"] for t in list_teilnehmer(conn)}
     assert namen == {"Holst"}
-    assert "1 Teilnehmer importiert" in _gesammelt[0]
+    # B2 (UX-Test 12/2026): gelesene Zeilen und angelegte Meldungen, die neue Meldung mit Hund und Hundeführer.
+    assert _gesammelt[0].startswith("2 Zeilen gelesen, 1 Meldung angelegt.\n\nAngelegt:\nFreda (Katrin Holst): "
+                                    "Trümmer LK 1\n\n")
     assert "1 Zeile(n) übersprungen" in _gesammelt[0]
 
 
@@ -820,7 +839,8 @@ def test_formular_import_tab_oma_import_legt_teilnehmer_an_und_meldet_dubletten(
 
     teilnehmer = list_teilnehmer(conn)
     assert [(t["nachname"], t["rufname_hund"], t["geschlecht"]) for t in teilnehmer] == [("Mustermann", "Bella", "Hündin")]
-    assert "1 Teilnehmer importiert" in _gesammelt[0]
+    assert _gesammelt[0].startswith("3 Zeilen gelesen, 1 Meldung angelegt.")
+    assert "Angelegt:\nBella (Max Mustermann): Trümmer LK 1" in _gesammelt[0]
     assert "1 Meldung(en) bereits vorhanden" in _gesammelt[0]
     assert "1 Zeile(n) übersprungen" in _gesammelt[0]
 
@@ -832,7 +852,8 @@ def test_formular_import_tab_anmeldeformulare_importieren_zeigt_zusammenfassung(
 
     def _import_stub(connection, uebergebene_pfade):
         aufrufe.append(uebergebene_pfade)
-        return CsvImportErgebnis(importiert=1, fehler=["c.pdf: kein Anmeldeformular"], uebersprungen=["b.pdf: Muster"])
+        return CsvImportErgebnis(importiert=1, fehler=["c.pdf: kein Anmeldeformular"], uebersprungen=["b.pdf: Muster"],
+                                 gelesen=3)
 
     monkeypatch.setattr("desktop_formular.importiere_anmeldeformular_pdf", _import_stub)
     _gesammelt = import_meldungen_sammeln(monkeypatch)
@@ -846,7 +867,7 @@ def test_formular_import_tab_anmeldeformulare_importieren_zeigt_zusammenfassung(
     )
 
     assert aufrufe == [pfade]
-    assert "1 Teilnehmer importiert" in _gesammelt[0]
+    assert _gesammelt[0].startswith("3 Formulare gelesen, 1 Meldung angelegt.")
     assert "1 Meldung(en) bereits vorhanden" in _gesammelt[0]
     assert "1 Datei(en) nicht importiert" in _gesammelt[0]
     assert "c.pdf: kein Anmeldeformular" in _gesammelt[0]
@@ -1099,8 +1120,13 @@ def test_hunde_hinweis_in_warnfarbe_und_betroffene_zeilen_markiert(qtbot, termin
     setze_keine_teilnahme(conn, rex[1], True)
     tab.aktualisieren()
     assert not tab.hunde_zeile.isVisible() and tab.hunde_label.text() == ""
-    for tid in ina + rex:
+    for tid in [ina[0]] + rex:
         assert all(tab.tabelle.item(_zeile_von(tab, tid), spalte).icon().isNull() for spalte in (1, 3))
+    # Ina führt jetzt zwei Hunde (erlaubt): nur noch das Info-Symbol aus A11 (UX-Test 12/2026), kein Warndreieck.
+    for tid in ina[1:]:
+        nachname = tab.tabelle.item(_zeile_von(tab, tid), 1)
+        assert nachname.toolTip() == "Ina Meier führt 2 Hunde: Berta, Caesar."
+        assert nachname.foreground().color() != _farbe("warnung")
 
 
 def test_hunde_markierung_nennt_dieselbe_pruefung_mehrfach(qtbot, termin):
@@ -1301,7 +1327,11 @@ def test_import_meldung_nennt_ummeldung_und_verstoesse(qtbot, conn, tmp_path, mo
         Qt.MouseButton.LeftButton,
     )
     text = gesammelt[0]
-    assert text.startswith("5 Teilnehmer importiert.")
+    # B2: je Hund eine Zeile, Kira mit beiden Meldungen.
+    assert text.startswith("5 Zeilen gelesen, 5 Meldungen angelegt.\n\nAngelegt:\nPolly (Nina Noll): Trümmer LK 2\n"
+                           "Cäsar (Otto Ost): Trümmer LK 1\nKira (Sina Sommer): DK LK 2, Trümmer LK 2\n"
+                           "Luna (Klara Klein): Fläche LK 1\n\n")
+    text = text.split("\n\n", 2)[2]  # ab hier ohne die Liste „Angelegt“
     assert ("Derselbe Hund war schon gemeldet – mögliche Ummeldung oder doppelte Meldung. Bei einer Ummeldung "
             "im Reiter „Teilnehmer“ erst die neu eingelesene Meldung löschen, dann die alte auf die neue Prüfung ändern:\nPolly (Nina Noll): neu Trümmer LK 2, schon gemeldet in "
             "Trümmer LK 1") in text
@@ -1332,7 +1362,7 @@ def test_import_meldung_nennt_gleichen_namen_mit_anderem_chip(qtbot, conn, tmp_p
         Qt.MouseButton.LeftButton,
     )
     text = gesammelt[0]
-    assert text.startswith("1 Teilnehmer importiert.")
+    assert text.startswith("1 Zeile gelesen, 1 Meldung angelegt.")
     assert ("Gleicher Hundename beim selben Hundeführer, aber andere Chip-Nr. – als eigener Hund angelegt (bitte die "
             "Chip-Nr. prüfen):\nPolly (Nina Noll), Chip 276099900000002: auch gemeldet mit Chip 276099900000001 "
             "(Trümmer LK 1)") in text
@@ -1345,7 +1375,7 @@ def test_import_meldung_ohne_auffaelligkeit_bleibt_einfach(qtbot, conn, monkeypa
     _teilnehmer_anlegen(conn, nachname="Neu", vorname="Nora", rufname_hund="Nala", startnummer=3)
     einfach = meldungen_sammeln(monkeypatch, "information")
     desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=1, fehler=[]), conn=conn)
-    assert einfach == ["1 Teilnehmer importiert."]
+    assert einfach == ["1 Meldung angelegt.\n\nAngelegt:\nNala (Nora Neu): Fläche LK 1"]
 
 
 @pytest.mark.parametrize("antwort", [QMessageBox.No, QMessageBox.Yes])
@@ -1859,7 +1889,7 @@ def test_entf_in_teilnehmerliste_loescht_nach_rueckfrage(qtbot, conn, monkeypatc
     # hat - Fenster aktiv und Fokus allein (oben) reichen dafür nicht.
     qtbot.wait(200)
     qtbot.keyClick(tab.tabelle, Qt.Key_Delete)
-    assert "„A, Max“" in fragen[-1] and vorgaben[-1] == QMessageBox.No
+    assert ": A, Max mit Bello" in fragen[-1] and vorgaben[-1] == QMessageBox.No  # Wortlaut seit B3
     assert len(list_teilnehmer(conn)) == 2
     antwort[0] = QMessageBox.Yes
     qtbot.keyClick(tab.tabelle, Qt.Key_Delete)
@@ -2084,9 +2114,10 @@ def test_aus_anderem_termin_importieren_weist_auf_nicht_angebotene_pruefung_hin(
     tab._aus_anderem_termin_importieren()
 
     assert {t["nachname"] for t in list_teilnehmer(conn)} == {"Angeboten", "Fremd"}
-    assert meldungen[0].startswith("2 Teilnehmer importiert.")
-    assert "1 Teilnehmer in hier nicht angebotenen Prüfungen" in meldungen[0]
-    assert "Fremd, F – Trümmer LK 1" in meldungen[0] and "Angeboten" not in meldungen[0]
+    assert meldungen[0].startswith("2 Meldungen gewählt, 2 Meldungen angelegt.\n\nAngelegt:\nRex (A Angeboten): DK LK 1\n"
+                                   "Bello (F Fremd): Trümmer LK 1\n\n")
+    nicht_angeboten = meldungen[0].split("1 Teilnehmer in hier nicht angebotenen Prüfungen", 1)[1]
+    assert "Fremd, F – Trümmer LK 1" in nicht_angeboten and "Angeboten" not in nicht_angeboten
 
 
 def test_importmeldung_mit_ablehnungen_warnt_rat_und_liste_kopieren(qtbot, monkeypatch):
@@ -2156,7 +2187,7 @@ def test_lange_namenslisten_werden_gekuerzt_mit_details(qtbot, monkeypatch):
     # Kurze Listen: wie bisher eine einfache Meldung ohne Details.
     einfach = meldungen_sammeln(monkeypatch, "information")
     desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=2, fehler=[]))
-    assert einfach == ["2 Teilnehmer importiert."]
+    assert einfach == ["2 Meldungen angelegt."]
 
 
 def test_abgebrochener_import_nennt_anzahl_der_uebernommenen(qtbot, conn, monkeypatch, tmp_path):
@@ -3652,7 +3683,8 @@ def test_formular_lk1_zweites_feld_vor_neuer_po_ignoriert(conn, tmp_path):
 
 
 @pytest.mark.parametrize("kreuze", [
-    ["DK1", "ED1-Trümmerfeld"],
+    # Dreikampf + eine Einzeldisziplin wird seit A5 (Marco 16.12.2026) mit Hinweis übernommen, siehe
+    # test_a5_formular_dreikampf_und_einzeldisziplin_mit_hinweis.
     ["DK1", "DK2"],
     ["ED1-Trümmerfeld", "ED2-Behältnisstrecke", "ED3-Flächensuche"],
     ["ED1-Trümmerfeld", "ED3-Trümmerfeld"],
@@ -3741,3 +3773,489 @@ def test_formular_zwei_einzeldisziplinen_dublette_und_angebot(conn, tmp_path):
     assert ergebnis.importiert == 0
     assert "Behältnisse LK 2 wird in diesem Termin nicht angeboten" in ergebnis.fehler[0]
     assert not any(t["vorname"] == "Berta" for t in list_teilnehmer(conn))
+
+
+# --- UX- und Lasttest 12/2026 (Entscheidungen Marco 16.12.2026) ---------------------------------------------------
+
+
+def _hunde_hinweise_alt(alle: list[dict], importiert: int, neue_po: bool) -> list:
+    """L1: die Schleifen von _hunde_hinweise_nach_import vor der Beschleunigung (Stand 7f68648) als Bezug -
+    die schnelle Fassung muss dieselben Einträge in derselben Reihenfolge liefern."""
+    from db import gleicher_hund, hund_schluessel, pruefungs_kuerzel
+
+    neue_ids = set(sorted(t["id"] for t in alle)[-importiert:])
+    teilnehmend = [t for t in alle if not t.get("keine_teilnahme")]
+    neue = [t for t in teilnehmend if t["id"] in neue_ids]
+    alte = [t for t in teilnehmend if t["id"] not in neue_ids]
+    schon_gemeldet = []
+    for t in neue:
+        kuerzel = pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"])
+        for alt in alte:
+            if not gleicher_hund(t, alt):
+                continue
+            gleiche_pruefung = pruefungs_kuerzel(alt["art"], alt["stufe"], alt["disziplin"]) == kuerzel
+            andere_lk = alt["art"] == t["art"] and (alt["disziplin"] or None) == (t["disziplin"] or None)
+            if gleiche_pruefung or andere_lk:
+                schon_gemeldet.append((t["id"], alt["id"]))
+                break
+    gleicher_name = []
+    for t in neue:
+        name = hund_schluessel(t)
+        andere = [alt for alt in teilnehmend
+                  if alt["id"] != t["id"] and name is not None and hund_schluessel(alt) == name
+                  and not gleicher_hund(t, alt)]
+        if andere:
+            gleicher_name.append((t["id"], andere[0]["id"]))
+    return [schon_gemeldet, gleicher_name]
+
+
+def _zufallsmeldungen(zufall, anzahl: int) -> list[dict]:
+    """Erfundene Meldungen mit allen Fällen der Hunde-Erkennung: Chip in zwei Schreibweisen, Täto, Platzhalter,
+    ohne Kennzeichnung, ohne Rufname, gleicher Name mit anderem Chip, „keine Teilnahme“."""
+    chips = ["276099900000001", "276-099-900-000-001", "276099900000002", "Täto AB123456", "Tato ab 123456",
+             "0", "folgt", "", None, "276099900000003"]
+    meldungen = []
+    for nummer in range(1, anzahl + 1):
+        art = zufall.choice(["ED", "ED", "DK"])
+        meldungen.append({
+            "id": nummer, "nachname": zufall.choice(["Ost", "ost ", "Noll"]), "vorname": zufall.choice(["Otto", "Nina"]),
+            "rufname_hund": zufall.choice(["Arko", "arko", "Bonny", "", None]), "chip_nr": zufall.choice(chips),
+            "art": art, "stufe": zufall.choice([1, 2, 3]),
+            "disziplin": zufall.choice(["Trümmerfeld", "Flächensuche"]) if art == "ED" else None,
+            "keine_teilnahme": zufall.random() < 0.1,
+        })
+    return meldungen
+
+
+def test_l1_hundeindex_liefert_dieselben_meldungen_in_listenreihenfolge():
+    """L1: _HundeIndex.gleicher_hund/gleicher_name liefern genau die Meldungen der alten Schleifen, in der
+    Reihenfolge der Liste (die Abschlussmeldung nennt die erste passende)."""
+    import random
+    from db import gleicher_hund, hund_schluessel
+
+    zufall = random.Random(20261217)
+    for runde in range(200):
+        alle = _zufallsmeldungen(zufall, zufall.randint(1, 30))
+        index = desktop_import_meldungen._HundeIndex(alle)
+        for t in alle:
+            assert index.gleicher_hund(t) == [a for a in alle if gleicher_hund(t, a)], runde
+            name = hund_schluessel(t)
+            assert index.gleicher_name(t) == [a for a in alle if name is not None and hund_schluessel(a) == name], runde
+
+
+def test_l1_import_hinweise_gleich_wie_vorher(monkeypatch):
+    """L1 (Marco 16.12.2026): Die Abschlussmeldung schlägt die vorhandenen Meldungen einmal nach Chip/Hund nach,
+    statt jede neue mit allen zu vergleichen - das Ergebnis bleibt gleich (auch welche alte Meldung genannt wird)."""
+    import random
+
+    zufall = random.Random(20261216)
+    gemeldet: list[tuple[str, list[str]]] = []
+    for runde in range(150):
+        alle = _zufallsmeldungen(zufall, zufall.randint(2, 25))
+        importiert = zufall.randint(1, len(alle))
+        monkeypatch.setattr(desktop_import_meldungen, "list_teilnehmer", lambda _conn, alle=alle: alle)
+        monkeypatch.setattr(desktop_import_meldungen, "neue_po_gilt_fuer_veranstaltung", lambda _conn: True)
+        neu = desktop_import_meldungen._hunde_hinweise_nach_import(object(), importiert)
+        schon, gleicher_name = _hunde_hinweise_alt(alle, importiert, True)
+        je_id = {t["id"]: t for t in alle}
+
+        def hund(t):
+            return f"{t['rufname_hund']} ({t['vorname']} {t['nachname']})"
+
+        assert neu[0][1] == [f"{hund(je_id[a])}: neu {leistungsklasse_label(je_id[a])}, schon gemeldet in "
+                             f"{leistungsklasse_label(je_id[b])}" for a, b in schon], runde
+        assert neu[1][1] == [f"{hund(je_id[a])}, Chip {(je_id[a].get('chip_nr') or '').strip()}: auch gemeldet mit "
+                             f"Chip {(je_id[b].get('chip_nr') or '').strip()} ({leistungsklasse_label(je_id[b])})"
+                             for a, b in gleicher_name], runde
+        gemeldet.append(neu)
+    # Die Zufallsdaten treffen beide Fälle oft genug, sonst wäre der Vergleich wertlos.
+    assert sum(bool(n[0][1]) for n in gemeldet) > 30 and sum(bool(n[1][1]) for n in gemeldet) > 10
+
+
+def test_l1_import_hinweise_ohne_quadratischen_vergleich(monkeypatch):
+    """L1: Bei 400 neuen und 400 vorhandenen Meldungen ohne Auffälligkeit wird nicht mehr jede neue mit jeder
+    vorhandenen verglichen (vorher 160 000 Aufrufe von gleicher_hund, über 600 000 von hund_schluessel)."""
+    import db_stamm
+
+    alle = [{"id": i, "nachname": f"N{i}", "vorname": "V", "rufname_hund": f"H{i}", "chip_nr": f"2760999{i:08d}",
+             "art": "ED", "stufe": 1, "disziplin": "Trümmerfeld", "keine_teilnahme": False} for i in range(1, 801)]
+    monkeypatch.setattr(desktop_import_meldungen, "list_teilnehmer", lambda _conn: alle)
+    monkeypatch.setattr(desktop_import_meldungen, "neue_po_gilt_fuer_veranstaltung", lambda _conn: True)
+    aufrufe = {"gleicher_hund": 0, "hund_schluessel": 0}
+    for name in aufrufe:
+        echt = getattr(db_stamm, name)
+
+        def gezaehlt(*a, _echt=echt, _name=name):
+            aufrufe[_name] += 1
+            return _echt(*a)
+
+        for modul in (db_stamm, desktop_import_meldungen):
+            if hasattr(modul, name):
+                monkeypatch.setattr(modul, name, gezaehlt)
+    assert all(not eintraege for _t, eintraege in desktop_import_meldungen._hunde_hinweise_nach_import(object(), 400))
+    assert aufrufe["gleicher_hund"] < 2000 and aufrufe["hund_schluessel"] < 20000, aufrufe
+
+
+def _csv_einlesen(qtbot, conn, tmp_path, monkeypatch, inhalt: str):
+    """Liest `inhalt` als CSV über den Reiter „Formular-Import“ ein; liefert die Abschlussmeldungen und die Aufrufe
+    der (aufgezeichneten) Startnummern-Rückfrage."""
+    pfad = tmp_path / "import.csv"
+    pfad.write_text(inhalt, encoding="utf-8")
+    monkeypatch.setattr("app.QFileDialog.getOpenFileName", lambda *a, **k: (str(pfad), ""))
+    gesammelt = import_meldungen_sammeln(monkeypatch)
+    anbieten = []
+    ueberall_ersetzen(monkeypatch, "_startnummern_nach_import_anbieten", lambda *a: anbieten.append(a[3:]))
+    tab = FormularImportTab(conn)
+    qtbot.addWidget(tab)
+    tab._csv_importieren()
+    return gesammelt, anbieten
+
+
+_CSV_KOPF = "nachname,vorname,rufname_hund,art,stufe,disziplin,chip_nr\n"
+
+
+@pytest.mark.parametrize("zeilen, abschnitt, doppelmeldung", [
+    # mögliche Ummeldung: Polly ist schon in Trümmer LK 1 gemeldet
+    ("Noll,Nina,Polly,ED,2,Trümmerfeld,\n", "Derselbe Hund war schon gemeldet", True),
+    # Dreikampf + Einzeldisziplin desselben neuen Hundes: öfter gemeldet als erlaubt
+    ("Sommer,Sina,Kira,DK,2,,\nSommer,Sina,Kira,ED,2,Trümmerfeld,\n", "Öfter gemeldet als erlaubt", True),
+    # Gegenproben: andere Hunde-Hinweise betreffen verschiedene Hunde
+    ("Noll,Nina,Polly,ED,1,Flächensuche,276099900000002\n", "Gleicher Hundename beim selben Hundeführer", False),
+    ("Noll,Nina,Anton,ED,1,Trümmerfeld,\nNoll,Nina,Berta,ED,1,Trümmerfeld,\n", "Mehr als 2 Hunde je Hundeführer",
+     False),
+    ("Klein,Klara,Luna,ED,1,Flächensuche,\n", None, False),
+])
+def test_a2_doppelmeldung_im_csv_stellt_die_startnummern_frage_auf_nein(qtbot, conn, tmp_path, monkeypatch, zeilen,
+                                                                         abschnitt, doppelmeldung):
+    """A2 (Marco 16.12.2026, „auf alle Hunde-Hinweise“): Nennt die Abschlussmeldung eine Doppel- oder Mehrfachmeldung
+    desselben Hundes (mögliche Ummeldung, öfter gemeldet als erlaubt), erfährt das die Startnummern-Rückfrage."""
+    set_veranstaltung(conn, verein="SGV", datum="2027-01-08")
+    _teilnehmer_anlegen(conn, nachname="Noll", vorname="Nina", rufname_hund="Polly", disziplin="Trümmerfeld",
+                        chip_nr="276099900000001")
+    gesammelt, anbieten = _csv_einlesen(qtbot, conn, tmp_path, monkeypatch, _CSV_KOPF + zeilen)
+    if abschnitt:
+        assert abschnitt in gesammelt[0]
+    assert anbieten == [(doppelmeldung,)]
+
+
+def test_a2_formular_dreikampf_und_einzeldisziplin_stellt_die_frage_auf_nein(conn, tmp_path, monkeypatch):
+    """A2: Der Formular-Hinweis „überzählige Meldung löschen“ (A5) zählt ebenso - auch ohne den Abschnitt „Öfter
+    gemeldet als erlaubt“ (hier ersetzt, um den Hinweis allein zu prüfen); ein anderer Hinweis nicht."""
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    pfad = _formular_pdf(tmp_path / "a.pdf", ["DK1", "ED1-Trümmerfeld"])
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    import_meldungen_sammeln(monkeypatch)
+    monkeypatch.setattr(desktop_import_meldungen, "_hunde_hinweise_nach_import", lambda _conn, _n: [])
+    assert desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, conn=conn) is True
+    ergebnis.hinweise[:] = ["a.pdf: kein Gegenstand für Trümmer LK 1 angegeben – bitte nachtragen"]
+    assert desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, conn=conn) is False
+
+
+@pytest.mark.parametrize("doppelmeldung_offen, vorgabe, satz", [
+    (True, QMessageBox.No, True),
+    (False, QMessageBox.Yes, False),
+])
+def test_a2_startnummern_frage_nach_doppelmeldung_auf_nein(qtbot, conn, monkeypatch, doppelmeldung_offen, vorgabe,
+                                                           satz):
+    """A2: mit gemeldeter Doppel- oder Mehrfachmeldung Vorgabe „Nein“ und der Satz „erst diese klären“, sonst wie
+    bisher „Ja“."""
+    monkeypatch.undo()  # echte Funktion statt der Aufzeichnung aus der autouse-Fixture
+    set_veranstaltung(conn, verein="HSV", datum="2027-01-08", startnummer_bereiche="ED1-Flächensuche=1-5")
+    _teilnehmer_anlegen(conn, startnummer=None)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
+    desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn, set(), doppelmeldung_offen)
+    (frage,) = fragen
+    assert frage[4] == vorgabe
+    assert ("Der Import hat Doppel- oder Mehrfachmeldungen desselben Hundes gemeldet (z. B. eine mögliche "
+            "Ummeldung) – erst diese klären, dann die Startnummern vergeben" in frage[2]) == satz
+
+
+def test_a5_formular_dreikampf_und_einzeldisziplin_mit_hinweis(qtbot, conn, tmp_path, monkeypatch):
+    """A5 (Marco 16.12.2026): Dreikampf und Einzeldisziplin auf einem Formular werden wie beim CSV-Import übernommen,
+    mit Hinweis „laut Prüfungsordnung nicht zulässig“; die Gegenstände werden genannt, nicht zugeordnet."""
+    from db_import import importiere_anmeldeformular_pdf, rat_bei_ablehnung
+
+    _termin_fuer_formulare(conn)
+    g = _db_modul.anmeldeformular_gegenstand_feld
+    pfad = _formular_pdf(tmp_path / "a.pdf", ["DK1", "ED1-Trümmerfeld"], {g(1, 1): "Socke", g(1, 2): "Mütze"})
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert (ergebnis.importiert, ergebnis.fehler) == (2, [])
+    assert [(t["art"], t["disziplin"], t["gegenstand_1"]) for t in list_teilnehmer(conn)] == [
+        ("DK", None, None), ("ED", "Trümmerfeld", None)]
+    assert ergebnis.hinweise == [
+        "a.pdf: DK LK 1 und Trümmer LK 1 angekreuzt – laut Prüfungsordnung nicht zulässig (je Hund sind ein "
+        "Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen möglich). Übernommen wie angekreuzt: bitte "
+        "mit dem Teilnehmer klären und eine überzählige Meldung im Reiter „Teilnehmer“ löschen",
+        "a.pdf: Gegenstände nicht zugeordnet – nach der Klärung nachtragen: „Socke“, „Mütze“"]
+    assert all(rat_bei_ablehnung(h) is None or "Mit dem Teilnehmer klären" in rat_bei_ablehnung(h)
+               for h in ergebnis.hinweise)
+
+    # In der Abschlussmeldung steht der Hund zusätzlich unter „Öfter gemeldet als erlaubt“.
+    gesammelt = import_meldungen_sammeln(monkeypatch)
+    desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, conn=conn, gelesen_einheit=("Formular", "Formulare"))
+    assert gesammelt[0].startswith("1 Formular gelesen, 2 Meldungen angelegt.\n\nAngelegt:\nRex (Anna Muster): DK LK 1, "
+                                   "Trümmer LK 1")
+    assert "Öfter gemeldet als erlaubt" in gesammelt[0]
+
+    # Erneut eingelesen: beide schon gemeldet.
+    ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
+    assert (ergebnis.importiert, len(ergebnis.uebersprungen)) == (0, 2)
+
+
+def test_a5_formular_dreikampf_und_einzeldisziplin_vor_neuer_po_abgelehnt(conn, tmp_path):
+    # Nach der bisherigen PO bleibt es bei „je Formular ist nur eine Prüfung möglich“.
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn, datum="2026-12-31")
+    ergebnis = importiere_anmeldeformular_pdf(conn, [_formular_pdf(tmp_path / "a.pdf", ["DK1", "ED1-Trümmerfeld"])])
+    assert ergebnis.importiert == 0
+    assert ergebnis.fehler[0].endswith("je Formular ist nur eine Prüfung möglich")
+
+
+def test_b2_abgelehntes_formular_nennt_hund_und_hundefuehrer(qtbot, conn, tmp_path, monkeypatch):
+    """B2 (Marco 16.12.2026): Bei einem abgelehnten Formular stehen Hund und Hundeführer neben dem Dateinamen; der
+    Rat bleibt der zum Grund. Die erste Zeile zählt gelesene Formulare und angelegte Meldungen."""
+    from db_import import importiere_anmeldeformular_pdf
+
+    _termin_fuer_formulare(conn)
+    abgelehnt = _formular_pdf(tmp_path / "abgelehnt.pdf", ["DK1", "DK2"], vorname="Ute: Uhl")
+    gut = _formular_pdf(tmp_path / "gut.pdf", ["ED2-Flächensuche", "ED2-Trümmerfeld"], vorname="Berta")
+    ohne_felder = tmp_path / "leer.pdf"
+    ohne_felder.write_bytes(b"kein pdf")
+    ergebnis = importiere_anmeldeformular_pdf(conn, [abgelehnt, gut, str(ohne_felder)])
+    assert (ergebnis.gelesen, ergebnis.importiert) == (3, 2)
+    assert ergebnis.fehler_wer == {0: "Rex (Ute Uhl Muster)"}  # Doppelpunkt im Namen entfernt
+    gesammelt = import_meldungen_sammeln(monkeypatch)
+    desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, "Datei(en) nicht importiert:", conn=conn,
+                                                     gelesen_einheit=("Formular", "Formulare"))
+    text = gesammelt[0]
+    assert text.startswith("3 Formulare gelesen, 2 Meldungen angelegt.\n\nAngelegt:\nRex (Berta Muster): Trümmer LK 2, "
+                           "Fläche LK 2\n\n")
+    assert "abgelehnt.pdf – Rex (Ute Uhl Muster): mehrere Prüfungen angekreuzt (DK LK 1, DK LK 2)" in text
+    assert "→ Rat: Mit dem Teilnehmer klären" in text
+    assert "\nleer.pdf: Datei ist keine lesbare PDF-Datei" in text  # ohne Namen wie bisher
+
+
+def test_a11_info_symbol_fuer_zweiten_start_und_zwei_hunde(qtbot, termin):
+    """A11 (Marco 16.12.2026): erlaubte Mehrfachstarts zeigen ein Info-Symbol mit Tooltip - am Hund „Derselbe Hund
+    startet auch in …“, am Nachnamen „… führt 2 Hunde: …“; ein Verstoß zeigt weiter das Warndreieck."""
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="SGV", datum="2027-02-06")  # neue PO: zwei verschiedene ED erlaubt
+    rex = [_teilnehmer_anlegen(conn, nachname="Huber", vorname="Eva", rufname_hund="Rex", disziplin=d,
+                               startnummer=nr) for nr, d in ((4, "Trümmerfeld"), (5, "Flächensuche"))]
+    bella = _teilnehmer_anlegen(conn, nachname="Huber", vorname="Eva", rufname_hund="Bella", startnummer=6)
+    ruhig = _teilnehmer_anlegen(conn, nachname="Ruhig", vorname="Ole", rufname_hund="Lumpi", startnummer=7)
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    info = symbol("info-circle", "AKZENT").cacheKey()
+
+    def zelle(tid, spalte):
+        return tab.tabelle.item(_zeile_von(tab, tid), spalte)
+
+    assert zelle(rex[0], 3).toolTip() == "Derselbe Hund startet auch in Fläche LK 1 (Start-Nr. 5)."
+    assert zelle(rex[1], 3).toolTip() == "Derselbe Hund startet auch in Trümmer LK 1 (Start-Nr. 4)."
+    assert zelle(rex[0], 3).icon().cacheKey() == info
+    for tid in rex + [bella]:
+        assert zelle(tid, 1).toolTip() == "Eva Huber führt 2 Hunde: Rex, Bella."
+        assert zelle(tid, 1).icon().cacheKey() == info
+    assert zelle(bella, 3).icon().isNull() and not zelle(bella, 3).toolTip()
+    assert all(zelle(ruhig, s).icon().isNull() and not zelle(ruhig, s).toolTip() for s in (1, 3))
+
+    # Ein dritter Start desselben Hundes ist ein Verstoß: Warndreieck statt Info-Symbol.
+    _teilnehmer_anlegen(conn, nachname="Huber", vorname="Eva", rufname_hund="Rex", disziplin="Behältnisstrecke",
+                        startnummer=8)
+    tab.aktualisieren()
+    assert zelle(rex[0], 3).icon().cacheKey() != info
+    assert zelle(rex[0], 3).toolTip().startswith("Prüfungsordnung:")
+
+
+def test_a11_hundefuehrer_text_nennt_die_richtige_person():
+    """Verifikation 16.12.2026: Derselbe Chip unter zwei Hundeführern bildet eine Hundegruppe - der Text „… führt 2
+    Hunde“ nennt und markiert nur die Person, die zwei Hunde führt."""
+    from desktop_import_meldungen import _mehrfach_starts
+
+    def meldung(i, vorname, nachname, hund, chip):
+        return dict(id=i, vorname=vorname, nachname=nachname, rufname_hund=hund, chip_nr=chip, art="ED", stufe=1,
+                    disziplin="Flächensuche", startnummer=i)
+
+    _hund, fuehrer = _mehrfach_starts([meldung(1, "Erika", "Beispiel", "Bello", "276099900000011"),
+                                       meldung(2, "Max", "Muster", "Bello", "276099900000011"),
+                                       meldung(3, "Max", "Muster", "Rex", "276099900000012")])
+    assert fuehrer == {2: "Max Muster führt 2 Hunde: Bello, Rex.", 3: "Max Muster führt 2 Hunde: Bello, Rex."}
+
+
+def test_a11_markierung_bei_1000_meldungen_nicht_spuerbar_langsamer(conn):
+    """A11: _mehrfach_starts gruppiert einmal (hunde_gruppieren) - kein Vergleich jeder Meldung mit jeder."""
+    import time
+    from desktop_import_meldungen import _mehrfach_starts
+
+    teilnehmer = [dict(id=i, nachname=f"N{i // 4}", vorname="V", rufname_hund=f"H{i // 2}", art="ED", stufe=1,
+                       disziplin="Flächensuche", startnummer=i, chip_nr=None) for i in range(1000)]
+    anfang = time.perf_counter()
+    hund, fuehrer = _mehrfach_starts(teilnehmer)
+    assert time.perf_counter() - anfang < 0.5
+    # je zwei Meldungen ein Hund, je zwei Hunde ein Hundeführer
+    assert len(hund) == len(fuehrer) == 1000 and fuehrer[0] == "V N0 führt 2 Hunde: H0, H1."
+
+
+def _ausfuehren_abfangen(monkeypatch):
+    import desktop_teilnehmer
+
+    dialoge = []
+    monkeypatch.setattr(desktop_teilnehmer, "_ausfuehren", lambda d: dialoge.append(d) or QDialog.Rejected)
+    return dialoge
+
+
+def test_a4_weitere_disziplin_uebernimmt_person_und_hund(qtbot, termin, monkeypatch):
+    """A4 (Marco 16.12.2026): „Weitere Disziplin für diesen Hund“ legt eine neue Meldung mit Person, Hund und Chip
+    an; Disziplin/LK, Gegenstand, Startnummer und Bezahlt sind neu."""
+    conn, pfad = termin
+    _termin_fuer_formulare(conn)  # neue PO, alles angeboten
+    tid = _teilnehmer_anlegen(conn, nachname="Huber", vorname="Eva", rufname_hund="Rex", stufe=2,
+                              disziplin="Trümmerfeld", startnummer=4, chip_nr="276098100000099", ort="Musterdorf",
+                              gegenstand_1="Socke", gegenstand_1_disziplin="Trümmerfeld", bezahlt=True,
+                              halter_nachname="Halterin")
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert tab.weitere_disziplin_btn.isVisible() and not tab.weitere_disziplin_btn.isEnabled()
+    _zeilen_markieren(tab, _zeile_von(tab, tid))
+    assert tab.weitere_disziplin_btn.isEnabled()
+    assert [text for text, _aktion in tab._kontextmenue_zusatz(None)] == ["Weitere Disziplin für diesen Hund…"]
+
+    dialoge = _ausfuehren_abfangen(monkeypatch)
+    tab.weitere_disziplin_btn.click()
+    dialog = dialoge[0]
+    qtbot.addWidget(dialog)
+    assert dialog.windowTitle() == "Weitere Disziplin für diesen Hund"
+    assert (dialog.nachname.text(), dialog.vorname.text(), dialog.rufname_hund.text(), dialog.ort.text()) == (
+        "Huber", "Eva", "Rex", "Musterdorf")
+    assert dialog.chip_nr.text().replace(" ", "") == "276098100000099"
+    assert dialog.halter_weicht_ab.isChecked() and dialog.halter_nachname.text() == "Halterin"
+    # Vorschlag: eine noch freie Einzeldisziplin in derselben LK; Gegenstand, Startnummer und Bezahlt leer.
+    assert (dialog.art.currentText(), dialog.stufe.currentText()) == ("ED", "2")
+    assert dialog.disziplin.currentText() != "Trümmerfeld"
+    assert dialog.gegenstand_1.text() == "" and dialog.startnummer_unbekannt.isChecked()
+    ergebnis = dialog.ergebnis()
+    assert ergebnis.startnummer is None and not ergebnis.bezahlt and ergebnis.chip_nr
+
+
+def test_a4_weitere_disziplin_nach_dreikampf_gesperrt(qtbot, termin, monkeypatch):
+    """A4 (Marco 16.12.2026): Bei einer markierten Dreikampf-Meldung sind Knopf und Kontextmenü gesperrt."""
+    conn, pfad = termin
+    _termin_fuer_formulare(conn)
+    dk = _teilnehmer_anlegen(conn, nachname="Huber", vorname="Eva", rufname_hund="Rex", art="DK", disziplin=None,
+                             startnummer=4)
+    ed = _teilnehmer_anlegen(conn, nachname="Ost", vorname="Ole", rufname_hund="Lumpi", startnummer=5)
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tab.show()
+    _zeilen_markieren(tab, _zeile_von(tab, dk))
+    assert not tab.weitere_disziplin_btn.isEnabled() and tab._kontextmenue_zusatz(None) == []
+    assert tab.weitere_disziplin_btn.toolTip() == "Nach einem Dreikampf ist keine weitere Disziplin zulässig (PO)."
+    dialoge = _ausfuehren_abfangen(monkeypatch)
+    tab._weitere_disziplin()  # auch direkt aufgerufen kein Dialog
+    assert dialoge == []
+    _zeilen_markieren(tab, _zeile_von(tab, ed))
+    assert tab.weitere_disziplin_btn.isEnabled()
+    assert tab.weitere_disziplin_btn.toolTip().startswith("Neue Meldung für den markierten Hund")
+
+
+def test_a4_weitere_disziplin_nur_nach_der_neuen_po(qtbot, termin):
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
+    tid = _teilnehmer_anlegen(conn)
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tab.show()
+    _zeilen_markieren(tab, _zeile_von(tab, tid))
+    assert not tab.weitere_disziplin_btn.isVisible() and tab._kontextmenue_zusatz(None) == []
+
+
+@pytest.mark.parametrize("neue_po, andere, art, gefragt", [
+    (True, _andere_meldung(art="DK", disziplin=None), "ED", True),
+    (True, _andere_meldung(disziplin="Trümmerfeld"), "DK", True),
+    (False, _andere_meldung(art="DK", disziplin=None), "ED", False),  # alte PO: Warnung in der Liste wie bisher
+    (True, _andere_meldung(art="DK", disziplin=None, keine_teilnahme=1), "ED", False),
+    (True, _andere_meldung(disziplin="Trümmerfeld"), "ED", False),  # zwei verschiedene ED: erlaubt
+])
+def test_a5_dreikampf_und_einzeldisziplin_von_hand_fragt(qtbot, monkeypatch, neue_po, andere, art, gefragt):
+    """A5 (Marco 16.12.2026): DK und ED für denselben Hund von Hand nur nach Rückfrage (Vorgabe „Nein“)."""
+    dialog = _dialog_flaeche_lk1(qtbot, andere_meldungen=[andere], neue_po=neue_po)
+    dialog.art.setCurrentText(art)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
+    dialog._pruefen_und_akzeptieren()
+    if not gefragt:
+        assert fragen == [] and dialog.result() == QDialog.Accepted
+        return
+    andere_name = "DK LK 1" if andere["art"] == "DK" else "Trümmer LK 1"
+    assert [(a[1], a[2], a[4]) for a in fragen] == [(
+        "Laut PO nicht zulässig",
+        f"Bello (Max Muster) ist schon in „{andere_name}“ gemeldet. Dreikampf und Einzeldisziplin für denselben "
+        "Hund sind laut Prüfungsordnung nicht zulässig (je Hund ein Dreikampf oder bis zu zwei verschiedene "
+        "Einzeldisziplinen).\n\nTrotzdem speichern?",
+        QMessageBox.No)]
+    assert dialog.result() != QDialog.Accepted
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    dialog._pruefen_und_akzeptieren()
+    assert dialog.result() == QDialog.Accepted
+
+
+@pytest.mark.parametrize("weitere, gefragt", [
+    ([], False),  # einzige Meldung von ED nach DK umgemeldet: erlaubt
+    ([_andere_meldung(nachname="Alt", vorname="A", rufname_hund="Rex", disziplin="Flächensuche")], True),
+])
+def test_a5_beim_bearbeiten_nur_mit_einer_weiteren_meldung(qtbot, monkeypatch, conn, weitere, gefragt):
+    """A5: Beim Bearbeiten zählt die eigene Meldung nicht (der Reiter übergibt die übrigen) - ED→DK der einzigen
+    Meldung fragt nicht, mit einer weiteren ED desselben Hundes schon."""
+    vorhandener = _vorhandener_ed_teilnehmer(conn, 5)  # Alt, A, Rex, Trümmer LK 1
+    dialog = TeilnehmerDialog(vorhandener=vorhandener, vergebene_nummern=set(), andere_meldungen=weitere,
+                              neue_po=True)
+    qtbot.addWidget(dialog)
+    dialog.art.setCurrentText("DK")
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel")
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == (["Laut PO nicht zulässig"] if gefragt else [])
+
+
+def test_b3_loeschrueckfrage_nennt_nummer_name_hund_und_pruefung(qtbot, conn, monkeypatch):
+    """B3 (Marco 16.12.2026): Startnummer, Name, Hund und Prüfung; statt „unwiderruflich“ der Satz zu „Rückgängig“
+    (Strg+Z) bis zum Beenden. Vorgabe bleibt „Nein“."""
+    rueckgaengig = ("Die zuletzt gelöschten Meldungen lassen sich bis zum Beenden mit ‚Rückgängig‘ (Strg+Z) "
+                    "zurückholen.")
+    eins = _teilnehmer_anlegen(conn, nachname="Albers", vorname="Ada", rufname_hund="Aika", startnummer=5)
+    zwei = _teilnehmer_anlegen(conn, nachname="Brandt", vorname="Bo", rufname_hund="Bruno", art="DK", disziplin=None,
+                               startnummer=None)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
+    _zeilen_markieren(tab, _zeile_von(tab, eins))
+    tab._teilnehmer_loeschen()
+    _zeilen_markieren(tab, _zeile_von(tab, eins), _zeile_von(tab, zwei))
+    tab._teilnehmer_loeschen()
+    assert [(a[1], a[2], a[4]) for a in fragen] == [
+        ("Teilnehmer löschen", "Diesen Teilnehmer inklusive erfasstem Ergebnis löschen?\n\n"
+         "Nr. 5: Albers, Ada mit Aika (Fläche LK 1)\n\n" + rueckgaengig, QMessageBox.No),
+        ("Teilnehmer löschen", "Diese 2 Teilnehmer inklusive erfasster Ergebnisse löschen?\n\n"
+         "ohne Nr.: Brandt, Bo mit Bruno (DK LK 1)\nNr. 5: Albers, Ada mit Aika (Fläche LK 1)\n\n"
+         + rueckgaengig, QMessageBox.No)]
+    assert len(list_teilnehmer(conn)) == 2  # „Nein“ löscht nichts
+
+
+def test_b9d_geloeschte_meldungen_fuer_die_rueckfrage_beim_beenden(qtbot, conn, monkeypatch):
+    """B9d: app.py nennt beim Beenden die noch rückgängig machbar gelöschten Meldungen - der Reiter liefert sie,
+    bis „Rückgängig“ sie zurückholt."""
+    eins = _teilnehmer_anlegen(conn, nachname="Albers", vorname="Ada", rufname_hund="Aika", startnummer=5)
+    _teilnehmer_anlegen(conn, nachname="Brandt", startnummer=6)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    assert tab.geloeschte_meldungen() == []
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    _zeilen_markieren(tab, _zeile_von(tab, eins))
+    tab._teilnehmer_loeschen()
+    assert [(t["startnummer"], t["nachname"], t["rufname_hund"]) for t in tab.geloeschte_meldungen()] == [
+        (5, "Albers", "Aika")]
+    tab._rueckgaengig_ausfuehren()
+    assert tab.geloeschte_meldungen() == []

@@ -61,8 +61,9 @@ def test_ummeldung_wortlaut_und_nein_bleibt_im_dialog(qtbot, conn, monkeypatch):
     dialog.stufe.setCurrentText("3")
     fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="text")
     dialog._pruefen_und_akzeptieren()
-    assert fragen == ["Ummeldung in eine andere Leistungsklasse laut Prüfungsordnung spätestens "
-                      "6 Tage vor der Prüfung. Trotzdem ändern?"]
+    # A9 (UX-Test 12/2026): Wortlaut nennt PO 6.1 und dass die Prüfungsleitung entscheidet.
+    assert fragen == ["Ummeldung weniger als 6 Tage vor der Prüfung (PO 6.1). Ob sie noch angenommen wird, "
+                      "entscheidet die Prüfungsleitung. Trotzdem ändern?"]
     assert dialog.result() != QDialog.Accepted and gespeichert == [] and dialog.isVisible()
     assert dialog.stufe.currentText() == "3"  # Eingabe bleibt stehen
     qtbot.waitUntil(dialog.stufe.hasFocus, timeout=WARTEZEIT_MS)
@@ -124,8 +125,9 @@ def test_ummeldung_vergibt_freie_nummer_im_neuen_bereich_ohne_bereichsfrage(qtbo
     assert dialog.startnummer.value() == 23
     assert dialog.startnummer_hinweis.isVisible()
     assert dialog.startnummer_hinweis.text() == (
-        "Neue Startnummer 23 aus dem Bereich 21–40 für „Trümmer LK 2“ (bisher 5). Ist der Termin schon im Web "
-        "veröffentlicht, die bisherige Nummer behalten.")
+        "Neue Startnummer 23 aus dem Bereich 21–40 für „Trümmer LK 2“ (bisher 5). Nur falls die Richter schon im "
+        "Browser Ergebnisse erfassen (Termin im Web veröffentlicht): die bisherige Nummer behalten – dort werden die "
+        "Ergebnisse über die Startnummer zugeordnet.")
     dialog.stufe.setCurrentText("1")
     assert dialog.startnummer.value() == 5 and not dialog.startnummer_hinweis.isVisible()
     dialog.stufe.setCurrentText("2")

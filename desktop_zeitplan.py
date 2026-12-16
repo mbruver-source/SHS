@@ -176,6 +176,8 @@ class ZeitplanTab(QWidget):
         super().__init__(parent)
         self.conn = conn
         self._letzte_mittagspause: tuple[str, int] | None = None  # T1, siehe _mittagspause_vorschlag
+        self._letzte_mittagspause_fest = False  # „genau“ beim letzten Verteilen
+        self._letzte_mittagspause_fehlt = False  # B11: letzte Pause nirgends eingefügt
         # Wird ein `ablageort` übergeben (siehe HauptFenster), ist es dasselbe Objekt wie
         # im Tab "Ausdrucke/Export" - ein dort gewählter Ordner gilt dann auch hier als Standard-
         # Speicherort für "Zeitplan (PDF)…", und umgekehrt.
@@ -466,6 +468,17 @@ class ZeitplanTab(QWidget):
         )
         self.freitag_hinweis.setStyleSheet(f"color: {_farbe('warnung').name()};")
         self.freitag_hinweis.setHidden(not zu_frueh)
+
+    def _freitag_verstoss_satz(self) -> str:
+        """UX-Test 2026-12, A3: Satz für die Meldung nach „Automatisch verteilen…“, wenn der Plan
+        an einem Freitag (neue PO) vor 12:00 Uhr beginnt, sonst leer."""
+        veranstaltung = get_veranstaltung(self.conn) or {}
+        beginn = _zeitplan_startzeit(veranstaltung).time()
+        if not freitag_beginn_zu_frueh(lies_pruefungsdatum(veranstaltung.get("datum")), beginn):
+            return ""
+        return (f"Freitagsprüfung: Der Plan beginnt um {beginn.strftime('%H:%M')} Uhr, laut "
+                f"Prüfungsordnung (PO 8.2) frühestens um {FREITAG_FRUEHESTER_BEGINN.strftime('%H:%M')} Uhr. "
+                "Bitte die Startzeit oben ändern und neu verteilen.")
 
     def _mindestabstand_speichern(self, wert: int) -> None:
         try:
@@ -882,6 +895,8 @@ class ZeitplanTab(QWidget):
         if not self.verteilen_ohne_rueckfrage():
             return
         pause = self._letzte_mittagspause = dialog.pause()
+        self._letzte_mittagspause_fest = dialog.pause_fest()
+        self._letzte_mittagspause_fehlt = False
         pause_text = ""
         if pause is not None:
             try:
@@ -892,6 +907,9 @@ class ZeitplanTab(QWidget):
                 self.aktualisieren()
                 return
             anzahl, hinweis = _pause_bei_allen_hinweis(eingefuegt, pause[0])
+            # UX-Test 2026-12, B11: Wurde die gewünschte Pause nirgends eingefügt (Plan vorher zu
+            # Ende), steht sie nicht im Plan - beim nächsten Verteilen trotzdem vorbelegen.
+            self._letzte_mittagspause_fehlt = anzahl == 0
             pause_text = "\n\n" + (hinweis or f"Mittagspause ({pause[1]} Min.) um {pause[0]} Uhr bei "
                                              f"{anzahl} Richter(n) eingeplant.")
             # Nach dem Einfügen der Pause neu aufbauen (verteilen_ohne_rueckfrage baute den Plan
@@ -905,7 +923,11 @@ class ZeitplanTab(QWidget):
         einem laufenden Block später liegen), sonst Beginn und Dauer aus dem jetzigen Plan."""
         im_plan = self._mittagspause_im_plan()
         if im_plan is None:
-            return None
+            # UX-Test 2026-12, B11 (Entscheidung B5, 04.11.2026: „die zuletzt gewählte
+            # Wunschzeit“): Kam die gewählte Pause beim letzten Verteilen nirgends in den Plan,
+            # weil alle Richter vorher fertig waren, bleibt sie trotzdem vorbelegt. Eine eingefügte
+            # und danach von Hand gelöschte Pause kommt dagegen nicht zurück.
+            return self._letzte_mittagspause if self._letzte_mittagspause_fehlt else None
         # Dauer aus dem Plan (von Hand geändert?), Uhrzeit aus dem letzten Wunsch.
         uhrzeit = self._letzte_mittagspause[0] if self._letzte_mittagspause is not None else im_plan[0]
         return uhrzeit, im_plan[1]
@@ -913,6 +935,8 @@ class ZeitplanTab(QWidget):
     def _mittagspause_fest(self) -> bool:
         """R-B20: Hat die Mittagspause im jetzigen Plan eine feste Uhrzeit? Dann ist „genau“
         beim Neu-Verteilen wieder angehakt."""
+        if self._letzte_mittagspause_fehlt and self._mittagspause_im_plan() is None:
+            return self._letzte_mittagspause_fest  # B11: wie _mittagspause_vorschlag
         return any(
             block["typ"] == "pause" and (block.get("bezeichnung") or "") == MITTAGSPAUSE and feste_pausenzeit(block)
             for spur in berechne_zeitplan_bloecke(self.conn) for block in spur["bloecke"]
@@ -933,6 +957,8 @@ class ZeitplanTab(QWidget):
         offen = [g for g in status if not g["eingeplant"]]
         konflikte = zeitplan_ueberschneidungen(self.conn)
         teams = len({k["teilnehmer"]["id"] for k in konflikte})
+        freitag = self._freitag_verstoss_satz()
+        zeilen = []
         if not offen and not konflikte:
             # Nachtest 2 (N10): gezählt wie im Termin - der Dreikampf ist eine Prüfung (nicht drei
             # Disziplinen), jeder Teilnehmer zählt einmal („10 Prüfung(en) mit 28 Start(s)“ bei
@@ -942,13 +968,19 @@ class ZeitplanTab(QWidget):
             mit = f"mit {teilnehmer} {'Teilnehmer' if teilnehmer == 1 else 'Teilnehmern'}"
             wer = (f"Die Prüfung {mit} ist" if pruefungen == 1
                    else f"Alle {pruefungen} Prüfungen {mit} sind")
-            QMessageBox.information(
-                self, "Zeitplan erstellt",
-                f"{wer} eingeplant, und es gibt keine Überschneidungen." + pause_text,
-            )
-            self.status_label.setText("Zeitplan erstellt: alles eingeplant, keine Überschneidungen.")
-            return
-        zeilen = []
+            if not freitag:
+                QMessageBox.information(
+                    self, "Zeitplan erstellt",
+                    f"{wer} eingeplant, und es gibt keine Überschneidungen." + pause_text,
+                )
+                self.status_label.setText("Zeitplan erstellt: alles eingeplant, keine Überschneidungen.")
+                return
+            zeilen.append(f"{wer} eingeplant, und es gibt keine Überschneidungen.")
+        if freitag:
+            # UX-Test 2026-12, A3 (Marco 16.12.2026): an einem Freitag (neue PO) wird wie
+            # eingestellt verteilt, die Meldung nennt aber den Verstoß gegen PO 8.2 - keine
+            # automatische Anhebung der Startzeit.
+            zeilen.append(freitag)
         if offen:
             anzahl = _anzahl_pruefungen(offen)
             zeilen.append(f"{anzahl} {'Prüfung' if anzahl == 1 else 'Prüfungen'} noch nicht (ganz) "
@@ -958,7 +990,11 @@ class ZeitplanTab(QWidget):
                           f"{_BZW_HUNDEFUEHRER if _mit_hundefuehrer(konflikte) else ''} – rot markiert, bitte von "
                           "Hand verschieben.")
         QMessageBox.warning(self, "Zeitplan erstellt – bitte prüfen", "\n".join(zeilen) + pause_text)
-        self.status_label.setText("Zeitplan erstellt – bitte die Hinweise rechts prüfen.")
+        if offen or konflikte:
+            self.status_label.setText("Zeitplan erstellt – bitte die Hinweise rechts prüfen.")
+        else:  # A3: nur der Freitag - der Hinweis steht über den Richter-Spalten
+            self.status_label.setText("Zeitplan erstellt – Freitagsprüfung beginnt vor "
+                                      f"{FREITAG_FRUEHESTER_BEGINN.strftime('%H:%M')} Uhr (Hinweis oben).")
 
     # --- Aktionen: Einträge ------------------------------------------------
 

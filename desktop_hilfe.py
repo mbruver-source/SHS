@@ -103,13 +103,17 @@ Leistungsklasse weniger als 6 Tage vor der Prüfung geändert, fragt das Program
 <p><b>Ausfüllbares Anmeldeformular (empfohlen):</b> Importieren lässt sich nur das
 Anmeldeformular, das dieses Programm selbst erzeugt (Reiter "Ausdrucke/Export" → "Anmeldeformular
 (PDF)…"), und zwar aus demselben Termin. Die Teilnehmer füllen es am Rechner aus, kreuzen
-genau eine Prüfung an und speichern es (nicht "Drucken → Als PDF", dabei gehen die Felder
+ihre Prüfung an und speichern es (nicht "Drucken → Als PDF", dabei gehen die Felder
 verloren). "Anmeldeformulare (PDF) importieren…" liest die zurückgeschickten Dateien ein,
 mehrere auf einmal; bereits vorhandene Meldungen werden übersprungen, abgelehnte Dateien mit
-Grund aufgelistet (z. B. mehrere Prüfungen angekreuzt oder eine im Termin nicht angebotene
-Prüfung). Ab der Prüfungsordnung 2027 dürfen auch zwei verschiedene Einzeldisziplinen angekreuzt
-sein: Dann entstehen zwei Teilnehmer, jeder mit seinem Gegenstand (in derselben LK der erste an
-die erste, der zweite an die zweite Disziplin; LK 1 hat dafür zwei Gegenstandsfelder).</p>
+Grund aufgelistet (z. B. eine im Termin nicht angebotene Prüfung).</p>
+<p><b>Wie viele Prüfungen je Formular:</b> Bei Prüfungen bis 31.12.2026 genau eine. Ab der
+Prüfungsordnung 2027 dürfen auch zwei verschiedene Einzeldisziplinen angekreuzt sein: Dann
+entstehen zwei Teilnehmer, jeder mit seinem Gegenstand (in derselben LK der erste an die erste,
+der zweite an die zweite Disziplin; LK 1 hat dafür zwei Gegenstandsfelder). Sind ein Dreikampf
+und eine Einzeldisziplin angekreuzt (laut Prüfungsordnung nicht zulässig), legt der Import beide
+Meldungen trotzdem an und warnt; die Gegenstände ordnet er dann nicht zu - bitte mit dem
+Teilnehmer klären und eine überzählige Meldung löschen. Andere Kombinationen werden abgelehnt.</p>
 <p><b>Teilnehmerliste aus Excel:</b> "Leere Vorlage (CSV) speichern…" liefert die passenden
 Spalten; in Excel ausfüllen, als CSV speichern und mit "Teilnehmerliste einlesen (Excel/CSV)…" einlesen (denselben
 Knopf gibt es auch im Reiter "Teilnehmer"). Komma/Semikolon und die Excel-
@@ -171,13 +175,16 @@ ungespeicherte Eingaben gehen dabei nicht verloren. Um ein bereits gespeichertes
 wieder zu entfernen, beide Felder (Suche und Anzeige) leeren und anschließend speichern –
 ist nur eines der beiden Felder leer, gilt das als unvollständig und wird beim Speichern
 zurückgewiesen. Bei "Disqualifiziert" "disqualifiziert (ohne Grund)" oder einen Grund wählen
-(Sozialverträglichkeit, Fehlverhalten HF) - das leert und sperrt die Punktefelder; mit Grund
+("Mangelhafte Sozialverträglichkeit", "Unsportliches Verhalten des Hundeführers") - das leert und sperrt die Punktefelder; mit Grund
 steht in Auswertung und Urkunde der Eintrag laut Prüfungsordnung. Bei "Abbruch"
 den Grund wählen (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF): die Punktefelder
 bleiben offen für die Teilbewertung (bei Prüfungen bis 31.12.2026 und Ungehorsam die
 abgebrochene Disziplin leer lassen, sonst einen fehlenden Teil mit 0 eintragen).
 Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) gilt: Bei jedem Abbruch bleiben die
-bis dahin erreichten Punkte stehen, auch bei Ungehorsam; als Grund kommt "Fehlverhalten" hinzu.
+bis dahin erreichten Punkte stehen, auch bei Ungehorsam; als Grund kommt "Fehlverhalten des
+Hundes/Hundeführers (Teilbewertung)" hinzu (nicht zu verwechseln mit der Disqualifikation wegen
+unsportlichen Verhaltens des Hundeführers). In der Auswertung stehen die Punkte dann als
+"… (Teilbewertung)".
 Eine Disqualifikation gilt dann für alle Starts desselben Hundes (gleiche Chip-Nr., sonst gleicher
 Hundeführer und Rufname): Beim Speichern werden seine übrigen Starts mit disqualifiziert, die Statuszeile nennt
 sie. Zurücknehmen lässt sich die Disqualifikation nur je Start.
@@ -205,9 +212,9 @@ ebenso die Rangliste als PDF). Der Knopf
 
 <h3>Reiter "Übersicht"</h3>
 <p>Teilnehmerzahlen je Art/Leistungsklasse und Disziplin, die Zahl der Abteilungen und die
-Anzahl benötigter Richter (1 ED = 1 Einheit, 1 DK = 3 Einheiten, höchstens 36 Einheiten je
-Richter). Hat eine Art mit Leistungsklasse weniger als 8 Teilnehmer (Prüfungsordnung), steht ein
-Hinweis darunter. Darunter die benötigten Behältnisse der Behältnisstrecke je LK (ED Behältnisstrecke
+mindestens nötigen Richter (1 ED = 1 Einheit, 1 DK = 3 Einheiten, höchstens 36 Einheiten je
+Richter; mehr Richter dürfen es immer sein). Hat eine Art mit Leistungsklasse weniger als 8 Starts
+(Prüfungsordnung), steht ein Hinweis darunter (kein Verbot, das Programm sperrt nichts). Darunter die benötigten Behältnisse der Behältnisstrecke je LK (ED Behältnisstrecke
 + DK): leere einmal je LK, eines mit Gegenstand je Teilnehmer, in LK3 wahlweise zusätzlich ein
 separates Behältnis für die Material-Verleitung je Teilnehmer. Ab der neuen Prüfungsordnung
 (Prüfungsdatum ab 01.01.2027) liegen in LK3 drei materialähnliche Gegenstände in drei Behältnissen: Die
@@ -360,16 +367,36 @@ Diagnose aus dem Fenster "Version" (siehe oben).</p>
 PO_BISHER_GUELTIG_AB = datetime.date(2022, 7, 1)
 
 
+#: UX-Test 2026-12, A10 (Marco 16.12.2026): „PO Stand“ beantwortete nicht „Was ändert sich?“. Die
+#: wichtigsten Änderungen der VDH PO-SHS (Abschnittsnummern der PO in Klammern, Inhalt abgeglichen mit
+#: PO_01012027.md), im Fenster „Hilfe → PO Stand“ und im gleichnamigen Abschnitt der Hilfe.
+PO_2027_AENDERUNGEN_HTML = (
+    f"<p><b>Was ist ab {PO_2027_STICHTAG.strftime('%d.%m.%Y')} anders?</b></p><ul>"
+    "<li>Je Hund bis zu zwei verschiedene Einzeldisziplinen oder ein Dreikampf, keine Mischung (6.1).</li>"
+    "<li>Eine Disqualifikation gilt für alle Starts des Hundes an diesem Prüfungstag (13).</li>"
+    "<li>Ein Abbruch endet immer mit einer Teilbewertung der bis dahin erbrachten Leistung (14).</li>"
+    "<li>Kein Stechen mehr: Bei gleicher Endpunktzahl entscheiden die Suchpunkte (15.3).</li>"
+    "<li>Freitagsprüfungen nur zusammen mit Samstag, Beginn frühestens 12:00 Uhr, halbe Teilnehmerzahl "
+    "(8.2).</li>"
+    "<li>Ummeldung in eine andere Leistungsklasse bis spätestens 6 Tage vor der Prüfung (6.1).</li>"
+    "<li>Neue Verleitungen und materialähnliche Gegenstände je Disziplin und Leistungsklasse, keine "
+    "Futterverleitungen mehr (12).</li></ul>"
+    "<p>Einzelheiten stehen im Handbuch bei den jeweiligen Kapiteln (Suche nach „2027“).</p>"
+)
+
+
 def _po_stand_html(neue_po: bool | None, datum_unlesbar: bool = False) -> str:
-    """Abschnitt „PO Stand“ ganz oben in der Hilfe (Marco 15.12.2026)."""
-    return f"<h3>PO Stand</h3>\n<p>{_po_stand_text(neue_po, datum_unlesbar)}</p>\n\n"
+    """Abschnitt „PO Stand“ ganz oben in der Hilfe (Marco 15.12.2026), seit A10 mit den Änderungen."""
+    return f"<h3>PO Stand</h3>\n<p>{_po_stand_text(neue_po, datum_unlesbar)}</p>\n{PO_2027_AENDERUNGEN_HTML}\n\n"
 
 
 def po_stand_zeigen(parent, neue_po: bool | None, datum_unlesbar: bool = False) -> int:
     """Menü „Hilfe → PO Stand“ (Marco 16.12.2026): Der Abschnitt im Hilfe-Fenster war nicht zu sehen, weil
-    die Hilfe beim Abschnitt des Reiters öffnet. Zeigt dieselbe Angabe in einem kleinen Fenster."""
+    die Hilfe beim Abschnitt des Reiters öffnet. Zeigt dieselbe Angabe in einem kleinen Fenster, darunter die
+    wichtigsten Änderungen ab 2027 (A10)."""
     meldung = QMessageBox(QMessageBox.Warning if datum_unlesbar else QMessageBox.Information, "PO Stand",
-                          _po_stand_text(neue_po, datum_unlesbar), QMessageBox.Ok, parent)
+                          _po_stand_text(neue_po, datum_unlesbar) + PO_2027_AENDERUNGEN_HTML,
+                          QMessageBox.Ok, parent)
     meldung.setTextFormat(Qt.RichText)
     return _ausfuehren(meldung)
 
@@ -430,6 +457,19 @@ def _hilfe_anker(abschnitt: str, html: str = _HILFE_HTML) -> str | None:
         if abschnitt in titel:
             return f"abschnitt{nummer}"
     return None
+
+
+#: UX-Test 2026-12, B9d: Wörter, die die Hilfe-Suche gleich behandelt („anderen PC“ fand nichts, die
+#: Hilfe sagt „Rechner“).
+_GLEICHE_SUCHWOERTER = ("PC", "Computer", "Rechner")
+
+
+def _such_muster(suchtext: str) -> str:
+    """Suchtext als Muster für QRegularExpression: wörtlich, nur PC, Computer und Rechner stehen jeweils
+    für alle drei."""
+    gruppe = "(?:" + "|".join(_GLEICHE_SUCHWOERTER) + ")"
+    teile = re.split(r"\b(" + "|".join(_GLEICHE_SUCHWOERTER) + r")\b", suchtext, flags=re.IGNORECASE)
+    return "".join(gruppe if i % 2 else QRegularExpression.escape(teil) for i, teil in enumerate(teile))
 
 
 class HilfeDialog(QDialog):
@@ -504,7 +544,7 @@ class HilfeDialog(QDialog):
         if suchtext:
             optionen = (QRegularExpression.CaseInsensitiveOption
                         | QRegularExpression.UseUnicodePropertiesOption)
-            escaped = QRegularExpression.escape(suchtext)
+            escaped = _such_muster(suchtext)
             # N6: zuerst ganze Wörter und Wortanfänge, erst ohne Treffer auch Wortteile. Beginnt
             # der Suchtext nicht mit einem Buchstaben oder einer Ziffer (z. B. „(“), gibt es
             # keinen Wortanfang - dann gleich überall suchen.

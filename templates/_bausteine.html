@@ -22,22 +22,23 @@
 
 {# Erklärung zu Disqualifiziert/Abbruch in einem Wortlaut (UX-Test Web D3: normale Größe, „HF“ erklärt).
    je_disziplin: auf einer Seite nur einer Disziplin (Bogen) den Zusatz nennen. neue_po: Prüfung ab
-   01.01.2027 (PO_01012027.md, PO3-PO5): Teilbewertung bei jedem Abbruch, Grund „Fehlverhalten“, eine
-   Disqualifikation gilt für alle Starts des Hundes. #}
+   01.01.2027 (PO_01012027.md, PO3-PO5): Teilbewertung bei jedem Abbruch, eine Disqualifikation gilt für
+   alle Starts des Hundes. UX-Test Web 12/2026: die Gründe selbst nennt der Text nicht mehr (W6/W15: sie
+   kommen nach PO-Wortlaut aus shs_core), dafür den Hinweis auf die 0 bei fehlender Anzeige (W7). #}
 {% macro status_erklaerung(je_disziplin=false, neue_po=false) -%}
   {% if neue_po %}
-  <p class="status-erklaerung">Ein Abbruch braucht einen Grund („Verletzung HF“ = Verletzung des Hundeführers bzw.
-    der Hundeführerin, „Fehlverhalten“ = Fehlverhalten von Hund oder Hundeführer); die bis zum Abbruch
-    erreichten Punkte bleiben stehen (Teilbewertung). Bei „Disqualifiziert“ werden eingetragene Punkte
+  <p class="status-erklaerung">Ein Abbruch braucht einen Grund aus der Liste („HF“ = Hundeführer bzw.
+    Hundeführerin); die bis zum Abbruch erreichten Punkte bleiben stehen (Teilbewertung). Keine Anzeige mehr?
+    Dann 0 eintragen. Bei „Disqualifiziert“ werden eingetragene Punkte
     nicht gewertet und nicht verändert; der Grund der Disqualifikation ist freiwillig. Eine Disqualifikation
     gilt für alle Starts desselben Hundes bei dieser Veranstaltung. Disqualifiziert und Abbruch gelten für die
     ganze Prüfung des
     Teilnehmers{% if je_disziplin %}, nicht nur für diese Disziplin{% endif %}.</p>
   {% else %}
-  <p class="status-erklaerung">Ein Abbruch braucht einen Grund („Verletzung HF“ = Verletzung des Hundeführers bzw.
-    der Hundeführerin); mit Grund ist eine Teilbewertung möglich. Bei „Disqualifiziert“ werden eingetragene Punkte
-    nicht gewertet und nicht verändert; der Grund der Disqualifikation ist freiwillig.
-    Disqualifiziert und Abbruch gelten für die ganze Prüfung des
+  <p class="status-erklaerung">Ein Abbruch braucht einen Grund aus der Liste („HF“ = Hundeführer bzw.
+    Hundeführerin); mit Grund ist eine Teilbewertung möglich. Keine Anzeige mehr? Dann 0 eintragen. Bei
+    „Disqualifiziert“ werden eingetragene Punkte nicht gewertet und nicht verändert; der Grund der
+    Disqualifikation ist freiwillig. Disqualifiziert und Abbruch gelten für die ganze Prüfung des
     Teilnehmers{% if je_disziplin %}, nicht nur für diese Disziplin{% endif %}.</p>
   {% endif %}
 {%- endmacro %}

@@ -98,6 +98,36 @@ Scans, Messungen); die Werkzeuge liegen in `tools/pruefung/` (README dort). Jede
 `OFFEN.md`, `entscheidungen/`, `_unveroeffentlicht/` und die breiten Tests prüfen; Mutationsergebnisse mit schmaler
 Testauswahl nie ungeprüft melden. Hypothesen getrennt von Belegtem.
 
+## Fachfragen gebündelt klären, bevor umgesetzt wird (Marco 16.12.2026)
+
+Anlass: Bei der neuen PO kamen Fachentscheidungen in vielen kleinen Runden (z. B. „gleicher Hund“: Chip →
+Platzhalter → mehrdeutiger Fall → Tätowierung); jede Runde löste Umbau, neue Tests und eine weitere Verifikation
+aus. Ablauf bei jeder neuen fachlichen Aufgabe (neue Regel, PO-Änderung, neue Funktion mit Fachlogik):
+
+1. **Erst lesen, dann fragen:** Quelle (PO-Text, Rückmeldung, Bericht), `OFFEN.md`, `entscheidungen/` und die
+   Historie (`git grep`) prüfen. Keine Frage stellen, die dort schon beantwortet ist.
+2. **Vollständige Fragenliste vorab** (Skill `shs-grill`), nicht nur den Kernfall:
+   - Kernregel und Wortlaut (Zitat mit Abschnittsnummer der PO);
+   - Grenz- und Sonderfälle: fehlende/ungültige Daten, Platzhalter, Schreibvarianten, mehrdeutige Zuordnung,
+     Mischfälle alt/neu, Rücknahme/Rückgängig, Konflikte;
+   - alle Stellen, an denen die Regel wirkt: Desktop, Web, Import (CSV/PDF/Formular), PDFs, Etiketten,
+     Zeitplan, Demo, Sync/PostgreSQL, Hilfe/Handbuch;
+   - Umschaltung über das Prüfungsdatum: was gilt vor/nach dem Stichtag, bei alten Dateien und älteren
+     Programmversionen;
+   - Wortlaut sichtbarer Texte (Rückfrage, Hinweis, Fehlermeldung) und Vorgaben (Ja/Nein);
+   - Hinweis oder Sperre? Rückfrage oder nur Meldung?
+3. **Wenige gebündelte Runden** (AskUserQuestion, je bis 4 Fragen, mit Empfehlung und kurzer Begründung), bis
+   alle Fälle geklärt sind. Erst dann umsetzen.
+4. **Antworten sofort festhalten** (`Fortschritt.md` bzw. Aufgabenliste), damit Sessions und Subagents dieselbe
+   Grundlage haben; Briefs an Sessions verweisen darauf.
+5. **Neue Fachfragen während der Umsetzung sammeln**, nicht einzeln unterbrechen, und am Ende einer Etappe
+   gebündelt vorlegen (außer sie blockieren die Arbeit). Das gilt auch für Sessions und Subagents: Briefs
+   verlangen, offene Fachfragen im Abschlussbericht zu sammeln statt zu raten.
+
+Fachliche Rolle: Marco ist selbst SHS-Richter (SHS-R) und nimmt die fachliche Abnahme mit echten Prüfungen
+selbst vor. Fachfragen zu Bewertung, Bogen, Leistungsurkunde und Ablauf direkt an ihn richten; Personas des
+UX-Tests ersetzen diese Abnahme nicht.
+
 ## Bereits bewusst akzeptierte, nicht zu wiederholende QS-Funde
 
 Diese zwei Punkte sind vom Nutzer als akzeptables Restrisiko eingestuft (Entscheidung

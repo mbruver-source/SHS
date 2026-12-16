@@ -97,7 +97,10 @@ classDiagram
         +ergebnis_tab
         +auswertung_tab
         +zeitplan_tab
+        -_veraltete_reiter
         -_tab_gewechselt(index)
+        -_reiter_neu_laden(tab)
+        -_kopf_aktualisieren(teilnehmer)
         -_rueckfrage_ungespeichert()
         -_darstellung_neu_anwenden()
         -_an_bildschirm_anpassen()
@@ -115,7 +118,7 @@ classDiagram
         -_termin_loeschen()
     }
     class KopfBalken {
-        +termin_setzen(verein, datum, ort, anzahl, demo)
+        +text_setzen(titel, unterzeile)
         +farben_aktualisieren()
         +knopf_hinzufuegen(knopf, symbol_name)
     }
@@ -138,7 +141,7 @@ classDiagram
         +bewertungsbogen_btn
         +aktualisieren()
         +aktualisieren_falls_geaendert()
-        +alle_speichern(meldungen)
+        +alle_speichern(meldungen, dq_meldung)
         +farben_auffrischen()
         +hat_ungespeicherte_aenderungen()
         +punkte(zeile, disziplin)
@@ -540,6 +543,11 @@ sequenceDiagram
     E->>E: Zeile gelb „nicht gespeichert“,<br/>zu hoch → roter Rahmen + Hinweis (zu_hoch_label)
     opt DQ (Auswahlliste mit Grund, ein Klick oder Leertaste klappt auf)
         N->>TB: Eintrag wählen (_DqDelegate.setModelData)
+        opt Zeile hat schon Punkte
+            TB->>E: _dq_rueckfrage
+            E->>N: Rückfrage „Disqualifizieren?“ (Vorgabe Nein)
+            N-->>E: Nein → Zelle bleibt unverändert
+        end
         TB->>E: itemChanged → _zelle_geaendert → _status_umgeschaltet
         E->>E: Punktezellen leeren und sperren
     end
@@ -555,21 +563,29 @@ sequenceDiagram
         E->>D: eintragen_ergebnis / setze_ergebnis_status
         opt ab 01.01.2027 und Start neu disqualifiziert (PO3)
             D-->>E: IDs der mit disqualifizierten Starts desselben Hundes
-            E->>E: deren Zeilen als disqualifiziert zeigen,<br/>Hinweis „Auch disqualifiziert …“ in der Statuszeile
+            E->>E: deren Zeilen als disqualifiziert zeigen,<br/>Satz „Auch disqualifiziert (gleicher Hund) …“ merken
         end
         opt ab 01.01.2027 und Disqualifikation zurückgenommen
-            E->>D: weitere_starts_des_hundes (auch „keine Teilnahme“)
-            E->>E: Hinweis „Weiter disqualifiziert …“ für zurückgezogene,<br/>noch disqualifizierte Meldungen
+            E->>E: Start in _dq_zurueckgenommen merken
         end
     end
+    opt Rücknahmen gemerkt (nach allen Zeilen)
+        E->>D: _noch_disqualifiziert_ermitteln:<br/>weitere_starts_des_hundes (auch „keine Teilnahme“)
+        E->>E: Sätze „Weiter disqualifiziert …“ für teilnehmende<br/>und zurückgezogene, noch disqualifizierte Starts
+    end
     Note over E,D: ab vielen Teilnehmern eine Transaktion,<br/>bei Fehler Rollback und alles bleibt gelb,<br/>von PO3 mit disqualifizierte Zellen zurückgesetzt, keine PO3-Hinweise
-    E-->>N: „n Teilnehmer gespeichert“ oder Liste der Fehler
+    E-->>N: „n Teilnehmer gespeichert“ oder Liste der Fehler,<br/>Sätze aus _po3_hinweise in der Statuszeile
+    opt Sätze zur Disqualifikation und dq_meldung
+        E-->>N: Fenster „Disqualifikation“<br/>(bei Eingabefehlern im selben Fenster wie diese)
+    end
 
     alt Reiterwechsel mit ungespeicherten Ergebnissen
         H->>N: Speichern / Nicht speichern / Abbrechen
     else Fenster schließen
         H->>E: alle_speichern (automatisch)
         E-->>H: Rest nicht speicherbar → Rückfrage
+    else Abmelden unter X11 nach Freigabe doch abgebrochen
+        H->>E: alle_speichern(dq_meldung=False) still mitspeichern
     end
 ```
 
@@ -745,7 +761,7 @@ sequenceDiagram
     R->>W: POST /ergebnisse (Alle speichern)
     W->>W: Phase 1: alle Zeilen prüfen
     alt eine Zeile fehlerhaft
-        W-->>R: nichts gespeichert, Eingaben und Fehler je Zeile
+        W-->>R: nichts gespeichert, Eingaben und Fehler je Zeile,<br/>oben „Zur Zeile: Start-Nr. …“ als Sprungmarken
     else alles gültig
         W->>D: Stand je Einheit mit dem Stand beim Laden vergleichen
         alt andere Person war schneller
@@ -760,13 +776,15 @@ sequenceDiagram
     R->>W: Knopf Bogen: POST /ergebnisse (speichert die Tabelle, bei Fehler/Konflikt bleibt die Tabelle), dann GET /bewertungsbogen/id/disziplin
     W->>D: Teilnehmer, Gegenstand, Ergebnis, Notiz, Skizze lesen
     W-->>R: Bogen mit Punkten, Status, Verleitungs-Hinweis, Skizze (3x3-Raster bzw. Behältnis-/Kammer-Nr.), Notiz
-    R->>W: POST Bogen (Speichern, nächster Start / Nur speichern / Speichern und zurück)
+    R->>W: POST Bogen (Speichern, nächster Start / Nur speichern / Speichern und zurück / Speichern, weiter mit Disziplin)
     W->>D: gleiche Prüf- und Schreibwege wie die Tabelle
     W->>D: setze_notiz (höchstens 500 Zeichen), setze_skizze (Bereich je LK), aenderung_merken
     alt Speichern, nächster Start
         W-->>R: Bogen der nächsten Startnummer derselben Disziplin (?vorher=id), nach dem letzten zurück zur Herkunft mit ?letzter=1
     else Nur speichern
-        W-->>R: Bogen mit Gesamtpunktzahl und Wertnote
+        W-->>R: Bogen mit „Gespeichert: Start-Nr. …, Gesamtpunktzahl, Status“ und Wertnote
+    else Speichern, weiter mit Disziplin (nur Dreikampf)
+        W-->>R: Bogen derselben Startnummer in der gewählten Disziplin, Meldung „Gespeichert: Disziplin.“
     else Speichern und zurück
         W-->>R: zurück zur Tabelle, Teilnehmerliste bzw. Seite des Teilnehmers (je nach Herkunft)
     end

@@ -371,6 +371,16 @@ class VerwaltungTab(QWidget):
         self.veranstaltung_geaendert.emit()
 
 
+#: UX-Test 2026-12, B9d: Satz in der Abschlussmeldung der Datensicherung.
+SICHERUNG_WEITERGEBEN_HINWEIS = (
+    "Kopiere die Datei auf einen USB-Stick oder einen anderen Rechner; dort holst du die Termine "
+    "über „Sicherung wiederherstellen…“ zurück."
+)
+
+#: UX-Test 2026-12, B9e: „ZIP“ kurz erklärt (vorher nur „ZIP-Datei (*.zip)“).
+SICHERUNG_DATEIFILTER = "Sicherungsdatei – ZIP, eine gepackte Datei mit allen Terminen (*.zip)"
+
+
 class DatensicherungTab(QWidget):
     """Export/Import ALLER Termine als ZIP-Datei (optional passwortgeschützt), unabhängig
     vom gerade im Hauptfenster geöffneten Termin - Datengrundlage ist immer der komplette
@@ -400,7 +410,8 @@ class DatensicherungTab(QWidget):
             "Sichert ALLE Termine in eine Sicherungsdatei bzw. stellt sie daraus wieder her – "
             "auf Wunsch mit Passwort.",
             "Sichert bzw. liest ALLE Termine aus dem gemeinsamen Termine-Ordner "
-            f"(„{termine_ordner()}“) als eine einzige Sicherungsdatei (Endung .zip) - nicht "
+            f"(„{termine_ordner()}“) als eine einzige Sicherungsdatei (ZIP-Datei: eine gepackte Datei mit der Endung .zip, "
+            "die alle Termine enthält) - nicht "
             "nur den gerade geöffneten Termin. Ein Passwort ist freiwillig. Wer eines vergibt, "
             "bewahrt es am besten getrennt von der Sicherungsdatei auf (z. B. nicht auf "
             "demselben USB-Stick).",
@@ -560,7 +571,7 @@ class DatensicherungTab(QWidget):
         passwort = dialog.passwort()
 
         vorschlag = os.path.join(os.path.expanduser("~"), self._dateiname_vorschlag())
-        pfad, _ = QFileDialog.getSaveFileName(self, "Sicherung speichern", vorschlag, "ZIP-Datei (*.zip)")
+        pfad, _ = QFileDialog.getSaveFileName(self, "Sicherung speichern", vorschlag, SICHERUNG_DATEIFILTER)
         if not pfad:
             return
 
@@ -585,10 +596,12 @@ class DatensicherungTab(QWidget):
         # UX-Test U7 (Marco 03.10.2026): auch hier ein Meldungsfenster statt nur der Statuszeile.
         # Offene Punkte O1 (Marco 18.10.2026): Dateien, die sich nicht als Termin lesen ließen,
         # sind roh gesichert - das soll der Anwender wissen.
-        hinweis = None
+        # UX-Test 2026-12, B9d (Marco 16.12.2026): Eine Sicherung auf demselben Rechner hilft
+        # nicht, wenn er ausfällt - die Meldung sagt, wohin die Datei gehört.
+        hinweis = SICHERUNG_WEITERGEBEN_HINWEIS
         if roh_gesichert:
-            hinweis = (
-                "Diese Dateien ließen sich nicht als Termin lesen und wurden unverändert "
+            hinweis += (
+                "\n\nDiese Dateien ließen sich nicht als Termin lesen und wurden unverändert "
                 "(samt einer eventuell vorhandenen Rücksprung-Datei) mitgesichert:\n"
                 + "\n".join(f"• {name}" for name in roh_gesichert)
             )
@@ -599,7 +612,7 @@ class DatensicherungTab(QWidget):
 
     def _sicherung_wiederherstellen(self) -> None:
         zip_pfad, _ = QFileDialog.getOpenFileName(
-            self, "Sicherung auswählen", os.path.expanduser("~"), "ZIP-Datei (*.zip)"
+            self, "Sicherung auswählen", os.path.expanduser("~"), SICHERUNG_DATEIFILTER
         )
         if not zip_pfad:
             return

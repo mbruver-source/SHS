@@ -67,6 +67,7 @@ from shs_core import (
     abbruch_eintrag,
     abbruch_gruende,
     abbruch_listentext,
+    abbruch_statustext,
     dq_code,
 )
 
@@ -223,6 +224,9 @@ from db_stamm import (  # noqa: F401
     _teilnehmer_kuerzel,
 )
 from db_ergebnisse import (  # noqa: F401
+    _verbundene_meldungen,
+    _BEHAELTNIS_POSITIONEN_SATZ,
+    BEHAELTNIS_BEDARF_GESAMT_KOPF,
     alle_leistungsklassen,
     BEHAELTNIS_BEDARF_HINWEIS,
     BEHAELTNIS_BEDARF_SPALTEN,
@@ -396,6 +400,8 @@ from db_sync import (  # noqa: F401
     importiere_ergebnisse_aus_postgres,
     importiere_ergebnisse_nach_startnummer,
     kopiere_termin_daten,
+    _kopiere_termin_daten_ohne_commit,
+    _skizze_gueltig,
     _ergebnisse_einarbeiten,
     _notizen_aus_ergebnis,
     _skizzen_aus_ergebnis,

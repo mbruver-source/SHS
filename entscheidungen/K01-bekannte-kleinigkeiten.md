@@ -114,9 +114,18 @@ Seit 19.10.2026.
 
 Ansichtswechsel bei 1000 Teilnehmern 0,42 s (Ziel war < 0,3 s)
 
+**Neu bewertet am 16.12.2026 (Marco, Lasttest L3):** Der Ansichtswechsel war seit Oktober langsamer geworden
+(belegt: 1.0.53 neues Erscheinungsbild mit Kopfbalken +0,12 s, 1.0.58 neue Reiter +0,06 s, Rest nicht
+eingegrenzt; Bericht `berichte/Lasttest-2026-12/L3-Ursache.md`). Umgesetzt: verborgene Reiter laden erst beim
+Anzeigen, der Kopfbalken liest die Teilnehmer nicht ein zweites Mal. Gemessen unter Last (Median, abwechselnd
+vorher/nachher): 500 Meldungen 0,83 → 0,50 s, 1000 Meldungen 1,11 → 0,78 s. Das Ziel 0,3 s bei 1000 Meldungen
+wird aufgegeben; diese Werte sind akzeptiert (Stylesheet und Umfärben der Ergebniserfassung machen allein etwa
+die Hälfte des Wechsels aus). Bis 500 Meldungen werden Neuaufbau und Sortieren eingehalten.
+
 Fundstellen:
 
 - `historie/2026-10.md`, Abschnitt „19.10.2026: Rückfragen 3–8 der offenen Punkte entschieden und umgesetzt“
+- `Fortschritt.md`, Abschnitt „16.12.2026: UX- und Lasttest der neuen PO (Marco)“
 
 ## C32: Website- und Projekt-Kleinigkeiten
 

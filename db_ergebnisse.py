@@ -25,7 +25,7 @@ from shs_core import (
     DQ_GRUENDE,
     abbruch_code,
     abbruch_eintrag,
-    abbruch_listentext,
+    abbruch_statustext,
     dq_code,
     dq_eintrag,
 )
@@ -34,6 +34,7 @@ from db_stamm import (
     datum_oder_none,
     chip_schluessel,
     get_veranstaltung,
+    hund_schluessel,
     hunde_gruppieren,
     lies_pruefungsdatum,
     list_teilnehmer,
@@ -145,7 +146,7 @@ def ergebnis_wert_text(schluessel: str, werte: tuple | None) -> str:
         if not werte[0]:
             return "nein"
         code = next((w for w in werte[1:] if w in ALLE_ABBRUCH_CODES), None)
-        grund = abbruch_listentext(code)
+        grund = abbruch_statustext(code)  # ohne „(Teilbewertung)“, sonst doppelte Klammern (A6)
         return f"ja ({grund})" if grund else "ja"
     if schluessel == "dq_grund":
         return DQ_GRUENDE[werte[0]][0] if werte[0] in DQ_GRUENDE else "kein Grund"
@@ -450,6 +451,42 @@ def setze_ergebnis_status(
         conn.commit()
     return weitere
 
+def _verbundene_meldungen(meldungen: list[dict], merkmale: dict, teilnehmer_id: int) -> list[dict]:
+    """L2: die Meldungen aus `meldungen` (Reihenfolge bleibt), die mit `teilnehmer_id` über eine Kette gleicher
+    Kennzeichnung oder gleichen Hundeführers + Rufnamens verbunden sind; `merkmale` ist id -> (chip_schluessel,
+    hund_schluessel). Die Menge enthält zu jeder vorkommenden Kennzeichnung und jedem vorkommenden Namen alle
+    Meldungen damit. hunde_gruppieren bildet darauf deshalb für den Start dieselbe Gruppe wie über alle Meldungen:
+    Ob eine Meldung ohne Kennzeichnung zu einem Chip gehört, hängt nur an den Meldungen ihres Namens, und die
+    Mitglieder einer Gruppe hängen alle über Kennzeichnung oder Namen mit dem Start zusammen."""
+    if not any(t["id"] == teilnehmer_id for t in meldungen):
+        return []
+    je_chip: dict[str, list[int]] = {}
+    je_name: dict[tuple, list[int]] = {}
+    for t in meldungen:
+        chip, name = merkmale[t["id"]]
+        if chip:
+            je_chip.setdefault(chip, []).append(t["id"])
+        if name is not None:
+            je_name.setdefault(name, []).append(t["id"])
+    gefunden, offen = {teilnehmer_id}, [teilnehmer_id]
+    chips_gesehen: set[str] = set()
+    namen_gesehen: set[tuple] = set()
+    while offen:
+        chip, name = merkmale[offen.pop()]
+        nachbarn: list[int] = []
+        if chip and chip not in chips_gesehen:
+            chips_gesehen.add(chip)
+            nachbarn += je_chip[chip]
+        if name is not None and name not in namen_gesehen:
+            namen_gesehen.add(name)
+            nachbarn += je_name[name]
+        for tid in nachbarn:
+            if tid not in gefunden:
+                gefunden.add(tid)
+                offen.append(tid)
+    return [t for t in meldungen if t["id"] in gefunden]
+
+
 def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int, nur_teilnehmende: bool = True) -> list[int]:
     """PO3: IDs der übrigen Meldungen desselben Hundes in diesem Termin (Vorgabe: nur teilnehmende, siehe
     nur_teilnehmende unten), zusammengefasst wie bei PO2
@@ -458,18 +495,27 @@ def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int, nur_
     sie wird nichts übertragen, außer auf Meldungen ohne Kennzeichnung mit demselben Namen (Marco 16.12.2026).
     Mit nur_teilnehmende=False kommen die Meldungen mit "keine Teilnahme" desselben Hundes dazu (DQ-Weitergabe,
     Funktionstest 12/2026, N2). Die Zuordnung der teilnehmenden Starts bleibt dabei dieselbe: Ein zurückgezogener
-    Start mit anderem Chip macht einen teilnehmenden Start ohne Chip nicht mehrdeutig."""
+    Start mit anderem Chip macht einen teilnehmenden Start ohne Chip nicht mehrdeutig.
+
+    L2 (Lasttest 12/2026, Marco 16.12.2026): Statt alle Meldungen zweimal zu laden und zu gruppieren, liest die
+    Funktion nur die nötigen Spalten einmal, berechnet die Merkmale je Meldung einmal und gruppiert nur die
+    Meldungen, die über gleiche Kennzeichnung oder gleichen Hundeführer + Rufname mit dem Start verbunden sind
+    (_verbundene_meldungen). Das Ergebnis ist dasselbe wie mit hunde_gruppieren über alle Meldungen."""
+    alle = [dict(z) for z in conn.execute(
+        "SELECT id, chip_nr, nachname, vorname, rufname_hund, keine_teilnahme FROM teilnehmer "
+        "ORDER BY startnummer, nachname").fetchall()]
+    merkmale = {t["id"]: (chip_schluessel(t), hund_schluessel(t)) for t in alle}
+
     def gruppe_von(meldungen: list[dict]) -> list[int]:
-        for gruppe in hunde_gruppieren(meldungen):
+        for gruppe in hunde_gruppieren(_verbundene_meldungen(meldungen, merkmale, teilnehmer_id)):
             if any(t["id"] == teilnehmer_id for t in gruppe):
                 return [t["id"] for t in gruppe if t["id"] != teilnehmer_id]
         return []
 
-    teilnehmende = gruppe_von(list_teilnehmer(conn, nur_teilnehmende=True))
+    teilnehmende = gruppe_von([t for t in alle if not t["keine_teilnahme"]])
     if nur_teilnehmende:
         return teilnehmende
-    alle = list_teilnehmer(conn)
-    zurueckgezogen = {t["id"] for t in alle if t.get("keine_teilnahme")}
+    zurueckgezogen = {t["id"] for t in alle if t["keine_teilnahme"]}
     if teilnehmer_id in zurueckgezogen:  # der Start selbst ist zurückgezogen: die ganze Gruppe
         return gruppe_von(alle)
     dazu = {tid for tid in gruppe_von(alle) if tid in zurueckgezogen}
@@ -668,12 +714,13 @@ def pruefungen_unter_mindestzahl(uebersicht: dict) -> list[tuple[str, int]]:
     return ergebnis
 
 def mindestzahl_hinweis(uebersicht: dict) -> str | None:
-    """Hinweistext zu pruefungen_unter_mindestzahl (Reiter Übersicht und Richter-Bedarf-PDF) oder None."""
+    """Hinweistext zu pruefungen_unter_mindestzahl (Reiter Übersicht und Richter-Bedarf-PDF) oder None. Wortlaut
+    wie im Reiter Übersicht (B6, Marco 16.12.2026): die Mindestzahl ist ein Hinweis, kein Verbot."""
     zu_wenig = pruefungen_unter_mindestzahl(uebersicht)
     if not zu_wenig:
         return None
-    return (f"Hinweis: Nach der Prüfungsordnung sind für eine Prüfung mindestens {MINDESTTEILNEHMER_JE_PRUEFUNG} "
-            "Teilnehmer nötig. Darunter: " + ", ".join(f"{name} ({anzahl})" for name, anzahl in zu_wenig) + ".")
+    return (f"Hinweis (kein Verbot): Prüfungen mit weniger als {MINDESTTEILNEHMER_JE_PRUEFUNG} Starts: "
+            + ", ".join(f"{name} ({anzahl})" for name, anzahl in zu_wenig) + ".")
 
 # Anzahl Behältnis-Positionen der Behältnisstrecke je Leistungsklasse (BEHAELTNIS_POSITIONEN) steht
 # seit B21 in db_verbindung.py: gemeinsame Grundlage für die Behältnis-Skizze in pdf_export.py,
@@ -683,13 +730,23 @@ def mindestzahl_hinweis(uebersicht: dict) -> str | None:
 # und Richter-Bedarf-PDF, damit beide gleich beschriftet bleiben.
 BEHAELTNIS_BEDARF_TITEL = "Behältnisse Behältnisstrecke (ED Behältnisstrecke + DK)"
 
-BEHAELTNIS_BEDARF_SPALTEN = ["LK", "Teilnehmer", "leer", "mit Gegenstand", "Material-Verleitung", "gesamt"]
+#: A7 (Marco 16.12.2026): „gesamt“ allein ließ offen, ob die Positionen auf der Strecke oder alle
+#: bereitzulegenden Behältnisse gemeint sind - gemeint sind alle, siehe Hinweis.
+BEHAELTNIS_BEDARF_GESAMT_KOPF = "gesamt\nbereitzustellen"
 
-BEHAELTNIS_BEDARF_HINWEIS = (
-    "Leere Behältnisse einmal je LK, Behältnis mit Gegenstand und ggf. Material-Verleitung "
-    "je Teilnehmer. Positionen: "
+BEHAELTNIS_BEDARF_SPALTEN = ["LK", "Teilnehmer", "leer", "mit Gegenstand", "Material-Verleitung",
+                             BEHAELTNIS_BEDARF_GESAMT_KOPF]
+
+#: A7: Schluss beider Hinweise - auf der Strecke stehen gleichzeitig nur die Positionen.
+_BEHAELTNIS_POSITIONEN_SATZ = (
+    "Auf der Strecke stehen gleichzeitig nur die Positionen: "
     + ", ".join(f"LK{stufe} {anzahl}" for stufe, anzahl in BEHAELTNIS_POSITIONEN.items())
     + "."
+)
+
+BEHAELTNIS_BEDARF_HINWEIS = (
+    "Gesamt bereitzustellen: leere Behältnisse einmal je LK, Behältnis mit Gegenstand und ggf. "
+    "Material-Verleitung für jeden Teilnehmer frisch. " + _BEHAELTNIS_POSITIONEN_SATZ
 )
 
 #: PO6 (Marco 15.12.2026): Material-Verleitungen je Teilnehmer in LK 3 mit separaten Behältnissen -
@@ -701,7 +758,7 @@ MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027 = 3
 #: PO6: Spaltenköpfe ab der neuen PO - statt „Material-Verleitung“ die „materialähnlichen Gegenstände“
 #: der PO (zweizeilig, damit der Kopf in die Spalte der Richter-Bedarf-PDF passt).
 BEHAELTNIS_BEDARF_SPALTEN_2027 = [
-    "LK", "Teilnehmer", "leer", "mit Gegenstand", "materialähnliche\nGegenstände", "gesamt"]
+    "LK", "Teilnehmer", "leer", "mit Gegenstand", "materialähnliche\nGegenstände", BEHAELTNIS_BEDARF_GESAMT_KOPF]
 
 def behaeltnis_bedarf_spalten(neue_po: bool) -> list[str]:
     """Spaltenköpfe der Behältnis-Tabelle (GUI-Reiter „Übersicht“ und Richter-Bedarf-PDF) je PO (PO6)."""
@@ -714,11 +771,10 @@ def behaeltnis_bedarf_hinweis(neue_po: bool) -> str:
     if not neue_po:
         return BEHAELTNIS_BEDARF_HINWEIS
     return (
-        "Leere Behältnisse einmal je LK, Behältnis mit Gegenstand je Teilnehmer. LK 3 mit separaten "
-        f"Behältnissen: je Teilnehmer {MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027} Behältnisse für die "
-        "materialähnlichen Gegenstände (neue PO). Positionen: "
-        + ", ".join(f"LK{stufe} {anzahl}" for stufe, anzahl in BEHAELTNIS_POSITIONEN.items())
-        + "."
+        "Gesamt bereitzustellen: leere Behältnisse einmal je LK, Behältnis mit Gegenstand für jeden "
+        "Teilnehmer frisch; LK 3 mit separaten Behältnissen zusätzlich je Teilnehmer "
+        f"{MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027} Behältnisse für die materialähnlichen Gegenstände "
+        "(neue PO). " + _BEHAELTNIS_POSITIONEN_SATZ
     )
 
 def behaeltnis_bedarf_zeilentexte(zeile: dict) -> list[str]:

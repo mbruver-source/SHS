@@ -126,7 +126,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
 | `desktop_dialoge_teilnehmer.py` | `TeilnehmerDialog` und `StartnummerTauschenDialog` | `test_gui_teilnehmer.py` |
 | `desktop_dialoge_termin.py` | `VeranstaltungsDialog`, `TerminImportDialog`, `SicherungTeilnehmerDialog`, `SicherungErstellenDialog` | `test_gui_termin.py` |
 | `desktop_dialoge_planung.py` | Prüfungsblock, Pause, automatisch verteilen, Bewertungsbogen- und Etiketten-Auswahl | `test_gui_zeitplan.py`, `test_gui_auswertung.py` |
-| `desktop_hilfe.py` | `HilfeDialog` mit Suchfeld, Inhaltsverzeichnis und dem Hilfetext; oben der Abschnitt „PO Stand“ (welche Prüfungsordnung für den offenen Termin gilt, nach dessen Datum), dazu `po_stand_zeigen` für den Menüeintrag „Hilfe → PO Stand“ | `test_gui_darstellung.py` |
+| `desktop_hilfe.py` | `HilfeDialog` mit Suchfeld, Inhaltsverzeichnis und dem Hilfetext; oben der Abschnitt „PO Stand“ (welche Prüfungsordnung für den offenen Termin gilt, nach dessen Datum, mit der Liste der Änderungen ab 01.01.2027 `PO_2027_AENDERUNGEN_HTML`), dazu `po_stand_zeigen` für den Menüeintrag „Hilfe → PO Stand“ | `test_gui_darstellung.py` |
 | `desktop_gemeinsam.py` | Gemeinsame GUI-Hilfen (Speichern, Meldungen, Klartext-Tooltips, Absturzprotokoll, Kopfbalken) | `test_gui_*.py` |
 | `desktop_darstellung.py` | Designs, Schrift der Oberfläche, Stylesheet | `test_theme.py`, `test_gui_darstellung.py` |
 | `desktop_demo.py` | Geführte Demoprüfung: `DemoTour` (Steuerung, Countdown, Beenden) | `test_gui_demo.py` |
@@ -196,7 +196,10 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   Phasen: (1) alle abgeschickten Zeilen prüfen - mit denselben Regeln wie die Einzelseite
   (`_pruefe_und_parse_formular` über die Feldsicht `_ZeilenFormular`) -, **bei einem Fehler in
   irgendeiner Zeile wird nichts gespeichert** und die Seite aus den abgeschickten Werten neu
-  aufgebaut; (2) je Zeile und Einheit (Punkte einer Disziplin, Status DQ/Abbruch) Konfliktprüfung
+  aufgebaut, oben mit Sprungmarken `#zeile-<id>` zu jeder Fehlerzeile (`_tabellen_fehlermeldung`, seit
+  16.12.2026). Die Tabellenfelder haben kein `max`-Attribut mehr, damit der Browser einen zu großen
+  Wert nicht vorab abfängt und die Meldung des Servers samt Sprungmarke erscheint (Bogen und Einzelseite
+  behalten `max`); (2) je Zeile und Einheit (Punkte einer Disziplin, Status DQ/Abbruch) Konfliktprüfung
   gegen den DB-Stand mit dem versteckten Feld `geladen_<id>` (der beim Laden sichtbare Stand):
   unveränderte Einheiten werden nicht geschrieben, eine inzwischen von einem anderen Richter
   geänderte Einheit wird nicht überschrieben (Zeile mit Hinweis und aktuellem Wert), der Rest ist
@@ -233,7 +236,9 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   Anzeige), Status und die Wertnote nach `shs_core` (ED: `berechne_wertnote_ed`; DK: `berechne_wertnote_dk`
   erst, wenn alle drei Disziplinen vollständig sind; bei Disqualifiziert/Abbruch keine; beim DK-Abbruch
   stattdessen die Zeile „Teilbewertung Dreikampf“ aus `_dk_teilbewertung`, Summe aus `berechne_auswertung`,
-  Werte je Disziplin nach der Regel des PDF-Bogens, seit 16.12.2026). „Speichern und
+  Werte je Disziplin nach der Regel des PDF-Bogens, seit 16.12.2026). Beim Dreikampf führen
+  „Speichern, weiter mit …“ (je andere Disziplin, `weiter=disziplin:<D>`, seit 16.12.2026) nach dem Speichern zum Bogen
+  derselben Startnummer in der anderen Disziplin; bei Fehler oder Konflikt bleibt der Bogen stehen. „Speichern und
   zurück …“ leitet dorthin, woher der Bogen kam (seit 19.11.2026): `?von=liste` zur Teilnehmerliste (mit
   Bestätigung), `?von=teilnehmer` zur Seite je Teilnehmer, sonst `/ergebnisse#zeile-<id>`; nur auf dem
   Tabellenweg hängt der Tabellenfilter (`lk`, `nr`, `q`) an den Adressen. Die Notizen werden im Web gespeichert und mit „Ergebnisse aus Web holen“ in die

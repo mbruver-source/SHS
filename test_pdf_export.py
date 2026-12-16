@@ -561,8 +561,9 @@ class TestPdfExport(unittest.TestCase):
     def test_lange_namen_brechen_in_ergebnislisten_um(self):
         """Desktop-Prüfung 14.10.2026, Teil 6 Nr. 4: lange Doppelnamen ragten als reiner
         String in die Nachbarspalte. Als Paragraph brechen sie um - die Namensspalte endet
-        bei 18 mm Rand + 40 + 18 + 46 mm (Ergebnisliste) bzw. 18 + 16 + 18 + 46 mm (leere
-        Liste); kein Textstück des Namens darf darüber hinausreichen."""
+        bei 18 mm Rand + 6 pt Rahmenabstand + Platz, Start-Nr. und Name (Ergebnisliste, seit B9b
+        mit Spalte „Hund“, ERGEBNISLISTE_SPALTEN bzw. LEERE_ERGEBNISLISTE_SPALTEN); kein
+        Textstück des Namens darf darüber hinausreichen."""
         from reportlab.lib.units import mm
         from reportlab.pdfbase.pdfmetrics import stringWidth
 
@@ -571,8 +572,10 @@ class TestPdfExport(unittest.TestCase):
             rufname_hund="Rex", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=1))
         eintragen_ergebnis(self.conn, tid, "Trümmerfeld", 50, 30)
         for name, erzeugen, spalten_ende in (
-            ("ergebnisliste", pdf_export.erstelle_ergebnisliste_pdf, (18 + 40 + 18 + 46) * mm),
-            ("leere_liste", pdf_export.erstelle_leere_ergebnisliste_pdf, (18 + 16 + 18 + 46) * mm),
+            ("ergebnisliste", pdf_export.erstelle_ergebnisliste_pdf,
+             18 * mm + 6 + sum(pdf_export.ERGEBNISLISTE_SPALTEN[:3])),
+            ("leere_liste", pdf_export.erstelle_leere_ergebnisliste_pdf,
+             18 * mm + 6 + sum(pdf_export.LEERE_ERGEBNISLISTE_SPALTEN[:3])),
         ):
             with self.subTest(pdf=name):
                 ziel = self._pfad(f"lang_{name}.pdf")
@@ -592,7 +595,8 @@ class TestPdfExport(unittest.TestCase):
     def test_leere_liste_vereinsname_bleibt_lesbar_und_in_der_spalte(self):
         """A6-Prüfung (Marco 01.11.2026, kombiniert): Vereinsnamen werden höchstens bis
         7,5 pt verkleinert, längere brechen in der Zelle um statt in die Spalte
-        „Gesamtpunkte“ zu ragen (Spaltenende 18 mm Rand + 16 + 18 + 46 + 40 mm)."""
+        „Gesamtpunkte“ zu ragen (Spaltenende 18 mm Rand + 6 pt + Spalten bis Verein,
+        LEERE_ERGEBNISLISTE_SPALTEN, seit B9b mit Spalte „Hund“)."""
         from reportlab.lib.units import mm
         from reportlab.pdfbase.pdfmetrics import stringWidth
 
@@ -615,7 +619,7 @@ class TestPdfExport(unittest.TestCase):
         self.assertTrue(stuecke)
         for text, groesse, ende in stuecke:
             self.assertGreaterEqual(groesse, 7.5, text)
-            self.assertLessEqual(ende, (18 + 16 + 18 + 46 + 40) * mm, text)
+            self.assertLessEqual(ende, 18 * mm + 6 + sum(pdf_export.LEERE_ERGEBNISLISTE_SPALTEN[:5]), text)
         self.assertIn("Oberschleißheim", _text(ziel))
 
     def test_bewertungsbogen_beschriftung_widerristhoehe_einzeilig(self):
@@ -1427,6 +1431,54 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("(19.09.2026)", text)
         self.assertNotIn("2026-09-19", text)
 
+    def test_ergebnisliste_mit_spalte_hund(self):
+        """B9b (UX-Test 12/2026, Marco 16.12.2026): Spalte „Hund“ nach dem Namen, damit ein Hundeführer mit
+        zwei Hunden unterscheidbar ist. Die Tabelle passt in den Satzspiegel, ein langer Rufname bleibt in
+        seiner Spalte."""
+        from reportlab.lib.units import mm
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        for nr, rufname, punkte in ((1, "Bello", (60, 40)), (2, "Wirbelwind vom Hohen Wiesengrund", (55, 35))):
+            tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname="Haller", vorname="Ina", rufname_hund=rufname, art="ED", stufe=1,
+                disziplin="Trümmerfeld", startnummer=nr))
+            eintragen_ergebnis(self.conn, tid, "Trümmerfeld", *punkte)
+        # Langer Eintrag der neuen PO in der Wertnote: „Hundes/Hundeführers“ darf nicht mitten im Wort brechen.
+        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2027-03-06")
+        abbruch = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Abbruch", vorname="Ole", rufname_hund="Kira", art="ED", stufe=1,
+            disziplin="Trümmerfeld", startnummer=3))
+        eintragen_ergebnis(self.conn, abbruch, "Trümmerfeld", 40, 20)
+        setze_ergebnis_status(self.conn, abbruch, False, True, abbruch_grund="fehlverhalten")
+        pfad = self._pfad("ergebnisliste_hund.pdf")
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        text = " ".join(_text(pfad).split())
+        self.assertIn("Platz Start-Nr. Name Hund Gesamtpunkte Wertnote", text)
+        self.assertIn("Haller, Ina Bello 100", text)
+        self.assertIn("Wiesengrund", text)
+        self.assertIn("Hundes/Hundeführers", text)
+        # B9e (Marco 16.12.2026): Gesamtpunkte der Teilbewertung gekennzeichnet, ganz in der Spalte.
+        self.assertIn("Abbruch, Ole Kira 60 (Teilbewertung)", text)
+        self.assertNotIn("Bello 100 (Teilbewertung)", text)
+        punkte_ende = 18 * mm + 6 + 1 + sum(pdf_export.ERGEBNISLISTE_SPALTEN[:5])
+        kennung = []
+        PdfReader(pfad).pages[0].extract_text(visitor_text=lambda teil, _cm, tm, _f, groesse: kennung.append(
+            tm[4] + stringWidth(teil.strip(), pdf_export._SCHRIFT, groesse * tm[0])) if "Teilbewertung" in teil else None)
+        self.assertTrue(kennung)
+        self.assertTrue(all(ende <= punkte_ende for ende in kennung), kennung)
+        self.assertLessEqual(sum(pdf_export.ERGEBNISLISTE_SPALTEN), (210 - 2 * 18) * mm - 12)
+        hund_ende = 18 * mm + 6 + 1 + sum(pdf_export.ERGEBNISLISTE_SPALTEN[:4])
+        stuecke = []
+
+        def merken(teil, _cm, tm, _font, groesse):
+            if any(wort in teil for wort in ("Wirbelwind", "Hohen", "Wiesengrund")):
+                stuecke.append((teil, tm[4] + stringWidth(teil.strip(), pdf_export._SCHRIFT, groesse * tm[0])))
+
+        PdfReader(pfad).pages[0].extract_text(visitor_text=merken)
+        self.assertTrue(stuecke)
+        for teil, ende in stuecke:
+            self.assertLessEqual(ende, hund_ende, teil)
+
     def test_ergebnisliste_zeigt_ausstehende_teilnehmer(self):
         add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="Wartend", vorname="C", rufname_hund="H", art="ED", stufe=1,
@@ -1489,8 +1541,9 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("19.09.2026", text)  # Anzeige TT.MM.JJJJ (22.09.)
         self.assertNotIn("2026-09-19", text)
         self.assertIn("Siegreich, A, VPS Schwanheim, Bella", text)
-        # Platzhalter-Feld zum späteren Abstempeln/Unterschreiben.
+        # Platzhalter-Feld zum späteren Abstempeln/Unterschreiben, „SH-R“ klein erklärt (B9e).
         self.assertIn("SH-R", text)
+        self.assertIn("(Richter)", text)
         # Kein Seitentitel/keine Spaltenköpfe wie bei der normalen Ergebnisliste.
         self.assertNotIn("Ergebnisliste", text)
         self.assertNotIn("Platz", text)
@@ -1532,6 +1585,9 @@ class TestPdfExport(unittest.TestCase):
         self.assertNotIn("Gesamt: None", text)
 
     def test_leere_ergebnisliste_zeigt_stammdaten_ohne_werte(self):
+        from reportlab.lib.units import mm
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
         a = add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="Holst", vorname="Katrin", rufname_hund="Freda", verein="SGV Köppern e.V.",
             art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=2))
@@ -1551,6 +1607,16 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("Holst, Katrin", text)
         self.assertIn("Musterfrau, Erika", text)
         self.assertIn("SGV Köppern e.V.", text)
+        # B9b (Marco 16.12.2026): Spalte „Hund“ wie in der Ergebnisliste.
+        einzeilig = " ".join(text.split())
+        self.assertIn("Platz Start-Nr. Name Hund Verein Gesamtpunkte Wertnote", einzeilig)
+        self.assertIn("Musterfrau, Erika Bella RHV Musterstadt", einzeilig)
+        self.assertLessEqual(sum(pdf_export.LEERE_ERGEBNISLISTE_SPALTEN), (210 - 2 * 18) * mm - 12)
+        # Jede Spaltenüberschrift (fett, 9 pt) lässt nach dem linken Innenabstand (6 pt) mindestens 3 pt
+        # Luft zur nächsten Spalte - „Gesamtpunkte“ stieß bei 26 mm an die Nachbarspalte.
+        for kopf, breite in zip(["Platz", "Start-Nr.", "Name", "Hund", "Verein", "Gesamtpunkte", "Wertnote"],
+                                pdf_export.LEERE_ERGEBNISLISTE_SPALTEN):
+            self.assertLessEqual(6 + stringWidth(kopf, pdf_export._SCHRIFT_FETT, 9) + 3, breite, kopf)
         # Trotz bereits erfasstem Ergebnis für Katrin Holst: keine Punktzahl im Formular.
         self.assertNotIn("96", text)
         self.assertNotIn("58", text)
@@ -2017,11 +2083,13 @@ class TestPdfExport(unittest.TestCase):
         text = _text(pfad)
         self.assertIn("Richter-Bedarf", text)
         self.assertIn("Gesamteinheiten: 8", text)
-        self.assertIn("Benötigte Richter", text)
-        self.assertIn(": 1", text)
+        # Wortlaut wie im Reiter Übersicht (Marco 16.12.2026).
+        self.assertIn("Mindestens nötige Richter: 1 (bis 36 Einheiten je Richter)", " ".join(text.split()))
+        self.assertNotIn("Benötigte Richter", text)
         # R18: alle vier Prüfungen haben weniger als 8 Teilnehmer.
         flach = " ".join(text.split())
-        self.assertIn("mindestens 8 Teilnehmer nötig. Darunter: ED LK 2 (1), ED LK 3 (1), DK LK 1 (2).", flach)
+        self.assertIn("Hinweis (kein Verbot): Prüfungen mit weniger als 8 Starts: ED LK 2 (1), ED LK 3 (1), "
+                      "DK LK 1 (2).", flach)  # B6: Wortlaut wie im Reiter Übersicht
 
     def test_leistungsrichter_bedarf_rundet_auf(self):
         # 13x DK = 39 Einheiten -> über 36, also 2 Richter benötigt (aufgerundet).
@@ -2032,7 +2100,7 @@ class TestPdfExport(unittest.TestCase):
         pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
         text = _text(pfad)
         self.assertIn("Gesamteinheiten: 39", text)
-        self.assertIn("aufgerundet): 2", text)
+        self.assertIn("Mindestens nötige Richter: 2", text)
 
     def test_leistungsrichter_bedarf_ohne_teilnehmer_zeigt_null(self):
         pfad = self._pfad("leistungsrichter_leer.pdf")
@@ -2042,7 +2110,7 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("Keine Teilnehmer erfasst.", text)
         self.assertIn("Gesamteinheiten: 0", text)
         self.assertNotIn("Prüfungsordnung", text)
-        self.assertIn("aufgerundet): 0", text)
+        self.assertIn("Mindestens nötige Richter: 0", text)
         # Behältnis-Tabelle erscheint auch ohne Teilnehmer, dann mit Nullen.
         zeilen = " ".join(text.split())
         self.assertIn("Behältnisse Behältnisstrecke", zeilen)
@@ -2072,6 +2140,25 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("LK 3 mit separatem Behältnis 4 9 4 4 17", zeilen)
         self.assertIn("Positionen: LK1 6, LK2 8, LK3 10.", zeilen)
         self.assertNotIn("materialähnlich", zeilen)
+        # A7 (Marco 16.12.2026): „gesamt“ eindeutig - alle bereitzustellenden Behältnisse, auf der Strecke nur die
+        # Positionen.
+        self.assertIn("Material-Verleitung gesamt bereitzustellen", zeilen)
+        self.assertIn("für jeden Teilnehmer frisch. Auf der Strecke stehen gleichzeitig nur die Positionen: "
+                      "LK1 6, LK2 8, LK3 10.", zeilen)
+        # Jede Zeile der Spaltenköpfe (fett 8,5 pt, zentriert) und jede LK-Bezeichnung (9,5 pt, linksbündig)
+        # passt mit mindestens 3 pt Luft je Seite in ihre Spalte - für beide POs.
+        from reportlab.lib.units import mm
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+        from db import behaeltnis_bedarf_spalten
+        for neue_po in (False, True):
+            for kopf, breite in zip(behaeltnis_bedarf_spalten(neue_po), pdf_export.BEHAELTNIS_BEDARF_PDF_SPALTEN):
+                for teil in kopf.split("\n"):
+                    self.assertLessEqual(stringWidth(teil, pdf_export._SCHRIFT_FETT, 8.5) + 6, breite, teil)
+        for bezeichnung in ("LK 3 ohne separates Behältnis", "LK 3 mit separatem Behältnis",
+                            "LK 3 mit separaten Behältnissen"):
+            self.assertLessEqual(6 + stringWidth(bezeichnung, pdf_export._SCHRIFT, 9.5) + 3,
+                                 pdf_export.BEHAELTNIS_BEDARF_PDF_SPALTEN[0], bezeichnung)
+        self.assertAlmostEqual(sum(pdf_export.BEHAELTNIS_BEDARF_PDF_SPALTEN), 174 * mm)
 
         # PO6: ab 01.01.2027 je Teilnehmer drei Verleitungs-Behältnisse in LK 3 (mit separaten Behältnissen).
         set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2027-01-01", ort="Köppern")
@@ -2082,7 +2169,8 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("LK 3 ohne separates Behältnis 4 9 4 – 13", zeilen)
         self.assertIn("LK 3 mit separaten Behältnissen 4 9 4 12 25", zeilen)
         self.assertIn("3 Behältnisse für die materialähnlichen Gegenstände", zeilen)
-        self.assertIn("materialähnliche Gegenstände gesamt", zeilen)  # Spaltenkopf ab der neuen PO
+        self.assertIn("materialähnliche Gegenstände gesamt bereitzustellen", zeilen)  # Spaltenkopf ab der neuen PO
+        self.assertIn("Auf der Strecke stehen gleichzeitig nur die Positionen: LK1 6, LK2 8, LK3 10.", zeilen)
         self.assertNotIn("Material-Verleitung", zeilen)
 
         # Unlesbares Datum: alte PO.
@@ -2353,7 +2441,12 @@ class TestAnmeldeformular(unittest.TestCase):
 
     def test_kopfdaten_im_text_ohne_fremde_logos(self):
         text = _text(self._erzeugen())
-        self.assertIn("Anmeldeformular SHS-Wettkampf", text)
+        # B7 (Marco 16.12.2026): Titel nach der PO, nicht mehr „SHS-Wettkampf“/„Regelwerk“.
+        self.assertIn("Anmeldung zur Prüfung (VDH PO-SHS)", text)
+        self.assertNotIn("Wettkampf", text)  # auch nicht „Wettkampfteilnehmer“, jetzt „Hundeführer“
+        self.assertIn("Hundeführer", text)
+        self.assertNotIn("Regelwerk", text)
+        self.assertIn("Prüfungsordnung Spürhundsport des VDH", " ".join(text.split()))
         self.assertIn("HSV Musterstadt e.V.", text)
         self.assertIn("Testverband", text)
         self.assertIn("meldung@hsv-musterstadt.de", text)
@@ -2419,13 +2512,19 @@ class TestAnmeldeformular(unittest.TestCase):
         self.assertEqual(len(reader.pages), 1)
         neu = " ".join(_text(neu_pfad).split())
         self.assertIn(pdf_export.AF_PRUEFUNGEN_HINWEIS_2027, neu)
-        self.assertIn(pdf_export.AF_GEGENSTAENDE_HINWEIS_2027, neu)
+        for zeile in pdf_export.AF_GEGENSTAENDE_HINWEIS_2027:
+            self.assertIn(zeile, neu)
         self.assertNotIn("nur den ersten Gegenstand angeben", neu)
         self.assertLessEqual(
             pdf_export._af_textbreite("Bitte ankreuzen!", fett=True) + 8
             + pdf_export._af_textbreite(pdf_export.AF_PRUEFUNGEN_HINWEIS_2027), pdf_export._AF_BREITE)
-        self.assertLessEqual(stringWidth(pdf_export.AF_GEGENSTAENDE_HINWEIS_2027, pdf_export._SCHRIFT,
-                                         pdf_export._AF_SCHRIFT - 1), pdf_export._AF_BREITE)
+        # B7: erste Zeile hinter der Überschrift „Gegenstände“, zweite über die ganze Breite.
+        erste, zweite = pdf_export.AF_GEGENSTAENDE_HINWEIS_2027
+        self.assertLessEqual(pdf_export.AF_GEGENSTAENDE_HINWEIS_X
+                             + stringWidth(erste, pdf_export._SCHRIFT, pdf_export._AF_SCHRIFT - 1),
+                             pdf_export._AF_BREITE)
+        self.assertLessEqual(stringWidth(zweite, pdf_export._SCHRIFT, pdf_export._AF_SCHRIFT - 1),
+                             pdf_export._AF_BREITE)
         # Gleiche Höhe: alle Felder stehen an derselben Stelle wie im Formular der bisherigen PO; neu ist
         # nur das zweite Gegenstandsfeld für LK 1 (Marco 16.12.2026), in der LK-1-Zeile neben dem ersten.
         def rechtecke(pfad):
@@ -2457,7 +2556,11 @@ class TestAnmeldeformular(unittest.TestCase):
         self.assertEqual(len(reader.pages), 1)
         self.assertEqual({f for f in reader.get_fields() if f.startswith("gegenstand_")},
                          {anmeldeformular_gegenstand_feld(1, 1), anmeldeformular_gegenstand_feld(1, 2)})
-        self.assertIn(pdf_export.AF_GEGENSTAENDE_HINWEIS_2027, " ".join(_text(neu_pfad).split()))
+        for zeile in pdf_export.AF_GEGENSTAENDE_HINWEIS_2027:
+            self.assertIn(zeile, " ".join(_text(neu_pfad).split()))
+        # B7: der Satz erklärt den Dreikampf LK 1 mit einem Beispiel.
+        self.assertIn("LK 1 ein Gegenstand für alle drei Disziplinen", " ".join(_text(neu_pfad).split()))
+        self.assertEqual(reader.metadata.title, "Anmeldung zur Prüfung (VDH PO-SHS)")
         for annot in reader.pages[0]["/Annots"]:
             _, y1, _, _ = (float(v) for v in annot.get_object()["/Rect"])
             self.assertGreater(y1, 28, annot.get_object()["/T"])

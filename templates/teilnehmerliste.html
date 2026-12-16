@@ -1,18 +1,41 @@
 {% extends "base.html" %}
 {% block titel %}Teilnehmer – SHS Prüfung{% endblock %}
+{% block stil %}
+<style>
+  .status-zelle { text-align: right; border-bottom: none; }
+  /* UX-Test Web 12/2026 (W22): am Handy steht das Status-Abzeichen unter dem Namen, statt den Namen
+     auf mehrere Zeilen zusammenzudrücken. */
+  @media (max-width: 700px) {
+    .teilnehmer-zeile td { display: block; text-align: left; padding-top: 0.2em; padding-bottom: 0.2em; }
+    /* lange Gründe (PO-Wortlaut) brechen um, statt über den Rand zu ragen */
+    .teilnehmer-zeile .status { white-space: normal; }
+  }
+  .liste-filter { display: flex; flex-wrap: wrap; gap: 0.6em 1em; align-items: center; margin-top: 0.6em; }
+  .liste-filter label { margin: 0; display: inline-flex; align-items: center; gap: 0.4em; font-weight: 400; }
+  .liste-filter input[type=checkbox] { width: 1.4em; height: 1.4em; }
+</style>
+{% endblock %}
 {% block inhalt %}
 <div class="karte">
   <h1>Teilnehmer</h1>
   {% if veranstaltung %}<p>{{ veranstaltung.verein }}{% if veranstaltung.ort %}, {{ veranstaltung.ort }}{% endif %} – {{ veranstaltung.datum | datum }}</p>{% endif %}
+  {# UX-Test Web 12/2026 (W19): Zählstand über alle Teilnehmer; „offen“ = noch nicht fertig (offen oder teilweise). #}
+  <p><strong>{{ anzahl_bewertet }} von {{ gesamt }} bewertet, {{ anzahl_offen }} offen</strong></p>
   <p><a class="knopf knopf-sekundaer" href="{{ url_for('ergebnistabelle') }}">Ergebnisse als Tabelle erfassen</a></p>
 </div>
 
+{% if hinweis %}<div class="karte" role="status">{{ hinweis }}</div>{% endif %}
+
 <form class="karte" method="get" action="{{ url_for('teilnehmerliste') }}" role="search">
-  <label for="q">Suche nach Name oder Hund</label>
+  {# W18: eine reine Zahl sucht die Start-Nr. #}
+  <label for="q">Suche nach Start-Nr., Name oder Hund</label>
   <input type="text" id="q" name="q" value="{{ suche }}" maxlength="80" autocomplete="off">
-  <button type="submit" style="margin-top: 0.6em;">Suchen</button>
-  {% if suche %}<a class="knopf knopf-sekundaer" href="{{ url_for('teilnehmerliste') }}" style="margin-top: 0.6em;">Alle anzeigen</a>
-  <p><small>{{ zeilen | length }} von {{ gesamt }} Teilnehmern</small></p>{% endif %}
+  <div class="liste-filter">
+    <label><input type="checkbox" name="offen" value="1"{% if nur_offene %} checked{% endif %}> nur offene</label>
+    <button type="submit">Suchen</button>
+    {% if suche or nur_offene %}<a class="knopf knopf-sekundaer" href="{{ url_for('teilnehmerliste') }}">Alle anzeigen</a>{% endif %}
+  </div>
+  {% if suche or nur_offene %}<p><small>{{ zeilen | length }} von {{ gesamt }} Teilnehmern</small></p>{% endif %}
 </form>
 
 {% if meldung %}<div class="karte karte-erfolg" role="status">{{ meldung }}</div>{% endif %}
@@ -27,13 +50,14 @@
           {{ zeile.teilnehmer.nachname }}, {{ zeile.teilnehmer.vorname }} ({{ zeile.teilnehmer.rufname_hund }})<br>
           <small>{{ zeile.label }}</small>
         </td>
-        <td style="text-align: right; border-bottom: none;">
+        <td class="status-zelle">
           {# Vier Stufen (UX-Test Web 19.11.2026, B2): offen, teilweise, bewertet, disqualifiziert
-             bzw. Abbruch - immer als Text, die Farbe ist nur Zusatz (app_web._listen_status). #}
+             bzw. Abbruch - immer als Text, die Farbe ist nur Zusatz (app_web._listen_status). Seit W20
+             (12/2026) mit der Summe bzw. der Teilbewertung, ohne Plätze. #}
           {% if zeile.status.art == 'fertig' %}
             {# Haken aus Tabler Icons (MIT, symbole/LICENSE-Tabler.txt), inline statt als Datei,
                damit er die Farbe der Pille übernimmt (Marco 01.11.2026, Erscheinungsbild „Beagle“). #}
-            <span class="status status-fertig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12l5 5l10 -10"/></svg>bewertet</span>
+            <span class="status status-fertig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12l5 5l10 -10"/></svg>{{ zeile.status.text }}</span>
           {% else %}
             <span class="status status-{{ zeile.status.art }}">{{ zeile.status.text }}</span>
           {% endif %}
@@ -46,7 +70,7 @@
       {% for disziplin in zeile.disziplinen %}<a href="{{ url_for('bewertungsbogen', teilnehmer_id=zeile.teilnehmer.id, disziplin=disziplin, von='liste') }}">{{ disziplin }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</small></p>
     </div>
   {% else %}
-    <p style="padding: 1em;">{% if suche %}Kein Teilnehmer passt zu „{{ suche }}“.{% else %}Für diesen Termin sind noch keine Teilnehmer hinterlegt.{% endif %}</p>
+    <p style="padding: 1em;">{% if suche %}Kein Teilnehmer passt zu „{{ suche }}“.{% elif nur_offene %}Kein Teilnehmer ist mehr offen.{% else %}Für diesen Termin sind noch keine Teilnehmer hinterlegt.{% endif %}</p>
   {% endfor %}
 </div>
 {% endblock %}

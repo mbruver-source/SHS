@@ -1114,8 +1114,17 @@ def _gleichstand_hinweise(gruppe: list, startnummer_je_id: dict) -> list[str]:
     return saetze
 
 
+#: Spalten der Ergebnisliste: Platz, Start-Nr., Name, Hund, Gesamtpunkte, Wertnote (B9b, Marco 16.12.2026).
+#: Zusammen 169 mm, das passt in den Rahmen (174 mm Satzbreite abzüglich 2 x 6 pt Innenabstand). Die Wertnote
+#: braucht 36 mm, damit „Hundes/Hundeführers“ im Abbruch- bzw. DQ-Eintrag nicht mitten im Wort bricht; Platz
+#: bricht „(Stechen offen)“ in eine zweite Zeile um.
+ERGEBNISLISTE_SPALTEN = [22 * mm, 18 * mm, 40 * mm, 26 * mm, 27 * mm, 36 * mm]
+#: Kennzeichnung der Gesamtpunkte bei Abbruch mit Teilbewertung (B9e, Marco 16.12.2026).
+ERGEBNISLISTE_TEILBEWERTUNG = "(Teilbewertung)"
+
+
 def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungsklasse: str | None = None) -> None:
-    """Gerankte Ergebnisliste je Leistungsklasse (Platzierung, Startnummer, Name,
+    """Gerankte Ergebnisliste je Leistungsklasse (Platzierung, Startnummer, Name, Hund,
     Gesamtpunkte, Wertnote) - "nicht Bestanden"-Teilnehmer erscheinen ohne Platzzahl,
     zählen aber weiterhin bei "von X Startern" mit (siehe shs_core.berechne_rangliste).
 
@@ -1125,7 +1134,8 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
     Die Platzierungen ändern sich dadurch nicht, sie gelten ohnehin je Leistungsklasse."""
     veranstaltung = get_veranstaltung(conn)
     fertig, ausstehend = berechne_auswertung(conn)
-    startnummer_je_id = {str(t["id"]): t["startnummer"] for t in list_teilnehmer(conn)}
+    teilnehmer_je_id = {str(t["id"]): t for t in list_teilnehmer(conn)}
+    startnummer_je_id = {tid: t["startnummer"] for tid, t in teilnehmer_je_id.items()}
     neue_po = _neue_po(veranstaltung)  # Gleichstand-Hinweise nur nach der PO ab 01.01.2027
 
     story: list = []
@@ -1148,7 +1158,9 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
             (t for t in fertig if t.leistungsklasse == lk),
             key=lambda t: (t.platzierung is None, t.platzierung or 0),
         )
-        daten = [["Platz", "Start-Nr.", "Name", "Gesamtpunkte", "Wertnote"]]
+        # B9b (UX-Test 12/2026, Marco 16.12.2026): Spalte „Hund“ (Rufname) nach dem Namen - ein
+        # Hundeführer mit zwei Hunden steht sonst zweimal ohne Unterschied in der Liste.
+        daten = [["Platz", "Start-Nr.", "Name", "Hund", "Gesamtpunkte", "Wertnote"]]
         for t in gruppe:
             # S1 (03.10.2026): "(Stechen offen)" / "(nach Stechen)" über shs_core.platz_text.
             # UX-Test 02.10.2026, K3: ohne Platz "nB" nur bei echtem Nichtbestehen.
@@ -1157,16 +1169,25 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
             # Auswertungs-Tab der Desktop-App).
             # R7: bei Teilbewertung (Abbruch mit Grund) die Summe der Teilpunkte.
             if t.wertnote.teilbewertung:
-                punkte = str(t.gesamtpunkte)
+                # B9e (Marco 16.12.2026): als Teilbewertung kennzeichnen, klein in einer zweiten Zeile, damit es
+                # in die Spalte passt.
+                punkte = Paragraph(f"{t.gesamtpunkte}<br/><font size='8'>{ERGEBNISLISTE_TEILBEWERTUNG}</font>",
+                                   _TABELLE_ZELLE)
                 wertnote_text = Paragraph(_p_wert(f"{t.wertnote.notentext} ({t.wertnote.abkuerzung})"), _TABELLE_ZELLE)
             else:
                 punkte = "–" if t.wertnote.abkuerzung in _STATUS_TEXT else str(t.gesamtpunkte)
                 # PO5: der DQ-Grund laut PO kann lang sein - umbrechen wie bei der Teilbewertung.
                 wertnote_text = Paragraph(_p_wert(f"{t.wertnote.notentext} ({t.wertnote.abkuerzung})"), _TABELLE_ZELLE)
-            daten.append([platz, _wert(startnummer_je_id.get(t.id)), Paragraph(_p_wert(t.name), _TABELLE_ZELLE), punkte, wertnote_text])
+            rufname = (teilnehmer_je_id.get(t.id) or {}).get("rufname_hund")
+            # Platz als Paragraph: „12. von 120 (Stechen offen)“ bricht in der schmaleren Spalte um.
+            daten.append([Paragraph(_p_wert(platz), _TABELLE_ZELLE), _wert(startnummer_je_id.get(t.id)),
+                          Paragraph(_p_wert(t.name), _TABELLE_ZELLE), Paragraph(_p_wert(rufname), _TABELLE_ZELLE),
+                          punkte, wertnote_text])
         if len(daten) > 1:
-            tabelle = Table(daten, colWidths=[40 * mm, 18 * mm, 46 * mm, 27 * mm, 39 * mm], repeatRows=1)
+            tabelle = Table(daten, colWidths=ERGEBNISLISTE_SPALTEN, repeatRows=1)
             tabelle.setStyle(TableStyle([
+                # Alle Zellen oben ausgerichtet, auch wenn Name, Hund oder Wertnote umbrechen.
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
                 ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
                 ("FONTNAME", (0, 0), (-1, 0), _SCHRIFT_FETT),
@@ -1232,7 +1253,10 @@ _ETIKETT_FELD = ParagraphStyle("SHSEtikettFeld", parent=_STYLES["Normal"], fontS
 # "Gesamt: DISQ"/"Gesamt: ABBR" ist in 8,5 pt breiter als das Gesamt-Feld (Codeprüfung
 # 22.09., M3) - nur dieser Fall bekommt eine kleinere Schrift (Marcos Entscheidung).
 _ETIKETT_FELD_STATUS = ParagraphStyle("SHSEtikettFeldStatus", parent=_ETIKETT_FELD, fontSize=7)
-_ETIKETT_SHR = ParagraphStyle("SHSEtikettSHR", parent=_STYLES["Normal"], fontSize=7.5, alignment=1)
+_ETIKETT_SHR = ParagraphStyle("SHSEtikettSHR", parent=_STYLES["Normal"], fontSize=7.5, leading=8, alignment=1)
+#: Kopf des Stempelfelds: „SH-R“ aus der Vereinsvorlage, darunter klein erklärt (B9e, UX-Test 12/2026,
+#: Marco 16.12.2026: Fachwörter erklären). Der Rest des Felds bleibt für Stempel und Unterschrift frei.
+ETIKETT_SHR_TEXT = "SH-R<br/><font size='5.5'>(Richter)</font>"
 
 
 def _etikett_verein_stil(verein: str) -> ParagraphStyle:
@@ -1360,7 +1384,7 @@ def erstelle_ergebnisliste_etiketten_pdf(conn: sqlite3.Connection, pfad: str) ->
                 Paragraph(flaeche_text, _ETIKETT_FELD),
                 Paragraph(behaeltnis_text, _ETIKETT_FELD),
                 Paragraph(gesamt_text, gesamt_stil),
-                Paragraph("SH-R", _ETIKETT_SHR),
+                Paragraph(ETIKETT_SHR_TEXT, _ETIKETT_SHR),
             ],
             [Paragraph(datum, _ETIKETT_TEXT), Paragraph(name_info, _ETIKETT_TEXT), "", "", "", "", ""],
         ]
@@ -1392,6 +1416,11 @@ def erstelle_ergebnisliste_etiketten_pdf(conn: sqlite3.Connection, pfad: str) ->
     SimpleDocTemplate(pfad, pagesize=A4, topMargin=10 * mm, bottomMargin=10 * mm, leftMargin=15 * mm, rightMargin=15 * mm).build(story)
 
 
+#: Spalten des leeren Vordrucks: Platz, Start-Nr., Name, Hund, Verein, Gesamtpunkte, Wertnote (Hund wie in der
+#: Ergebnisliste, B9b, Marco 16.12.2026). Zusammen 169 mm wie ERGEBNISLISTE_SPALTEN.
+LEERE_ERGEBNISLISTE_SPALTEN = [14 * mm, 18 * mm, 32 * mm, 24 * mm, 32 * mm, 28 * mm, 21 * mm]
+
+
 def erstelle_leere_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
     """Ergebnisliste als leeres Formular zum handschriftlichen Ausfüllen - z. B. um sie
     vor Ort während der Prüfung papierbasiert zu führen und die Werte erst anschließend
@@ -1409,7 +1438,7 @@ def erstelle_leere_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str) -> Non
         titel += f" – {_p_wert(veranstaltung['verein'])} ({_datum_kurz(veranstaltung['datum'])})"
     story.append(Paragraph(titel, _TITEL))
     story.append(Paragraph(
-        "Start-Nr., Name und Verein sind vorausgefüllt. Platz, Gesamtpunkte und Wertnote "
+        "Start-Nr., Name, Hund und Verein sind vorausgefüllt. Platz, Gesamtpunkte und Wertnote "
         "bitte von Hand eintragen.",
         _HINWEIS,
     ))
@@ -1425,7 +1454,7 @@ def erstelle_leere_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str) -> Non
             key=lambda t: (t["startnummer"] is None, t["startnummer"] or 0),
         )
         story.append(Paragraph(_p_wert(label), _ABSCHNITT))
-        verein_spalte_breite = 40 * mm
+        verein_spalte_breite = LEERE_ERGEBNISLISTE_SPALTEN[4]
         # Nutzerwunsch (21.09., Screenshot DK LK2/LK3): lange Vereinsnamen ragten bei
         # fester Schriftgröße 9 in die Nachbarspalte "Gesamtpunkte" hinein. Seit der
         # breiteren DejaVu-Schrift wurden schon übliche Namen winzig und sehr lange liefen
@@ -1433,9 +1462,10 @@ def erstelle_leere_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str) -> Non
         # erst bis 7,5 pt verkleinern, was dann noch nicht in eine Zeile passt, bricht in der
         # Zelle um (Paragraph). Die übrigen Spalten bleiben bei Schriftgröße 9.
         _VEREIN_PADDING_PT = 12  # Standard-Zellinnenabstand (6pt links + 6pt rechts)
-        daten = [["Platz", "Start-Nr.", "Name", "Verein", "Gesamtpunkte", "Wertnote"]]
+        daten = [["Platz", "Start-Nr.", "Name", "Hund", "Verein", "Gesamtpunkte", "Wertnote"]]
         for t in gruppe:
             name = Paragraph(f"{_p_wert(t['nachname'])}, {_p_wert(t['vorname'])}", _TABELLE_ZELLE)
+            hund = Paragraph(_p_wert(t["rufname_hund"]), _TABELLE_ZELLE)
             verein = ""
             if t["verein"]:
                 groesse = _schriftgroesse_fuer_breite(
@@ -1444,10 +1474,8 @@ def erstelle_leere_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str) -> Non
                 stil = ParagraphStyle("SHSVereinZelle", parent=_TABELLE_ZELLE, fontSize=groesse,
                                       leading=groesse * 1.2)
                 verein = Paragraph(_p_wert(t["verein"]), stil)
-            daten.append(["", _wert(t["startnummer"]), name, verein, "", ""])
-        tabelle = Table(
-            daten, colWidths=[16 * mm, 18 * mm, 46 * mm, verein_spalte_breite, 26 * mm, 24 * mm], repeatRows=1,
-        )
+            daten.append(["", _wert(t["startnummer"]), name, hund, verein, "", ""])
+        tabelle = Table(daten, colWidths=LEERE_ERGEBNISLISTE_SPALTEN, repeatRows=1)
         tabelle.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
             ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
@@ -1843,6 +1871,11 @@ def erstelle_chipnummernliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
 # of truth, auch für db.berechne_teilnehmer_lk_uebersicht() - den GUI-Reiter "Übersicht
 # Teilnehmer und LK" in app.py).
 
+#: Spalten der Behältnis-Tabelle im Richter-Bedarf-PDF (174 mm, volle Satzbreite): LK, Teilnehmer, leer, mit
+#: Gegenstand, Verleitung, gesamt bereitzustellen. A7 (Marco 16.12.2026): der Kopf „gesamt bereitzustellen“ braucht
+#: mehr Platz, dafür LK (längste Zeile „LK 3 mit separaten Behältnissen“), Teilnehmer und leer schmaler.
+BEHAELTNIS_BEDARF_PDF_SPALTEN = [53 * mm, 21 * mm, 12 * mm, 27 * mm, 33 * mm, 28 * mm]
+
 
 def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) -> None:
     """Übersicht zur Berechnung der benötigten Richter: zeigt je Art/
@@ -1896,8 +1929,8 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
     story.append(Spacer(1, 5 * mm))
     story.append(Paragraph(f"Gesamteinheiten: {gesamt_einheiten}", _TEXT_FETT))
     story.append(Paragraph(
-        f"Benötigte Richter (je höchstens {LR_EINHEITEN_PRO_RICHTER} Einheiten, "
-        f"aufgerundet): {richter_benoetigt}",
+        # Wortlaut wie im Reiter Übersicht (Marco 16.12.2026).
+        f"Mindestens nötige Richter: {richter_benoetigt} (bis {LR_EINHEITEN_PRO_RICHTER} Einheiten je Richter)",
         _TEXT_FETT,
     ))
     hinweis = mindestzahl_hinweis(berechne_teilnehmer_lk_uebersicht(conn))  # R18
@@ -1914,9 +1947,7 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
     behaeltnis_daten = [behaeltnis_bedarf_spalten(neue_po)] + [
         behaeltnis_bedarf_zeilentexte(zeile) for zeile in berechne_behaeltnis_bedarf(conn)
     ]
-    behaeltnis_tabelle = Table(
-        behaeltnis_daten, colWidths=[58 * mm, 22 * mm, 14 * mm, 28 * mm, 34 * mm, 18 * mm]
-    )
+    behaeltnis_tabelle = Table(behaeltnis_daten, colWidths=BEHAELTNIS_BEDARF_PDF_SPALTEN)
     behaeltnis_tabelle.setStyle(TableStyle([
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
         ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
@@ -2244,11 +2275,20 @@ _AF_FELD_RAHMEN = colors.HexColor("#7f8fa9")
 #: Neue PO 6.1 (Marco 15.12.2026): neben „Bitte ankreuzen!“ im Formular ab dem 01.01.2027.
 AF_PRUEFUNGEN_HINWEIS_2027 = "Je Hund bis zu zwei Einzeldisziplinen oder einen Dreikampf ankreuzen."
 #: Ab dem 01.01.2027 statt des U11-Hinweises über den Gegenstandsfeldern, auch wenn nur LK 1
-#: angeboten ist (Marco 16.12.2026).
+#: angeboten ist (Marco 16.12.2026). Zwei Zeilen mit Beispiel (B7, UX-Test 12/2026, Marco
+#: 16.12.2026): die erste steht rechts neben der Überschrift „Gegenstände“, die zweite an der Stelle
+#: des bisherigen einzeiligen Hinweises - das Formular wird dadurch nicht höher.
 AF_GEGENSTAENDE_HINWEIS_2027 = (
-    "Je Einzeldisziplin ein Gegenstand (bei zwei derselben LK in der Reihenfolge oben); "
-    "Dreikampf (DK): alle Felder, in LK 1 nur das erste."
+    "Je Einzeldisziplin ein Gegenstand; zwei Einzeldisziplinen derselben LK: 1. Feld für die obere, "
+    "2. Feld für die untere.",
+    "Dreikampf: LK 1 ein Gegenstand für alle drei Disziplinen (nur das 1. Feld), LK 2 zwei, "
+    "LK 3 drei Gegenstände.",
 )
+#: Abstand der ersten Hinweiszeile vom linken Rand: hinter der Überschrift „Gegenstände“ (fett, 10 pt).
+AF_GEGENSTAENDE_HINWEIS_X = stringWidth("Gegenstände", _SCHRIFT_FETT, 10) + 8
+#: Titel des Anmeldeformulars (B7, Marco 16.12.2026; vorher „Anmeldeformular SHS-Wettkampf“ aus der
+#: Word-Vorlage des Vereins).
+AF_TITEL = "Anmeldung zur Prüfung (VDH PO-SHS)"
 
 
 def _af_gegenstand_felder(stufe: int, neue_po: bool) -> int:
@@ -2262,7 +2302,7 @@ _AF_ERKLAERUNG = [
     "erlaubt ist und die Teilnahme auf eigene Rechnung und Gefahr erfolgt.",
     "Der Hund ist haftpflichtversichert und – soweit von einer Landeshundeordnung betroffen – "
     "liegt eine Haltererlaubnis vor.",
-    "Ich akzeptiere das derzeit gültige Spürhundesport Regelwerk des VDH.",
+    "Ich akzeptiere die derzeit gültige Prüfungsordnung Spürhundsport des VDH.",
     "Ich verpflichte mich, nach Eingang einer Meldebestätigung das in der Ausschreibung "
     "genannte Startgeld zu zahlen.",
     "Ich erkläre mich einverstanden, dass meine hier aufgeführten persönlichen Daten im Rahmen "
@@ -2363,9 +2403,13 @@ class _AnmeldeformularZeichner:
             borderWidth=0.5, fieldFlags="",
         )
 
-    def ueberschrift(self, titel: str, abstand_oben: float = 7) -> None:
+    def ueberschrift(self, titel: str, abstand_oben: float = 7, zusatz: str | None = None) -> None:
+        """Abschnittsüberschrift mit Linie; `zusatz` steht klein auf derselben Grundlinie rechts daneben
+        (B7: erste Zeile des Gegenstands-Hinweises, AF_GEGENSTAENDE_HINWEIS_X passt zu 10 pt fett)."""
         self.y -= abstand_oben
         self.text(_AF_RAND, self.y - 10, titel, groesse=10, fett=True)
+        if zusatz:
+            self.text(_AF_RAND + AF_GEGENSTAENDE_HINWEIS_X, self.y - 10, zusatz, groesse=_AF_SCHRIFT - 1)
         self.c.setStrokeColor(colors.grey)
         self.c.setLineWidth(0.4)
         self.c.line(_AF_RAND, self.y - 13.5, _AF_RAND + _AF_BREITE, self.y - 13.5)
@@ -2428,7 +2472,7 @@ class _AnmeldeformularZeichner:
     # -- Feste Formularteile --
 
     def titel_und_kopf(self, veranstaltung: dict) -> None:
-        titel = "Anmeldeformular SHS-Wettkampf"
+        titel = AF_TITEL
         self.text(_AF_RAND, self.y - 16, titel, groesse=17, fett=True)
         self.c.setLineWidth(1)
         self.c.line(_AF_RAND, self.y - 19, _AF_RAND + stringWidth(titel, _SCHRIFT_FETT, 17), self.y - 19)
@@ -2542,7 +2586,8 @@ class _AnmeldeformularZeichner:
         Gegenstände hat (LK 1: eins, LK 2: zwei, LK 3: drei); ab der neuen PO hat LK 1 zwei
         (_af_gegenstand_felder). Die Felder stehen in denselben drei Spalten wie bisher, das
         zweite LK-1-Feld macht das Formular also nicht höher."""
-        self.ueberschrift("Gegenstände")
+        # B7: ab der neuen PO steht die erste Hinweiszeile rechts neben der Überschrift (über der Linie).
+        self.ueberschrift("Gegenstände", zusatz=AF_GEGENSTAENDE_HINWEIS_2027[0] if neue_po else None)
         if neue_po or max(stufen, default=1) >= 2:
             # UX-Test 02.10.2026, U11: bei Einzeldisziplin gibt es nur einen Gegenstand. Ab der neuen
             # PO darf ein Hund zwei Einzeldisziplinen laufen; der Import ordnet bei derselben LK den
@@ -2550,7 +2595,7 @@ class _AnmeldeformularZeichner:
             # Felder hat, steht der Hinweis ab der neuen PO immer da (Marco 16.12.2026).
             self.text(
                 _AF_RAND, self.y - 8,
-                AF_GEGENSTAENDE_HINWEIS_2027 if neue_po else
+                AF_GEGENSTAENDE_HINWEIS_2027[1] if neue_po else
                 "Bei Einzeldisziplin (Trümmer, Behältnisse, Fläche) nur den ersten Gegenstand angeben – "
                 "mehrere Gegenstände nur beim Dreikampf (DK).",
                 groesse=_AF_SCHRIFT - 1,
@@ -2602,7 +2647,7 @@ def erstelle_anmeldeformular_pdf(conn: sqlite3.Connection, pfad: str) -> None:
         raise ValueError("Bitte zuerst in den Veranstaltungsdaten die angebotenen Prüfungen auswählen.")
 
     c = rl_canvas.Canvas(pfad, pagesize=A4)
-    c.setTitle("Anmeldeformular SHS-Wettkampf")
+    c.setTitle(AF_TITEL)
     if veranstaltung.get("verein"):
         c.setAuthor(veranstaltung["verein"])
     z = _AnmeldeformularZeichner(c)
@@ -2617,7 +2662,7 @@ def erstelle_anmeldeformular_pdf(conn: sqlite3.Connection, pfad: str) -> None:
             [_Feld("PLZ / Wohnort:", f"{praefix}plz", 16 * mm, "PLZ"), _Feld("", f"{praefix}ort", None, "Wohnort")],
         )
 
-    z.abschnitt("Wettkampfteilnehmer", [
+    z.abschnitt("Hundeführer", [  # B7 (Marco 16.12.2026), vorher „Wettkampfteilnehmer“
         ([_Feld("Vorname:", "vorname")], [_Feld("Name:", "nachname")]),
         adresse(""),
         ([_Feld("Mitgl.-Nr.:", "mitgliedsnummer")], [_Feld("Telefonnummer:", "telefon")]),

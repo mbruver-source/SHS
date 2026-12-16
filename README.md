@@ -40,8 +40,9 @@ erprobt; Rückmeldungen sind willkommen. Die Mac-Version ist nicht bei Apple reg
 den ersten Start musst du deshalb einmal erlauben – Schritt für Schritt im
 [Handbuch, Kapitel 2](docs/HANDBUCH.md#2-installation-und-updates).
 
-**Updates:** Im Programm oben rechts auf **„Version …“** klicken, dann
-**„Nach Updates suchen“**. Die neue Version einfach
+**Updates:** Im Programm im Menü **„Hilfe“** auf **„Nach Updates suchen…“** klicken (geht
+schon im Startbildschirm); bei geöffnetem Termin führt auch der Knopf **„Version …“** oben rechts
+dorthin. Die neue Version einfach
 über die alte installieren – deine Termine bleiben erhalten.
 
 **Ausprobieren:** Der Button **„Demoprüfung“** spielt einmal einen kompletten Prüfungstag
@@ -65,7 +66,7 @@ Programm danach gefahrlos selbst testen – Anleitung im Handbuch unter
 | **Übersicht** | Teilnehmerzahlen je Art/Leistungsklasse und die Zahl der benötigten Leistungsrichter. |
 | **Abrechnung Leistungsrichter** | Fahrtkosten (Kilometer × Satz, Standard 0,35 €) und Tagespauschale (Standard 50 €) je Leistungsrichter, Sätze je Termin und je Richter änderbar. Übersicht als PDF, Quittung je Richter zum Unterschreiben, CSV für ein Vereinstool. |
 | **Checkliste** | Im Reiter „Verwaltung“: der Ablauf eines Prüfungstermins zum Abhaken, in aufklappbaren Abschnitten, mit eigenen Abschnitten und Punkten. |
-| **Druck / PDF** | Bewertungsbögen (alle 12 Varianten ED/DK × LK 1–3), Ergebnisliste (auch leer zum Ausfüllen), Etiketten, Statistik, Übersicht für die Prüfungsleitung, Richter-Bedarf, Zeitplan. Teilnehmerliste als CSV für Excel. |
+| **Druck / PDF** | Bewertungsbögen (alle 12 Varianten ED/DK × LK 1–3), Ergebnisliste mit Hund (auch leer zum Ausfüllen), Etiketten, Statistik, Übersicht für die Prüfungsleitung, Richter-Bedarf, Zeitplan. Teilnehmerliste als CSV für Excel. |
 | **Datensicherung** | Alle Termine in einer Sicherungsdatei (ZIP) sichern und wiederherstellen, auf Wunsch mit Passwort verschlüsselt (AES-256). |
 | **Web-Version aus dem Desktop** | Im Reiter „Datensicherung“: Termin per Knopfdruck auf den Web-Server veröffentlichen und die Ergebnisse nach der Prüfung zurückholen („Ins Web veröffentlichen…“, „Ergebnisse aus Web holen…“). Nur verschlüsselt (HTTPS) mit Prüfung des Server-Fingerabdrucks, Passwort im Windows-Tresor. Disqualifikation und Abbruch (mit Grund) werden mit übertragen; der Web-Stand ersetzt beim Zurückholen die Werte der Datei. |
 | **Demoprüfung** | Führt einen ganzen Prüfungstag mit erfundenen Daten vor – vom Termin bis zur Ergebnisliste. Das Programm klickt selbst, ein Fenster erklärt jeden Schritt. Der Demo-Termin wird danach gelöscht. |
@@ -111,8 +112,9 @@ Für die meisten Vereine reicht die Desktop-App allein. Details: [README_CONTAIN
 Fehler gefunden oder eine Idee? Bitte unter
 [Issues](https://github.com/mbruver-source/SHS/issues/new/choose) mit der Vorlage
 **„Fehler melden“** bzw. **„Idee / Wunsch“** melden. Die Formulare fragen die wichtigen Angaben
-(Programmversion, Schritte, Screenshot) direkt ab. Im Desktop-Programm liefert der Knopf
-„Version“ → **„Diagnose kopieren“** die technischen Angaben zum Einfügen. **Bitte keine echten
+(Programmversion, Schritte, Screenshot) direkt ab. Im Desktop-Programm liefert **„Diagnose
+kopieren“** (Menü „Hilfe“ → „Version und Lizenzen“ oder bei geöffnetem Termin der Knopf „Version …“)
+die technischen Angaben zum Einfügen. **Bitte keine echten
 Teilnehmerdaten** in Meldungen oder Screenshots.
 
 Sicherheitslücken bitte **nicht** als Issue melden, sondern wie in der

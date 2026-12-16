@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from db import (
     MAX_HUNDE_JE_HUNDEFUEHRER,
+    chip_schluessel,
     get_veranstaltung,
     gleicher_hund,
     hund_schluessel,
@@ -37,6 +38,7 @@ from db import (
     startnummer_bereiche,
 )
 from db_import import (
+    DK_UND_ED_RAT,
     importiere_teilnehmer_aus_csv,
     rat_bei_ablehnung,
 )
@@ -68,14 +70,55 @@ def _hunde_regel(neue_po: bool) -> str:
             else "jeder Hund startet nur in einer Prüfung")
 
 
-def _hunde_verstoesse(teilnehmer: list[dict], neue_po: bool) -> tuple[dict[int, str], dict[int, str]]:
+def _mehrfach_starts(teilnehmer: list[dict], gruppen: list[list[dict]] | None = None,
+                     ) -> tuple[dict[int, str], dict[int, str]]:
+    """UX-Test 12/2026 (A11, Marco 16.12.2026): Tooltips für das Info-Symbol in der Teilnehmerliste als
+    ({Teilnehmer-ID: Text} für Hunde mit mehreren Starts, {Teilnehmer-ID: Text} für Hundeführer mit mehreren
+    Hunden). Hunde erkennt hunde_gruppieren wie überall (Kennzeichnung, sonst Hundeführer + Rufname); `gruppen`
+    ist dessen Ergebnis, falls schon berechnet. Übergeben werden die teilnehmenden Teilnehmer. Kein Urteil, ob das
+    erlaubt ist - das zeigt das Warndreieck (_hunde_verstoesse)."""
+    if gruppen is None:
+        gruppen = hunde_gruppieren(teilnehmer)
+
+    def start(t: dict) -> str:
+        nummer = f" (Start-Nr. {t['startnummer']})" if t.get("startnummer") is not None else ""
+        return leistungsklasse_label(t) + nummer
+
+    hund: dict[int, str] = {}
+    hunde_je_person: dict[tuple[str, str], list[list[dict]]] = {}
+    for gruppe in gruppen:
+        if len(gruppe) > 1:
+            for t in gruppe:
+                hund[t["id"]] = ("Derselbe Hund startet auch in "
+                                 + ", ".join(start(andere) for andere in gruppe if andere is not t) + ".")
+        for person in dict.fromkeys(_person_schluessel(t) for t in gruppe):
+            hunde_je_person.setdefault(person, []).append(gruppe)
+    fuehrer: dict[int, str] = {}
+    for person, hunde in hunde_je_person.items():
+        if len(hunde) < 2:
+            continue
+        namen = ", ".join(next((" ".join((t.get("rufname_hund") or "").split()) for t in g
+                                if (t.get("rufname_hund") or "").strip()), "ohne Rufname") for g in hunde)
+        # Eine Hundegruppe kann Meldungen mehrerer Hundeführer enthalten (gleicher Chip) - Name und Zeilen nur
+        # von dieser Person (Verifikation 16.12.2026).
+        eigene = [t for g in hunde for t in g if _person_schluessel(t) == person]
+        erste = eigene[0]
+        text = (f"{(erste.get('vorname') or '').strip()} {(erste.get('nachname') or '').strip()} führt "
+                f"{len(hunde)} Hunde: {namen}.")
+        for t in eigene:
+            fuehrer[t["id"]] = text
+    return hund, fuehrer
+
+
+def _hunde_verstoesse(teilnehmer: list[dict], neue_po: bool,
+                      gruppen: list[list[dict]] | None = None) -> tuple[dict[int, str], dict[int, str]]:
     """Funktionstest 16.12.2026 (V1): welche Meldungen der Hinweis unter der Teilnehmerliste (db.hunde_hinweis)
     meint, als ({Teilnehmer-ID: Grund} zu oft gemeldeter Hunde, {Teilnehmer-ID: Grund} der Hundeführer mit mehr als
     MAX_HUNDE_JE_HUNDEFUEHRER Hunden). Dieselben Regeln wie dort: hunde_gruppieren erkennt die Hunde,
     hunde_in_mehreren_pruefungen bzw. hundefuehrer_mit_zu_vielen_hunden urteilen je Hund bzw. je Hundeführer.
-    Übergeben werden die teilnehmenden Teilnehmer."""
+    Übergeben werden die teilnehmenden Teilnehmer; `gruppen` ist hunde_gruppieren(teilnehmer), falls schon berechnet."""
     hund: dict[int, str] = {}
-    for gruppe in hunde_gruppieren(teilnehmer):
+    for gruppe in (hunde_gruppieren(teilnehmer) if gruppen is None else gruppen):
         if not hunde_in_mehreren_pruefungen(gruppe, neue_po):
             continue
         pruefungen = [leistungsklasse_label(t) for t in gruppe]
@@ -99,6 +142,50 @@ def _hunde_verstoesse(teilnehmer: list[dict], neue_po: bool) -> tuple[dict[int, 
     return hund, fuehrer
 
 
+class _HundeIndex:
+    """Lasttest 12/2026 (L1): Meldungen einmal nach Kennzeichnung (chip_schluessel) und Hundeführer + Rufname
+    (hund_schluessel) nachschlagbar, statt jede neue Meldung mit allen vorhandenen zu vergleichen. Liefert dieselben
+    Meldungen wie eine Schleife mit gleicher_hund bzw. gleichem hund_schluessel, in der Reihenfolge der Liste."""
+
+    def __init__(self, meldungen: list[dict]):
+        self.merkmale = {id(t): (chip_schluessel(t), hund_schluessel(t)) for t in meldungen}
+        self._position = {id(t): i for i, t in enumerate(meldungen)}
+        self._je_chip: dict[str, list[dict]] = {}
+        self._je_name: dict[tuple, list[dict]] = {}
+        self._je_name_ohne_chip: dict[tuple, list[dict]] = {}
+        for t in meldungen:
+            chip, name = self.merkmale[id(t)]
+            if chip:
+                self._je_chip.setdefault(chip, []).append(t)
+            if name is not None:
+                self._je_name.setdefault(name, []).append(t)
+                if not chip:
+                    self._je_name_ohne_chip.setdefault(name, []).append(t)
+
+    @staticmethod
+    def _merkmale_von(t: dict) -> tuple:
+        return chip_schluessel(t), hund_schluessel(t)
+
+    def gleicher_hund(self, t: dict) -> list[dict]:
+        """Die Meldungen, für die gleicher_hund(t, meldung) gilt (Kennzeichnung bei beiden entscheidet allein, sonst
+        Hundeführer + Rufname), in Listenreihenfolge."""
+        chip, name = self.merkmale.get(id(t)) or self._merkmale_von(t)
+        if chip:
+            treffer = list(self._je_chip.get(chip, ()))
+            if name is not None:
+                treffer += self._je_name_ohne_chip.get(name, ())
+        elif name is not None:
+            treffer = list(self._je_name.get(name, ()))
+        else:
+            return []
+        return sorted(treffer, key=lambda m: self._position[id(m)])
+
+    def gleicher_name(self, t: dict) -> list[dict]:
+        """Die Meldungen mit demselben hund_schluessel (Hundeführer + Rufname) wie t, in Listenreihenfolge."""
+        _chip, name = self.merkmale.get(id(t)) or self._merkmale_von(t)
+        return list(self._je_name.get(name, ())) if name is not None else []
+
+
 def _hunde_hinweise_nach_import(conn, importiert: int) -> list[tuple[str, list[str]]]:
     """Funktionstest 16.12.2026 (V2, V3): Abschnitte für die Abschlussmeldung eines Imports - neue Meldungen eines
     schon gemeldeten Hundes (mögliche Ummeldung oder doppelte Meldung) und neue Verstöße gegen die Regeln des
@@ -119,12 +206,13 @@ def _hunde_hinweise_nach_import(conn, importiert: int) -> list[tuple[str, list[s
     def hund(t):
         return f"{t['rufname_hund']} ({t['vorname']} {t['nachname']})"
 
+    # L1: einmal nachschlagbar statt jede neue mit allen vorhandenen Meldungen zu vergleichen (vorher quadratisch).
+    alte_index = _HundeIndex(alte)
+    alle_index = _HundeIndex(teilnehmend)
     schon_gemeldet, ummeldung_ids = [], set()
     for t in neue:
         kuerzel = pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"])
-        for alt in alte:
-            if not gleicher_hund(t, alt):
-                continue
+        for alt in alte_index.gleicher_hund(t):
             gleiche_pruefung = pruefungs_kuerzel(alt["art"], alt["stufe"], alt["disziplin"]) == kuerzel
             andere_lk = alt["art"] == t["art"] and (alt["disziplin"] or None) == (t["disziplin"] or None)
             if gleiche_pruefung or andere_lk:
@@ -136,10 +224,7 @@ def _hunde_hinweise_nach_import(conn, importiert: int) -> list[tuple[str, list[s
     # als eigener Hund angelegt - die Meldung nennt ihn, damit ein Tippfehler im Chip auffällt.
     gleicher_name = []
     for t in neue:
-        name = hund_schluessel(t)
-        andere = [alt for alt in teilnehmend
-                  if alt["id"] != t["id"] and name is not None and hund_schluessel(alt) == name
-                  and not gleicher_hund(t, alt)]
+        andere = [alt for alt in alle_index.gleicher_name(t) if alt["id"] != t["id"] and not gleicher_hund(t, alt)]
         if andere:
             gleicher_name.append(f"{hund(t)}, Chip {(t.get('chip_nr') or '').strip()}: auch gemeldet mit Chip "
                                  f"{(andere[0].get('chip_nr') or '').strip()} ({leistungsklasse_label(andere[0])})")
@@ -276,24 +361,79 @@ def _letzten_import_zeigen(parent, text: str) -> None:
         tab.letzten_import_zeigen(text)
 
 
+def _anzahl(n: int, einzahl: str, mehrzahl: str) -> str:
+    return f"{n} {einzahl if n == 1 else mehrzahl}"
+
+
+def _import_einleitung(ergebnis, gelesen_einheit: tuple[str, str]) -> str:
+    """UX-Test 12/2026 (B2, Marco 16.12.2026): erste Zeile „4 Formulare gelesen, 4 Meldungen angelegt.“ - vorher
+    „… Teilnehmer importiert.“, das bei zwei Meldungen aus einem Formular und einer Ablehnung täuschte."""
+    angelegt = _anzahl(ergebnis.importiert, "Meldung", "Meldungen") + " angelegt."
+    gelesen = getattr(ergebnis, "gelesen", None)
+    if gelesen is None:
+        return angelegt[0].upper() + angelegt[1:]
+    return f"{_anzahl(gelesen, *gelesen_einheit)} gelesen, {angelegt}"
+
+
+def _neue_meldungen_text(conn, importiert: int) -> list[str]:
+    """B2: die neu angelegten Meldungen je Hund, z. B. „Paul (Sven Sommer): Trümmer LK 2, Fläche LK 2“ - wer jetzt
+    drin ist, stand vorher nicht in der Meldung. Die neuen sind die `importiert` zuletzt angelegten (höchste IDs,
+    wie in _hunde_hinweise_nach_import). Ein Lesefehler lässt die Liste nur weg."""
+    if conn is None or not importiert:
+        return []
+    try:
+        alle = list_teilnehmer(conn)
+    except sqlite3.Error:
+        return []
+    neue_ids = set(sorted(t["id"] for t in alle)[-importiert:])
+    neue = sorted((t for t in alle if t["id"] in neue_ids), key=lambda t: t["id"])
+    je_hund: dict[tuple, list[dict]] = {}
+    for t in neue:
+        schluessel = chip_schluessel(t) or hund_schluessel(t) or ("id", t["id"])
+        je_hund.setdefault((_person_schluessel(t), schluessel), []).append(t)
+    return [f"{gruppe[0]['rufname_hund']} ({gruppe[0]['vorname']} {gruppe[0]['nachname']}): "
+            + ", ".join(leistungsklasse_label(t) for t in gruppe) for gruppe in je_hund.values()]
+
+
 def _import_ergebnis_melden(parent, ergebnis, fehler_ueberschrift: str = "Zeile(n) übersprungen:",
-                            conn=None) -> None:
+                            conn=None, gelesen_einheit: tuple[str, str] = ("Zeile", "Zeilen")) -> bool:
     """Gemeinsame Abschlussmeldung für CSV-, OMA- und Anmeldeformular-Import (Teil 5 Nr. 5). Mit der Termin-
     Verbindung (`conn`, sonst die des Reiters `parent`) nennt sie auch Hinweise zu den neuen Meldungen
-    (Funktionstest 16.12.2026, V2/V3: schon gemeldeter Hund, zu viele Meldungen oder Hunde)."""
+    (Funktionstest 16.12.2026, V2/V3: schon gemeldeter Hund, zu viele Meldungen oder Hunde) und die neu
+    angelegten Meldungen mit Hund und Hundeführer (B2). `gelesen_einheit`: Ein- und Mehrzahl des Gelesenen für
+    die erste Zeile („Formular“/„Formulare“ beim Anmeldeformular). Liefert True, wenn die Meldung eine Doppel- oder
+    Mehrfachmeldung desselben Hundes nennt (A2, Marco 16.12.2026: mögliche Ummeldung, öfter gemeldet als erlaubt,
+    Dreikampf + Einzeldisziplin - dann fragt die Startnummernvergabe mit Vorgabe „Nein“). Gleicher Hundename mit
+    anderer Chip-Nr. und zu viele Hunde je Hundeführer betreffen verschiedene Hunde und zählen nicht."""
     if conn is None:
         conn = getattr(parent, "conn", None)
     hunde_abschnitte = _hunde_hinweise_nach_import(conn, ergebnis.importiert)
     hat_hunde_hinweis = any(eintraege for _titel, eintraege in hunde_abschnitte)
-    einleitung = f"{ergebnis.importiert} Teilnehmer importiert."
+    doppelmeldung = False
+    if hunde_abschnitte:
+        schon_gemeldet, _gleicher_name, zu_oft, _zu_viele_hunde = (e for _titel, e in hunde_abschnitte)
+        doppelmeldung = bool(schon_gemeldet or zu_oft)
+    doppelmeldung = doppelmeldung or any(DK_UND_ED_RAT in h for h in ergebnis.hinweise)
+    einleitung = _import_einleitung(ergebnis, gelesen_einheit)
+    fehler_wer = getattr(ergebnis, "fehler_wer", None) or {}
+
+    def mit_wer(index: int, fehler: str) -> str:
+        # B2: beim Formular steht vor dem Grund nur der Dateiname - Hund und Hundeführer dazu.
+        wer = fehler_wer.get(index)
+        if not wer or ": " not in fehler:
+            return fehler
+        datei, grund = fehler.split(": ", 1)
+        return f"{datei} – {wer}: {grund}"
+
     abschnitte = [
+        ("Angelegt:", _neue_meldungen_text(conn, ergebnis.importiert)),
         # UX-Nachtest 03.10.2026, N1: bereits vorhandene Meldungen werden nicht doppelt angelegt.
         (f"{len(ergebnis.uebersprungen)} Meldung(en) bereits vorhanden, nicht erneut angelegt:",
          ergebnis.uebersprungen),
         # Nachtest 2 (N12): unter jedem abgelehnten Eintrag ein Rat passend zum Grund.
         (f"{len(ergebnis.fehler)} {fehler_ueberschrift}",
-         [f"{fehler}\n   → {rat}" if (rat := rat_bei_ablehnung(fehler)) else fehler
-          for fehler in ergebnis.fehler]),
+         [f"{mit_wer(i, fehler)}\n   → {rat}" if (rat := rat_bei_ablehnung(fehler)) else mit_wer(i, fehler)
+          for i, fehler in enumerate(ergebnis.fehler)]),
         ("Was tun?", [_RAT_BEI_ABLEHNUNG] if ergebnis.fehler else []),
         *hunde_abschnitte,
         ("Hinweis:", ergebnis.hinweise),
@@ -302,6 +442,7 @@ def _import_ergebnis_melden(parent, ergebnis, fehler_ueberschrift: str = "Zeile(
     _meldung_mit_listen(parent, "Import abgeschlossen", einleitung, abschnitte,
                         warnung=bool(ergebnis.fehler) or hat_hunde_hinweis,
                         kopieren=bool(ergebnis.fehler or ergebnis.uebersprungen) or hat_hunde_hinweis)
+    return doppelmeldung
 
 
 _NICHTS_ZU_TAUSCHEN = ("Beide Teilnehmer haben noch keine Startnummer. Startnummern vergibst du "
@@ -324,11 +465,15 @@ def _ohne_startnummer_ids(conn) -> set[int] | None:
         return None
 
 
-def _startnummern_nach_import_anbieten(parent, conn, vorher_ohne: set[int] | None = None) -> None:
+def _startnummern_nach_import_anbieten(parent, conn, vorher_ohne: set[int] | None = None,
+                                       doppelmeldung_offen: bool = False) -> None:
     """UX-Test 02.10.2026, U1: Nach einem Import fehlen die Startnummern meist - direkt
     anbieten, sie gesammelt zu vergeben. Bewusst immer für alle Prüfungen, auch wenn im
     Reiter "Teilnehmer" ein Filter Art/LK gesetzt ist (Marco 09.10.2026). UX-Test 03.11.2026
-    (X10/L-B): nur, wenn der Import neue Teilnehmer ohne Nummer gebracht hat (`vorher_ohne`)."""
+    (X10/L-B): nur, wenn der Import neue Teilnehmer ohne Nummer gebracht hat (`vorher_ohne`).
+    UX-Test 12/2026 (A2, Marco 16.12.2026): Hat die Abschlussmeldung eine Doppel- oder Mehrfachmeldung desselben
+    Hundes genannt (`doppelmeldung_offen`), steht die Frage auf „Nein“ - sonst nummerierte Enter genau die
+    Doppelmeldungen."""
     ohne = teilnehmer_ohne_startnummer(conn)
     if not ohne:
         return
@@ -343,11 +488,15 @@ def _startnummern_nach_import_anbieten(parent, conn, vorher_ohne: set[int] | Non
             "Startnummern-Bereich in den Veranstaltungsdaten eintragen (Reiter „Verwaltung“).",
         )
         return
+    erst_klaeren = ("\n\nDer Import hat Doppel- oder Mehrfachmeldungen desselben Hundes gemeldet (z. B. eine "
+                    "mögliche Ummeldung) – erst diese klären, dann die Startnummern vergeben („Fehlende "
+                    "Startnummern vergeben…“ im Reiter „Teilnehmer“)."
+                    if doppelmeldung_offen else "")
     if _ja_nein(
         parent, "Startnummern fehlen",
-        f"{len(ohne)} Teilnehmer {haben} noch keine Startnummer.\n\nJetzt „Fehlende "
+        f"{len(ohne)} Teilnehmer {haben} noch keine Startnummer.{erst_klaeren}\n\nJetzt „Fehlende "
         "Startnummern vergeben“? (Bereits vergebene Nummern bleiben unverändert.)",
-        vorgabe_ja=True,
+        vorgabe_ja=not doppelmeldung_offen,
     ):
         _fehlende_startnummern_vergeben_mit_meldung(parent, conn)
 
@@ -392,6 +541,7 @@ def _teilnehmerliste_importieren(parent, conn) -> None:
     if ergebnis.abbruch:
         QMessageBox.warning(parent, "Import nicht möglich", ergebnis.abbruch)
         return
-    _import_ergebnis_melden(parent, ergebnis, conn=conn)
+    doppelmeldung_offen = _import_ergebnis_melden(parent, ergebnis, conn=conn)
     if ergebnis.importiert:
-        _startnummern_nach_import_anbieten(parent, conn, vorher_ohne)
+        # Als Position: die Test-Attrappe in gui_hilfen.py nimmt nur Positionsargumente.
+        _startnummern_nach_import_anbieten(parent, conn, vorher_ohne, doppelmeldung_offen)

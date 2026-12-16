@@ -105,7 +105,11 @@ def set_veranstaltung(
     lr_abrechnung: str | None = None,
     checkliste: str | None = None,
     checkliste_eigene: str | None = None,
+    *,
+    commit: bool = True,
 ) -> None:
+    """Speichert die Veranstaltungsdaten (eine Zeile). commit=False wie bei eintragen_ergebnis() (Web-Sync-Export
+    in einer Transaktion, L6)."""
     pruefe_veranstaltung_werte(conn, {
         "verein": verein, "ort": ort, "verband": verband, "vereins_nr": vereins_nr,
         "pruefungsnummer": pruefungsnummer, "wertungsrichter_1": wertungsrichter_1,
@@ -151,7 +155,8 @@ def set_veranstaltung(
             checkliste, checkliste_eigene,
         ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 def get_veranstaltung(conn: sqlite3.Connection) -> dict | None:
     row = conn.execute("SELECT * FROM veranstaltung WHERE id = 1").fetchone()
@@ -276,7 +281,9 @@ def pruefe_teilnehmer_werte(t: NeuerTeilnehmer, bisher: dict | None = None) -> N
                          f"– erlaubt sind die Zahlen 1 bis {HOECHSTE_STARTNUMMER}")
 
 @_mit_rollback
-def add_teilnehmer(conn: sqlite3.Connection, t: NeuerTeilnehmer) -> int:
+def add_teilnehmer(conn: sqlite3.Connection, t: NeuerTeilnehmer, *, commit: bool = True) -> int:
+    """Legt eine Meldung samt leerer Ergebniszeile an und gibt ihre ID zurück. commit=False wie bei
+    eintragen_ergebnis() (Web-Sync-Export in einer Transaktion, L6)."""
     pruefe_teilnehmer_werte(t)
     cur = conn.execute(
         """
@@ -307,7 +314,8 @@ def add_teilnehmer(conn: sqlite3.Connection, t: NeuerTeilnehmer) -> int:
     )
     teilnehmer_id = cur.lastrowid
     conn.execute("INSERT INTO ergebnisse (teilnehmer_id) VALUES (?)", (teilnehmer_id,))
-    conn.commit()
+    if commit:
+        conn.commit()
     return teilnehmer_id
 
 def list_teilnehmer(conn: sqlite3.Connection, nur_teilnehmende: bool = False) -> list[dict]:

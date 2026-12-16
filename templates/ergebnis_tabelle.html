@@ -32,7 +32,8 @@
   table.ergebnisse .leer { text-align: center; color: var(--gedaempft); }
   table.ergebnisse label.dq { display: flex; align-items: center; gap: 0.35em; margin: 0; font-weight: 400; white-space: nowrap; }
   table.ergebnisse label.dq input { width: 1.4em; height: 1.4em; }
-  table.ergebnisse select.dq-grund { margin-top: 0.3em; }
+  table.ergebnisse select.dq-grund { margin-top: 0.1em; }
+  table.ergebnisse .dq-grund-kopf { display: block; margin-top: 0.3em; font-size: 0.8em; color: var(--gedaempft); }
   tr.zeile-fehler th.erste, tr.zeile-fehler td { background: var(--fehler-hg); }
   tr.zeile-konflikt th.erste, tr.zeile-konflikt td { background: var(--warnung-hg); }
   tr.meldung td { padding: 0; }
@@ -57,6 +58,14 @@
        darf dafür umbrechen, sonst bestimmt er die Spaltenbreite). */
     table.ergebnisse th.erste { min-width: 8.5em; max-width: 8.5em; }
     table.ergebnisse thead th.erste { white-space: normal; }
+    /* UX-Test Web 12/2026 (W4): bei 375 px verdeckte die feste Spalte mit Namen die Spalte „Suche“. Am
+       Handy zeigt sie nur die Start-Nr.; der Name bleibt für Vorleseprogramme da (nur unsichtbar, die
+       Zelle ist der Zeilenkopf) und steht in den Beschriftungen der Felder. Zeilen ohne Start-Nr.
+       behalten den Namen. */
+    table.ergebnisse th.erste.mit-nummer { min-width: 3.5em; max-width: 3.5em; }
+    table.ergebnisse .name-teil { position: absolute; width: 1px; height: 1px; overflow: hidden;
+                                  clip: rect(0 0 0 0); white-space: nowrap; }
+    table.ergebnisse thead th.erste { min-width: 3.5em; max-width: 3.5em; }
   }
   .speichern-leiste { display: flex; flex-wrap: wrap; gap: 0.6em; align-items: center; margin: 0.8em 0; }
 </style>
@@ -102,7 +111,8 @@
 {# UX-Test Web 19.11.2026 (B3): Das Speicher-Formular hat den Anker #meldung in der Adresse, damit der
    Browser nach dem Speichern hierher springt (auch nach der Weiterleitung) statt an den Seitenanfang. #}
 <div id="meldung" class="meldungen">
-{% if meldung %}<div class="karte karte-erfolg" role="status">{{ meldung }}</div>{% endif %}
+{# W5 (UX-Test Web 12/2026): „Nichts gespeichert.“ gelb statt grün. #}
+{% if meldung %}<div class="karte {% if meldung_warnung %}karte-warnung{% else %}karte-erfolg{% endif %}" role="status">{{ meldung }}</div>{% endif %}
 {% if hinweis %}<div class="karte" role="status">{{ hinweis }}</div>{% endif %}
 {% if fehlermeldung %}<div class="fehler" role="alert">{{ fehlermeldung }}</div>{% endif %}
 </div>
@@ -127,12 +137,14 @@
     <table class="ergebnisse">
       <thead>
         <tr>
-          <th class="erste" rowspan="2" scope="col">Start-Nr. / Name / Hund</th>
+          <th class="erste" rowspan="2" scope="col">Start-Nr.<span class="name-teil"> / Name / Hund</span></th>
           <th rowspan="2" scope="col" class="lk-spalte">Art/LK</th>
           {% for d in disziplinen %}
             <th colspan="3" scope="colgroup">{{ d }}</th>
           {% endfor %}
-          <th rowspan="2" scope="col">Disqualifiziert</th>
+          {# UX-Test Web 12/2026 (W6): „Grund der DQ“ gehört zur Disqualifikation, nicht zum Abbruch daneben. #}
+          <th rowspan="2" scope="col">Disqualifiziert<br>
+            <small>Grund der DQ</small></th>
           <th rowspan="2" scope="col">Abbruch</th>
           <th rowspan="2" scope="col">Status</th>
         </tr>
@@ -148,18 +160,23 @@
         {% for z in zeilen %}
           {% set t = z.teilnehmer %}
           <tr id="zeile-{{ z.id }}" class="{% if z.fehler %}zeile-fehler{% elif z.konflikt %}zeile-konflikt{% endif %}">
-            <th class="erste" scope="row">
+            <th class="erste{% if t.startnummer %} mit-nummer{% endif %}" scope="row">
               <input type="hidden" name="geladen_{{ z.id }}" value="{{ z.geladen }}">
-              <span class="startnummer">{% if t.startnummer %}#{{ t.startnummer }}{% else %}–{% endif %}</span>{{ t.nachname }}, {{ t.vorname }}<br>
-              <small>{{ t.rufname_hund }}<span class="lk-klein"> · {{ z.label }}</span></small>
+              {# W4: am Handy nur die Start-Nr. (Name unsichtbar, nur bei Zeilen mit Start-Nr.). #}
+              {% if t.startnummer %}<span class="startnummer">#{{ t.startnummer }}</span><span class="name-teil">{{ t.nachname }}, {{ t.vorname }}<br>
+              <small>{{ t.rufname_hund }}<span class="lk-klein"> · {{ z.label }}</span></small></span>
+              {%- else %}<span class="startnummer">–</span>{{ t.nachname }}, {{ t.vorname }}<br>
+              <small>{{ t.rufname_hund }}<span class="lk-klein"> · {{ z.label }}</span></small>{% endif %}
             </th>
             <td class="lk-spalte">{{ z.label }}</td>
             {% for p in z.punkte %}
               {% if p.aktiv %}
-                <td><input class="punkt" type="number" inputmode="numeric" min="0" max="{{ suche_max }}"
+                {# W1 (UX-Test Web 12/2026): ohne `max` - zu große Werte prüft der Server und markiert die
+                   Zeile (rote Leiste mit Start-Nr.), statt einer leicht übersehenen Sprechblase des Browsers. #}
+                <td><input class="punkt" type="number" inputmode="numeric" min="0"
                            name="suche_{{ p.disziplin }}_{{ z.id }}" value="{{ p.suche }}"{% if z.gesperrt %} readonly{% endif %}
                            aria-label="Suche {{ p.disziplin }}, {{ t.nachname }}, {{ t.rufname_hund }}"></td>
-                <td><input class="punkt" type="number" inputmode="numeric" min="0" max="{{ anzeige_max }}"
+                <td><input class="punkt" type="number" inputmode="numeric" min="0"
                            name="anzeige_{{ p.disziplin }}_{{ z.id }}" value="{{ p.anzeige }}"{% if z.gesperrt %} readonly{% endif %}
                            aria-label="Anzeige {{ p.disziplin }}, {{ t.nachname }}, {{ t.rufname_hund }}"></td>
                 <td><button type="submit" class="knopf-sekundaer knopf-klein" name="bogen" value="{{ z.id }}:{{ p.disziplin }}"
@@ -171,7 +188,9 @@
             <td>
               <label class="dq"><input type="checkbox" name="dq_{{ z.id }}" value="1"{% if z.dq %} checked{% endif %}
                      aria-label="Disqualifiziert: {{ t.nachname }}, {{ t.rufname_hund }}"> ja</label>
-              {# PO5: Grund der Disqualifikation in derselben Spalte (keine neue Spalte nötig). #}
+              {# PO5: Grund der Disqualifikation in derselben Spalte (keine neue Spalte nötig); W6: mit
+                 kleinem Kopf direkt über der Auswahl (die Spalte „Abbruch“ liegt am Handy außer Sicht). #}
+              <span class="dq-grund-kopf" aria-hidden="true">Grund der DQ</span>
               <select name="dq_grund_{{ z.id }}" class="dq-grund"
                       aria-label="Grund der Disqualifikation: {{ t.nachname }}, {{ t.rufname_hund }}">
                 {{- b.dq_optionen(dq_gruende, z.dq_grund) -}}

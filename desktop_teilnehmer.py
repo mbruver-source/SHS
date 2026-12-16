@@ -39,6 +39,7 @@ from db import (
     get_teilnehmer,
     get_veranstaltung,
     hat_erfasste_ergebnisse,
+    hunde_gruppieren,
     hunde_hinweis,
     leistungsklasse_label,
     list_teilnehmer,
@@ -87,9 +88,12 @@ from desktop_gemeinsam import (
 )
 from desktop_rueckgaengig import RueckgaengigSpeicher
 from desktop_import_meldungen import (
+    _anzahl,
     _fehlende_startnummern_vergeben_mit_meldung,
+    _neue_meldungen_text,
     _hunde_verstoesse,
     _import_db_fehler_melden,
+    _mehrfach_starts,
     _letzten_import_zeigen,
     _meldung_mit_listen,
     _meldungstext_voll,
@@ -215,11 +219,21 @@ class TeilnehmerTab(QWidget):
         # Als Attribut (wie vergeben_btn unten), damit die Demoprüfung den Knopf markieren kann.
         self.hinzufuegen_btn = hinzufuegen_btn = QPushButton("Teilnehmer hinzufügen…")
         hinzufuegen_btn.setObjectName("primaerButton")  # Haupt-Aktion dieses Reiters, siehe _QSS_TEMPLATE
-        hinzufuegen_btn.clicked.connect(self._teilnehmer_hinzufuegen)
+        hinzufuegen_btn.clicked.connect(lambda: self._teilnehmer_hinzufuegen())  # ohne „checked“ als Vorlage
 
         self.bearbeiten_btn = QPushButton("Bearbeiten…")
         self.bearbeiten_btn.clicked.connect(self._teilnehmer_bearbeiten)
         self.bearbeiten_btn.setEnabled(False)
+
+        # UX-Test 12/2026 (A4, Marco 16.12.2026): zweite Einzeldisziplin desselben Hundes ohne alles neu zu tippen -
+        # nur bei Prüfungen nach der neuen PO (sichtbar ab aktualisieren(), das Datum kann sich ändern).
+        self.weitere_disziplin_btn = QPushButton("Weitere Disziplin für diesen Hund…")
+        self.weitere_disziplin_btn.setToolTip(
+            "Neue Meldung für den markierten Hund: Hundeführer, Hund und Chip-Nr. sind übernommen, "
+            "Disziplin/LK und Gegenstand wählst du neu.")
+        self.weitere_disziplin_btn.clicked.connect(self._weitere_disziplin)
+        self.weitere_disziplin_btn.setEnabled(False)
+        self.weitere_disziplin_btn.setVisible(False)
 
         self.loeschen_btn = QPushButton("Löschen")
         self.loeschen_btn.clicked.connect(self._teilnehmer_loeschen)
@@ -316,11 +330,17 @@ class TeilnehmerTab(QWidget):
         self.ablageort_btn.setToolTip("Zeigt den Ordner, in dem der Bewertungsbogen gespeichert wird")
         self.ablageort_btn.clicked.connect(lambda: _ablageort_ordner_oeffnen(self, self._ablageort))
         # Rechtsklick auf eine Zeile (Marco 10.11.2026): dieselben Aktionen wie die Knöpfe.
+        # A4: „Weitere Disziplin für diesen Hund…“ steht nur nach der neuen PO im Menü (Zusatz über den Knöpfen).
         _kontextmenue_aus_knoepfen(self.tabelle, [
             self.hinzufuegen_btn, None, self.bearbeiten_btn, self.bewertungsbogen_btn, None,
             self.bezahlt_btn, self.teilnahme_btn, self.tauschen_btn, None, self.loeschen_btn,
             self.rueckgaengig_btn,
-        ], allgemein=(self.hinzufuegen_btn, self.rueckgaengig_btn))
+        ], allgemein=(self.hinzufuegen_btn, self.rueckgaengig_btn), zusatz=self._kontextmenue_zusatz)
+
+    def _kontextmenue_zusatz(self, _index) -> list:
+        if not (getattr(self, "_neue_po", False) and self.weitere_disziplin_btn.isEnabled()):
+            return []
+        return [(self.weitere_disziplin_btn.text(), self._weitere_disziplin)]
 
     def _layout_aufbauen(self) -> None:
         # Vor-Build-Klärung 03.10.2026 (U12): zehn Knöpfe in einer Zeile waren auf kleinen
@@ -328,9 +348,11 @@ class TeilnehmerTab(QWidget):
         # Teilnehmer, unten Startnummern und Importe. Nach 1.0.56 (Marco 05.11.2026): „Startnummer
         # tauschen…“ oben - die untere Zeile war bei Schrift „Sehr groß“ mit 1331 px zu breit für
         # einen 1366-px-Bildschirm; der Tausch wirkt ohnehin auf die markierten Teilnehmer.
+        # UX-Test 12/2026 (A4): mit „Weitere Disziplin für diesen Hund…“ war die Zeile bei „Sehr groß“ 1501 px
+        # breit - „Bewertungsbogen (PDF)…“ steht deshalb unten neben „Ablageort öffnen“ (dessen Ordner).
         button_zeile = QHBoxLayout()
-        for knopf in (self.hinzufuegen_btn, self.bearbeiten_btn, self.loeschen_btn, self.bezahlt_btn,
-                      self.teilnahme_btn, self.tauschen_btn, self.bewertungsbogen_btn):
+        for knopf in (self.hinzufuegen_btn, self.weitere_disziplin_btn, self.bearbeiten_btn, self.loeschen_btn,
+                      self.bezahlt_btn, self.teilnahme_btn, self.tauschen_btn):
             button_zeile.addWidget(knopf)
         button_zeile.addStretch()
         button_zeile_2 = QHBoxLayout()
@@ -384,6 +406,7 @@ class TeilnehmerTab(QWidget):
         status_zeile.addWidget(self.status_label, 1)
         status_zeile.addWidget(self.rueckgaengig_btn, 0, Qt.AlignTop)
         status_zeile.addWidget(self.sicherung_holen_btn, 0, Qt.AlignTop)
+        status_zeile.addWidget(self.bewertungsbogen_btn, 0, Qt.AlignTop)
         status_zeile.addWidget(self.ablageort_btn, 0, Qt.AlignTop)
         layout.addLayout(status_zeile)
 
@@ -464,6 +487,9 @@ class TeilnehmerTab(QWidget):
         hat_auswahl = bool(ausgewaehlte)
         genau_einer = len(ausgewaehlte) == 1
         self.bearbeiten_btn.setEnabled(genau_einer)
+        # A4 (Marco 16.12.2026): nach einem Dreikampf ist keine weitere Disziplin zulässig - gesperrt mit Grund.
+        dreikampf = genau_einer and ausgewaehlte[0].get("art") == "DK"
+        self.weitere_disziplin_btn.setEnabled(genau_einer and not dreikampf)
         # UX-Nachtest 03.10.2026: Löschen wirkt auf alle markierten (N1); bei genau zwei
         # markierten tauscht "Startnummer tauschen…" diese beiden direkt (N2).
         self.loeschen_btn.setEnabled(hat_auswahl)
@@ -474,6 +500,10 @@ class TeilnehmerTab(QWidget):
         nur_einer = "Nur bei genau einem markierten Teilnehmer möglich." if len(ausgewaehlte) > 1 else ""
         self.bearbeiten_btn.setToolTip(nur_einer)
         self.bewertungsbogen_btn.setToolTip(nur_einer)
+        self.weitere_disziplin_btn.setToolTip(nur_einer or (
+            "Nach einem Dreikampf ist keine weitere Disziplin zulässig (PO)." if dreikampf else
+            "Neue Meldung für den markierten Hund: Hundeführer, Hund und Chip-Nr. sind übernommen, "
+            "Disziplin/LK und Gegenstand wählst du neu."))
         self.tauschen_btn.setToolTip(
             "Einen Teilnehmer markieren und den Partner wählen – oder genau zwei markieren."
             if len(ausgewaehlte) > 2 else ""
@@ -495,7 +525,7 @@ class TeilnehmerTab(QWidget):
             if t["startnummer"] is not None and t["id"] != ausser_teilnehmer_id
         }
 
-    def _teilnehmer_hinzufuegen(self) -> None:
+    def _teilnehmer_hinzufuegen(self, vorlage: dict | None = None) -> None:
         dialog = TeilnehmerDialog(
             self,
             vergebene_nummern=vergebene_startnummern(self.conn),
@@ -505,12 +535,26 @@ class TeilnehmerTab(QWidget):
             stichtag=(get_veranstaltung(self.conn) or {}).get("datum"),
             # Funktionstest 16.12.2026 (F5): Rückfrage, wenn derselbe Hund in der Prüfung schon gemeldet ist.
             andere_meldungen=list_teilnehmer(self.conn),
+            neue_po=neue_po_gilt_fuer_veranstaltung(self.conn),
             # Gespeichert wird im Dialog vor dem Schließen - scheitert es, bleiben die
             # Eingaben stehen (Desktop-Prüfung 14.10.2026, Teil 2 Nr. 1).
             speichern=lambda d: add_teilnehmer(self.conn, d.ergebnis()),
+            vorlage=vorlage,
         )
         if _ausfuehren(dialog) == QDialog.Accepted:
             self.aktualisieren()
+
+    def _weitere_disziplin(self) -> None:
+        """A4 (Marco 16.12.2026): neue Meldung mit den Personen- und Hundedaten der markierten (Chip inklusive);
+        Disziplin/LK und Gegenstand werden neu gewählt."""
+        teilnehmer_id = self._ausgewaehlte_id()
+        if teilnehmer_id is None or not self.weitere_disziplin_btn.isEnabled():  # z. B. Dreikampf markiert
+            return
+        vorlage = get_teilnehmer(self.conn, teilnehmer_id)
+        if vorlage is None:  # inzwischen gelöscht
+            self.aktualisieren()
+            return
+        self._teilnehmer_hinzufuegen(vorlage)
 
     def _teilnehmer_bearbeiten(self) -> None:
         teilnehmer_id = self._ausgewaehlte_id()
@@ -529,6 +573,7 @@ class TeilnehmerTab(QWidget):
             angebotene={p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(self.conn))},
             stichtag=(get_veranstaltung(self.conn) or {}).get("datum"),
             andere_meldungen=[t for t in list_teilnehmer(self.conn) if t["id"] != teilnehmer_id],
+            neue_po=neue_po_gilt_fuer_veranstaltung(self.conn),
             hat_ergebnisse=hat_erfasste_ergebnisse(self.conn, teilnehmer_id),
             speichern=lambda d: update_teilnehmer(self.conn, teilnehmer_id, d.ergebnis()),
         )
@@ -790,8 +835,11 @@ class TeilnehmerTab(QWidget):
                         fremde = nicht_angebotene(self.conn, uebernommen)
                     except sqlite3.Error:
                         fremde = []  # nur der Hinweis entfällt, der Import ist gespeichert
-                    einleitung = f"{anzahl} Teilnehmer importiert."
+                    # B2 (UX-Test 12/2026): Zählzeile und Namen wie bei den übrigen Importen.
+                    einleitung = (f"{_anzahl(len(ausgewaehlt), 'Meldung', 'Meldungen')} gewählt, "
+                                  f"{_anzahl(anzahl, 'Meldung', 'Meldungen')} angelegt.")
                     abschnitte = [
+                        ("Angelegt:", _neue_meldungen_text(self.conn, anzahl)),
                         (f"{len(fremde)} Teilnehmer in hier nicht angebotenen Prüfungen – bitte die "
                          "Leistungsklasse anpassen („Bearbeiten…“) oder die Prüfung in den "
                          "Veranstaltungsdaten anbieten:",
@@ -827,15 +875,16 @@ class TeilnehmerTab(QWidget):
         teilnehmer = [t for t in (self._teilnehmer_je_id.get(i) for i in self._ausgewaehlte_ids()) if t is not None]
         if not teilnehmer:
             return
-        namen = [f"„{t['nachname']}, {t['vorname']}“" for t in teilnehmer]
+        # UX-Test 12/2026 (B3, Marco 16.12.2026): Startnummer, Name, Hund und Prüfung nennen; „unwiderruflich“
+        # stimmte nicht (Rückgängig, Sicherung vor dem Löschen).
+        namen = [self._loesch_zeile(t) for t in teilnehmer]
+        liste = "\n".join(namen[:15]) + (f"\n… und {len(namen) - 15} weitere" if len(namen) > 15 else "")
         if len(namen) == 1:
-            frage = f"Teilnehmer {namen[0]} inklusive erfasstem Ergebnis wirklich unwiderruflich löschen?"
+            frage = "Diesen Teilnehmer inklusive erfasstem Ergebnis löschen?"
         else:
-            liste = "\n".join(namen[:15]) + (f"\n… und {len(namen) - 15} weitere" if len(namen) > 15 else "")
-            frage = (
-                f"Diese {len(namen)} Teilnehmer inklusive erfasster Ergebnisse wirklich "
-                f"unwiderruflich löschen?\n\n{liste}"
-            )
+            frage = f"Diese {len(namen)} Teilnehmer inklusive erfasster Ergebnisse löschen?"
+        frage += (f"\n\n{liste}\n\nDie zuletzt gelöschten Meldungen lassen sich bis zum Beenden mit "
+                  "‚Rückgängig‘ (Strg+Z) zurückholen.")
         # Desktop-Prüfung 14.10.2026 (Teil 1 Nr. 3): Vorgabe „Nein“ - sonst löschte
         # Strg+A, „Löschen“, Enter alle sichtbaren Teilnehmer.
         if _ja_nein(self, "Teilnehmer löschen", frage):
@@ -858,8 +907,17 @@ class TeilnehmerTab(QWidget):
                 self._rueckgaengig_merken(
                     f"Löschen von {len(geloescht)} Teilnehmer(n)" if len(geloescht) > 1
                     else f"Löschen von „{geloescht[0]['teilnehmer']['nachname']}“",
-                    lambda: self._teilnehmer_zurueckholen(geloescht), loeschung=True)
+                    lambda: self._teilnehmer_zurueckholen(geloescht), loeschung=True,
+                    geloeschte=[s["teilnehmer"] for s in geloescht])
             self.aktualisieren()
+
+    @staticmethod
+    def _loesch_zeile(t: dict) -> str:
+        """B3: „Nr. 5: Muster, Max mit Bello (Fläche LK 1)“ für die Löschrückfrage."""
+        nummer = f"Nr. {t['startnummer']}" if t.get("startnummer") is not None else "ohne Nr."
+        hund = (t.get("rufname_hund") or "").strip()
+        return (f"{nummer}: {t['nachname']}, {t['vorname']}" + (f" mit {hund}" if hund else "")
+                + f" ({leistungsklasse_label(t)})")
 
     def _aus_sicherung_holen(self) -> None:
         """Holt gelöschte Teilnehmer aus einer automatischen Kopie zurück (Marco 12.11.2026):
@@ -888,15 +946,23 @@ class TeilnehmerTab(QWidget):
         self.aktualisieren()
         self.status_label.setText(f"Aus Sicherung geholt: {meldung}")
 
-    def _rueckgaengig_merken(self, beschreibung: str, aktion, loeschung: bool = False) -> None:
-        """Merkt die letzte rückgängig zu machende Aktion (eine Ebene, Marco 10.11.2026)."""
+    def _rueckgaengig_merken(self, beschreibung: str, aktion, loeschung: bool = False,
+                             geloeschte: list[dict] | None = None) -> None:
+        """Merkt die letzte rückgängig zu machende Aktion (eine Ebene, Marco 10.11.2026); bei einem Löschen
+        `geloeschte` = die gelöschten Teilnehmer (für die Rückfrage beim Beenden, B9d)."""
         self._rueckgaengig.merken(beschreibung, aktion)
         self._loeschung_rueckgaengig_offen = loeschung
+        self._geloeschte_meldungen = list(geloeschte or [])
 
     def loeschung_noch_rueckgaengig(self) -> bool:
         """True, solange die gemerkte Aktion ein Löschen ist (das Hauptfenster fragt dann beim
         Beenden nach, Marco 12.11.2026: danach lässt es sich nicht mehr zurücknehmen)."""
         return self._loeschung_rueckgaengig_offen and self.rueckgaengig_btn.isEnabled()
+
+    def geloeschte_meldungen(self) -> list[dict]:
+        """UX-Test 12/2026 (B9d): die Teilnehmer der noch rückgängig zu machenden Löschung (Start-Nr., Name, Hund
+        nennt app.beenden_nach_loeschen_text) - leer, wenn keine Löschung mehr offen ist."""
+        return list(getattr(self, "_geloeschte_meldungen", [])) if self.loeschung_noch_rueckgaengig() else []
 
     def _rueckgaengig_ausfuehren(self) -> None:
         eintrag = self._rueckgaengig.entnehmen()
@@ -986,8 +1052,13 @@ class TeilnehmerTab(QWidget):
         self._teilnehmer_je_id = {t["id"]: t for t in teilnehmer}
         # Funktionstest 16.12.2026 (V1): Meldungen, die der Hinweis zu Hunden/Hundeführern meint.
         self._neue_po = neue_po_gilt_fuer_veranstaltung(self.conn)
-        self._hunde_markierung = _hunde_verstoesse(
-            [t for t in teilnehmer if not t.get("keine_teilnahme")], self._neue_po)
+        self.weitere_disziplin_btn.setVisible(self._neue_po)  # A4: nur nach der neuen PO
+        teilnehmend = [t for t in teilnehmer if not t.get("keine_teilnahme")]
+        gruppen = hunde_gruppieren(teilnehmend)  # einmal für beide Markierungen (Lasttest: 1000 Meldungen)
+        self._hunde_markierung = _hunde_verstoesse(teilnehmend, self._neue_po, gruppen)
+        # A11: derselbe Hund startet mehrfach / Hundeführer führt zwei Hunde (Info-Symbol mit Tooltip).
+        self._mehrfach_markierung = _mehrfach_starts(teilnehmend, gruppen)
+        self._info_symbol = symbol("info-circle", "AKZENT")  # je Aufbau neu: Farbe des aktuellen Designs
         # Während der Neubefüllung die automatische Sortierung abschalten - sonst sortiert
         # Qt nach jedem einzelnen setItem() neu und die spaltenweise befüllten Zellen einer
         # Zeile landen versehentlich in unterschiedlichen (durcheinandergewürfelten) Zeilen.
@@ -1074,11 +1145,17 @@ class TeilnehmerTab(QWidget):
         """Funktionstest 16.12.2026 (V1): Warndreieck, Warnfarbe und Grund als Tooltip an der Zelle „Hund“ (zu oft
         gemeldeter Hund) bzw. „Nachname“ (Hundeführer mit zu vielen Hunden)."""
         hund, fuehrer = getattr(self, "_hunde_markierung", ({}, {}))
-        for spalte, gruende in ((3, hund), (1, fuehrer)):
+        mehr_hund, mehr_fuehrer = getattr(self, "_mehrfach_markierung", ({}, {}))
+        for spalte, gruende, info in ((3, hund, mehr_hund), (1, fuehrer, mehr_fuehrer)):
             grund = gruende.get(t["id"])
-            if grund is None:
-                continue
             zelle = self.tabelle.item(row, spalte)
+            if grund is None:
+                # UX-Test 12/2026 (A11): ohne Verstoß nur ein Info-Symbol mit Tooltip (zweiter Start des Hundes,
+                # Hundeführer mit zwei Hunden) - das Warndreieck hat Vorrang.
+                if info is not None and (text := info.get(t["id"])):
+                    zelle.setIcon(self._info_symbol)
+                    zelle.setToolTip(text)
+                continue
             zelle.setIcon(symbol("alert-triangle", "warnung"))
             zelle.setForeground(_farbe("warnung"))
             zelle.setToolTip(grund)

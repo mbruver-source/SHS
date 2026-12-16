@@ -633,6 +633,16 @@ class TestDatenbank(unittest.TestCase):
                                  "LK 3 mit separaten Behältnissen" if neu else "LK 3 mit separatem Behältnis")
         self.assertEqual(behaeltnis_bedarf_hinweis(False), BEHAELTNIS_BEDARF_HINWEIS)
         self.assertIn("3 Behältnisse für die materialähnlichen Gegenstände", behaeltnis_bedarf_hinweis(True))
+        # A7 (Marco 16.12.2026): „gesamt“ = alle bereitzustellenden Behältnisse, auf der Strecke nur die Positionen.
+        from db import behaeltnis_bedarf_spalten
+        positionen = "Auf der Strecke stehen gleichzeitig nur die Positionen: LK1 6, LK2 8, LK3 10."
+        for neu in (False, True):
+            with self.subTest(neue_po=neu):
+                hinweis = behaeltnis_bedarf_hinweis(neu)
+                self.assertTrue(hinweis.startswith("Gesamt bereitzustellen: leere Behältnisse einmal je LK"), hinweis)
+                self.assertIn("für jeden Teilnehmer frisch", hinweis)
+                self.assertTrue(hinweis.endswith(positionen), hinweis)
+                self.assertEqual(behaeltnis_bedarf_spalten(neu)[5], "gesamt\nbereitzustellen")
 
     def test_verleitungen_nach_po(self):
         """PO6: Hinweise der alten Vorlagen bzw. Wortlaut der neuen PO (12.1 bis 12.3), gleiche Schlüssel."""
@@ -648,11 +658,11 @@ class TestDatenbank(unittest.TestCase):
         eigengeruch_versteck = (
             "Eigengeruchsverleitung, der SHS-R bestimmt, welches Versteck durch den Hundeführer anzufassen ist. "
             "Mit beiden Händen (Handinnenflächen) muss das genannte Versteck ca. {} Sek. mit dem Eigengeruch des "
-            "Hundeführer{}")
+            "Hundeführers{}")  # B9e (Marco 16.12.2026): Genitiv-s ergänzt, sonst Wortlaut der PO
         eigengeruch_behaeltnis = (
             "die Eigengeruchsverleitung ist an den Seitenwänden eines Behältnisses anzubringen, wobei der SHS-R "
             "bestimmt, welche{} {} anzufassen ist. Mit beiden Händen (Handinnenflächen) muss {} genannte {} ca. {} "
-            "Sek. mit dem Eigengeruch des Hundeführer bis zur Richtererwiderung kontaminiert werden.")
+            "Sek. mit dem Eigengeruch des Hundeführers bis zur Richtererwiderung kontaminiert werden.")
         verleitungen_lk2 = "{} verschiedene Verleitungen (Spielzeug und/oder Ausbildungsgegenstände)"
         material = "drei materialähnliche Gegenstände zur Differenzierung"
         self.assertEqual(VERLEITUNGEN_2027, {
@@ -3341,8 +3351,8 @@ class TestMindestzahlJePruefung(unittest.TestCase):
         self.assertIsNone(mindestzahl_hinweis(self._uebersicht(ed=(8, 0, 0))))
         self.assertEqual(
             mindestzahl_hinweis(self._uebersicht(ed=(5, 0, 12), dk=(0, 3, 0))),
-            "Hinweis: Nach der Prüfungsordnung sind für eine Prüfung mindestens 8 Teilnehmer nötig. "
-            "Darunter: ED LK 1 (5), DK LK 2 (3).")
+            # B6 (Marco 16.12.2026): Wortlaut wie im Reiter Übersicht.
+            "Hinweis (kein Verbot): Prüfungen mit weniger als 8 Starts: ED LK 1 (5), DK LK 2 (3).")
 
     def test_mit_echter_uebersicht(self):
         from db import berechne_teilnehmer_lk_uebersicht, mindestzahl_hinweis
@@ -5060,6 +5070,94 @@ class TestTerminSync(unittest.TestCase):
 
         self.assertEqual([t["nachname"] for t in list_teilnehmer(self.ziel)], ["Da"])
 
+    def _l6_quelle(self, anzahl: int = 4) -> list[int]:
+        """Quelle mit Veranstaltung, Ergebnissen, DQ und Notiz für die L6-Tests."""
+        from db import setze_notiz
+
+        set_veranstaltung(self.quelle, verein="Testverein", datum="2027-03-06")
+        ids = []
+        for nr in range(1, anzahl + 1):
+            tid = add_teilnehmer(self.quelle, NeuerTeilnehmer(
+                nachname=f"Muster{nr}", vorname="Ina", rufname_hund="Rex", art="ED", stufe=1,
+                disziplin="Trümmerfeld", startnummer=nr))
+            eintragen_ergebnis(self.quelle, tid, "Trümmerfeld", 50, 30)
+            setze_notiz(self.quelle, tid, "Trümmerfeld", f"Notiz {nr}")
+            ids.append(tid)
+        setze_ergebnis_status(self.quelle, ids[0], True, False, dq_grund="sozialvertraeglichkeit", weitergeben=False)
+        return ids
+
+    def test_l6_export_mit_einem_commit(self):
+        """L6 (Lasttest 12/2026, Marco 16.12.2026): der ganze Export ist eine Transaktion mit einem Commit."""
+        class ZaehlVerbindung:
+            def __init__(self, conn):
+                self._conn, self.commits = conn, 0
+
+            def commit(self):
+                self.commits += 1
+                self._conn.commit()
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        ids = self._l6_quelle()
+        ziel = ZaehlVerbindung(self.ziel)
+        zuordnung = kopiere_termin_daten(self.quelle, ziel)
+        self.assertEqual(ziel.commits, 1)
+        # Alles ist im Ziel angekommen (über eine zweite Verbindung gelesen, also wirklich committet).
+        with closing(init_db(self.ziel_pfad)) as pruefen:
+            verein, anzahl = get_veranstaltung(pruefen)["verein"], len(list_teilnehmer(pruefen))
+            erster = get_ergebnis(pruefen, zuordnung[ids[0]])
+        self.assertEqual((verein, anzahl), ("Testverein", len(ids)))
+        self.assertEqual((erster["suche_truemmerfeld"], erster["disqualifiziert"], erster["dq_grund"],
+                          erster["notiz_truemmerfeld"]), (50, 1, "sozialvertraeglichkeit", "Notiz 1"))
+
+    def test_l6_fehler_mittendrin_hinterlaesst_nichts(self):
+        """L6: Scheitert der Export beim dritten Ergebnis, bleibt im Ziel nichts davon (ganz oder gar nicht), und
+        der ursprüngliche Fehler kommt beim Aufrufer an."""
+        import db_sync
+
+        self._l6_quelle()
+        echt, aufrufe = db_sync.eintragen_ergebnis, []
+
+        def mit_fehler(*args, **kwargs):
+            aufrufe.append(args)
+            if len(aufrufe) == 3:
+                raise sqlite3.OperationalError("Verbindung unterbrochen")
+            return echt(*args, **kwargs)
+
+        with patch.object(db_sync, "eintragen_ergebnis", side_effect=mit_fehler):
+            with self.assertRaises(sqlite3.OperationalError):
+                kopiere_termin_daten(self.quelle, self.ziel)
+        self.assertEqual(len(aufrufe), 3)
+        self.assertEqual(list_teilnehmer(self.ziel), [])
+        self.assertIsNone(get_veranstaltung(self.ziel))
+        with closing(init_db(self.ziel_pfad)) as pruefen:
+            self.assertEqual(list_teilnehmer(pruefen), [])
+
+    def test_l6_ungueltige_skizze_rollt_den_export_nicht_zurueck(self):
+        """L6: Eine Skizzen-Angabe außerhalb der LK (Teilnehmer danach umgestuft) wird wie bisher nur
+        weggelassen. Sie darf die offene Transaktion nicht zurückrollen (setze_skizze hat _mit_rollback), sonst
+        fehlten die vorher kopierten Teilnehmer."""
+        from db import setze_skizze
+
+        ids = self._l6_quelle(3)
+        setze_skizze(self.quelle, ids[2], "Trümmerfeld", 9)
+        self.quelle.execute("UPDATE teilnehmer SET disziplin = 'Behältnisstrecke', stufe = 3 WHERE id = ?", (ids[2],))
+        self.quelle.execute("UPDATE ergebnisse SET position_behaeltnis = 10, kammer_behaeltnis = 5 "
+                            "WHERE teilnehmer_id = ?", (ids[2],))
+        self.quelle.execute("UPDATE teilnehmer SET stufe = 1 WHERE id = ?", (ids[2],))  # umgestuft
+        self.quelle.commit()
+
+        zuordnung = kopiere_termin_daten(self.quelle, self.ziel)
+
+        with closing(init_db(self.ziel_pfad)) as pruefen:
+            anzahl = len(list_teilnehmer(pruefen))
+            letzter, erster = get_ergebnis(pruefen, zuordnung[ids[2]]), get_ergebnis(pruefen, zuordnung[ids[0]])
+        self.assertEqual(anzahl, 3)
+        self.assertEqual(letzter["position_truemmerfeld"], 9)  # gültige Angabe kopiert
+        self.assertIsNone(letzter["position_behaeltnis"])  # ungültige weggelassen
+        self.assertEqual(erster["suche_truemmerfeld"], 50)
+
     def test_rueckholen_laesst_keine_teilnahme_unberuehrt(self):
         # Hin- und Rückweg: der nicht übertragene Teilnehmer behält sein Desktop-Ergebnis,
         # der übertragene bekommt die Web-Ergebnisse.
@@ -5897,10 +5995,9 @@ class TestExportiereTerminNachPostgresFehlerpfad(unittest.TestCase):
     erstelle_termin_postgres/kopiere_termin_daten/loesche_termin_postgres/
     _setze_termin_suchpfad (keine echte PostgreSQL-Verbindung nötig - läuft daher auch
     ohne SHS_TEST_POSTGRES_DSN/psycopg2 lokal). Fund "Postgres-Export nicht atomar"
-    (Codeprüfung 21.09.): bricht kopiere_termin_daten() mittendrin ab (dessen einzelne
-    add_teilnehmer()/eintragen_ergebnis()-Aufrufe committen bereits, ein echtes Rollback
-    ist also nicht mehr möglich), muss der gerade erst angelegte, dadurch nur teilweise
-    befüllte Termin per loesche_termin_postgres() wieder vollständig entfernt werden,
+    (Codeprüfung 21.09.): bricht kopiere_termin_daten() ab (seit L6, Lasttest 12/2026, rollt es
+    seine eine Transaktion selbst zurück; das neue Schema ist aber schon committet), muss der
+    gerade erst angelegte Termin per loesche_termin_postgres() wieder vollständig entfernt werden,
     statt als scheinbar vollständiger Termin in der Web-Terminauswahl stehen zu bleiben -
     und die ursprüngliche Exception muss unverändert weiter nach oben gereicht werden."""
 
@@ -7473,6 +7570,65 @@ class TestNeuePoAuswertungGezielt(unittest.TestCase):
             with self.subTest(tid=tid):
                 self.assertEqual(get_ergebnis(self.conn, tid)["disqualifiziert"], erwartet)
 
+    def test_l2_gezielte_suche_gleich_wie_gruppieren_ueber_alle(self):
+        """L2 (Lasttest 12/2026, Marco 16.12.2026): weitere_starts_des_hundes gruppiert nur noch die über
+        Kennzeichnung oder Hundeführer + Rufname verbundenen Meldungen. Zufällige Termine mit wenigen Namen und
+        Chips (Schreibweisen, Täto, Platzhalter, fehlender Rufname, „keine Teilnahme“, mehrdeutige Starts ohne
+        Chip) ergeben für jeden Start genau das Ergebnis der bisherigen Berechnung über alle Meldungen."""
+        import random
+
+        from db_ergebnisse import weitere_starts_des_hundes
+        from db_stamm import hunde_gruppieren, list_teilnehmer, setze_keine_teilnahme
+
+        def bisher(tid, nur_teilnehmende):  # die Berechnung vor L2, unverändert
+            def gruppe_von(meldungen):
+                for gruppe in hunde_gruppieren(meldungen):
+                    if any(t["id"] == tid for t in gruppe):
+                        return [t["id"] for t in gruppe if t["id"] != tid]
+                return []
+
+            teilnehmende = gruppe_von(list_teilnehmer(self.conn, nur_teilnehmende=True))
+            if nur_teilnehmende:
+                return teilnehmende
+            alle = list_teilnehmer(self.conn)
+            zurueckgezogen = {t["id"] for t in alle if t.get("keine_teilnahme")}
+            if tid in zurueckgezogen:
+                return gruppe_von(alle)
+            dazu = {t for t in gruppe_von(alle) if t in zurueckgezogen}
+            return [t["id"] for t in alle if t["id"] in dazu or t["id"] in teilnehmende]
+
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        chips = [None, None, "0", "folgt", "276098100000001", "276 098 100 000 001", "276-098-100-000-002",
+                 "Täto ABC123456", "Tätowier-Nr. abc 123456", "999000000000003"]
+        namen = [("Muster", "Ina", "Rex"), ("muster", " Ina ", "REX"), ("Muster", "Ina", "Luna"),
+                 ("Berg", "Tom", "Rex"), ("Berg", "Tom", "")]
+        zufall = random.Random(20261216)
+        geprueft = 0
+        for durchlauf in range(8):
+            self.conn.execute("DELETE FROM ergebnisse")
+            self.conn.execute("DELETE FROM teilnehmer")
+            self.conn.commit()
+            ids = []
+            for nr in range(1, 13):
+                nachname, vorname, hund = zufall.choice(namen)
+                tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+                    nachname=nachname, vorname=vorname, rufname_hund=hund, art="ED", stufe=1,
+                    disziplin=zufall.choice(["Trümmerfeld", "Flächensuche", "Behältnisstrecke"]),
+                    startnummer=zufall.choice([nr, None]), chip_nr=zufall.choice(chips)))
+                if zufall.random() < 0.25:
+                    setze_keine_teilnahme(self.conn, tid, True)
+                ids.append(tid)
+            for tid in ids:
+                for nur_teilnehmende in (True, False):
+                    with self.subTest(durchlauf=durchlauf, tid=tid, nur_teilnehmende=nur_teilnehmende):
+                        # Sortiert wird wie bisher nach Startnummer und Name; bei gleichen Werten bestimmt die
+                        # Datenbank die Reihenfolge (PostgreSQL nicht fest), deshalb als Menge verglichen.
+                        neu, alt = weitere_starts_des_hundes(self.conn, tid, nur_teilnehmende), bisher(tid, nur_teilnehmende)
+                        self.assertEqual(sorted(neu), sorted(alt))
+                        self.assertEqual(len(neu), len(set(neu)))
+                        geprueft += bool(bisher(tid, nur_teilnehmende))
+        self.assertGreater(geprueft, 40)  # genug Fälle mit weiteren Starts
+
     def test_ergebnis_wert_text(self):
         from db_ergebnisse import ERGEBNIS_WERTE, ergebnis_wert_text
 
@@ -7497,10 +7653,11 @@ class TestNeuePoAuswertungGezielt(unittest.TestCase):
             ("abbruch", (0, "krankheit", None), "nein"),
             ("abbruch", (1, None, None), "ja"),
             ("abbruch", (1, "krankheit", None), "ja (Krankheit)"),
-            ("abbruch", (1, None, "fehlverhalten"), "ja (Fehlverhalten)"),
+            # A6 (Marco 16.12.2026): ohne „(Teilbewertung)“, keine doppelten Klammern.
+            ("abbruch", (1, None, "fehlverhalten"), "ja (Fehlverhalten des Hundes/Hundeführers)"),
             ("abbruch", (1, "unbekannt", None), "ja"),
-            ("abbruch", (1, "unbekannt", "fehlverhalten"), "ja (Fehlverhalten)"),
-            ("dq_grund", ("fehlverhalten_hf",), "Fehlverhalten HF"),
+            ("abbruch", (1, "unbekannt", "fehlverhalten"), "ja (Fehlverhalten des Hundes/Hundeführers)"),
+            ("dq_grund", ("fehlverhalten_hf",), "Unsportliches Verhalten des Hundeführers"),
             ("dq_grund", (None,), "kein Grund"),
             ("dq_grund", ("unbekannt",), "kein Grund"),
             ("disqualifiziert", (1,), "ja"),

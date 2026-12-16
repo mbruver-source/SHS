@@ -36,7 +36,9 @@
     <input type="text" id="benutzername" name="benutzername" autocomplete="username" required
            autocapitalize="none" autocorrect="off" spellcheck="false">
     <label for="passwort">Passwort</label>
-    <input type="password" id="passwort" name="passwort" autocomplete="new-password" minlength="8" required>
+    <input type="password" id="passwort" name="passwort" autocomplete="new-password" minlength="8" required
+           aria-describedby="passwort-hinweis">
+    <small id="passwort-hinweis">mindestens 8 Zeichen</small>{# W24 wie unter „Benutzer verwalten“ #}
     <label for="passwort_wiederholung">Passwort wiederholen</label>
     <input type="password" id="passwort_wiederholung" name="passwort_wiederholung"
            autocomplete="new-password" minlength="8" required>

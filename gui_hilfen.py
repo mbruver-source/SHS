@@ -253,7 +253,7 @@ def _vorbelegung_aufzeichnen(ziel: dict):
     bricht sofort ab, statt einen echten (blockierenden) Dialog zu öffnen."""
 
     class _AbbrechenderDialog:
-        def __init__(self, parent=None, vorbelegung=None, bearbeiten=False, speichern=None):
+        def __init__(self, parent=None, vorbelegung=None, bearbeiten=False, speichern=None, vorlagen=None):
             ziel.clear()
             ziel.update(vorbelegung or {})
 

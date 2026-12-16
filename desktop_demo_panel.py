@@ -260,6 +260,9 @@ class DemoPanel(QWidget):
             self._positioniert = True
             self._in_ecke_setzen(rechts=True)
         self.show()
+        # B5 (UX-Test 12/2026): Fokus auf „Weiter“ - sonst bekam beim Öffnen der erste Knopf der Zeile
+        # („Neue PO vorführen“) den Fokus, und Enter löste ihn statt „Weiter“ aus (_enter_gedrueckt).
+        self.weiter_btn.setFocus()
         # Erst nach show() kennt Qt den Fensterrahmen (Titelleiste) und damit die echte Höhe.
         self._im_bildschirm_halten()
         self.raise_()

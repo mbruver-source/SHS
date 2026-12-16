@@ -690,7 +690,8 @@ def test_aktualisiere_veranstaltung_feld_behaelt_alle_felder(conn):
 
     import db
 
-    felder = [n for n in inspect.signature(db.set_veranstaltung).parameters if n != "conn"]
+    # `commit` ist ein Schalter, keine Spalte (Web-Sync-Export, UX-Test 2026-12).
+    felder = [n for n in inspect.signature(db.set_veranstaltung).parameters if n not in ("conn", "commit")]
     werte = {n: f"wert-{n}" for n in felder}
     werte.update(datum="2026-11-14", angebotene_pruefungen="DK1", startnummer_bereiche="DK1=1-20",
                  dk_mindestabstand="15", startnummer_bereichsgroesse="20", zeitplan_start="08:00")
@@ -830,7 +831,8 @@ def test_sitzungsende_mit_zusage_fragt_im_folgenden_closeevent_nicht_erneut(qtbo
     qtbot.addWidget(fenster)
     fenster.show()
     monkeypatch.setattr(type(fenster.ergebnis_tab), "hat_ungespeicherte_aenderungen", lambda self: True)
-    monkeypatch.setattr(type(fenster.ergebnis_tab), "alle_speichern", lambda self: None)
+    # **_k: nach der Freigabe speichert closeEvent mit dq_meldung=False (Marco 16.12.2026).
+    monkeypatch.setattr(type(fenster.ergebnis_tab), "alle_speichern", lambda self, **_k: None)
     antworten = [QMessageBox.Yes]
 
     def _frage(*a, **k):
@@ -1020,8 +1022,13 @@ def test_bestehender_teilnehmer_ohne_startnummer_zeigt_checkbox_aktiviert(qtbot,
     assert not dialog.startnummer.isEnabled()
 
 
-def test_veranstaltungsdialog_zeigt_die_po_zum_datum(qtbot):
+def test_veranstaltungsdialog_zeigt_die_po_zum_datum(qtbot, monkeypatch):
     """Funktionstest 12/2026, V4 (Marco 16.12.2026): Unter dem Datum steht, welche PO dafür gilt."""
+    import datetime
+    import desktop_dialoge_termin
+
+    # Fester Tag vor allen Testdaten - sonst hängt die Zeile seit B8 vom Kalender ab.
+    monkeypatch.setattr(desktop_dialoge_termin, "_heute", lambda: datetime.date(2026, 9, 1))
     dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": "2026-12-31"}, bearbeiten=True)
     qtbot.addWidget(dialog)
     assert dialog.po_hinweis.text() == "Es gilt die bisherige Prüfungsordnung (bis 31.12.2026)."
@@ -1036,6 +1043,120 @@ def test_veranstaltungsdialog_zeigt_die_po_zum_datum(qtbot):
     assert dialog.po_hinweis.text() == ""
     dialog.datum.setText("2026-09-27")
     assert dialog.po_hinweis.text() == "Es gilt die bisherige Prüfungsordnung (bis 31.12.2026)."
+
+
+def test_b8_po_zeile_rot_bei_vergangenem_datum(qtbot, monkeypatch):
+    """B8 (Marco 16.12.2026): Ist das Datum neu oder geändert und liegt in der Vergangenheit, ist die PO-Zeile rot
+    und sagt es; heute und später, sowie das unveränderte Datum eines nachbearbeiteten Termins, bleiben normal."""
+    import datetime
+    import desktop_dialoge_termin
+    from desktop_darstellung import _farbe
+
+    monkeypatch.setattr(desktop_dialoge_termin, "_heute", lambda: datetime.date(2027, 3, 10))
+    rot = _farbe("fehler").name()
+    # Nachbearbeiten eines vergangenen Termins (auch in der Altform gespeichert): nicht rot.
+    for gespeichert in ("2027-03-09", "9.3.27"):
+        alt = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": gespeichert}, bearbeiten=True)
+        qtbot.addWidget(alt)
+        assert alt.po_hinweis.text() == "Es gilt die neue Prüfungsordnung (ab 01.01.2027).", gespeichert
+        assert rot not in alt.po_hinweis.styleSheet()
+
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV"})  # neuer Termin
+    qtbot.addWidget(dialog)
+    dialog.datum.setText("09.03.2027")
+    assert dialog.po_hinweis.text() == ("Es gilt die neue Prüfungsordnung (ab 01.01.2027) – das Datum liegt in der "
+                                        "Vergangenheit.")
+    assert rot in dialog.po_hinweis.styleSheet()
+    dialog.datum.setText("10.03.2027")  # heute
+    assert dialog.po_hinweis.text() == "Es gilt die neue Prüfungsordnung (ab 01.01.2027)."
+    assert rot not in dialog.po_hinweis.styleSheet()
+    dialog.datum.setText("01.12.2026")
+    assert dialog.po_hinweis.text().endswith("(bis 31.12.2026) – das Datum liegt in der Vergangenheit.")
+    # Beim Bearbeiten auf ein anderes vergangenes Datum geändert: rot.
+    alt.datum.setText("08.03.2027")
+    assert rot in alt.po_hinweis.styleSheet() and alt.po_hinweis.text().endswith("in der Vergangenheit.")
+    dialog.datum.setText("")
+    assert dialog.po_hinweis.text() == "" and dialog.po_hinweis.styleSheet() == ""
+
+
+def _vorlage_termin(tmp_path, name, **werte):
+    """Termin-Datei mit Veranstaltungsdaten und einem Teilnehmer; liefert den TerminInfo-Eintrag."""
+    pfad = str(tmp_path / f"{name}.sqlite")
+    with closing(init_db(pfad)) as quelle:
+        set_veranstaltung(quelle, verein=name, datum="2026-10-03", **werte)
+        _teilnehmer_anlegen(quelle, nachname="Quelle")
+    return TerminInfo(pfad=pfad, dateiname=f"{name}.sqlite", verein=name, vereins_nr=None, ort=None,
+                      datum="2026-10-03", anzahl_teilnehmer=1, lesbar=True)
+
+
+def test_a8_richter_und_angebot_aus_anderem_termin(qtbot, tmp_path, monkeypatch):
+    """A8 (Marco 16.12.2026): Beim Anlegen „Richter und Angebot übernehmen aus: [Termin]“ - Richter 1-5 und die
+    angebotenen Prüfungen, keine Teilnehmer und Ergebnisse; „– nicht übernehmen –“ stellt den Stand wieder her."""
+    import db as db_modul
+    from db import oeffne_termin_lesend
+
+    quelle = _vorlage_termin(tmp_path, "SGV Quelle", wertungsrichter_1="Richter Eins", wertungsrichter_3="Richter Drei",
+                             angebotene_pruefungen=db_modul.pruefungen_als_text(["DK1", "ED2-Flächensuche"]))
+    nicht_lesbar = TerminInfo(pfad=str(tmp_path / "x.sqlite"), dateiname="x.sqlite", verein="Weg", vereins_nr=None,
+                              ort=None, datum=None, anzahl_teilnehmer=0, lesbar=False)
+    kaputt = tmp_path / "kaputt.sqlite"
+    kaputt.write_bytes(b"kein Termin")
+    kaputt_info = TerminInfo(pfad=str(kaputt), dateiname="kaputt.sqlite", verein="Kaputt", vereins_nr=None, ort=None,
+                             datum="2026-09-01", anzahl_teilnehmer=0, lesbar=True)
+    vorbelegung = {"verein": "SGV", "angebotene_pruefungen": "ED1-Trümmerfeld"}
+    dialog = VeranstaltungsDialog(vorbelegung=vorbelegung, vorlagen=[quelle, nicht_lesbar, kaputt_info])
+    qtbot.addWidget(dialog)
+    combo = dialog.vorlage_combo
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "– nicht übernehmen –", "SGV Quelle – 03.10.2026", "Kaputt – 01.09.2026"]
+    assert combo.currentIndex() == 0 and dialog.wertungsrichter_1.text() == ""
+
+    def angebot():
+        return {k for k, c in dialog.pruefung_checkboxen.items() if c.isChecked()}
+
+    assert angebot() == {"ED1-Trümmerfeld"}
+    combo.setCurrentIndex(1)
+    assert [f.text() for f in dialog._richterfelder()] == ["Richter Eins", "", "Richter Drei", "", ""]
+    assert angebot() == {"DK1", "ED2-Flächensuche"}
+    with closing(oeffne_termin_lesend(quelle.pfad)) as pruef:  # Quelle unverändert, nur gelesen
+        assert len(list_teilnehmer(pruef)) == 1
+    combo.setCurrentIndex(0)
+    assert [f.text() for f in dialog._richterfelder()] == [""] * 5 and angebot() == {"ED1-Trümmerfeld"}
+
+    warnungen = meldungen_sammeln(monkeypatch, "warning", merke="titel")
+    combo.setCurrentIndex(2)
+    assert warnungen == ["Termin nicht lesbar"] and combo.currentIndex() == 0
+    assert angebot() == {"ED1-Trümmerfeld"}
+
+    # Verifikation 16.12.2026: Nicht-Text in einer fremden Datei (hier ein BLOB) führt nicht zu einem Absturz.
+    import sqlite3
+
+    with closing(sqlite3.connect(quelle.pfad)) as roh:
+        roh.execute("UPDATE veranstaltung SET wertungsrichter_2 = X'4142', angebotene_pruefungen = X'4142'")
+        roh.commit()
+    combo.setCurrentIndex(1)
+    assert [f.text() for f in dialog._richterfelder()] == ["Richter Eins", "", "Richter Drei", "", ""]
+    assert angebot() == set()
+    combo.setCurrentIndex(0)
+
+    # Beim Bearbeiten keine Auswahl.
+    bearbeiten = VeranstaltungsDialog(vorbelegung=vorbelegung, bearbeiten=True, vorlagen=[quelle])
+    qtbot.addWidget(bearbeiten)
+    assert not hasattr(bearbeiten, "vorlage_combo")
+
+
+def test_b9e_knoepfe_im_termin_dialog_werden_mit_fokus_nicht_standardknopf(qtbot):
+    """B9e (UX-Test 12/2026): „Bereiche automatisch festlegen“ wurde mit dem Fokus zum Standardknopf und damit fett
+    (Stylesheet „:default“) - breiter als sein Platz und abgeschnitten. Standardknopf bleibt „OK“."""
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": "2027-03-09"})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+    for knopf in (dialog.automatisch_btn, dialog.standard_uebernehmen_btn, dialog.durchsuchen_btn):
+        knopf.setFocus()
+        QApplication.processEvents()
+        assert not knopf.isDefault(), knopf.text()
+        assert ok.isDefault()
 
 
 @pytest.mark.parametrize("bearbeiten, vorher, eingabe, gefragt", [
@@ -1643,7 +1764,9 @@ def test_schliessen_nach_freigabe_speichert_neue_eingaben_still(qtbot, termin, m
     monkeypatch.setattr(type(fenster.ergebnis_tab), "hat_ungespeicherte_aenderungen",
                         lambda self: zustand["ungespeichert"])
 
-    def _speichern(self):
+    def _speichern(self, **kwargs):
+        # Still, ohne Fenster zum DQ-Übertrag (Marco 16.12.2026).
+        assert kwargs == {"dq_meldung": False}
         zustand["gespeichert"] += 1
         zustand["ungespeichert"] = False
 
@@ -1988,11 +2111,15 @@ def test_sicherung_nennt_roh_gesicherte_dateien(qtbot, tmp_path, monkeypatch, ge
     tab._sicherung_erstellen()
 
     assert gespeichert_meldungen[-1][1] == "Sicherung erstellt (2 Termin(e))"
+    # UX-Test 2026-12 (B9d): der Hinweis zum Weitergeben der Sicherung steht immer da.
+    from desktop_verwaltung import SICHERUNG_WEITERGEBEN_HINWEIS
+
+    assert meldungen_hinweise[-1].startswith(SICHERUNG_WEITERGEBEN_HINWEIS)
     if roh:
         assert "• kaputt.sqlite" in meldungen_hinweise[-1]
         assert "nicht als Termin lesen" in meldungen_hinweise[-1]
     else:
-        assert meldungen_hinweise[-1] is None
+        assert meldungen_hinweise[-1] == SICHERUNG_WEITERGEBEN_HINWEIS
 
 
 def test_sicherung_ohne_rueckfrage_wenn_termin_im_ordner(qtbot, tmp_path, monkeypatch):
@@ -2392,6 +2519,9 @@ def test_sicherung_erstellen_dialog_prueft_passwort(qtbot, monkeypatch):
 
     ohne = SicherungErstellenDialog(None)
     qtbot.addWidget(ohne)
+    # UX-Test 12/2026 (B10): der Dialog sagt, dass eine Sicherung ohne Passwort unverschlüsselt ist.
+    assert any("Ohne Passwort ist die Sicherung unverschlüsselt – für USB-Sticks ein Passwort wählen." in l.text()
+               for l in ohne.findChildren(QLabel))
     assert not ohne.passwort_feld.isEnabled() and not ohne.passwort_wiederholen_feld.isEnabled()
     ohne.passwort_feld.setText("wird ignoriert")
     _dialog_knopf(ohne, QDialogButtonBox.Ok).click()

@@ -42,6 +42,8 @@ from desktop_gemeinsam import (
 # Ein Datenbankfehler speichert dann gar nichts; bis einschließlich dieser Zahl bleibt es beim
 # bisherigen Verhalten, bei dem schon gespeicherte Zeilen erhalten bleiben.
 _SAMMELSPEICHERN_UEBER_TEILNEHMER = 200
+# B9e (UX-Test 12/2026): Ein unmöglicher Wert steht meist schon so auf dem Richterzettel.
+_ZU_HOCH_HINWEIS = "Punkte über dem Höchstwert: bitte beim Richter nachfragen und den richtigen Wert eintragen."
 
 
 def _start_name(t: dict) -> str:
@@ -63,6 +65,8 @@ class _ErgebnisSpeichernMixin:
             self.conn.rollback()
         self._auch_disqualifiziert = []  # PO3: zurückgerollt, die Zeilen bleiben ungespeichert stehen
         self._zurueckgezogen_noch_dq = []
+        self._teilnehmend_noch_dq = []
+        self._dq_zurueckgenommen = []
         self._geladen_je_zeile = geladen_vorher
         self._status_geladen_je_zeile = status_geladen_vorher
         # PO3: Zellen, in die dieser Lauf die DQ eines anderen Starts geschrieben hat, wieder auf den
@@ -82,7 +86,7 @@ class _ErgebnisSpeichernMixin:
         for zeile in range(len(self._teilnehmer_je_zeile)):
             self._aktualisiere_zeilenstatus(zeile)
 
-    def alle_speichern(self, meldungen: bool = True) -> None:
+    def alle_speichern(self, meldungen: bool = True, dq_meldung: bool = True) -> None:
         """Speichert alle geänderten Zeilen der Tabelle auf einmal (unabhängig vom
         aktuellen Filter - auch ausgeblendete Zeilen werden mitgespeichert). Bei mehr als
         _SAMMELSPEICHERN_UEBER_TEILNEHMER Teilnehmern in einer Transaktion (ganz oder gar
@@ -90,10 +94,17 @@ class _ErgebnisSpeichernMixin:
         übernommen (Strg+S, Knopf, Reiterwechsel, Schließen). Mit meldungen=False (Sitzungsende
         ohne erlaubte Interaktion, OFFEN.md B5) erscheint kein Fenster; ins Absturzprotokoll
         gehen nur Anzahl und Art der Fehler, keine Teilnehmernamen (es landet in der kopierbaren
-        Diagnose)."""
+        Diagnose). Die PO3-Hinweise (Übertrag einer DQ, nach einer Rücknahme weiter disqualifizierte
+        Starts) erscheinen mit `meldungen` zusätzlich als Meldung (UX-Test 12/2026, B4/A1); die Demo
+        schaltet das mit dq_meldung=False ab, sie erklärt den Übertrag selbst."""
         self._verworfen_meldung = None
         self._auch_disqualifiziert = []
         self._zurueckgezogen_noch_dq: list[str] = []
+        # A1 (UX-Test 12/2026): teilnehmende Starts, die nach einer Rücknahme disqualifiziert bleiben, und die
+        # IDs der Starts, deren DQ dieses Speichern zurückgenommen hat (ausgewertet erst nach allen Zeilen).
+        self._teilnehmend_noch_dq: list[str] = []
+        self._dq_zurueckgenommen: list[int] = []
+        self._zu_hoch_beim_speichern = False  # B9e: Hinweis „beim Richter nachfragen“ in der Meldung
         # PO3: (Zeile, DQ-Grund vorher, Punktetexte vorher) je von _weitere_starts_disqualifiziert
         # überschriebener Zelle - für das Zurücknehmen eines gescheiterten Sammelspeicherns.
         self._po3_ueberschrieben: list[tuple[int, str | None, dict[str, tuple[str, str]]]] = []
@@ -144,6 +155,18 @@ class _ErgebnisSpeichernMixin:
                 self._sammelspeichern_zuruecknehmen(geladen_vorher, status_geladen_vorher)
             raise
 
+        if db_fehler is None:
+            self._noch_disqualifiziert_ermitteln()
+            # B4: Gemerkte getippte Punkte gelten nur bis zum Speichern; danach bringt eine Rücknahme den
+            # gespeicherten Stand zurück.
+            self._gesperrte_punkte.clear()
+        elif not gesammelt:
+            # Ohne Sammelmodus bleiben die Zeilen vor dem Fehler gespeichert, ihre Rücknahmen also auch
+            # (Verifikation A1). Ist die Datenbank gar nicht mehr lesbar, entfällt nur dieser Hinweis.
+            try:
+                self._noch_disqualifiziert_ermitteln()
+            except sqlite3.Error:
+                pass
         gespeichert = len(gespeicherte_zeilen)
         if tabelle_war_aktuell and db_fehler is None:
             stand_nachher = self._datenstand()
@@ -152,7 +175,7 @@ class _ErgebnisSpeichernMixin:
             # gemerkt, und der nächste Tabwechsel baut neu auf.
             if stand_nachher is not None and stand_nachher[1] == stand_vorher[1]:
                 self._geladener_datenstand = stand_nachher
-        self._speichern_melden(db_fehler, fehler, gespeichert, gesammelt, meldungen)
+        self._speichern_melden(db_fehler, fehler, gespeichert, gesammelt, meldungen, dq_meldung)
 
     def _zeile_speichern(
         self, row: int, t: dict, gesammelt: bool, gespeicherte_zeilen: set[int], fehler: list[str]
@@ -183,21 +206,30 @@ class _ErgebnisSpeichernMixin:
             if weitere:
                 self._weitere_starts_disqualifiziert(weitere, dq)
             if self._neue_po and dq is None and dq_vorher is not None:
-                self._zurueckgezogene_noch_disqualifiziert(t["id"])
+                self._dq_zurueckgenommen.append(t["id"])
 
         self._aktualisiere_zeilenstatus(row)
 
-    def _zurueckgezogene_noch_disqualifiziert(self, teilnehmer_id: int) -> None:
-        """Verifikation 16.12.2026: Seit N2 geht eine DQ auch auf zurückgezogene Starts („keine Teilnahme“)
-        desselben Hundes über. Sie stehen nicht in der Tabelle; nimmt man die DQ hier zurück, bleibt sie dort
-        hängen. Merkt sie für den Hinweis nach dem Speichern (teilnehmende Starts zeigt die Tabelle selbst)."""
-        for tid in weitere_starts_des_hundes(self.conn, teilnehmer_id, nur_teilnehmende=False):
-            weitere = get_teilnehmer(self.conn, tid)
-            if not weitere or not weitere.get("keine_teilnahme"):
-                continue
-            if not (get_ergebnis(self.conn, tid) or {}).get("disqualifiziert"):
-                continue
-            self._zurueckgezogen_noch_dq.append(_start_name(weitere))
+    def _noch_disqualifiziert_ermitteln(self) -> None:
+        """A1 (UX-Test 12/2026, Marco 16.12.2026; wie app_web._noch_disqualifiziert_text): Nach dem Speichern
+        die weiteren Starts der Hunde, deren DQ eben zurückgenommen wurde, die weiter disqualifiziert sind - die
+        Rücknahme gilt je Start (PO3, C47). Erst nach allen Zeilen, aus der Datenbank: Eine spätere Zeile desselben
+        Speicherns kann den anderen Start ebenfalls zurückgenommen oder den eigenen neu disqualifiziert haben.
+        Zurückgezogene Starts („keine Teilnahme“, seit N2 ebenfalls disqualifiziert) stehen nicht in der Tabelle
+        und bekommen einen eigenen Hinweis (Verifikation 16.12.2026)."""
+        gesehen: set[int] = set()
+        for teilnehmer_id in dict.fromkeys(self._dq_zurueckgenommen):
+            if (get_ergebnis(self.conn, teilnehmer_id) or {}).get("disqualifiziert"):
+                continue  # im selben Speichern wieder disqualifiziert
+            for tid in weitere_starts_des_hundes(self.conn, teilnehmer_id, nur_teilnehmende=False):
+                if tid in gesehen or not (get_ergebnis(self.conn, tid) or {}).get("disqualifiziert"):
+                    continue
+                weitere = get_teilnehmer(self.conn, tid)
+                if not weitere:
+                    continue
+                gesehen.add(tid)
+                ziel = self._zurueckgezogen_noch_dq if weitere.get("keine_teilnahme") else self._teilnehmend_noch_dq
+                ziel.append(_start_name(weitere))
 
     def _weitere_starts_disqualifiziert(self, teilnehmer_ids: list[int], dq: str | None) -> None:
         """PO3 (neue PO 13, Marco 15.12.2026): setze_ergebnis_status hat weitere Starts desselben
@@ -270,6 +302,7 @@ class _ErgebnisSpeichernMixin:
                 if wert > maximum
             ]
             if zu_hoch:
+                self._zu_hoch_beim_speichern = True
                 fehler.append(f"{name} – {disziplin}: " + ", ".join(zu_hoch))
                 continue
 
@@ -290,10 +323,12 @@ class _ErgebnisSpeichernMixin:
 
     def _speichern_melden(
         self, db_fehler: sqlite3.Error | None, fehler: list[str], gespeichert: int, gesammelt: bool,
-        meldungen: bool,
+        meldungen: bool, dq_meldung: bool = True,
     ) -> None:
         """Statuszeile und Meldungen nach alle_speichern; ohne `meldungen` nur ins
         Absturzprotokoll."""
+        # Im Sammelmodus sind die PO3-Listen nach einem Fehler leer (_sammelspeichern_zuruecknehmen).
+        po3_saetze = self._po3_hinweise()
         if db_fehler is not None:
             if gesammelt:
                 self.status_label.setText("Speichern abgebrochen – nichts gespeichert.")
@@ -313,6 +348,11 @@ class _ErgebnisSpeichernMixin:
                 # Eine einzige Meldung (Desktop-Prüfung 14.10.2026): Eingabefehler, die vor dem
                 # Abbruch auffielen, gehören mit hinein.
                 einleitung += "\n\nAußerdem fehlerhafte Eingaben:\n" + "\n".join(fehler)
+                if self._zu_hoch_beim_speichern:
+                    einleitung += "\n\n" + _ZU_HOCH_HINWEIS
+            if po3_saetze and dq_meldung:
+                # Bereits gespeicherte Zeilen: ihr Übertrag bzw. ihre Rücknahme gilt (Verifikation A1/B4).
+                einleitung += "\n\nZur Disqualifikation (gespeicherte Zeilen):\n" + "\n\n".join(po3_saetze)
             if meldungen:
                 _db_fehler_anzeigen(self, db_fehler, einleitung)
             else:
@@ -329,20 +369,22 @@ class _ErgebnisSpeichernMixin:
         if self._verworfen_meldung is not None:
             # N8 (Verifikation B14): beim Speichern mit offenem Feld ging die Meldung sonst unter.
             self.status_label.setText(f"{self._verworfen_meldung} {self.status_label.text()}")
-        if self._auch_disqualifiziert:
-            # PO3: Die DQ gilt ab der neuen PO für alle Starts des Hundes.
-            self.status_label.setText(
-                f"{self.status_label.text()} Auch disqualifiziert (gleicher Hund): "
-                + ", ".join(dict.fromkeys(self._auch_disqualifiziert)) + ".")
-        if self._zurueckgezogen_noch_dq:
-            self.status_label.setText(
-                f"{self.status_label.text()} Weiter disqualifiziert (zurückgezogene Meldung desselben Hundes): "
-                + ", ".join(dict.fromkeys(self._zurueckgezogen_noch_dq))
-                + ". Bei Bedarf „Keine Teilnahme“ aufheben und dort zurücknehmen.")
+        if po3_saetze:
+            self.status_label.setText(" ".join([self.status_label.text(), *po3_saetze]))
+        # B4 (UX-Test 12/2026): Der Übertrag einer DQ (und A1: weiter disqualifizierte Starts nach einer
+        # Rücknahme) stand nur in der Statuszeile und ging neben einer Fehlermeldung unter - jetzt auch als
+        # Meldung, bei Eingabefehlern im selben Fenster wie diese.
+        po3_meldung = "\n\n".join(po3_saetze) if (meldungen and dq_meldung and db_fehler is None) else ""
 
         if fehler and db_fehler is None:
             text = ("Folgende Zeilen konnten nicht gespeichert werden (übrige wurden gespeichert):\n\n"
                     + "\n".join(fehler))
+            if self._zu_hoch_beim_speichern:
+                # B9e (UX-Test 12/2026): Ein unmöglicher Wert steht meist schon so auf dem Richterzettel.
+                text += "\n\n" + _ZU_HOCH_HINWEIS
+            if po3_meldung:
+                text += "\n\nZur Disqualifikation:\n" + po3_meldung
+                po3_meldung = ""
             if meldungen:
                 QMessageBox.warning(self, "Nicht alle Ergebnisse gespeichert", text)
             else:
@@ -351,3 +393,23 @@ class _ErgebnisSpeichernMixin:
                     f"{len(fehler)} Eingabe(n) nicht speicherbar (unvollständig oder zu hoch); "
                     "sie stehen weiter in der Tabelle.",
                 )
+        if po3_meldung:
+            QMessageBox.information(self, "Disqualifikation", po3_meldung)
+
+    def _po3_hinweise(self) -> list[str]:
+        """Sätze zur PO3 nach dem Speichern (Statuszeile und Meldung): mit disqualifizierte Starts und Starts,
+        die nach einer Rücknahme disqualifiziert bleiben (A1, wie im Web)."""
+        saetze = []
+        if self._auch_disqualifiziert:
+            # PO3: Die DQ gilt ab der neuen PO für alle Starts des Hundes.
+            saetze.append("Auch disqualifiziert (gleicher Hund): "
+                          + ", ".join(dict.fromkeys(self._auch_disqualifiziert)) + ".")
+        if self._teilnehmend_noch_dq:
+            saetze.append("Weiter disqualifiziert (gleicher Hund): "
+                          + ", ".join(dict.fromkeys(self._teilnehmend_noch_dq))
+                          + ". Die Rücknahme gilt nur für diesen Start; bei Bedarf dort einzeln zurücknehmen.")
+        if self._zurueckgezogen_noch_dq:
+            saetze.append("Weiter disqualifiziert (zurückgezogene Meldung desselben Hundes): "
+                          + ", ".join(dict.fromkeys(self._zurueckgezogen_noch_dq))
+                          + ". Bei Bedarf „Keine Teilnahme“ aufheben und dort zurücknehmen.")
+        return saetze

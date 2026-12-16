@@ -17,11 +17,16 @@ Stand: Version 1.0.65. Alle Screenshots zeigen erfundene Testdaten.
   den geöffneten Termin gilt (nach seinem Prüfungsdatum: bis 31.12.2026 die bisherige Fassung vom
   01.07.2022, ab 01.01.2027 die VDH PO-SHS); in der Terminübersicht stehen beide mit ihrem Zeitraum.
   Dasselbe zeigt der erste Eintrag im Menü **„Hilfe“**, **„PO Stand“**, in einem kleinen Fenster.
+  Darunter steht dort jeweils eine kurze Liste, was sich ab dem 01.01.2027 ändert (zwei
+  Einzeldisziplinen je Hund, Disqualifikation für alle Starts, Teilbewertung bei jedem Abbruch, kein
+  Stechen, Freitagsprüfungen, Ummeldefrist, neue Verleitungen), mit den Abschnitten der PO in Klammern;
+  Einzelheiten findest du in diesem Handbuch mit der Suche nach „2027“.
   Arbeiten mehrere Vereins-PCs mit denselben Terminen, sollten vor der ersten Prüfung nach der neuen
   Prüfungsordnung alle die aktuelle Version haben: Ältere Versionen kennen die neuen Abbruch- und
   Disqualifikationsgründe nicht und können sie beim Bearbeiten nicht zurücksetzen.
   Oben im Hilfefenster lässt sich suchen: zuerst nach ganzen
-  Wörtern und Wortanfängen, Treffer orange, Enter springt zum nächsten. Alle Tastenkürzel stehen
+  Wörtern und Wortanfängen, Treffer orange, Enter springt zum nächsten; „PC“, „Computer“ und „Rechner“
+  findet sie gleichermaßen. Alle Tastenkürzel stehen
   in Kapitel 13 unter „Tastenkürzel“.
 - Programm vorher ausprobieren: Button **„Demoprüfung“** spielt einen kompletten
   Prüfungstag vor, siehe [Demoprüfung](#demoprüfung); dazu eine Beispiel-CSV mit 20
@@ -158,8 +163,9 @@ erprobt. Rückmeldungen dazu sind willkommen (siehe
       `sudo apt install ./shs-pruefungsprogramm_X.Y.Z_amd64.deb`. Entfernen mit
       `sudo apt remove shs-pruefungsprogramm`, die Termine bleiben dabei erhalten.
 
-- **Version prüfen und aktualisieren:** Im Menü **„Hilfe → Nach Updates suchen…“** – oder
-  oben rechts auf **„Version …“** klicken, dann **„Nach Updates suchen“**. Gibt es eine neuere Version, erscheint
+- **Version prüfen und aktualisieren:** Im Menü **„Hilfe → Nach Updates suchen…“** (auch schon im
+  Startbildschirm) – oder bei geöffnetem Termin oben rechts auf **„Version …“** klicken (den Knopf
+  gibt es nur im Hauptfenster), dann **„Nach Updates suchen“**. Gibt es eine neuere Version, erscheint
   **„Neue Version herunterladen (GitHub öffnen)“**. Die neue Version einfach über die alte
   installieren – deine Termine bleiben erhalten. Unter macOS die App im Ordner „Programme“
   ersetzen, beim AppImage die alte Datei durch die neue. Eine automatische Suche im
@@ -178,7 +184,9 @@ erprobt. Rückmeldungen dazu sind willkommen (siehe
   Zugriff verweigert“, läuft das Programm noch: Programm schließen, dann
   **„Nochmals versuchen“** klicken.
 - **Aussehen:** Oben im Fenster zeigt der dunkle Kopfbalken den Beagle, den Verein und
-  darunter Datum, Ort und die Zahl der Teilnehmer des geöffneten Termins. Kurze Hinweise in den
+  darunter Datum, Ort und die Zahlen des geöffneten Termins, z. B. „16 Starts · 14 Hunde · 13 Hundeführer“
+  (ein Start ist eine Meldung; ein Hund mit zwei Starts zählt als ein Hund, Abgemeldete mit „Keine
+  Teilnahme“ zählen nicht mit). Kurze Hinweise in den
   Reitern haben ein kleines **„?“**; bleibt die Maus darauf, erscheint die ausführliche
   Erklärung. Im Menü **„Ansicht“** gibt es zwei Einstellungen, die gespeichert werden:
   - **„Design“:** Schiefer (Standard: ruhiges Grau-Grün mit klar umrandeten Feldern, gut
@@ -210,13 +218,13 @@ Jeder Prüfungstermin ist eine eigene Datei. Standardmäßig liegen alle Termine
 ![Startbildschirm mit Terminübersicht](bilder/handbuch_start.png)
 
 Beim Programmstart siehst du alle Termine mit Datum, Verein, Ort und Teilnehmerzahl, der neueste
-steht oben. Die Teilnehmerzahl zählt wie im Kopfbalken nur, wer teilnimmt; Abgemeldete („Keine
-Teilnahme“) stehen dahinter, z. B. „16 (+1 abgemeldet)“.
+steht oben. Die Teilnehmerzahl zählt die Meldungen (Starts) ohne Abgemeldete, wie die Starts im
+Kopfbalken; Abgemeldete („Keine Teilnahme“) stehen dahinter, z. B. „16 (+1 abgemeldet)“.
 
 | Button | Wirkung |
 |---|---|
 | **„Neuen Termin anlegen…“** | Öffnet die Eingabe der Veranstaltungsdaten (siehe unten). Verein, Vereins-Nr., Ort und Verband werden vom neuesten Termin übernommen. |
-| **„Öffnen“** (oder Doppelklick bzw. Enter) | Öffnet den markierten Termin. |
+| **„Öffnen“** (oder Doppelklick bzw. Enter) | Öffnet den markierten Termin. Ist kein Termin markiert, löst Enter **„Neuen Termin anlegen…“** aus. |
 | **„Löschen…“** | Verschiebt den markierten Termin nach Rückfrage mit allen Teilnehmer- und Ergebnisdaten in den **Papierkorb**. Geht das nicht (z. B. auf einem USB-Stick oder Netzlaufwerk), fragt das Programm, ob der Termin **endgültig** gelöscht werden soll. Der gerade geöffnete Termin lässt sich nicht löschen. Bereits erzeugte PDFs im Ordner `Ausdrucke` bleiben bewusst erhalten – bei Bedarf dort von Hand löschen. |
 | **„Andere Termin-Datei öffnen…“** | Öffnet eine Termin-Datei (`*.sqlite`) von einem anderen Ort, z. B. einem USB-Stick. |
 | **„Demoprüfung“** (oben rechts) | Spielt einen kompletten Prüfungstag mit erfundenen Daten vor, siehe [Demoprüfung](#demoprüfung). |
@@ -238,18 +246,22 @@ Der Button **„Demoprüfung“** steht im Startbildschirm und im Hauptfenster o
 2. einen Teilnehmer in der Erfassungsmaske eintragen, sieben weitere Meldungen kommen dazu,
 3. Startnummern vergeben und abhaken, wer bezahlt hat,
 4. den Zeitplan automatisch verteilen,
-5. Ergebnisse eintragen, eine Disqualifikation setzen und speichern,
+5. Ergebnisse eintragen, eine Disqualifikation mit Grund setzen und speichern (Frieda in der
+   Behältnisstrecke LK 2, Grund „Unsportliches Verhalten des Hundeführers“),
 6. die Auswertung ansehen und ein Stechen entscheiden (bei Prüfungen bis Ende 2026),
-7. die Ergebnisliste als PDF erzeugen (**„PDF öffnen“** zeigt sie),
+7. kurz den Reiter „Übersicht“ zeigen, dann die Ergebnisliste und einen Bewertungsbogen als PDF
+   erzeugen (**„PDFs öffnen“** zeigt beide),
 8. die Abrechnung der Leistungsrichter (Kilometer, Quittung, Übersicht),
 9. die Checkliste zum Prüfungstermin im Reiter „Verwaltung“,
 10. ein Hinweis, wie Richter am Tablet eintragen können,
 11. den Demo-Termin wieder löschen.
 
 **Demo nach der neuen Prüfungsordnung:** Die Demo spielt eine Prüfung mit dem heutigen Datum,
-bis Ende 2026 also nach der bisherigen Prüfungsordnung. Bis dahin steht in der Einführung der
-Knopf **„Neue PO vorführen“**: Dann spielt die Demo eine Prüfung am 02.01.2027 nach der neuen
-Prüfungsordnung (ab dem 01.01.2027 geschieht das von selbst). Sie meldet dann fünf weitere
+bis Ende 2026 also nach der bisherigen Prüfungsordnung. Bis dahin beginnt die Einführung mit der
+Wahl der Prüfungsordnung: **„Weiter“** spielt die Prüfung nach der bisherigen PO, der Knopf
+**„Neue PO vorführen“** eine Prüfung am 02.01.2027 nach der neuen Prüfungsordnung (ab dem
+01.01.2027 geschieht das von selbst). Bis du gewählt hast, zählt kein Countdown, die Demo geht also
+nicht von allein weiter; **Enter** wirkt auch hier wie „Weiter“. Sie meldet dann fünf weitere
 Starts und zeigt die Fälle der neuen PO:
 
 - einen Hund in zwei Einzeldisziplinen (gleiche Chip-Nummer), dessen Disqualifikation im
@@ -280,7 +292,7 @@ Weiter wartet solange, und **„Aktueller Schritt“** führt zurück. „Weiter
 derselben Stelle: Das Erklärfenster wächst mit längeren Texten nach oben. Wo du es
 hinschiebst, bleibt es.
 
-- Schaust du die Ergebnisliste über **„PDF öffnen“** an oder tippst bzw. klickst du selbst in
+- Schaust du die Ausdrucke über **„PDFs öffnen“** an oder tippst bzw. klickst du selbst in
   einem Fenster der Demo, hält der Countdown für diesen Schritt an. Im Erklärfenster steht
   dann „Automatisch weiter angehalten“, weiter geht es mit **„Weiter“**.
 - Ist eine Meldung oder Rückfrage des Programms offen, wartet der Countdown nur. Nach dem
@@ -288,8 +300,9 @@ hinschiebst, bleibt es.
 - Im letzten Schritt wartet die Demo, bis du auf **„Fertig“** klickst.
 
 Alle Namen und Daten sind erfunden. Der Demo-Termin liegt in einem temporären Ordner, nicht
-bei deinen Terminen, und wird am Ende samt PDF gelöscht. Ist die Ergebnisliste dann noch in
-einem PDF-Programm geöffnet, räumt das Programm sie beim nächsten Start weg. Deine echten Termine bleiben
+bei deinen Terminen, und wird am Ende samt Ergebnisliste und Bewertungsbogen gelöscht. Ist eine
+der beiden Dateien dann noch in einem PDF-Programm geöffnet, räumt das Programm sie beim nächsten
+Start weg. Deine echten Termine bleiben
 unberührt. Der Reiter **„Datensicherung“** ist während der Demo gesperrt, weil er immer mit
 deinen echten Terminen arbeitet. Ist das Erklärfenster verdeckt oder verschoben, holt der Knopf
 **„Erklärfenster zeigen“** (sonst „Demoprüfung“) es wieder nach vorn. Startest du die Demo aus dem Hauptfenster, bist du danach
@@ -307,6 +320,16 @@ ergänzt). Alle weiteren Angaben –
 Vereins-Nr., Ort, Prüfungsnummer, Prüfungsleiter, Richter 1–5, Prüfungsgebühr ED/DK – kannst
 du auch später im Reiter „Verwaltung“ nachtragen. Sie erscheinen im Kopf der Statistik und in
 der Übersicht für die Prüfungsleitung.
+
+Unter dem Datum steht, welche Prüfungsordnung für den Termin gilt. Liegt ein neu eingetragenes oder
+geändertes Datum in der Vergangenheit, steht die Zeile rot mit dem Zusatz „– das Datum liegt in der
+Vergangenheit“ (dieselbe Regel wie die Rückfrage beim Speichern).
+
+**„Richter und Angebot übernehmen aus:“** (nur beim Anlegen, wenn es schon Termine gibt): Wählst du
+dort einen vorhandenen Termin, übernimmt der Dialog dessen Richter 1–5 und die angebotenen Prüfungen.
+Teilnehmer und Ergebnisse werden nicht übernommen, und alles bleibt änderbar. „– nicht übernehmen –“
+stellt den Stand beim Öffnen des Dialogs wieder her (auch, was du inzwischen von Hand eingetragen
+hast). Lässt sich der gewählte Termin nicht lesen, erscheint eine Meldung.
 
 **Verband**, **Meldestelle** (mehrzeilig, z. B. Name, Anschrift, E-Mail) und **Angebotene
 Prüfungen** (12 Haken: DK, Trümmer, Behältnisse und Fläche, jeweils LK 1–3) brauchst du für das
@@ -343,15 +366,16 @@ du eine vorhandene Datei, fragt das Programm, ob es stattdessen diesen Termin ö
 
 Die Liste zeigt Startnummer, Name, Hund, Art/LK, Verein, Bezahlt-Status und **Anmerkungen**.
 Ein Klick auf eine Spaltenüberschrift sortiert. Die Filter **„Filter Art/LK“**,
-**„Filter Start-Nr.“**, **„Filter Bezahlt“** und das Suchfeld **„Suche“** (Name, Vorname oder Hund, ein Teilwort genügt, mehrere Wörter müssen alle vorkommen) blenden Zeilen nur aus. Mit der **rechten Maustaste** auf einer Zeile öffnet sich ein Menü mit denselben Aktionen wie die Knöpfe (Bearbeiten, Bewertungsbogen, Bezahlt, Keine Teilnahme, Startnummer tauschen, Löschen). **„Ablageort öffnen“** unten rechts zeigt den Ordner der Bewertungsbögen. **„Rückgängig“** daneben (auch **Strg+Z** in diesem Reiter) nimmt das letzte **Löschen** von Teilnehmern (mit Ergebnis) oder **„Alle Startnummern zurücksetzen…“** zurück; eine Startnummer, die inzwischen anderweitig vergeben wurde, bleibt dabei leer. Es gilt immer nur die letzte Aktion. Nach einem **Löschen** fragt das Programm beim **Beenden** noch einmal nach (Vorgabe „Nein“), solange „Rückgängig“ das Löschen noch zurücknehmen kann; nach dem Beenden ist es endgültig. Ohne vorheriges Löschen erscheint diese Frage nicht. Vor jedem Löschen legt das Programm eine Kopie des Termins an; wer das nicht möchte, schaltet im Menü **Einstellungen** „Vor dem Löschen von Teilnehmern eine Sicherung anlegen“ aus (Standard: an; die Kopie liegt im Ordner „Auto-Sicherung“, getrennt von den normalen Kopien; es bleiben die letzten 5 je Termin und normales Starten verdrängt sie nicht). **„Aus Sicherung holen…“ zeigt bei eingeschaltetem Schalter nur diese Kopien vor dem Löschen, bei ausgeschaltetem nur die normalen automatischen Kopien**. **Gelöschte Teilnehmer zurückholen, auch nach dem Beenden:** Der Knopf **„Aus Sicherung holen…“** (unten, neben „Rückgängig“) zeigt die Kopien dieses Termins; nach Auswahl einer Kopie erscheinen die Teilnehmer, die dort stehen, im Termin aber fehlen. Wer angekreuzt wird (anfangs ist nichts angekreuzt), kommt mit Ergebnis zurück; ist seine Startnummer inzwischen vergeben, bleibt sie leer. Das geht nur, wenn eine Kopie vor dem Löschen entstanden ist: beim Öffnen und Beenden des Programms oder vor dem Löschen bei eingeschaltetem Schalter.
+**„Filter Start-Nr.“**, **„Filter Bezahlt“** und das Suchfeld **„Suche“** (Name, Vorname oder Hund, ein Teilwort genügt, mehrere Wörter müssen alle vorkommen) blenden Zeilen nur aus. Mit der **rechten Maustaste** auf einer Zeile öffnet sich ein Menü mit denselben Aktionen wie die Knöpfe (Bearbeiten, Bewertungsbogen, Bezahlt, Keine Teilnahme, Startnummer tauschen, Löschen, bei Prüfungen ab 01.01.2027 auch „Weitere Disziplin für diesen Hund…“). **„Bewertungsbogen (PDF)…“** steht unten neben **„Ablageort öffnen“**, das den Ordner der Bewertungsbögen zeigt. **„Rückgängig“** daneben (auch **Strg+Z** in diesem Reiter) nimmt das letzte **Löschen** von Teilnehmern (mit Ergebnis) oder **„Alle Startnummern zurücksetzen…“** zurück; eine Startnummer, die inzwischen anderweitig vergeben wurde, bleibt dabei leer. Es gilt immer nur die letzte Aktion. Nach einem **Löschen** fragt das Programm beim **Beenden** noch einmal nach (Vorgabe „Nein“), solange „Rückgängig“ das Löschen noch zurücknehmen kann. Die Frage nennt die gelöschten Meldungen mit Start-Nr., Name und Hund (bis zu zehn einzeln) und erinnert daran, dass du sie bis zum Beenden im Reiter „Teilnehmer“ mit „Rückgängig“ (Strg+Z) zurückholst; nach dem Beenden ist es endgültig. Ohne vorheriges Löschen erscheint diese Frage nicht. Vor jedem Löschen legt das Programm eine Kopie des Termins an; wer das nicht möchte, schaltet im Menü **Einstellungen** „Vor dem Löschen von Teilnehmern eine Sicherung anlegen“ aus (Standard: an; die Kopie liegt im Ordner „Auto-Sicherung“, getrennt von den normalen Kopien; es bleiben die letzten 5 je Termin und normales Starten verdrängt sie nicht). **„Aus Sicherung holen…“ zeigt bei eingeschaltetem Schalter nur diese Kopien vor dem Löschen, bei ausgeschaltetem nur die normalen automatischen Kopien**. **Gelöschte Teilnehmer zurückholen, auch nach dem Beenden:** Der Knopf **„Aus Sicherung holen…“** (unten, neben „Rückgängig“) zeigt die Kopien dieses Termins; nach Auswahl einer Kopie erscheinen die Teilnehmer, die dort stehen, im Termin aber fehlen. Wer angekreuzt wird (anfangs ist nichts angekreuzt), kommt mit Ergebnis zurück; ist seine Startnummer inzwischen vergeben, bleibt sie leer. Das geht nur, wenn eine Kopie vor dem Löschen entstanden ist: beim Öffnen und Beenden des Programms oder vor dem Löschen bei eingeschaltetem Schalter.
 
 ![Dialog „Gelöschte Teilnehmer aus Sicherung holen“: Kopie wählen, fehlende Teilnehmer ankreuzen](bilder/handbuch_aus_sicherung_holen.png)
 
 | Button | Wirkung |
 |---|---|
 | **„Teilnehmer hinzufügen…“** | Öffnet die Erfassungsmaske. Die Startnummer bleibt zunächst offen (siehe unten). Beim Speichern fragt das Programm nach, wenn die Prüfung im Termin nicht angeboten wird, Geburtsdatum bzw. Wurftag in der Zukunft liegen oder der Hund am Prüfungstag jünger als 15 Monate wäre (Prüfungsordnung; nur mit Wurftag und Prüfungsdatum, beim Bearbeiten nur bei geändertem Wurftag). |
+| **„Weitere Disziplin für diesen Hund…“** | Nur bei Prüfungen ab 01.01.2027 (neue PO) sichtbar, aktiv bei genau einer markierten Zeile (auch im Rechtsklickmenü). Öffnet die Erfassungsmaske „Weitere Disziplin für diesen Hund“ für eine zweite Einzeldisziplin desselben Hundes: Hundeführer, Anschrift, Verein, Hund mit Chip-Nr. und Halter sind übernommen, vorgeschlagen ist eine angebotene Einzeldisziplin, die der Hund noch nicht läuft, möglichst in derselben Leistungsklasse. Du wählst nur noch Disziplin/Leistungsklasse und Gegenstand; Startnummer, Gegenstände und „bezahlt“ beginnen leer. Bei einer Dreikampf-Zeile ist der Knopf gesperrt (Tooltip: „Nach einem Dreikampf ist keine weitere Disziplin zulässig (PO).“). |
 | **„Bearbeiten…“** | Öffnet die Maske für den markierten Teilnehmer – ebenso ein Doppelklick auf die Zeile. |
-| **„Löschen“** | Löscht die markierten Teilnehmer nach einer Rückfrage, inklusive Ergebnis – auch mehrere auf einmal. Die Taste **Entf** in der Liste wirkt genauso. |
+| **„Löschen“** | Löscht die markierten Teilnehmer nach einer Rückfrage, inklusive Ergebnis – auch mehrere auf einmal. Die Rückfrage nennt jede Meldung mit Startnummer, Name, Hund und Prüfung (z. B. „Nr. 1: Muster, Anna mit Bello (Fläche LK 1)“, bis zu 15) und sagt: „Die zuletzt gelöschten Meldungen lassen sich bis zum Beenden mit ‚Rückgängig‘ (Strg+Z) zurückholen.“ Die Taste **Entf** in der Liste wirkt genauso. |
 | **„Bezahlt umschalten“** | Setzt oder entfernt „bezahlt“ (mit Haken) sofort, ohne die Maske zu öffnen. Wirkt auf alle markierten Teilnehmer (mehrere mit Strg- oder Umschalt-Klick markieren): Sind schon alle bezahlt, wird „bezahlt“ bei allen entfernt, sonst bei allen gesetzt. |
 | **„Keine Teilnahme“** | Markiert nicht erschienene Teilnehmer (siehe unten), auch mehrere auf einmal. Sind alle markierten bereits so vermerkt, heißt der Button **„Teilnahme wiederherstellen“**. |
 | **„Startnummer tauschen…“** | Tauscht die Startnummern zweier Teilnehmer in einem Schritt: entweder beide Teilnehmer markieren (Strg-Klick) oder einen markieren und den Partner im Fenster wählen („OK“ geht erst nach der Wahl). Starten die beiden in verschiedenen Prüfungen, fragt das Programm vorher nach: Die Nummern liegen danach außerhalb ihrer Bereiche. Die Statuszeile bestätigt den Tausch („Nr. 1 und 21 getauscht.“). |
@@ -359,12 +383,13 @@ Ein Klick auf eine Spaltenüberschrift sortiert. Die Filter **„Filter Art/LK�
 | **„Alle Startnummern zurücksetzen…“** | Entfernt nach einer Rückfrage die Startnummern **aller** Teilnehmer bzw. bei gesetztem „Filter Art/LK“ nur die dieser Prüfung, z. B. um sie nach geänderten Bereichen neu zu vergeben (siehe unten). Die Rückfrage nennt, wie viele davon schon Ergebnisse haben; die Ergebnisse bleiben erhalten. |
 | **„Aus anderem Termin importieren…“** | Übernimmt Teilnehmer aus einem früheren Termin (siehe unten). |
 | **„Teilnehmerliste einlesen (Excel/CSV)…“** | Liest eine Excel-Liste (als CSV gespeichert) ein, siehe [Kapitel 5](#5-formular-import). |
-| **„Bewertungsbogen (PDF)…“** | Erzeugt sofort den Bewertungsbogen nur für den markierten Teilnehmer. Beim Dreikampf fragt das Programm, ob der Bogen zwei Seiten oder drei Blätter (eins je Disziplin) haben soll. Steht zu einer Disziplin eine Notiz in der Datei (sie kommt über „Ergebnisse aus Web holen“ aus dem Online-Bewertungsbogen), druckt der Bogen sie klein neben der Skizze mit; längere Notizen sind gekürzt, ohne Notiz bleibt der Bogen wie gewohnt. |
+| **„Bewertungsbogen (PDF)…“** (unten neben „Ablageort öffnen“) | Erzeugt sofort den Bewertungsbogen nur für den markierten Teilnehmer. Beim Dreikampf fragt das Programm, ob der Bogen zwei Seiten oder drei Blätter (eins je Disziplin) haben soll. Steht zu einer Disziplin eine Notiz in der Datei (sie kommt über „Ergebnisse aus Web holen“ aus dem Online-Bewertungsbogen), druckt der Bogen sie klein neben der Skizze mit; längere Notizen sind gekürzt, ohne Notiz bleibt der Bogen wie gewohnt. |
 
 **Ummeldung:** Nach der Prüfungsordnung ab 01.01.2027 ist eine Ummeldung in eine andere Leistungsklasse
 spätestens 6 Tage vor der Prüfung anzuzeigen. Ändert man bei einem vorhandenen Teilnehmer die Leistungsklasse
-später (auch am Prüfungstag), fragt das Programm beim Speichern „Ummeldung zu spät“ nach; „Nein“ (Vorgabe)
-führt zurück in die Maske. Ein Wechsel von Art oder Disziplin bei gleicher Leistungsklasse und neu angelegte
+später (auch am Prüfungstag), fragt das Programm beim Speichern „Ummeldung zu spät“ nach: „Ummeldung weniger als
+6 Tage vor der Prüfung (PO 6.1). Ob sie noch angenommen wird, entscheidet die Prüfungsleitung. Trotzdem ändern?“
+„Nein“ (Vorgabe) führt zurück in die Maske. Ein Wechsel von Art oder Disziplin bei gleicher Leistungsklasse und neu angelegte
 Teilnehmer lösen keine Rückfrage aus.
 
 ### Startnummern vergeben
@@ -375,13 +400,17 @@ Anmeldungen:
 1. In den Veranstaltungsdaten (Reiter „Verwaltung“ → „Veranstaltungsdaten bearbeiten…“) je
    Prüfung einen **Startnummern-Bereich** eintragen (siehe [Kapitel 3](#3-termine)).
 2. Im Reiter „Teilnehmer“ auf **„Fehlende Startnummern vergeben…“** klicken. Nach jedem
-   Import fragt das Programm auch von selbst danach.
+   Import fragt das Programm auch von selbst danach. Hat die Meldung nach dem Import eine mögliche
+   Ummeldung genannt, steht diese Frage auf „Nein“ mit dem Hinweis, erst die Ummeldung zu klären und
+   die Startnummern danach zu vergeben – sonst bekämen auch die doppelten Meldungen eine Nummer.
 
 Vergeben wird nur an Teilnehmer **ohne** Nummer, sortiert nach Prüfung und darin nach Name.
 Bereits vergebene Nummern bleiben unverändert, Teilnehmer mit „Keine Teilnahme“ werden
 übersprungen. Wer keine Nummer bekommt (kein Bereich hinterlegt oder Bereich voll), steht in
 der Meldung danach. Einzelne Nummern änderst du über „Bearbeiten…“ oder „Startnummer
-tauschen…“.
+tauschen…“. Startnummern gehen von 1 bis 999: Mehr als 999 Meldungen in einem Termin lassen sich
+deshalb nicht vollständig nummerieren, und die Bereiche aller Prüfungen müssen zusammen in 1–999 passen
+(„Bereiche automatisch festlegen“ meldet sonst, dass die Bereiche nicht passen).
 
 Willst du **alle** Nummern neu vergeben, etwa nach geänderten Bereichen, klickst du zuerst
 auf **„Alle Startnummern zurücksetzen…“** und dann auf „Fehlende Startnummern vergeben…“.
@@ -406,17 +435,25 @@ Namen des Hundes. Für Prüfungen ab dem 01.01.2027 (neue Prüfungsordnung) darf
 oder bis zu zwei verschiedenen Einzeldisziplinen** starten, aber nicht gemischt; sonst steht dort „Je Hund sind ein
 Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen erlaubt“. Das Programm sperrt nichts. Die Regel „nur eine Veranstaltung pro Tag“ kann es nicht prüfen, weil es nur diesen Termin kennt.
 Der Hinweis steht fett in Warnfarbe, und die betroffenen Zeilen tragen ein Warndreieck: am Hund, wenn er zu oft
-gemeldet ist, am Nachnamen, wenn jemand mehr als 2 Hunde führt (der Tooltip nennt den Grund). Die Abschlussmeldung
+gemeldet ist, am Nachnamen, wenn jemand mehr als 2 Hunde führt (der Tooltip nennt den Grund). Erlaubte Mehrfachstarts
+zeigt ein **Info-Symbol (i)** in der Akzentfarbe: am Hund, wenn derselbe Hund noch in einer anderen Prüfung startet
+(Tooltip z. B. „Derselbe Hund startet auch in Fläche LK 1 (Start-Nr. 5).“), am Nachnamen, wenn jemand mehr als einen
+Hund führt („Anna Muster führt 2 Hunde: Bello, Asta.“). Ob das erlaubt ist, sagt das Symbol nicht: Liegt ein Verstoß
+vor, steht stattdessen das Warndreieck. Die Abschlussmeldung
 nach dem Einlesen (CSV, OMA, Anmeldeformular) nennt solche neuen Fälle ebenfalls. Ist derselbe Hund in der gewählten
-Prüfung schon gemeldet, fragt die Erfassungsmaske vor dem Speichern nach. Legst du einen neuen Teilnehmer an, dessen
+Prüfung schon gemeldet, fragt die Erfassungsmaske vor dem Speichern nach. Bei Prüfungen ab dem 01.01.2027 fragt sie
+auch, wenn du für einen Hund Dreikampf und Einzeldisziplin mischst („Laut PO nicht zulässig“ … „Trotzdem
+speichern?“, Vorgabe „Nein“); eine Meldung mit „keine Teilnahme“ zählt dabei nicht. Beim Einlesen werden solche
+Meldungen mit Hinweis angelegt (siehe [Kapitel 5](#5-formular-import)). Legst du einen neuen Teilnehmer an, dessen
 Hund schon in derselben Disziplin in einer anderen Leistungsklasse gemeldet ist, fragt sie „Ummeldung?“ und rät,
 stattdessen die bestehende Meldung zu bearbeiten.
 
 **Ummeldung und Startnummer:** Wechselt ein Teilnehmer beim Bearbeiten in eine andere Prüfung und passt seine
 bisherige Startnummer nicht in deren Bereich, bekommt er die kleinste freie Nummer aus diesem Bereich (nur solange im
 Feld noch die bisherige Nummer steht; eine von Hand eingetragene bleibt). Der Dialog zeigt die neue Nummer an („Neue
-Startnummer … (bisher …)“); ist der Termin schon im Web veröffentlicht, behalte die bisherige Nummer, denn dort
-erfasste Ergebnisse werden über die Startnummer zugeordnet. Hat der Teilnehmer schon gespeicherte Ergebnisse, bleibt
+Startnummer … (bisher …)“). Nur falls die Richter schon im Browser Ergebnisse erfassen (Termin im Web
+veröffentlicht), behalte die bisherige Nummer, denn dort erfasste Ergebnisse werden über die Startnummer zugeordnet;
+der Dialog sagt das ebenso. Hat der Teilnehmer schon gespeicherte Ergebnisse, bleibt
 seine Nummer stehen, und der Dialog sagt das. Kommt eine Ummeldung als neue Zeile einer Liste oder als neues
 Anmeldeformular, nennt die Meldung nach dem Einlesen sie als mögliche Ummeldung oder doppelte Meldung – dann erst die
 neu eingelesene Meldung löschen und danach die alte auf die neue Prüfung ändern. So bleibt „bezahlt“ erhalten; für die
@@ -541,6 +578,13 @@ steht, wird bei erneutem Import ein zweites Mal angelegt. Teilnehmer in Prüfung
 Termin nicht anbietet, werden trotzdem übernommen; die Meldung danach nennt sie, damit du die
 Leistungsklasse mit „Bearbeiten…“ anpassen kannst.
 
+Die Meldung nach einem Import beginnt mit dem Zählstand, z. B. „12 Zeilen gelesen, 11 Meldungen angelegt.“
+(CSV und OMA), „4 Formulare gelesen, 5 Meldungen angelegt.“ (Anmeldeformulare; ein Formular mit zwei
+Einzeldisziplinen ergibt zwei Meldungen) bzw. „3 Meldungen gewählt, 3 Meldungen angelegt.“ (aus einem anderen
+Termin). Unter **„Angelegt:“** stehen die neuen Meldungen je Hund, z. B. „Bello (Anna Muster): Trümmer LK 2,
+Fläche LK 2“. Ein abgelehntes Anmeldeformular nennt neben dem Dateinamen Hund und Hundeführer, z. B.
+„anmeldung.pdf – Bello (Anna Muster): …“, damit du weißt, bei wem du nachfragen musst.
+
 Meldungen nach einem Import oder der Startnummernvergabe zeigen je Liste höchstens 15 Namen; die
 vollständige Liste steht unter **„Details“**. Wurden beim Import Meldungen abgelehnt oder
 übersprungen, legt **„Meldung kopieren und schließen“** die ganze Meldung samt vollständiger Listen
@@ -550,7 +594,9 @@ Prüfungen: je Prüfung ein eigenes Formular oder von Hand anlegen).
 Auch nach „OK“ bleibt das Ergebnis des letzten Imports im Reiter **„Formular-Import“** unter
 **„Letzter Import“** stehen (mit Uhrzeit und Knopf **„Kopieren“**), bis zum nächsten Import oder
 Terminwechsel. Nach einem Import fragt das Programm
-nur dann nach der Startnummernvergabe, wenn neue Teilnehmer ohne Nummer dazugekommen sind.
+nur dann nach der Startnummernvergabe, wenn neue Teilnehmer ohne Nummer dazugekommen sind. Hat die Meldung eine
+mögliche Ummeldung genannt, steht die Frage auf „Nein“: erst die Ummeldung klären, dann die Startnummern vergeben
+(siehe [Startnummern vergeben](#startnummern-vergeben)).
 
 ## 5. Formular-Import
 
@@ -567,8 +613,9 @@ vergeben soll (siehe [Kapitel 4](#4-teilnehmer)).
 
 Importieren lässt sich **nur das Anmeldeformular, das dieses Programm selbst erzeugt** (Reiter
 „Ausdrucke/Export“ → „Anmeldeformular (PDF)…“), und zwar aus **demselben Termin**, in den du importierst.
-Nur dieses PDF enthält die Formularfelder, die der Import ausliest. So sieht es aus – Kopf mit
-den Termindaten, ohne Vereins- oder Verbandslogos, ankreuzbar nur die angebotenen Prüfungen:
+Nur dieses PDF enthält die Formularfelder, die der Import ausliest. So sieht es aus – Titel
+„Anmeldung zur Prüfung (VDH PO-SHS)“, Kopf mit den Termindaten, ohne Vereins- oder Verbandslogos,
+ankreuzbar nur die angebotenen Prüfungen:
 
 ![Vom Programm erzeugtes Anmeldeformular (Ausschnitt)](bilder/handbuch_anmeldeformular.png)
 
@@ -586,7 +633,12 @@ unten.
    Verband, Meldestelle und die **angebotenen Prüfungen** eintragen.
 2. **Formular erzeugen:** Im Reiter „Ausdrucke/Export“ mit **„Anmeldeformular (PDF)…“** das PDF
    speichern und mit der Ausschreibung an die Teilnehmer verschicken. Veranstalter, Verband,
-   Meldestelle, Datum und Ort sind eingedruckt.
+   Meldestelle, Datum und Ort sind eingedruckt. Die Angaben zur Person stehen unter der
+   Überschrift „Hundeführer“; unterschrieben wird unter anderem die Erklärung „Ich akzeptiere die
+   derzeit gültige Prüfungsordnung Spürhundsport des VDH.“ Ab der Prüfungsordnung 2027 erklärt das
+   Formular bei den Gegenständen, welches Feld wofür gilt: „Je Einzeldisziplin ein Gegenstand; zwei
+   Einzeldisziplinen derselben LK: 1. Feld für die obere, 2. Feld für die untere.“ und „Dreikampf:
+   LK 1 ein Gegenstand für alle drei Disziplinen (nur das 1. Feld), LK 2 zwei, LK 3 drei Gegenstände.“
 3. **Ausfüllen lassen:** Die Teilnehmer füllen das PDF am Rechner aus (Adobe Acrobat Reader,
    Browser wie Edge/Chrome/Firefox o. Ä.), kreuzen **genau eine** Prüfung an (ab der Prüfungsordnung
    2027 auch **zwei verschiedene Einzeldisziplinen**, siehe unten), **speichern** es
@@ -595,8 +647,9 @@ unten.
    importieren…“** die zurückgeschickten Dateien auswählen – mehrere auf einmal sind möglich.
    Danach erscheint eine Übersicht: importiert, bereits vorhanden, nicht importiert (mit Grund).
 
-- **Je Formular genau eine Prüfung.** Sind mehrere oder keine angekreuzt, wird das Formular
-  nicht übernommen und im Ergebnis mit Grund aufgeführt.
+- **Bis 31.12.2026 je Formular genau eine Prüfung.** Sind mehrere oder keine angekreuzt, wird das
+  Formular nicht übernommen und im Ergebnis mit Grund aufgeführt (für Prüfungen ab 2027 siehe den
+  nächsten Punkt).
 - **Ab der Prüfungsordnung 2027 (Prüfungsdatum ab 01.01.2027):** Ein Hund darf einen Dreikampf oder
   bis zu zwei verschiedene Einzeldisziplinen laufen. Das Formular sagt das neben „Bitte ankreuzen!“.
   Sind genau **zwei verschiedene Einzeldisziplinen** angekreuzt, legt der Import **zwei Teilnehmer**
@@ -606,8 +659,13 @@ unten.
   LK-Block. Dafür hat **LK 1 ab 2027 zwei Gegenstandsfelder** (beim Dreikampf LK 1 zählt nur der
   erste ausgefüllte Gegenstand, ein weiterer wird als „nicht übernommen“ genannt). Fehlt ein Gegenstand, steht im Ergebnis „kein Gegenstand für … angegeben – bitte
   nachtragen“. Ist eine der beiden Meldungen schon vorhanden, wird nur die andere angelegt; ist
-  eine der beiden Prüfungen nicht angeboten, wird keine übernommen. Dreikampf und Einzeldisziplin
-  zusammen, zwei Dreikämpfe oder drei Kreuze werden weiter abgelehnt.
+  eine der beiden Prüfungen nicht angeboten, wird keine übernommen. Sind genau **ein Dreikampf und eine
+  Einzeldisziplin** angekreuzt (laut Prüfungsordnung nicht zulässig), legt der Import trotzdem beide Meldungen
+  an, wie der CSV-Import, und warnt: „… laut Prüfungsordnung nicht zulässig (…). Übernommen wie angekreuzt:
+  bitte mit dem Teilnehmer klären und eine überzählige Meldung im Reiter „Teilnehmer“ löschen“. Die
+  Gegenstände ordnet er dann keiner Meldung zu; ein eigener Hinweis nennt sie zum Nachtragen. Zwei
+  Dreikämpfe, drei Kreuze oder dieselbe Disziplin zweimal werden weiter abgelehnt. Für Prüfungen bis
+  31.12.2026 bleibt jedes Formular mit mehreren Kreuzen abgelehnt.
 - **Nur Prüfungen dieses Termins.** Ist eine Prüfung angekreuzt, die der geöffnete Termin nicht
   anbietet (z. B. ein Formular vom Vorjahr oder der falsche Termin geöffnet), wird das Formular
   abgelehnt. Kläre das dann mit dem Teilnehmer – nur wenn die Prüfung tatsächlich angeboten
@@ -745,7 +803,8 @@ bei großer Schrift oder vielen Richtern); **„Alle Richter zeigen“** führt 
 3. Entweder **„Automatisch verteilen…“** für einen ausgewogenen Vorschlag – das **ersetzt** einen
    bereits vorhandenen Plan aller Richter (der Dialog sagt es dann). Im selben Dialog lässt sich
    eine **Mittagspause** (Uhrzeit, Dauer) gleich mit einplanen; beim erneuten Verteilen ist sie
-   vorbelegt. Danach bestätigt das Programm ausdrücklich, dass alle Prüfungen eingeplant sind
+   vorbelegt, auch wenn sie beim letzten Mal nirgends in den Plan kam, weil alle Richter vorher fertig
+   waren (eine von Hand entfernte Mittagspause kommt dagegen nicht zurück). Danach bestätigt das Programm ausdrücklich, dass alle Prüfungen eingeplant sind
    und es keine Überschneidungen gibt („Alle 4 Prüfungen mit 7 Teilnehmern sind eingeplant, und es
    gibt keine Überschneidungen.“; der Dreikampf zählt dabei als eine Prüfung), oder nennt, was noch zu prüfen ist – oder von Hand je Richter
    **„Prüfungsblock hinzufügen…“** (Art, Leistungsklasse, Disziplin, Dauer je Teilnehmer) und
@@ -799,13 +858,19 @@ Einen Mindestabstand gibt es dafür nicht.
 > zusammen mit einer am Samstag; sie beginnt frühestens um 12:00 Uhr und hat nur die halbe
 > Teilnehmerzahl. Liegt der Termin auf einem Freitag und beginnt der Zeitplan vor 12:00 Uhr, steht
 > über den Richter-Spalten in Warnfarbe „Freitagsprüfung: Beginn laut Prüfungsordnung frühestens 12:00 Uhr.“
+> **„Automatisch verteilen…“** plant trotzdem ab der eingestellten Startzeit, nennt den Verstoß aber in der Meldung
+> danach („Freitagsprüfung: Der Plan beginnt um 09:00 Uhr, laut Prüfungsordnung (PO 8.2) frühestens um 12:00 Uhr.
+> Bitte die Startzeit oben ändern und neu verteilen.“); die Startzeit hebt das Programm nicht selbst an.
 > Spielt die Demoprüfung an einem Freitag ab 2027, beginnt ihr Zeitplan deshalb um 12:00 Uhr.
 > Das Programm sperrt nichts; Samstag und Teilnehmerzahl prüft es nicht.
 
 > **Läufige Hündinnen:** Nach der Prüfungsordnung werden läufige Hündinnen am Ende des Prüfungstags geführt.
 > Das Programm kennt „läufig“ nicht und prüft es nicht. Innerhalb eines Blocks starten die Teams in der Reihenfolge
-> der Startnummern; läufigen Hündinnen daher die letzte Startnummer ihrer Prüfung geben (Startnummern lassen sich
-> im Reiter „Teilnehmer“ tauschen) oder die Reihenfolge mit den Richtern absprechen. Ab dem 01.01.2027 muss die
+> der Startnummern, außer wenn ein Hund mehrere Starts hat (die drei Disziplinen eines Dreikampfs oder ab 2027 zwei
+> Einzeldisziplinen) oder ein Hundeführer zwei Hunde führt: Damit sich diese Starts nicht überschneiden, lässt „Automatisch verteilen…“ einen
+> Block dann mit einem späteren Team beginnen und hängt die ersten Nummern hinten an (z. B. 62, 63, 61). Läufigen
+> Hündinnen daher die letzte Startnummer ihrer Prüfung geben (Startnummern lassen sich im Reiter „Teilnehmer“
+> tauschen), im Zeitplan nachsehen, ob sie dort wirklich zuletzt steht, oder die Reihenfolge mit den Richtern absprechen. Ab dem 01.01.2027 muss die
 > Läufigkeit außerdem spätestens vor Beginn der Veranstaltung dem Prüfungsleiter gemeldet werden (neue PO, 6.5).
 
 > **Wichtig zu „Entfernen“:** Ein Prüfungsblock merkt sich nur Art, Leistungsklasse, Disziplin
@@ -835,7 +900,9 @@ gesperrt.
   zusammen, z. B. „gespeichert: Abbruch: Verletzung Hund“.
 - Ein Wert über dem Höchstwert (z. B. 65 bei der Suche) bekommt schon beim Tippen einen **roten
   Rahmen** mit dem Hinweis „Höchstens 60 Punkte“; nach dem Übernehmen steht unter den
-  Knöpfen in Rot, bei wem was zu korrigieren ist. So wird die Zeile nicht gespeichert.
+  Knöpfen in Rot, bei wem was zu korrigieren ist („… bitte beim Richter nachfragen und korrigieren“).
+  So wird die Zeile nicht gespeichert; die Meldung beim Speichern rät ebenfalls, beim Richter
+  nachzufragen und den richtigen Wert einzutragen, denn meist steht der Wert schon so auf dem Zettel.
 - Ein **Komma**, ein Buchstabe oder eine dritte Ziffer wird nicht angenommen (nur ganze Punkte).
   Die Eingabe in dieser Zelle wird dann **nicht übernommen**, der bisherige Wert bleibt, und
   der orange Hinweis nennt den Grund. Zum Korrigieren die Zelle leeren oder **Esc** drücken und
@@ -844,9 +911,13 @@ gesperrt.
   Zeile nicht gespeichert: „Bitte Suche UND Anzeige eintragen oder beide Felder leer lassen.“
 - **Ergebnis entfernen:** beide Zellen leeren und speichern.
 - **„Disqualifiziert“** ist eine Auswahlliste (Klick oder Leertaste klappt sie auf): **nicht
-  disqualifiziert**, **disqualifiziert (ohne Grund)** oder ein Grund laut PO (**Sozialverträglichkeit**,
-  **Fehlverhalten HF**). Jede Disqualifikation leert und sperrt die Punktezellen (sie erscheinen dann
-  als abgesetzte Fläche ohne Rahmen); **Entf** nimmt sie zurück.
+  disqualifiziert**, **disqualifiziert (ohne Grund)** oder ein Grund laut PO (**Mangelhafte
+  Sozialverträglichkeit**, **Unsportliches Verhalten des Hundeführers**). Ist die Spalte zu schmal für den
+  ganzen Grund, zeigt die Zelle die Kurzform „Sozialverträglichkeit“ bzw. „Unsportliches Verhalten“; der
+  volle Grund steht im Tooltip. Jede Disqualifikation leert und sperrt die Punktezellen (sie erscheinen dann
+  als abgesetzte Fläche ohne Rahmen); **Entf** nimmt sie zurück. Stehen in der Zeile schon Punkte, fragt
+  das Programm vorher (Vorgabe „Nein“): „Die eingetragenen Punkte (…) werden bei einer Disqualifikation
+  nicht gewertet. Nimmst du die Disqualifikation zurück, zählen sie wieder. Disqualifizieren?“
 - **„Abbruch“** ist eine Auswahlliste mit dem Grund laut Prüfungsordnung: **Ungehorsam**,
   **Verletzung Hund**, **Krankheit** oder **Verletzung HF** (Hundeführer). Die Punktezellen bleiben
   dabei offen, denn es gilt eine **Teilbewertung**: Trag die Punkte der fertigen Disziplinen ein
@@ -858,7 +929,9 @@ gesperrt.
   Abbruch aus einer älteren Programmversion ohne Grund heißt dort nur „Abbruch“ und sperrt die
   Punkte wie bisher, bis du einen Grund wählst (ab dem 01.01.2027 nicht mehr, siehe unten).
 - **Neue Prüfungsordnung ab 01.01.2027** (nach dem Veranstaltungsdatum):
-  - Beim **Abbruch** kommt der Grund **Fehlverhalten** (des Hundes oder Hundeführers) hinzu. Die bis
+  - Beim **Abbruch** kommt der Grund **Fehlverhalten des Hundes/Hundeführers (Teilbewertung)** hinzu (nicht zu
+    verwechseln mit der Disqualifikation wegen unsportlichen Verhaltens des Hundeführers; in Status- und
+    Berichtstexten steht er ohne den Zusatz „(Teilbewertung)“). Die bis
     zum Abbruch erreichten Punkte bleiben bei **jedem** Abbruch stehen, auch bei Ungehorsam und bei
     einem Abbruch ohne Grund aus einer älteren Version (die Punkte sind dann nicht gesperrt): Trag also
     auch die Punkte der abgebrochenen Disziplin bis zum Abbruch ein. Die Einträge folgen der neuen
@@ -870,11 +943,15 @@ gesperrt.
   - Eine **Disqualifikation** gilt für **alle Starts des Hundes** an diesem Tag: Disqualifizierst du
     einen Hund in einer Einzeldisziplin, wird seine zweite Meldung (gleicher Hundeführer, gleicher
     Rufname) mit disqualifiziert (mit demselben Grund; ein schon disqualifizierter Start behält seinen
-    eigenen; das gilt auch für eine Meldung mit „keine Teilnahme“), und das Programm nennt sie. Nimmst du
-    eine Disqualifikation zurück, bleiben die übrigen Starts disqualifiziert; eine zurückgezogene Meldung desselben
-    Hundes nennt das Programm dann ausdrücklich („Weiter disqualifiziert …“), denn sie steht nicht in der Tabelle:
-    Bei Bedarf „Keine Teilnahme“ aufheben und die Disqualifikation dort zurücknehmen. Im Web nennt das Programm nach
-    einer Rücknahme alle Starts, die disqualifiziert bleiben. Zurücknehmen geht je Start und bleibt
+    eigenen; das gilt auch für eine Meldung mit „keine Teilnahme“), und das Programm nennt sie nach dem
+    Speichern in einem Fenster **„Disqualifikation“** („Auch disqualifiziert (gleicher Hund): …“) und in der
+    Statuszeile. Nimmst du eine Disqualifikation zurück, bleiben die übrigen Starts disqualifiziert; das Fenster
+    nennt dann alle Starts desselben Hundes, die disqualifiziert bleiben, wie im Web: teilnehmende Starts
+    („Weiter disqualifiziert (gleicher Hund): … Die Rücknahme gilt nur für diesen Start; bei Bedarf dort einzeln
+    zurücknehmen.“) und zurückgezogene Meldungen („Weiter disqualifiziert (zurückgezogene Meldung desselben
+    Hundes): …“), die nicht in der Tabelle stehen: Bei Bedarf „Keine Teilnahme“ aufheben und die Disqualifikation
+    dort zurücknehmen. Gibt es beim Speichern zugleich Eingabefehler, stehen diese Sätze im selben Fenster wie die
+    Fehler. Zurücknehmen geht je Start und bleibt
     so, auch wenn du danach am ersten Start noch etwas änderst; übertragen wird nur, wenn ein Start neu
     disqualifiziert wird. Verlegst du das Datum nachträglich über den 01.01.2027 hinweg, ändert das
     Programm bestehende Disqualifikationen nicht: Prüfe dann die Starts der betroffenen Hunde selbst.
@@ -926,6 +1003,10 @@ Die Rangliste je Leistungsklasse mit Gesamtpunkten, Wertnote und Platzierung (�
 automatisch berechnet. Ein Klick auf eine Spaltenüberschrift sortiert die Tabelle (erneuter Klick kehrt die Richtung um). **„Auswertung neu berechnen“** aktualisiert die Anzeige. Das Suchfeld **„Suche“** findet Teilnehmer nach Name oder Hund. **„Rangliste drucken (PDF)…“** erzeugt dieselbe Ergebnisliste wie „Ausdrucke/Export“, hier nur für die gewählte Art/Leistungsklasse; **„Bewertungsbogen (PDF)…“** (auch im Rechtsklickmenü) erzeugt den Bogen der markierten Zeile. Unten steht,
 wer noch kein vollständiges Ergebnis hat.
 
+Bei einem **Abbruch** stehen die bis dahin erreichten Punkte in „Gesamtpunkte“ mit dem Zusatz
+„(Teilbewertung)“, z. B. „177 (Teilbewertung)“, damit sie nicht wie ein normales Ergebnis aussehen; in der
+Ergebnisliste (PDF) steht „(Teilbewertung)“ klein unter der Zahl.
+
 „von 2“ zählt nur Starter, deren Ergebnis schon **vollständig** eingetragen ist. Sind in einer
 Leistungsklasse noch Teilnehmer offen, steht unten ein Hinweis wie „Hinweis DK LK 1: „von 2“
 zählt nur Starter mit vollständigem Ergebnis – 3 noch offen.“ (auch als Tooltip auf der
@@ -976,11 +1057,13 @@ Startnummer wird dabei nicht berücksichtigt.
 ![Reiter „Übersicht“](bilder/handbuch_uebersicht.png)
 
 Teilnehmerzahlen je Art/Leistungsklasse und Disziplin, die Zahl der Abteilungen und die
-**Anzahl benötigter Richter** (1 ED = 1 Einheit, 1 DK = 3 Einheiten, höchstens 36 Einheiten je
-Richter). Hat eine Art mit Leistungsklasse (z. B. „DK LK 1“) weniger als 8 Teilnehmer, steht darunter ein
-Hinweis, denn die Prüfungsordnung verlangt mindestens 8 Teilnehmer je Prüfung; das Programm sperrt nichts. Eine
+**mindestens nötigen Richter**, z. B. „Mindestens nötige Richter: 1 (bis 36 Einheiten je Richter)“
+(1 ED = 1 Einheit, 1 DK = 3 Einheiten). Das ist eine Untergrenze: Mehr Richter dürfen es immer sein. Hat
+eine Art mit Leistungsklasse (z. B. „DK LK 1“) weniger als 8 Starts, steht darunter
+„Hinweis (kein Verbot): Prüfungen mit weniger als 8 Starts: DK LK 1 (5).“, denn die Prüfungsordnung
+nennt mindestens 8 Teilnehmer je Prüfung; das Programm sperrt nichts. Eine
 Prüfung ohne Teilnehmer wird nicht genannt. **„Richter-Bedarf (PDF)…“** unten im Reiter erzeugt dieselbe Übersicht als
-PDF (mit demselben Hinweis, auch unter „Ausdrucke/Export“), **„Ablageort öffnen“** zeigt den Ordner.
+PDF (mit demselben Hinweis im selben Wortlaut, auch unter „Ausdrucke/Export“), **„Ablageort öffnen“** zeigt den Ordner.
 
 Darunter zeigt die Tabelle **„Behältnisse Behältnisstrecke“**, wie viele Behältnisse je
 Leistungsklasse bereitliegen müssen. Mitgezählt werden alle Teilnehmer, die die
@@ -993,9 +1076,13 @@ Behältnisstrecke laufen: ED Behältnisstrecke und alle DK.
   in einem der leeren Behältnisse. Ab dem Prüfungsdatum 01.01.2027 (neue Prüfungsordnung) liegen in
   LK3 drei materialähnliche Gegenstände in drei Behältnissen: Die Spalte heißt dann „materialähnliche
   Gegenstände“, die Zeile „mit separaten Behältnissen“ und rechnet zu den neun leeren **drei**
-  Behältnisse je Teilnehmer dazu. Ohne separate Behältnisse bleibt es bei den zehn Behältnissen der
-  Strecke.
-- **gesamt:** Summe der Zeile
+  Behältnisse je Teilnehmer dazu. Ohne separate Behältnisse liegt die Verleitung in einem der leeren
+  Behältnisse, es kommt kein eigenes dazu.
+- **gesamt bereitzustellen:** Summe der Zeile, also alle Behältnisse, die insgesamt bereitliegen müssen:
+  die leeren einmal je LK, das Behältnis mit Gegenstand (und ggf. die Verleitungs-Behältnisse) für jeden
+  Teilnehmer frisch. Auf der Strecke stehen gleichzeitig nur die Positionen (LK 3: zehn). Beispiel LK 3
+  mit drei Teilnehmern: ohne separate Behältnisse 9 + 3 = 12, mit separaten Behältnissen nach neuer PO
+  9 + 3 + 9 = 21.
 
 Eine LK ohne Teilnehmer zeigt überall 0. Eine Gesamtsumme über alle LK gibt es bewusst nicht,
 weil die Behältnisse je LK unterschiedlich sind.
@@ -1008,8 +1095,9 @@ weil die Behältnisse je LK unterschiedlich sind.
 Prüfungsleiter, Richter 1–5, die Prüfungsgebühren sowie Verband, Meldestelle und angebotene
 Prüfungen (für das Anmeldeformular) nachträglich. Unter dem Datum steht, welche Prüfungsordnung dafür gilt
 (bis 31.12.2026 die bisherige, ab 01.01.2027 die neue). Liegt ein neu eingetragenes oder geändertes Datum in der
-Vergangenheit, fragt der Dialog vor dem Speichern nach (für Nachträge bleibt das möglich); das gilt auch beim Anlegen
-eines neuen Termins.
+Vergangenheit, fragt der Dialog vor dem Speichern nach (für Nachträge bleibt das möglich), und die Zeile zur
+Prüfungsordnung steht dann rot mit „– das Datum liegt in der Vergangenheit“; das gilt auch beim Anlegen
+eines neuen Termins. Ein unverändertes Datum eines vergangenen Termins bleibt ohne Rückfrage und ohne rote Zeile.
 
 ![Reiter „Verwaltung“ mit der Checkliste](bilder/handbuch_verwaltung.png)
 
@@ -1069,26 +1157,28 @@ vor, die Kilometer nicht.
 
 Neben jedem Button steht in einer Zeile, was er erzeugt; Einzelheiten zeigt der Tooltip,
 wenn die Maus auf dem Button bleibt.
-Jeder Button fragt nach dem Speicherort und erzeugt ein PDF – nur die Teilnehmerliste ist eine
-CSV-Datei für Excel. Vorgeschlagen wird der Ordner
+Jeder Button erzeugt ein PDF – nur die Teilnehmerliste ist eine CSV-Datei für Excel. Ab Werk
+speichert das Programm ohne Nachfrage im Ablageort (Haken „Dateien ohne Nachfrage im Ablageort
+speichern“, siehe unten); nimmst du den Haken heraus, fragt jeder Button nach dem Speicherort.
+Ablageort bzw. Vorschlag ist der Ordner
 `Ausdrucke\<Termin>` neben der Termin-Datei (z. B. `…\SHS-Pruefungsprogramm\Termine\Ausdrucke\2026-11-14_Verein`),
 nach einem bewusst anderen Ordner dieser. Nach dem Speichern zeigt ein Fenster, wo die Datei
 liegt, mit **„PDF öffnen“** und **„Ordner zeigen“** – praktisch, um sie z. B. an eine E-Mail
-anzuhängen. **„Ablageort öffnen“** zeigt den Ordner jederzeit im Dateimanager (Explorer bzw. Finder). Mit dem Haken **„Dateien ohne Nachfrage im Ablageort speichern“** (auch im Menü **Einstellungen**, beide zeigen dieselbe Einstellung) entfällt die Frage nach dem Speicherort in allen Reitern: Die Datei landet mit dem vorgeschlagenen Namen im Ablageort, eine vorhandene Datei wird nie überschrieben, sondern bekommt „ (2)“ im Namen. Praktisch am Prüfungstag, wenn viele Ausdrucke hintereinander entstehen.
+anzuhängen. **„Ablageort öffnen“** zeigt den Ordner jederzeit im Dateimanager (Explorer bzw. Finder). Mit dem Haken **„Dateien ohne Nachfrage im Ablageort speichern“** (auch im Menü **Einstellungen**, beide zeigen dieselbe Einstellung; ab Werk angehakt) entfällt die Frage nach dem Speicherort in allen Reitern: Die Datei landet mit dem vorgeschlagenen Namen im Ablageort, eine vorhandene Datei wird nie überschrieben, sondern bekommt „ (2)“ im Namen. Praktisch am Prüfungstag, wenn viele Ausdrucke hintereinander entstehen.
 
 | Button | Inhalt |
 |---|---|
 | **Anmeldeformular (PDF)…** | Ausfüllbares Anmeldeformular mit den Termindaten und den angebotenen Prüfungen, siehe [Kapitel 5](#5-formular-import) |
-| **Ergebnisliste (PDF)…** | Rangliste mit Wertnoten je Leistungsklasse |
-| **Ergebnisliste zum Ausfüllen (PDF, leer)…** | Formular mit Start-Nr./Name/Verein, Platz/Punkte/Wertnote leer – z. B. für Papier am Prüfungstag |
-| **Etiketten (PDF)…** | Ergebnis-Etiketten zum Aufkleben in der Leistungsurkunde (2 Zeilen je Teilnehmer); unvollständige Ergebnisse mit leeren Punktfeldern, Feld „SH-R“ zum Abstempeln |
+| **Ergebnisliste (PDF)…** | Rangliste mit Wertnoten je Leistungsklasse; Spalten Platz, Start-Nr., Name, **Hund** (Rufname), Gesamtpunkte und Wertnote. Bei einem Abbruch steht unter den Gesamtpunkten klein „(Teilbewertung)“. |
+| **Ergebnisliste zum Ausfüllen (PDF, leer)…** | Formular mit Start-Nr./Name/Hund/Verein, Platz/Punkte/Wertnote leer – z. B. für Papier am Prüfungstag |
+| **Etiketten (PDF)…** | Ergebnis-Etiketten zum Aufkleben in der Leistungsurkunde (2 Zeilen je Teilnehmer); unvollständige Ergebnisse mit leeren Punktfeldern, Feld „SH-R“ (darunter klein „(Richter)“) zum Abstempeln |
 | **Etiketten Behältnisse (PDF)…** | Etiketten zum Beschriften der Behältnisse, in die die Gegenstände eingesammelt werden: ein Etikett je Hund mit Behältnisstrecke (Dreikampf und Einzeldisziplin Behältnisstrecke) mit Start-Nr., Name, Hund, Prüfung und dem Gegenstand der Behältnisstrecke. Im Dialog stellst du die Größe der Klebefelder (Breite/Höhe in mm, ab 20 mm Höhe) und die Ränder ein und wählst zwischen **Etikettenbogen** (Raster, ohne Linien) und **normalem Papier** (mit Schnittlinien zum Ausschneiden). Unter dem Eingabefeld steht, wie viele Etiketten auf eine A4-Seite passen. Nach der Prüfungsordnung ab 01.01.2027 wird der Gegenstand für die Behältnisstrecke bei der Anmeldung in der Meldestelle abgegeben und in einem Glas oder Beutel mit Name des Hundeführers und Startnummer aufbewahrt – dafür sind diese Etiketten gedacht. Für Fläche und Trümmerfeld übergibt der Hundeführer den Gegenstand dem Richter bei der Anmeldung zur Disziplin. |
 | **Statistik (PDF)…** | Prädikat-Übersicht je Art/LK inkl. Jugendliche (unter 18); im Kopf Vereins-Nr., Prüfungsnummer, Richter, Prüfungsleiter |
 | **Übersicht für Prüfungsleitung (PDF)…** | Stammdaten, Gebühr, bezahlt?, Impfpass gültig bis (rot bei fehlendem oder abgelaufenem Datum) |
 | **Chipnummernliste (PDF)…** | Start-Nr., Name, Hund, Chip-Nr. – z. B. für den Chip-Abgleich |
 | **Abrechnung Leistungsrichter (PDF)…** | Dieselbe Übersicht wie im Reiter „Abrechnung Leistungsrichter“ (Kilometer, Fahrtkosten, Pauschale, Summe) |
 | **Checkliste (PDF)…** | Die Checkliste aus dem Reiter „Verwaltung“ mit dem aktuellen Stand der Haken („[x]“ erledigt, „[ ]“ offen), eigene Kategorien und Punkte eingeschlossen |
-| **Richter-Bedarf (PDF)…** | Berechnete Zahl benötigter Richter, darunter die Behältnisse je LK (wie im Reiter „Übersicht“) |
+| **Richter-Bedarf (PDF)…** | Berechnete Zahl benötigter Richter, darunter die Behältnisse je LK und bei Bedarf der Hinweis „Hinweis (kein Verbot): Prüfungen mit weniger als 8 Starts: …“ (wie im Reiter „Übersicht“) |
 | **Zeitplan (PDF)…** | Eine Seite je Richter |
 | **Bewertungsbögen – alle Teilnehmer (PDF)…** | Sammel-PDF aller Bewertungsbögen; vorher Auswahl der Leistungsklassen/Disziplinen. Vorhandene Ergebnisse sind vorausgefüllt. Mit dem Häkchen **„Dreikampf: ein Blatt je Disziplin“** bekommt jeder Dreikampf-Teilnehmer drei Blätter (Trümmerfeld, Flächensuche, Behältnisstrecke) statt des 2-Seiten-Bogens, sortiert nach Disziplin: erst alle Trümmerfeld-Blätter, dann Fläche, dann Behältnis – jeder Richter bekommt seinen Stapel. Ohne Gesamtzeile, mit der Wertungsnoten-Tabelle unten auf jedem Blatt; Einzeldisziplinen bleiben unverändert und stehen vorweg. Die Startnummer steht auf jedem Blatt, beim 2-Seiten-Bogen auch auf Seite 2. Eine in der Datei gespeicherte Notiz zu einer Disziplin (aus dem Online-Bewertungsbogen) erscheint klein neben der Skizze, längere sind gekürzt; ohne Notiz bleibt der Bogen unverändert. Ab LK 2 steht unter jeder Disziplin der Hinweis zu den Verleitungen; ab dem Prüfungsdatum 01.01.2027 im Wortlaut der neuen Prüfungsordnung (ohne Futterverleitungen, in LK 3 mit drei materialähnlichen Gegenständen, mit der Anleitung zur Eigengeruchsverleitung, bei der Behältnisstrecke gekürzt, damit der Dreikampf-Bogen bei zwei Seiten bleibt; vollständig im Online-Bogen) und in kleinerer Schrift. |
 | **Teilnehmerliste speichern (CSV, für Excel)…** | Alle Teilnehmer mit allen Stammdaten, Startnummer, Bezahlt und „Keine Teilnahme“ – öffnet sich per Doppelklick bzw. über **„In Excel öffnen“** in Excel und lässt sich auch wieder einlesen. Excel kürzt beim Speichern aber lange Nummern (Chip-Nr.) und entfernt führende Nullen; wer die Liste in Excel bearbeiten will, lädt sie über Daten → Aus Text/CSV und legt diese Spalten als Text fest. Telefonnummern wie „+43-1-5551234“ stehen mit vorangestelltem „'“ in der Datei, damit Excel sie nicht ausrechnet. |
@@ -1113,7 +1203,8 @@ Skizze leer zum Einzeichnen.
 ![Reiter „Datensicherung“](bilder/handbuch_datensicherung.png)
 
 Gesichert werden immer **alle** Termine aus dem Termine-Ordner in einer einzigen
-Sicherungsdatei (Endung `.zip`). Liegt der geöffnete Termin woanders (z. B. auf einem
+Sicherungsdatei (ZIP-Datei: eine gepackte Datei mit der Endung `.zip`, die alle Termine enthält; im
+Dateifenster als „Sicherungsdatei – ZIP …“ angezeigt). Liegt der geöffnete Termin woanders (z. B. auf einem
 USB-Stick), fragt das Programm, ob er mitgesichert werden soll. Die PDFs im
 Ordner „Ausdrucke“ gehören nicht dazu – sie lassen sich jederzeit neu erzeugen.
 
@@ -1123,7 +1214,10 @@ Ordner „Ausdrucke“ gehören nicht dazu – sie lassen sich jederzeit neu erz
   (die Sicherungsdatei wird dann verschlüsselt), danach den Speicherort wählen, z. B. einen
   USB-Stick. Der vorgeschlagene Dateiname nennt den Umfang und den Tag der Sicherung, z. B.
   `SHS-Sicherung_2026-11-04_alle-Termine.zip`. Wer ein Passwort vergibt: **Ein vergessenes
-  Passwort lässt sich nicht wiederherstellen.** Bewahre es getrennt von der Sicherung auf.
+  Passwort lässt sich nicht wiederherstellen.** Bewahre es getrennt von der Sicherung auf. Ohne
+  Passwort ist die Sicherung unverschlüsselt – der Dialog rät deshalb, für USB-Sticks ein Passwort zu
+  wählen. Die Meldung am Ende erinnert daran, die Datei auf einen USB-Stick oder einen anderen Rechner
+  zu kopieren; dort holst du die Termine über „Sicherung wiederherstellen…“ zurück.
   Jeder Termin kommt mit seinem zuletzt gespeicherten Stand in die Sicherung, auch der gerade
   geöffnete. Lässt sich eine Datei nicht als Termin lesen (z. B. beschädigt), wird sie
   unverändert mitgesichert, und die Meldung nennt sie.
@@ -1180,22 +1274,28 @@ Browser nicht mehr. Die genauen Schritte je Browser stehen in
 
 1. **Anmelden** mit Benutzername und Passwort (Groß-/Kleinschreibung beim Benutzernamen egal).
 2. **Termin wählen:** Gibt es mehrere veröffentlichte Termine, den richtigen antippen. Bei nur
-   einem Termin entfällt dieser Schritt.
-3. **Teilnehmerliste:** Rechts steht der Stand jedes Teilnehmers: **„offen“** (gelb, noch nichts
+   einem Termin entfällt dieser Schritt; tippst du dann auf „Termin wechseln“, steht oben „Es ist nur
+   ein Termin veröffentlicht.“
+3. **Teilnehmerliste:** Oben steht der Zählstand, z. B. **„12 von 40 bewertet, 25 offen“** („offen“
+   umfasst auch „teilweise“; disqualifizierte und abgebrochene Starts zählen bei keinem von beiden).
+   Rechts steht der Stand jedes Teilnehmers: **„offen“** (gelb, noch nichts
    eingetragen), **„teilweise“** (blau, schon etwas eingetragen, aber noch nicht alles; beim
    Dreikampf mit Zähler wie „teilweise (1 von 3)“ für die vollständigen Disziplinen),
-   **„bewertet“** (grün, alle Disziplinen mit Suche und Anzeige), **„disqualifiziert“** oder
-   **„Abbruch“** (beide dunkel auf Grau). Teilnehmer antippen. Unter jedem Teilnehmer führen die Links hinter
+   **„bewertet: 182 Punkte“** (grün, alle Disziplinen mit Suche und Anzeige, mit der Summe; Plätze gibt
+   es im Web nicht), **„disqualifiziert“** oder **„Abbruch“** bzw. mit Punkten **„Abbruch: Teilbewertung
+   60 Punkte“** (beide dunkel auf Grau). Das Suchfeld **„Suche nach Start-Nr., Name oder Hund“** findet bei
+   einer reinen Zahl genau diese Start-Nr., sonst Name oder Hund; der Haken **„nur offene“** zeigt nur Starts,
+   die noch nicht fertig bewertet sind. Teilnehmer antippen. Unter jedem Teilnehmer führen die Links hinter
    **„Bewertungsbogen:“** direkt zum Online-Bewertungsbogen der jeweiligen Disziplin (siehe unten).
 4. **Ergebnis eintragen:** Je Disziplin **„Suchleistung (0–60)“** und
    **„Anzeigeleistung (0–40)“** eingeben und **„Speichern“** tippen. Danach geht es zurück zur
-   Liste; oben steht **„Gespeichert: <Name>.“** (oder „Keine Änderungen zu speichern“, wenn du
-   nichts geändert hast). Beide Felder einer Disziplin leeren und speichern löscht das Ergebnis. Ein
+   Liste; oben steht z. B. **„Gespeichert: Start-Nr. 1, Muster, Anna.“** (oder „Keine Änderungen zu speichern“, wenn du nichts geändert hast). Beide Felder einer Disziplin leeren und speichern löscht das Ergebnis. Ein
    Wert über dem Höchstwert färbt das Feld rot, darunter steht, welche Zahlen möglich sind.
    Unter „Speichern“ öffnet **„Bewertungsbogen … öffnen“** den Online-Bewertungsbogen einer
    Disziplin; der Knopf speichert vorher deine Eingaben auf dieser Seite.
-5. **Abmelden** über den Link oben rechts. Nach 12 Stunden ohne Aktivität wirst du automatisch
-   abgemeldet.
+5. **Abmelden** über den Link oben rechts. Danach bestätigt die Anmeldeseite „Sie sind abgemeldet.“
+   Nach 12 Stunden ohne Aktivität wirst du automatisch abgemeldet. (Die Web-Version selbst spricht
+   alle mit „Sie“ an.)
 
 <table>
 <tr>
@@ -1209,7 +1309,8 @@ Browser nicht mehr. Die genauen Schritte je Browser stehen in
 - „Bitte bei … nur Zahlen eintragen.“
 - „Suchleistung …: nur Werte von 0 bis 60 möglich.“ / „Anzeigeleistung …: nur Werte von 0 bis 40
   möglich.“
-- „…: Bitte Suche UND Anzeige eintragen oder beide Felder leer lassen.“
+- „…: Bitte Suche UND Anzeige eintragen oder beide Felder leer lassen.“ Ist ein Abbruch gewählt,
+  folgt „Keine Anzeige mehr? Dann 0 eintragen.“
 
 **Gut zu wissen:**
 
@@ -1222,26 +1323,29 @@ Browser nicht mehr. Die genauen Schritte je Browser stehen in
   und beim Speichern nicht verändert. Hat jemand anderes Disqualifiziert/Abbruch geändert, seit du
   die Seite geöffnet hast, wird deine Änderung daran nicht gespeichert; hat er den Teilnehmer
   inzwischen disqualifiziert, werden auch deine Punkte nicht gespeichert. Die Seite nennt dann den
-  aktuellen Stand, prüfe ihn und trage bei Bedarf neu ein. Solange „Disqualifiziert“ angehakt ist,
+  aktuellen Stand und wann zuletzt geändert wurde („Zuletzt geändert: vor 2 Min.“; Administratoren sehen
+  dazu das Konto), prüfe ihn und trage bei Bedarf neu ein. Solange „Disqualifiziert“ angehakt ist,
   sind die Punktefelder grau und nicht antippbar; nimmst du das Häkchen heraus, sind sie sofort frei,
   und Rücknahme und Punkte werden in einem Schritt gespeichert. Hast du trotzdem Punkte getippt, die
   nicht gespeichert werden können, bleibt die Seite mit einem Hinweis stehen.
 - **Rücknahme einer Disqualifikation (ab 01.01.2027):** Weitere Starts desselben Hundes bleiben
-  disqualifiziert; das Programm nennt sie nach dem Speichern mit Start-Nr. und Hund. Sie lassen sich
-  dort einzeln zurücknehmen; eine Meldung mit „keine Teilnahme“ (so gekennzeichnet) erst, nachdem sie in
+  disqualifiziert; das Programm nennt sie nach dem Speichern mit Start-Nr. und Hund, die Start-Nr. als
+  Link zu ihrem Bewertungsbogen. Sie lassen sich dort einzeln zurücknehmen; eine Meldung mit „keine Teilnahme“ (so gekennzeichnet) erst, nachdem sie in
   der Desktopversion zurückgeholt wurde.
 - **Abbruch vor der Anzeige:** Wird eine Prüfung nach der Suche, aber vor der Anzeige abgebrochen,
   bei der Anzeigeleistung 0 eintragen – Suche und Anzeige gehören auch bei einer Teilbewertung zusammen.
-- **Abbruchgrund „Fehlverhalten“** gibt es erst für Prüfungen ab dem 01.01.2027; in älteren Terminen
+  Das sagt auch der Erklärtext unter dem Abbruch und die Fehlermeldung („Keine Anzeige mehr? Dann 0 eintragen.“).
+- **Abbruchgrund „Fehlverhalten des Hundes/Hundeführers (Teilbewertung)“** gibt es erst für Prüfungen ab dem 01.01.2027; in älteren Terminen
   lehnt das Programm ihn ab. Ein schon gespeicherter Grund bleibt nach einer Datumsverlegung stehen.
 - In der **Tabelle** beginnen Fehler- und Konfliktzeilen mit Start-Nr. und Namen; hat ein anderer
   Richter den Start inzwischen disqualifiziert, nennt die Meldung den neuen Stand. Gab es nichts zu
-  speichern, steht dort „Keine Änderungen zu speichern.“ bzw. bei Konflikten „Nichts gespeichert.“
+  speichern, steht dort „Keine Änderungen zu speichern.“ bzw. bei Konflikten gelb „Nichts gespeichert.“
 - Der **Dreikampf-Bogen im Web** zeigt nach einem Abbruch die Teilbewertung mit Summe und Punkten je
   Disziplin.
-- **Grund der Disqualifikation:** Neben dem Häkchen wählst du bei Bedarf **Sozialverträglichkeit**
-  oder **Fehlverhalten HF**; ein Grund ohne Häkchen wird abgelehnt. Bei Prüfungen ab dem 01.01.2027
-  gibt es beim Abbruch zusätzlich **Fehlverhalten**, und die Punkte bleiben bei jedem Abbruch stehen.
+- **Grund der Disqualifikation:** Neben dem Häkchen wählst du bei Bedarf **Mangelhafte
+  Sozialverträglichkeit** oder **Unsportliches Verhalten des Hundeführers**; ein Grund ohne Häkchen wird
+  abgelehnt. Bei Prüfungen ab dem 01.01.2027 gibt es beim Abbruch zusätzlich **Fehlverhalten des
+  Hundes/Hundeführers (Teilbewertung)**, und die Punkte bleiben bei jedem Abbruch stehen.
   Eine Disqualifikation gilt dann für **alle Starts des Hundes**: Die Seite nennt danach einmal
   „Auch disqualifiziert (gleicher Hund): …“.
 - **Notizen** trägst du im Online-Bewertungsbogen ein (siehe unten).
@@ -1257,18 +1361,20 @@ erfassen“** antippen (oder oben in der Leiste **„Ergebnistabelle“**). Sie 
 **Abbruch** und **Status**. Beim Einzelstarter gibt es nur Felder für seine Disziplin, die übrigen
 zeigen „–“. Die Zeilen stehen nach **Start-Nr.** sortiert. Die Tabelle lässt sich in ihrem Rahmen
 seitlich und nach unten wischen; die erste Spalte mit Nummer und Namen und die Kopfzeile mit den
-Disziplinen bleiben dabei stehen. Am Handy ist die Seite je Teilnehmer (Teilnehmerliste, Namen
-antippen) meist bequemer.
+Disziplinen bleiben dabei stehen. Am Handy zeigt die feste erste Spalte nur die Start-Nr. (Teilnehmer
+ohne Start-Nr. behalten den Namen), damit sie die Spalte „Suche“ nicht verdeckt. Am Handy ist die Seite
+je Teilnehmer (Teilnehmerliste, Namen antippen) trotzdem meist bequemer.
 
 1. **Filtern (optional):** Art/LK wählen, eine Start-Nr. oder einen Namen bzw. Hund eingeben und
    **„Filtern“** tippen; die Seite springt danach direkt zur Tabelle mit den Treffern. Zum
    Zurücksetzen **„Alle anzeigen“**. Der Filter lädt die Seite neu – nicht gespeicherte Eingaben
    gehen dabei verloren, deshalb erst speichern, dann filtern.
 2. **Eintragen:** Suche und Anzeige je Disziplin eingeben. Beide Felder einer Disziplin leeren
-   löscht das Ergebnis. **Disqualifiziert** hakst du an und wählst daneben bei Bedarf den Grund
-   (Sozialverträglichkeit, Fehlverhalten HF); beim **Abbruch** wählst du den Grund aus der Liste
-   (Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF, bei Prüfungen ab 01.01.2027 auch
-   Fehlverhalten). Ein neuer Abbruch braucht einen Grund.
+   löscht das Ergebnis. **Disqualifiziert** (Spaltenkopf „Disqualifiziert / Grund der DQ“) hakst du an
+   und wählst darunter bei Bedarf den **Grund der DQ** (Mangelhafte Sozialverträglichkeit, Unsportliches
+   Verhalten des Hundeführers); beim **Abbruch** wählst du den Grund aus der Liste (Ungehorsam,
+   Verletzung Hund, Krankheit, Verletzung HF, bei Prüfungen ab 01.01.2027 auch Fehlverhalten des
+   Hundes/Hundeführers (Teilbewertung)). Ein neuer Abbruch braucht einen Grund.
 3. **„Alle speichern“** tippen (oben oder unten). Gespeichert werden die Zeilen, die in der Tabelle
    stehen; Zeilen, die du nicht angefasst hast, bleiben unverändert. Danach springt die Seite zur
    Meldung, z. B. **„Gespeichert: 3 Teilnehmer.“**
@@ -1289,13 +1395,17 @@ Angabe nicht, und sie kommt beim Zurückholen nicht in die Termin-Datei.
   Punkte darfst du eintragen.
 - **Bei einem Fehler wird nichts gespeichert.** Steht in irgendeiner Zeile ein Fehler (z. B. nur
   die Suche ausgefüllt, ein Wert über dem Höchstwert, ein Abbruch ohne Grund), erscheint oben
-  „Es wurde nichts gespeichert“, die betroffene Zeile ist rot markiert und nennt den Grund.
-  Alle deine Eingaben bleiben stehen; korrigiere die Zeile und speichere erneut.
+  „Es wurde nichts gespeichert“, die betroffene Zeile ist rot markiert und nennt den Grund. Die
+  Meldung oben nennt die Fehlerzeilen mit Start-Nr. (ohne Start-Nr. mit Namen) als Link, z. B. „Zur
+  Zeile: Start-Nr. 5.“ – ein Tippen springt zur Zeile. Zu große Werte prüft in der Tabelle das
+  Programm beim Speichern (nicht schon der Browser). Alle deine Eingaben bleiben stehen; korrigiere
+  die Zeile und speichere erneut.
 - **Zwei Richter, dasselbe Feld:** Hat jemand anderes eine Disziplin oder Disqualifiziert/Abbruch
   geändert, seit du die Seite geladen hast, wird dieser Wert **nicht überschrieben**. Die Zeile ist
   gelb markiert mit „inzwischen von jemand anderem geändert“, deiner Eingabe und dem aktuell
-  gespeicherten Wert; die Tabelle zeigt danach den aktuellen Stand. Prüfe den Wert und trage ihn
-  bei Bedarf erneut ein. Alles andere wurde gespeichert.
+  gespeicherten Wert sowie „Zuletzt geändert: …“ (wann; Administratoren sehen auch das Konto); die
+  Tabelle zeigt danach den aktuellen Stand. Prüfe den Wert und trage ihn bei Bedarf erneut ein. Alles
+  andere wurde gespeichert.
 
 ### Alle benutzten Bewertungsbögen als PDF
 
@@ -1346,14 +1456,17 @@ Gegenstand** dieser Disziplin (die Zeile fehlt, wenn im Termin kein Gegenstand e
 2. Bei Bedarf **Disqualifiziert** anhaken oder einen **Abbruch** mit Grund wählen. Es gelten dieselben
    Regeln wie in der Tabelle (Sperre der Punkte bei Disqualifiziert oder, bis Ende 2026, Abbruch ohne Grund,
    Teilbewertung bei Abbruch mit Grund, ein Abbruch braucht einen Grund). Beides gilt für die ganze
-   Prüfung des Teilnehmers, nicht nur für diese Disziplin.
+   Prüfung des Teilnehmers, nicht nur für diese Disziplin. Nimmst du das Häkchen „Disqualifiziert“ heraus,
+   sind die Punktefelder sofort frei; Rücknahme und neue Punkte werden in einem Speichern übernommen
+   (darauf weist der Hinweis unter dem Häkchen hin).
 3. Unter **„Position Gegenstand“** gibst du an, wo der Gegenstand lag, wie in der Skizze des
    Papierbogens. Beim **Trümmerfeld** und bei der **Fläche** ist das Suchgebiet in neun Felder geteilt
    (3 × 3, Feld 1 oben links bis Feld 9 unten rechts); du tippst das passende Feld an. Bei der
    **Behältnisstrecke** wählst du die **Behältnis-Nr.** (LK 1: 1–6, LK 2: 1–8, LK 3: 1–10) und die
    **Kammer-Nr.** (LK 1: 1–3, LK 2: 1–4, LK 3: 1–5). **„keine Angabe“** löscht die Angabe wieder. Die
-   Angabe erscheint auf dem PDF-Bewertungsbogen in der Skizze. Ab LK 2 steht unter der Überschrift
-   außerdem der **Verleitungs-Hinweis** wie auf dem Papierbogen, z. B. „(Eigengeruchsverleitung,
+   Angabe erscheint auf dem PDF-Bewertungsbogen in der Skizze. In LK 1 steht unter der Überschrift
+   „LK 1: keine Verleitungen“. Ab LK 2 steht dort
+   der **Verleitungs-Hinweis** wie auf dem Papierbogen, z. B. „(Eigengeruchsverleitung,
    5 Spielzeugverleitungen)“. Ab dem Prüfungsdatum 01.01.2027 stehen dort die Aufzählungspunkte der
    neuen Prüfungsordnung im Wortlaut, durch „•“ getrennt: Verleitungen, materialähnliche Gegenstände
    (LK 3), die Anleitung zur Eigengeruchsverleitung (Trümmerfeld und Behältnisstrecke) und bei der
@@ -1363,17 +1476,25 @@ Gegenstand** dieser Disziplin (die Zeile fehlt, wenn im Termin kein Gegenstand e
 4. Im Feld **„Notiz zum Bogen (Besonderheiten)“** kannst du bis zu 500 Zeichen festhalten.
 5. **„Speichern, nächster Start“** (der dunkle Hauptknopf, auch mit der Eingabetaste) speichert und
    öffnet gleich den Bogen derselben Disziplin für die **nächste Startnummer**, ob schon bewertet oder
-   nicht. Wer das ist, steht direkt unter dem Knopf („Danach: Start-Nr. 2, …“). Kam der Bogen aus
+   nicht. Wer das ist, steht direkt unter dem Knopf („Danach: Start-Nr. 2, …“); ist dieser Start in der
+   Disziplin schon erledigt, steht dahinter „– bereits bewertet“, „– disqualifiziert“ oder „– Abbruch“. Kam der Bogen aus
    einer gefilterten Tabelle, geht es nur innerhalb des Filters weiter. Oben steht dann z. B. „Gespeichert: Start-Nr. 1, Muster, Anna. Weiter mit dem nächsten
    Start.“ Nach der letzten Startnummer der Disziplin geht es zurück dorthin, wo du den Bogen
    geöffnet hast, mit dem Hinweis „Das war der letzte Start in dieser Disziplin.“
 6. **„Speichern und zurück …“** führt dorthin zurück, wo du den Bogen geöffnet
-   hast: zur Zeile in der Tabelle, zur Teilnehmerliste (mit „Gespeichert: <Name>.“) oder zur Seite
+   hast: zur Zeile in der Tabelle, zur Teilnehmerliste (mit z. B. „Gespeichert: Start-Nr. 1, Muster, Anna.“) oder zur Seite
    des Teilnehmers (mit „Bewertungsbogen gespeichert.“).
-7. **„Nur speichern“** bleibt auf dem Bogen. Darunter erscheinen die **Gesamtpunktzahl** der Disziplin
-   (Suche plus Anzeige, sobald beides gespeichert ist), der **Status** und die **Wertnote**: beim
-   Einzelstarter die der Disziplin, beim Dreikampf erst, wenn alle drei Disziplinen vollständig
-   eingetragen sind.
+7. **„Nur speichern“** bleibt auf dem Bogen. Oben bestätigt z. B. „Gespeichert: Start-Nr. 1, Muster, Anna.
+   Gesamtpunktzahl Flächensuche: 82, Status: gespeichert.“ Darunter erscheinen die **Gesamtpunktzahl** der Disziplin
+   (Suche plus Anzeige, sobald beides gespeichert ist; bei einer Disqualifikation mit „(wird nicht gewertet)“),
+   der **Status** und die **Wertnote**: beim Einzelstarter die der Disziplin, beim Dreikampf erst, wenn alle
+   drei Disziplinen vollständig eingetragen sind. Bei Prüfungen ab dem 01.01.2027 steht dort auch, in welchen
+   Starts derselbe Hund ebenfalls disqualifiziert ist („Gleicher Hund auch disqualifiziert in Start-Nr. …“).
+8. **Nur beim Dreikampf:** **„Speichern, weiter mit …“** (je ein Knopf für die beiden anderen Disziplinen
+   desselben Hundes, z. B. „Speichern, weiter mit Flächensuche“) speichert zuerst und öffnet dann den Bogen
+   dieser Disziplin; oben steht dort die bisherige Disziplin, z. B. „Gespeichert: Trümmerfeld.“ bzw. „Keine
+   Änderungen zu speichern (Trümmerfeld).“ Bei einem Fehler
+   bleibt der Bogen wie bei den anderen Knöpfen mit der Meldung stehen.
 
 Der Link **„Abbrechen / Zurück (ohne Speichern)“** unter den Knöpfen verlässt den Bogen ohne
 Speichern auf demselben Weg wie „Speichern und zurück …“.
@@ -1484,7 +1605,8 @@ löschen“**, **„Löschen“** bei den Benutzern), sind rot umrandet; Fehlerm
 roten Kasten mit Warnzeichen.
 
 **Benutzer anlegen:** Unter „Benutzer“ je Richter ein Konto mit der Rolle
-**„Nur Eintragen (Ergebnisse erfassen)“** anlegen (Passwort mindestens 8 Zeichen). Danach bestätigt
+**„Nur Eintragen (Ergebnisse erfassen)“** anlegen (Passwort mindestens 8 Zeichen; das steht auch direkt am
+Passwortfeld, ebenso bei der Ersteinrichtung). Danach bestätigt
 die Seite oben „Benutzer „…“ wurde angelegt.“
 
 **Vor der Prüfung – veröffentlichen:**
@@ -1595,6 +1717,8 @@ Fehlermeldung anhängen (siehe unten).
 | Hauptfenster | **Strg+N** | Teilnehmer hinzufügen (springt zum Reiter „Teilnehmer“) |
 | Hauptfenster | **Strg+F** (am Mac Cmd+F) | ins Suchfeld des Reiters (Teilnehmer, Ergebniserfassung, Auswertung; im Startbildschirm die Terminsuche) |
 | Hauptfenster | **Strg+1** bis **Strg+9** | zum 1. bis 9. Reiter wechseln |
+| Startbildschirm | **Enter** | markierten Termin öffnen; ist keiner markiert, „Neuen Termin anlegen…“ |
+| Demoprüfung | **Enter** | „Weiter“ |
 | Teilnehmer | **Strg+Z** | letztes Löschen bzw. Startnummern-Zurücksetzen rückgängig machen |
 | Hilfe | **Strg+F** (am Mac Cmd+F) | ins Suchfeld |
 | Teilnehmer | **Entf** | markierte Teilnehmer löschen (nach Rückfrage) |
@@ -1651,7 +1775,9 @@ anklickst. Ein **„Reiter“** ist eine der Registerkarten oben im Programmfens
 
 1. Programm starten. Du siehst den Startbildschirm mit der Liste deiner Termine (beim ersten
    Mal ist sie leer).
-2. Auf **„Neuen Termin anlegen…“** klicken.
+2. Auf **„Neuen Termin anlegen…“** klicken. (Hattet ihr schon einen Termin, übernimmt die Zeile
+   **„Richter und Angebot übernehmen aus:“** die Richter und angebotenen Prüfungen von dort; alles
+   andere trägst du wie unten neu ein.)
 3. Eintragen:
    - **Austragender Verein** und **Datum** (z. B. 14.11.2026) – diese beiden sind Pflicht.
    - **Ort** – er steht später auf dem Anmeldeformular.
@@ -1670,7 +1796,9 @@ Alles, was du jetzt noch nicht weißt, trägst du später im Reiter **„Verwalt
 ### Schritt 2: Das Anmeldeformular verschicken
 
 1. Reiter **„Ausdrucke/Export“** anklicken.
-2. Auf **„Anmeldeformular (PDF)…“** klicken und **„Speichern“** wählen.
+2. Auf **„Anmeldeformular (PDF)…“** klicken. Ab Werk speichert das Programm die Datei ohne
+   Nachfrage im Ablageort (Haken „Dateien ohne Nachfrage im Ablageort speichern“); hast du den
+   Haken herausgenommen, fragt es nach dem Speicherort, dann **„Speichern“** wählen.
 3. Es erscheint ein Fenster, wo die Datei liegt. Mit **„Ordner zeigen“** siehst du sie im
    Dateimanager (Explorer bzw. Finder) und kannst sie z. B. an eine E-Mail anhängen.
 4. Die Teilnehmer füllen das Formular am Computer aus, speichern es und schicken es zurück.
@@ -1685,7 +1813,9 @@ Die zurückgeschickten Formulare speicherst du in einem Ordner, z. B. auf dem De
 3. Das Programm zeigt, was übernommen wurde und was nicht – mit Grund. Bei „nicht
    angeboten“ oder fehlenden Angaben am besten kurz beim Teilnehmer nachfragen.
 4. Danach fragt das Programm, ob es die Startnummern gleich vergeben soll: **„Ja“**. (Das
-   klappt, wenn du in Schritt 1 die Startnummern-Bereiche eingetragen hast.)
+   klappt, wenn du in Schritt 1 die Startnummern-Bereiche eingetragen hast.) Nennt die Meldung
+   eine mögliche Ummeldung, steht die Frage auf „Nein“: dann erst die Ummeldung klären und die
+   Startnummern danach über „Fehlende Startnummern vergeben…“ vergeben.
 
 Kommt eine Anmeldung per Telefon, auf Papier oder als Foto, legst du den Teilnehmer von Hand
 an: Reiter **„Teilnehmer“** → **„Teilnehmer hinzufügen…“** → Felder ausfüllen → **„OK“**.
@@ -1756,8 +1886,11 @@ Im Reiter **„Teilnehmer“** siehst du alle Gemeldeten.
 1. Reiter **„Datensicherung“** → **„Sicherung erstellen…“**.
 2. Auf Wunsch **„Mit Passwort schützen“** ankreuzen und ein Passwort zweimal eingeben.
    Schreib es dir auf und bewahre es **nicht** zusammen mit dem USB-Stick auf – ein
-   vergessenes Passwort kann niemand wiederherstellen.
-3. Als Speicherort z. B. den USB-Stick wählen und **„Speichern“** klicken.
+   vergessenes Passwort kann niemand wiederherstellen. Ohne Passwort ist die Sicherung
+   unverschlüsselt; für einen USB-Stick deshalb besser ein Passwort wählen.
+3. Als Speicherort z. B. den USB-Stick wählen und **„Speichern“** klicken. Liegt die Sicherung
+   zunächst auf diesem Rechner, kopiere sie danach auf einen USB-Stick oder einen anderen Rechner –
+   darauf weist auch die Meldung am Ende hin.
 
 Geschafft! Wenn unterwegs etwas nicht klappt, hilft [Kapitel 13](#13-häufige-fragen-und-probleme)
 oder der Button **„Hilfe“** oben rechts im Programm (bzw. **F1**).
@@ -1766,8 +1899,8 @@ oder der Button **„Hilfe“** oben rechts im Programm (bzw. **F1**).
 
 | Wort | Bedeutung |
 |---|---|
-| **Abbruch (Abbr.)** | Die Prüfung wurde abgebrochen, mit Grund laut PO (Ungehorsam, Verletzung des Hundes, Krankheit, Verletzung des Hundeführers, ab 01.01.2027 auch Fehlverhalten). Es zählen die bis dahin eingetragenen Punkte (Teilbewertung), aber kein Platz; das Team zählt bei „von x“ mit. |
-| **Ablageort / Ordner „Ausdrucke“** | Der Ordner, in dem das Programm deine PDFs vorschlägt: `Termine\Ausdrucke\<Termin>`. |
+| **Abbruch (Abbr.)** | Die Prüfung wurde abgebrochen, mit Grund laut PO (Ungehorsam, Verletzung des Hundes, Krankheit, Verletzung des Hundeführers, ab 01.01.2027 auch Fehlverhalten des Hundes/Hundeführers). Es zählen die bis dahin eingetragenen Punkte (Teilbewertung), aber kein Platz; das Team zählt bei „von x“ mit. |
+| **Ablageort / Ordner „Ausdrucke“** | Der Ordner, in dem das Programm deine PDFs speichert (ab Werk ohne Nachfrage) bzw. vorschlägt: `Termine\Ausdrucke\<Termin>`. |
 | **Anmerkungen** | Spalte im Reiter „Teilnehmer“, die zeigt, was bei einem Teilnehmer noch fehlt. |
 | **Behältnisstrecke, Flächensuche, Trümmerfeld** | Die drei Suchdisziplinen. |
 | **Chip-Nr.** | Die Nummer des Mikrochips des Hundes, um ihn am Prüfungstag eindeutig zu erkennen. |
@@ -1785,8 +1918,8 @@ oder der Button **„Hilfe“** oben rechts im Programm (bzw. **F1**).
 | **PDF** | Eine Datei zum Ansehen und Drucken, die überall gleich aussieht. |
 | **Prüfungsblock** | Im Zeitplan alle Teams einer Prüfung (z. B. „Trümmer LK 1“, beim Dreikampf je Disziplin wie „DK LK 1 – Flächensuche“) bei einem Richter. |
 | **Reiter** | Die Registerkarten oben im Programmfenster („Teilnehmer“, „Zeitplan“ …). |
-| **SH-R** | Spürhundesport-Richter. Das Feld „SH-R“ auf den Etiketten ist für seinen Stempel. |
-| **Sicherungsdatei** | Eine Datei (Endung `.zip`), in der alle Termine stecken – zum Aufbewahren, z. B. auf einem USB-Stick. |
+| **SH-R** | Spürhundesport-Richter. Das Feld „SH-R“ (darunter klein „(Richter)“) auf den Etiketten ist für seinen Stempel. |
+| **Sicherungsdatei** | Eine ZIP-Datei (gepackte Datei mit der Endung `.zip`), in der alle Termine stecken – zum Aufbewahren, z. B. auf einem USB-Stick (dann am besten mit Passwort). |
 | **Stechen** | Entscheidet bei Punktgleichheit auf Platz 1, wer gewinnt. Den Sieger trägst du im Reiter „Auswertung“ ein. Entfällt für Prüfungen ab 01.01.2027; dann entscheidet bei gleicher Endpunktzahl die höhere Suchleistung. |
 | **Starter / „1. von 2“** | „von 2“ zählt die Teams einer Leistungsklasse, deren Ergebnis schon vollständig eingetragen ist. |
 | **Startnummern-Bereich** | Welche Startnummern zu welcher Prüfung gehören, z. B. 1 bis 20 für DK LK 1. |

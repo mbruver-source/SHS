@@ -71,6 +71,7 @@ erlaubt PO2 je Hund einen Dreikampf oder bis zu zwei verschiedene Einzeldiszipli
 | [B22](entscheidungen/B22-sammel-pdf-der-boegen-ohne-obergrenze-und-ohne-hintergrundlauf.md) | Sammel-PDF „Benutzte Bögen als PDF“: läuft synchron im Server-Thread ohne Obergrenze (ca. 0,11 s je Dreikampf-Teilnehmer, 100 Teilnehmer ca. 11 s) | 18.11.2026 | historie/2026-11.md „18.11.2026: Online-Bewertungsbogen im Web …“ |
 | [B23](entscheidungen/B23-web-regeln-nicht-in-eigenes-modul-ausgelagert.md) | Regel-Funktionen der Web-Version (Status, Konflikte, Listen-Status, Zeitangaben) bleiben in `app_web.py`, kein eigenes Modul `web_regeln.py` | 20.11.2026 | historie/2026-11.md „20.11.2026: Rückfragen aus dem UX-Test Web geklärt (Marco)“ |
 | [B24](entscheidungen/B24-web-css-restpunkte-der-wartbarkeitspruefung.md) | Web-CSS-Restpunkte der Wartbarkeitsprüfung (UX-Test Web): `textarea`/`select` nicht in der gemeinsamen Eingabefeld-Regel, Inline-Styles in `admin_benutzer.html`/`admin_termine.html`, CSS-Tests teils über Teilzeichenketten | 21.11.2026 | historie/2026-11.md „Version 1.0.63“ |
+| [B25](entscheidungen/B25-verteilung-um-die-mittagspause.md) | Verteilen legt Reste nach der Mittagspause nicht auf Richter, die vorher frei sind (UX-Test 12/2026, D-A20) | 16.12.2026 | Fortschritt.md „16.12.2026: UX- und Lasttest der neuen PO (Marco)“ |
 
 ## C. Akzeptierte Restrisiken und abgelehnte Punkte: nicht erneut melden
 
@@ -113,7 +114,7 @@ erlaubt PO2 je Hund einen Dreikampf oder bis zu zwei verschiedene Einzeldiszipli
 | [C22](entscheidungen/K01-bekannte-kleinigkeiten.md) | Handbuch Kap. 13 nennt den Abmelden-Knopf „Link oben rechts“ | 03.10.2026 | historie/2026-10.md „Version 1.0.41 (03.10.2026, Build auf …“ |
 | [C23](entscheidungen/K01-bekannte-kleinigkeiten.md) | „Alle speichern“ ab 201 Teilnehmern ganz oder gar nicht, ohne eigenen Handbuchsatz | 16.10.2026 | historie/2026-10.md „Lasttest mit 200 / 500 / 1000 …“ |
 | [C24](entscheidungen/K01-bekannte-kleinigkeiten.md) | Ergebniserfassung: Gelb erst nach dem Übernehmen (der rote Rahmen kommt seit UX-Test 2026-11 T4, 04.11.2026, schon beim Tippen); Demo markiert das Zellenrechteck | 18.10.2026 | historie/2026-10.md „19.10.2026: O8 Ergebniserfassung, …“ |
-| [C25](entscheidungen/K01-bekannte-kleinigkeiten.md) | Ansichtswechsel bei 1000 Teilnehmern 0,42 s (Ziel war < 0,3 s) | 19.10.2026 | historie/2026-10.md „19.10.2026: Rückfragen 3–8 der offenen …“ |
+| [C25](entscheidungen/K01-bekannte-kleinigkeiten.md) | Ansichtswechsel bei 1000 Teilnehmern 0,42 s (Ziel war < 0,3 s); neu bewertet 16.12.2026: nach L3 0,78 s bei 1000, 0,50 s bei 500 Meldungen (unter Last), akzeptiert | 19.10.2026, 16.12.2026 | historie/2026-10.md „19.10.2026: Rückfragen 3–8 der offenen …“; Fortschritt.md „16.12.2026: UX- und Lasttest der neuen PO (Marco)“ |
 | [C35](entscheidungen/C35-closeevent-nach-abgebrochenem-abmelden-ohne-inte.md) | `closeEvent` nach abgebrochenem Abmelden ohne Interaktion (X11) speichert neue Eingaben weiter mit Meldungen | 19.10.2026 | historie/2026-10.md „19.10.2026: V8 Abschluss der …“; (V8), berichte/Verbesserungen-2026-10/aufgaben.md |
 
 **Datensicherung**

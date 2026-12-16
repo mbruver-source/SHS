@@ -45,7 +45,7 @@ from desktop_gemeinsam import (
     _export_dateiname,
     _pfad_anzeige,
 )
-from shs_core import stechen_gruppen
+from shs_core import DQ_GRUENDE, abbruch_gruende, stechen_gruppen
 
 
 class DemoFehler(Exception):
@@ -66,6 +66,8 @@ class _DemoSchritteMixin:
         return [
             DemoSchritt(
                 "Willkommen zur Demoprüfung",
+                # B5/B8 (UX-Test 12/2026): Die Wahl der PO steht am Anfang, nicht im letzten Absatz.
+                self._po_satz() +
                 "Die Demo spielt einen kompletten Prüfungstag einmal vor: vom Anlegen des "
                 "Termins über Teilnehmer, Zeitplan und Ergebnisse bis zur Ergebnisliste.\n\n"
                 "Das Programm klickt und tippt selbst. Ist ein Schritt fertig, geht es nach einer "
@@ -77,8 +79,7 @@ class _DemoSchritteMixin:
                 "füllt einen laufenden Schritt sofort fertig aus.\n\n"
                 "Alle Namen und Daten sind erfunden. Der Demo-Termin liegt in einem "
                 "temporären Ordner und wird am Ende gelöscht – deine echten Termine bleiben "
-                "unberührt. „Beenden“ bricht jederzeit ab."
-                + self._po_satz(),
+                "unberührt. „Beenden“ bricht jederzeit ab.",
                 self._aktionen_willkommen,
             ),
             DemoSchritt(
@@ -179,15 +180,15 @@ class _DemoSchritteMixin:
                 "9. Disqualifikation",
                 "Wird ein Team disqualifiziert, wählt man in der Spalte „Disqualifiziert“ "
                 "(per Klick oder mit der Leertaste) „ohne Grund“ oder den Grund "
-                "(Sozialverträglichkeit, Fehlverhalten HF). Die Punktezellen werden dann geleert "
-                "und gesperrt (abgesetzte Fläche)."
+                f"({', '.join(text for text, _ in DQ_GRUENDE.values())}). Die Punktezellen werden dann "
+                "geleert und gesperrt (abgesetzte Fläche); stehen schon Punkte darin, fragt das Programm "
+                "vorher nach."
                 + ("" if self._mit_stechen else
                    " Ab 01.01.2027 gilt die Disqualifikation für alle Starts des Hundes.")
-                + "\n\n"
+                + f" In der Demo wird {self._frieda_satz()}.\n\n"
                 "Bricht ein Team ab, wählt man in der Spalte „Abbruch“ den Grund "
-                "(Ungehorsam, Verletzung Hund, Krankheit, Verletzung HF"
-                + (")" if self._mit_stechen else ", Fehlverhalten)")
-                + ". Die bis dahin "
+                f"({', '.join(text for text, _ in abbruch_gruende(self.neue_po).values())})"
+                ". Die bis dahin "
                 "erreichten Punkte bleiben eintragbar und zählen als Teilbewertung.\n\n"
                 "In beiden Fällen gibt es keine Wertnote und keinen Platz, das Team zählt "
                 "aber bei der Zahl der Starter mit."
@@ -245,14 +246,18 @@ class _DemoSchritteMixin:
                 "(beim Dreikampf wahlweise ein Blatt je Disziplin), Zeitplan und mehr. Neben jedem Knopf steht "
                 "kurz, was er erzeugt; bleibt die Maus darauf, zeigt ein Tooltip "
                 "Einzelheiten.\n\n"
-                "Normalerweise fragt das Programm, wo die Datei hin soll (Standard: Ordner "
-                "„Ausdrucke“ neben dem Termin); mit dem Haken „Dateien ohne Nachfrage im "
-                "Ablageort speichern“ entfällt die Frage. Die Demo hat die Ergebnisliste schon "
-                "erzeugt – „PDF öffnen“ zeigt sie dir. Auch diese Datei wird am Ende gelöscht "
-                "(ist sie dann noch im PDF-Programm geöffnet: beim nächsten Programmstart)."
+                # B1 (UX-Test 12/2026): Ab Werk wird ohne Nachfrage gespeichert (Marco 12.11.2026).
+                # Knapp halten: Ein höheres Erklärfenster verdeckte am echten Bildschirm den markierten
+                # Knopf und musste zusätzlich ausweichen (test_demo_erklaerfenster_bleibt_im_bildschirm…).
+                "Ab Werk speichert das Programm jede Datei ohne Nachfrage im Ablageort, dem Ordner "
+                "„Ausdrucke“ neben dem Termin („Ablageort öffnen“); wer selbst wählen will, nimmt den "
+                "Haken „Dateien ohne Nachfrage …“ heraus (hier oder im Menü „Einstellungen“). Die Demo "
+                "zeigt kurz die „Übersicht“ und erzeugt die Ergebnisliste und den Bewertungsbogen von "
+                f"{self._bogen_teilnehmer()[1]} – „PDFs öffnen“ zeigt beide. Auch sie werden am Ende "
+                "gelöscht (noch im PDF-Programm geöffnet: beim nächsten Programmstart)."
                 + ("" if not self.neue_po else
                    " Neue PO: Die Bewertungsbögen zeigen die neuen Verleitungen, bei Lena Lorenz die "
-                   "Teilpunkte; den Behältnis-Bedarf zeigt der Reiter „Übersicht“."),
+                   "Teilpunkte; der Behältnis-Bedarf der LK 3 steht in der „Übersicht“."),
                 self._aktionen_pdf,
             ),
             DemoSchritt(
@@ -300,8 +305,8 @@ class _DemoSchritteMixin:
             DemoSchritt(
                 "17. Demo-Termin löschen",
                 "Das war ein kompletter Prüfungstag.\n\n"
-                "Mit „Fertig“ wird der Demo-Termin samt Ergebnisliste gelöscht (eine noch im "
-                "PDF-Programm geöffnete Ergebnisliste beim nächsten Programmstart). " + zurueck + "\n\n"
+                "Mit „Fertig“ wird der Demo-Termin samt Ergebnisliste und Bewertungsbogen gelöscht (eine "
+                "noch im PDF-Programm geöffnete Datei beim nächsten Programmstart). " + zurueck + "\n\n"
                 "Echte Termine löschst du im Startbildschirm über „Löschen…“ – vorher am "
                 "besten im Reiter „Datensicherung“ eine Sicherung erstellen.",
                 self._aktionen_nichts_markieren,
@@ -317,17 +322,31 @@ class _DemoSchritteMixin:
         return demo_daten.pruefungen(self.neue_po)
 
     def _po_satz(self) -> str:
-        """Satz der Einführung zur Prüfungsordnung der Demo."""
+        """Absatz zur Prüfungsordnung der Demo am Anfang der Einführung (B5/B8, UX-Test 12/2026: vorher
+        stand die Wahl im letzten Absatz, während der Countdown schon lief). Solange die Wahl offen ist,
+        läuft kein Countdown (DemoTour._countdown_starten)."""
         if self._neue_po_waehlbar:
-            return ("\n\nDie Demo spielt heute nach der bisherigen Prüfungsordnung. „Neue PO vorführen“ "
-                    "spielt stattdessen eine Prüfung nach der neuen Prüfungsordnung (ab 01.01.2027) – "
-                    "mit einem Hund in zwei Einzeldisziplinen, einem Abbruch mit Teilpunkten, einem "
-                    "geteilten Platz und der Behältnisstrecke LK 3.")
+            return ("Zuerst die Wahl der Prüfungsordnung: „Weiter“ spielt eine Prüfung heute nach der "
+                    "bisherigen Prüfungsordnung. „Neue PO vorführen“ spielt stattdessen eine Prüfung nach der "
+                    "neuen Prüfungsordnung (ab 01.01.2027) – mit einem Hund in zwei Einzeldisziplinen, einer "
+                    "Disqualifikation für beide Starts, einem Abbruch mit Teilpunkten, einem geteilten Platz und "
+                    "der Behältnisstrecke LK 3. Bis du gewählt hast, geht die Demo nicht von allein weiter.\n\n")
         if self.neue_po:
-            return (f"\n\nDie Demo spielt eine Prüfung am {self._heute.strftime('%d.%m.%Y')} nach der neuen "
-                    "Prüfungsordnung – mit einem Hund in zwei Einzeldisziplinen, einem Abbruch mit "
-                    "Teilpunkten, einem geteilten Platz und der Behältnisstrecke LK 3.")
+            return (f"Die Demo spielt eine Prüfung am {self._heute.strftime('%d.%m.%Y')} nach der neuen "
+                    "Prüfungsordnung – mit einem Hund in zwei Einzeldisziplinen, einer Disqualifikation für "
+                    "beide Starts, einem Abbruch mit Teilpunkten, einem geteilten Platz und der "
+                    "Behältnisstrecke LK 3.\n\n")
         return ""
+
+    @staticmethod
+    def _frieda_satz() -> str:
+        """„Felix Fischer mit Frieda … disqualifiziert“ samt Grund (B8, UX-Test 12/2026: Frieda stand ohne
+        Erklärung als disqualifiziert da)."""
+        (eintrag,) = [t for t in demo_daten.TEILNEHMER if t.get("status") == "dq"]
+        d = eintrag["daten"]
+        grund = DQ_GRUENDE[eintrag["grund"]][0]
+        return (f"{d['vorname']} {d['nachname']} mit {d['rufname_hund']} ({d['disziplin']} LK {d['stufe']}) "
+                f"disqualifiziert, Grund: „{grund}“")
 
     def _aktionen_willkommen(self) -> list[Callable[[], None]]:
         def anbieten() -> None:
@@ -633,7 +652,8 @@ class _DemoSchritteMixin:
         tab = self._fenster.ergebnis_tab
 
         def speichern() -> None:
-            tab.alle_speichern()
+            # Ohne Meldungsfenster zum Übertrag der DQ: Schritt 9 erklärt ihn, und ein Fenster hielte die Demo an.
+            tab.alle_speichern(dq_meldung=False)
             if tab.hat_ungespeicherte_aenderungen():
                 raise DemoFehler("Nicht alle Ergebnisse ließen sich speichern (siehe Meldung).")
             # Notiz und Skizze wie aus dem Online-Bewertungsbogen zurückgeholt (B20/B21): die Tabelle
@@ -679,8 +699,24 @@ class _DemoSchritteMixin:
             return [lambda: self._markieren(tab.tabelle)]
         return [lambda: self._markieren(tab.stechen_btn), festlegen]
 
+    def _bogen_teilnehmer(self) -> tuple[str, str]:
+        """(Schlüssel, „Vorname Nachname“) des Teilnehmers, dessen Bewertungsbogen Schritt 13 zeigt: nach der
+        neuen PO Lena Lorenz (Teilbewertung), sonst Greta Gerdes (Notiz und Skizze)."""
+        name = "Lorenz" if self.neue_po else "Gerdes"
+        (eintrag,) = [t for t in self._demo_teilnehmer() if demo_daten.schluessel(t) == name]
+        return name, f"{eintrag['daten']['vorname']} {eintrag['daten']['nachname']}"
+
     def _aktionen_pdf(self) -> list[Callable[[], None]]:
         tab = self._fenster.export_tab
+
+        def uebersicht() -> None:
+            # B8 (UX-Test 12/2026): Übersicht und ein Bewertungsbogen wurden nur erwähnt.
+            uebersicht_tab = self._fenster.teilnehmer_uebersicht_tab
+            self._reiter_zeigen(uebersicht_tab)
+            uebersicht_tab.aktualisieren()
+            self._markieren(uebersicht_tab.behaeltnis_tabelle if self.neue_po else uebersicht_tab.tabelle)
+
+        uebersicht.pause_ms = self.PAUSE_MS * 4  # kurz stehen lassen
 
         def zeigen() -> None:
             self._reiter_zeigen(tab)
@@ -694,10 +730,16 @@ class _DemoSchritteMixin:
             ziel = os.path.join(ordner, _export_dateiname(self.conn, "Ergebnisliste"))
             pdf_export.erstelle_ergebnisliste_pdf(self.conn, ziel)
             self.pdf_pfad = ziel
-            self._panel.hinweis(f"Gespeichert unter: {_pfad_anzeige(ziel)}")
-            self._panel.extra("PDF öffnen", lambda: self._pdf_oeffnen(ziel))
+            schluessel, name = self._bogen_teilnehmer()
+            bogen = os.path.join(ordner, f"Bewertungsbogen_{schluessel}.pdf")
+            pdf_export.erstelle_bewertungsbogen_pdf(self.conn, self._ids[schluessel], bogen)
+            self.bogen_pfad = bogen
+            # Eine Zeile mit dem Ordner statt zwei Pfaden: Das höhere Fenster verdeckte sonst am echten
+            # Bildschirm den markierten Knopf und wich danach noch aus - dreimal Ortswechsel im Schritt.
+            self._panel.hinweis(f"Gespeichert unter: {_pfad_anzeige(ordner)} (Ergebnisliste, Bewertungsbogen {name})")
+            self._panel.extra("PDFs öffnen", lambda: (self._pdf_oeffnen(ziel), self._pdf_oeffnen(bogen)))
 
-        return [zeigen, erzeugen]
+        return [uebersicht, zeigen, erzeugen]
 
     def _aktionen_abrechnung(self) -> list[Callable[[], None]]:
         tab = self._fenster.abrechnung_tab

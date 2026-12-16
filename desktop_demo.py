@@ -158,6 +158,7 @@ class DemoTour(_DemoSchritteMixin, QObject):
         self.ist_beendet = False
         self._sofort = False  # siehe _alles_sofort
         self.pdf_pfad: str | None = None
+        self.bogen_pfad: str | None = None  # Bewertungsbogen aus Schritt 13 (B8, UX-Test 12/2026)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._naechste_aktion)
@@ -229,6 +230,11 @@ class DemoTour(_DemoSchritteMixin, QObject):
     def neue_po(self) -> bool:
         """True, wenn die Demo eine Prüfung nach der neuen PO vorführt (ab dem Stichtag oder gewählt)."""
         return not self._mit_stechen
+
+    @property
+    def po_wahl_offen(self) -> bool:
+        """True in der Einführung, solange „Neue PO vorführen“ noch wählbar ist (vor dem Stichtag)."""
+        return self._index == 0 and self._neue_po_waehlbar
 
     def _neue_po_vorfuehren(self) -> None:
         """Einführung, Knopf „Neue PO vorführen“ (nur vor dem Stichtag): Die Demo spielt dann eine
@@ -478,6 +484,9 @@ class DemoTour(_DemoSchritteMixin, QObject):
             or not self._panel.auto_box.isChecked()
             or self._angehalten
             or self._panel.im_rueckblick()  # Verifikation A6, Befund 3
+            # B5/B8 (UX-Test 12/2026): Solange die Wahl alte/neue PO in der Einführung offen ist, läuft kein
+            # Countdown - sonst lief die Demo los, bevor man den Absatz zur Wahl gelesen hatte.
+            or self.po_wahl_offen
         ):
             return
         self._rest = self._wartezeit()
@@ -621,7 +630,7 @@ class DemoTour(_DemoSchritteMixin, QObject):
         if fenster._tabs.currentWidget() is widget:
             return
         if fenster.ergebnis_tab.hat_ungespeicherte_aenderungen():
-            fenster.ergebnis_tab.alle_speichern()
+            fenster.ergebnis_tab.alle_speichern(dq_meldung=False)  # den Übertrag der DQ erklärt Schritt 9
         if fenster.ergebnis_tab.hat_ungespeicherte_aenderungen():
             fenster._tabs.blockSignals(True)
             fenster._tabs.setCurrentWidget(widget)

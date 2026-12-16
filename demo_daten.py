@@ -40,7 +40,8 @@ PRUEFUNGEN: dict[str, tuple[int, int]] = {
 
 #: Teilnehmer in Meldereihenfolge. "daten" sind die Felder von db.NeuerTeilnehmer,
 #: "ergebnis" die Punkte je Disziplin als (Suche, Anzeige), "status" ggf. "dq" (nach der neuen PO auch
-#: "abbruch", mit "grund", siehe TEILNEHMER_NUR_NEUE_PO), "notizen"/"skizze" ggf.
+#: "abbruch", siehe TEILNEHMER_NUR_NEUE_PO) mit "grund" (Code aus shs_core.DQ_GRUENDE bzw. der
+#: Abbruchgründe; UX-Test 12/2026, B8: eine DQ ohne Grund blieb in der Demo unerklärt), "notizen"/"skizze" ggf.
 #: die Angaben des Online-Bewertungsbogens (siehe online_bogen_angaben_setzen).
 TEILNEHMER: list[dict] = [
     {
@@ -78,6 +79,7 @@ TEILNEHMER: list[dict] = [
                       disziplin="Behältnisstrecke", gegenstand_1_disziplin="Behältnisstrecke", verein="Hundefreunde Probedorf",
                       chip_nr="999000000000106", gegenstand_1="Taschentuch"),
         "status": "dq",
+        "grund": "fehlverhalten_hf",
     },
     {
         "daten": dict(nachname="Gerdes", vorname="Greta", rufname_hund="Gino", art="DK", stufe=1,
