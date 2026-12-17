@@ -2,6 +2,56 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 17.12.2026: Website „Behältnisse“ für die neue PO (Marco)
+
+Die 3D-Seite `docs/behaeltnisse/` (bisher nach der BLV-Bauanleitung zur PO 2022) wird für die PO ab 01.01.2027
+neu erstellt und ersetzt die alte Seite vollständig. Grundlage: PO 5.7 (Behältnisse) und 12.3 (Behältnisstrecke).
+Unterschiede zur alten PO: LK 1 runder 5-l-Eimer mit Deckel und Henkel, mit Beton verfüllt (bisher 5–10 l);
+LK 2 rund (5 l, Beton) oder eckig (5–10 l, Boden mit Sand/Beton beschwert), Wahl des Vereins, gleich für alle;
+LK 3 Behälter 10–30 l (bisher 20–30 l) mit 5 Kammern, Öffnungen 6–8 mm, „auch an der Oberseite“ (neu);
+Strecke in einer Geraden, 1,50 m Mitte zu Mitte; Verleitungen LK 2: 2, LK 3: 4 und drei materialähnliche
+Gegenstände in drei Behältnissen; keine Futterverleitungen mehr.
+
+**Geklärt (Marco 17.12.2026):**
+- Umfang: Einzelbehältnisse je LK, neue Ansicht der Strecke in 3D, Bauhilfe (Abdichtung, Beton, Lochgröße,
+  Glasdeckel) bleibt, druckbarer Aufbauplan.
+- LK 3: fünf Bauformen aus der PO (Holzkiste, Werkzeugkoffer, Aktenkoffer, Rucksack, Handtasche), in der Strecke
+  in Varianten zu zehn unterschiedlichen Behältnissen kombiniert.
+- Maße nur aus dem PO-Text und plausiblen Werten, Marco nimmt fachlich im Browser ab.
+- LK 2: Umschalter rund/eckig für die ganze Strecke, keine Mischung („baugleich“, 5.7 „gleiche Voraussetzungen“).
+- „Neu würfeln“: jede Verleitung und jeder materialähnliche Gegenstand in einem eigenen Behältnis, nie im
+  Zielbehältnis; Eigengeruch an einem leeren oder Verleitungs-Behältnis, nie am Ziel.
+- Belegung zusätzlich von Hand setzbar (Behältnis antippen), Anzahlen werden geprüft und als Hinweis gezeigt.
+- Aufbauplan: A4 quer über „Drucken“ im Browser, 2D-Skizze, nichts gespeichert, kein Server.
+- Online sofort nach Marcos Abnahme (reine Website, Hinweis „gilt ab 01.01.2027“ auf der Seite).
+- Verleitungen (Spielzeug/Ausbildungsgegenstand) liegen auf dem Behältnis, im Plan ohne Kammer-Nr.
+- „Neu würfeln“ würfelt für Suchgegenstand und materialähnliche Gegenstände auch die Riechkammer, von Hand änderbar.
+- Bauhilfe (Gläser an der Innenwand, Abdichtung, Lochgröße) für alle Formen als Vorschlag, auf der Seite getrennt
+  in „Vorgabe der PO (5.7)“ und „Bauvorschlag“; Betonrechnung nur beim runden Eimer, beim eckigen beschwerter Boden.
+- LK 3: 5.7 verlangt keine Riechkammern aus Glas (Glas nur LK 1/2). Der Bauvorschlag nennt das Material als frei
+  (z. B. Glas, Metalldose, fester Kunststoff), Hauptsache nach innen luftdicht; das Modell zeigt Gläser als Beispiel.
+
+**Umsetzung in drei Etappen**, jede im Browser geprüft (Konsole, Mobil, Dunkel): (a) Formen als
+Fabrikfunktionen, Einzelbehältnisse nach PO 2027; (b) Strecke mit eigener Kamera, Würfeln und Belegung von Hand
+(Zeilen im Panel); (c) Aufbauplan als 2D-Ansicht und Druck A4 quer. Klassische Skripte, läuft weiter über
+`file://` ohne Server.
+
+**Umsetzung (17.12.2026, noch nicht gepusht, wartet auf Marcos Abnahme):** `docs/behaeltnisse/` neu aufgeteilt
+in `index.html` (Seite, Stil, Druckstil A4 quer), `modelle.js` (Fabrikfunktionen: runder Eimer mit Beton-Innenleben
+wie bisher, ein Kastenmodell mit Klappdeckel für eckigen Eimer und die fünf LK-3-Bauformen in je zwei Ausführungen,
+Gläser liegend an der Wand oder im Deckel) und `app.js` (Ansichten „Behältnis“ und „Strecke“, Panel mit „Vorgabe der
+PO“ und „Bauvorschlag“, Würfeln, Handbelegung mit Prüfung der Anzahlen, Aufbauplan). Fassungsvermögen wird angezeigt
+und gegen 10–30 l (LK 3) bzw. 5–10 l (eckiger Eimer) geprüft. Im Browser geprüft: Desktop, Mobil, Dunkelmodus,
+keine Konsolenfehler. `README.md` im Ordner, Titel und Beschreibung der Seite angepasst.
+
+**Verifikation (17.12.2026):** PO-Texte, Würfel- und Prüfregeln (20.000 simulierte Würfe je LK ohne Verstoß) und
+Fassungsvermögen bestätigt. Behoben: geteiltes Randmaterial und die geteilte Sprite-Geometrie wurden beim Neuaufbau
+freigegeben, zwei veraltete Kommentare, Seite hinter dem offenen Aufbauplan per Tab erreichbar (jetzt `inert`).
+**Geklärt (Marco 17.12.2026):** Jedes LK-3-Behältnis braucht eine Öffnung an der Oberseite (5.7); die Handtaschen
+haben jetzt eine Kammer im Überschlag, fehlt sie, warnt die Zusammenfassung. `.claude/launch.json` (lokale
+Website-Vorschau) wird nicht committet. Neues Vorschaubild `docs/bilder/behaeltnisse_strecke.png` für `og:image`;
+dafür Direktlinks `#lk1`–`#lk3` und `#strecke-lk1`–`#strecke-lk3`.
+
 ## 16.12.2026: Prompt-Audit der Claude-Konfiguration (Marco)
 
 Prüfung von `CLAUDE.md`, Agenten-Typen und Skills auf veraltete Angaben und auf Text für ältere Modelle
