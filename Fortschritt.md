@@ -2,6 +2,32 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 23.12.2026: Rückfrage beim Prüfungswechsel nach der Bewertung, Entwurf der neuen Oberfläche (Marco)
+
+- **Programm:** Wird bei einem schon bewerteten Team die Prüfung geändert, fragt das Teilnehmerfenster beim Speichern
+  „Schon bewertet“ (Vorgabe „Nein“, keine Sperre). Bisher wurde z. B. nach Dreikampf → Trümmer LK 1 ohne Hinweis nur noch
+  das Trümmerfeld gewertet; die Punkte bleiben wie bisher in der Datei. Der Text nennt die Folge nach dem gespeicherten
+  Stand: was nicht mehr zählt, welche Punkte fehlen, ob Disqualifikation oder Abbruch bleibt. **Marco
+  23.12.2026:** Wortlaut passt; „Ummeldung zu spät“ und „Schon bewertet“ bleiben zwei Fragen; steht der Termin im Web,
+  kommt ein kurzer Hinweis dazu, dass Web-Ergebnisse des Teams nur bei gleicher Prüfung hier und im Web übernommen werden. Tests in `test_gui_ummeldung.py`, Handbuch und
+  Hilfe ergänzt. Nicht committet, geht mit dem nächsten Build.
+- **Entwurf:** Klickbarer Entwurf mit Seitenleiste und Überblick, sieben Testrunden mit simulierten Personas,
+  Entscheidungen, Zweck des Zeitplans und Probe in PySide6: `berichte/Design-Entwurf-2026-12/ERGEBNIS.md`. Für eine
+  Umsetzung gilt der Skill `shs-oberflaeche`, vorher `shs-grill`. Marco 23.12.2026: Grundschrift 11 pt im ganzen
+  Programm, aber erst mit der neuen Oberfläche; die zweite Probe in PySide6 („Ergebnisse eintragen“) steht.
+- **Web und Prüfungswechsel (Marco 23.12.2026, „passt alles“, umgesetzt):** Der Satz „Der Termin steht im Web: Ergebnisse
+  dieses Teams werden von dort nur übernommen, wenn die Prüfung hier und im Web dieselbe ist.“ steht in der Rückfrage
+  und bei jedem Prüfungswechsel schon in der Maske, auch ohne Ergebnisse in der Datei. Statt „bisherige Nummer
+  behalten“ rät das Programm: erst holen, dann ändern, dann neu veröffentlichen, bis dahin tragen die Richter nichts ein (Zusatz aus der
+  Verifikation: solche Eintragungen fehlten sonst ohne Meldung). Grenze: Erkannt wird nur eine
+  Veröffentlichung von diesem Rechner aus.
+- **Einbau der neuen Oberfläche:** von Marco am 23.12.2026 beauftragt („Einbauen“); Fragen vorab mit `shs-grill`.
+  Runde 1 (23.12.2026): neue DQ-Regel (Grund Hundeführer gilt für alle Starts des Hundeführers) **und** Oberfläche zusammen;
+  Oberfläche **alles auf einmal**, Auslieferung **erst komplett**, die alte Oberfläche wird **ganz ersetzt** (kein
+  Schalter), dafür in der Hilfe „Früher hier, jetzt dort“.
+  Runde 2 und 3 und der vollständige Plan: `berichte/Design-Entwurf-2026-12/PLAN-Einbau.md`.
+- **Vormerkungen fürs Programm** (noch nicht umgesetzt) stehen dort in den Abschnitten Behältnisse, CSV und Disqualifikation.
+
 ## 17.12.2026: Website „Behältnisse“ für die neue PO (Marco)
 
 Die 3D-Seite `docs/behaeltnisse/` (bisher nach der BLV-Bauanleitung zur PO 2022) wird für die PO ab 01.01.2027

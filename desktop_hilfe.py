@@ -97,6 +97,11 @@ den Hund an Hundeführer und Rufname. Das gilt für die Hinweise zu Mehrfachmeld
 im Zeitplan und die Disqualifikation aller Starts eines Hundes.</p>
 <p><b>Ummeldung (Prüfungsordnung ab {STICHTAG}):</b> Wird bei einem vorhandenen Teilnehmer die
 Leistungsklasse weniger als 6 Tage vor der Prüfung geändert, fragt das Programm beim Speichern nach.</p>
+<p><b>Prüfung ändern nach der Bewertung:</b> Sind schon Ergebnisse eingetragen, fragt das Programm beim
+Speichern nach und nennt die Folge. Die Punkte bleiben gespeichert, gewertet wird nur, was zur neuen Prüfung
+gehört; eine Disqualifikation oder ein Abbruch bleibt bestehen. Ergebnisse aus dem Web werden nur übernommen,
+wenn die Prüfung hier und im Web dieselbe ist: erst holen, dann die Prüfung ändern, dann neu veröffentlichen. Bis
+dahin dürfen die Richter nichts eintragen.</p>
 
 <h3>Reiter "Formular-Import"</h3>
 <p>Das leere Formular erzeugst du auch hier mit "Leeres Anmeldeformular (PDF)…".</p>

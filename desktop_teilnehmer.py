@@ -36,6 +36,7 @@ from db import (
     angebotene_pruefungen,
     chip_ist_platzhalter,
     delete_teilnehmer,
+    get_ergebnis,
     get_teilnehmer,
     get_veranstaltung,
     hat_erfasste_ergebnisse,
@@ -106,6 +107,7 @@ from desktop_import_meldungen import (
     _teilnehmerzahl,
 )
 from db_sicherung import auto_sicherungen_zu_termin, ist_loeschen_kopie
+from desktop_web import im_web_veroeffentlicht
 from desktop_dialoge import (
     SicherungTeilnehmerDialog,
     StartnummerTauschenDialog,
@@ -576,6 +578,8 @@ class TeilnehmerTab(QWidget):
             andere_meldungen=[t for t in list_teilnehmer(self.conn) if t["id"] != teilnehmer_id],
             neue_po=neue_po_gilt_fuer_veranstaltung(self.conn),
             hat_ergebnisse=hat_erfasste_ergebnisse(self.conn, teilnehmer_id),
+            ergebnis=get_ergebnis(self.conn, teilnehmer_id),
+            im_web=im_web_veroeffentlicht(self._pfad),
             speichern=lambda d: update_teilnehmer(self.conn, teilnehmer_id, d.ergebnis()),
         )
         if _ausfuehren(dialog) == QDialog.Accepted:
@@ -776,7 +780,8 @@ class TeilnehmerTab(QWidget):
             f"{ergebnis_satz}"
             "Die Reihenfolge im Zeitplan richtet sich nach den Startnummern. Nur falls der "
             "Termin schon im Web veröffentlicht ist: Dort erfasste Ergebnisse werden beim "
-            "Zurückholen über die Startnummer zugeordnet - dann nicht mehr umnummerieren.\n\n"
+            "Zurückholen über die Startnummer zugeordnet - dann nicht mehr umnummerieren, außer "
+            "du holst die Ergebnisse vorher und veröffentlichst danach neu.\n\n"
             "Fortfahren?",
         ):
             return

@@ -27,9 +27,11 @@ from PySide6.QtWidgets import (
 from db import (
     ALLE_DISZIPLINEN,
     ALLE_PRUEFUNGEN,
+    DISZIPLIN_SPALTEN,
     FELD_LAENGEN,
     NeuerTeilnehmer,
     SCHULTERHOEHE_MAX,
+    abbruch_code,
     datum_anzeige,
     lies_pruefungsdatum,
     gleicher_hund,
@@ -72,6 +74,44 @@ _MINDESTBREITE_TEXTFELD = 170
 _ANDERE_PRUEFUNG = "andere Prüfung …"
 
 
+#: Sätze zu Web-Ergebnissen beim Prüfungswechsel (Wortlaut Marco 23.12.2026).
+_WEB_NUR_GLEICHE_PRUEFUNG = ("Der Termin steht im Web: Ergebnisse dieses Teams werden von dort nur übernommen, wenn die "
+                             "Prüfung hier und im Web dieselbe ist.")
+#: Was Richter zwischen Holen und Veröffentlichen eintragen, fehlt danach ohne Meldung (Verifikation 23.12.2026).
+_WEB_REIHENFOLGE = ("erst die Ergebnisse aus dem Web holen, dann die Prüfung ändern und danach neu veröffentlichen. "
+                    "Bis dahin dürfen die Richter nichts eintragen.")
+
+
+def _disziplinen(kuerzel: str) -> list[str]:
+    """Die in einer Prüfung gewerteten Disziplinen; ohne bekannte Einzeldisziplin alle."""
+    pruefung = pruefung_nach_kuerzel(kuerzel)
+    return [pruefung.disziplin] if pruefung and pruefung.disziplin else list(DISZIPLIN_SPALTEN)
+
+
+def _folge_des_wechsels(ergebnis: dict, bisher: list[str], disziplinen: list[str], name: str, neue_po: bool) -> str:
+    """Was ein Wechsel aus einer Prüfung mit den Disziplinen `bisher` in die Prüfung `name` (mit `disziplinen`) für
+    ein schon bewertetes Team bedeutet, nach der gespeicherten Ergebniszeile: Status, nicht mehr gewertete und noch
+    fehlende Disziplinen. Was schon vorher nicht zählte, wird nicht genannt: Punkte aus einer noch früheren Prüfung,
+    bei Disqualifikation und (bisherige PO) bei Abbruch ohne Grund alle Punkte (siehe berechne_auswertung)."""
+    ohne_wertung = ergebnis.get("disqualifiziert") or (
+        ergebnis.get("abbruch") and abbruch_code(ergebnis) is None and not neue_po)
+    entfaellt = [] if ohne_wertung else [
+        d for d in bisher
+        if d not in disziplinen and any(ergebnis.get(s) is not None for s in DISZIPLIN_SPALTEN.get(d, ()))]
+    fehlt = [d for d in disziplinen if any(ergebnis.get(s) is None for s in DISZIPLIN_SPALTEN[d])]
+    saetze = []
+    if ergebnis.get("disqualifiziert"):
+        saetze.append(f"Die Disqualifikation gilt auch für „{name}“.")
+    elif ergebnis.get("abbruch"):
+        saetze.append(f"Der Abbruch gilt auch für „{name}“.")
+    if entfaellt:
+        saetze.append(f"Für „{name}“ zählt nicht mehr: {', '.join(entfaellt)}.")
+    if fehlt and not (ergebnis.get("disqualifiziert") or ergebnis.get("abbruch")):
+        saetze.append(f"Für „{name}“ fehlen noch Punkte: {', '.join(fehlt)}. Bis dahin gilt das Team als nicht "
+                      "fertig bewertet.")
+    return " ".join(saetze) or f"Sie zählen dann für „{name}“."
+
+
 # UX-Test 2026-11, T6: Trennzeichen, die bei ED auf mehrere Gegenstände in einem Feld deuten.
 # Klammerzusätze wie „Ball (rot, klein)“ zählen nicht (_KLAMMERZUSATZ wird vorher entfernt).
 _MEHRERE_GEGENSTAENDE = re.compile(r"[,;/+&]|\s(und|oder|sowie|u\.)\s", re.IGNORECASE)
@@ -92,6 +132,8 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         stichtag: str | None = None,
         andere_meldungen: list[dict] | None = None,
         hat_ergebnisse: bool = False,
+        ergebnis: dict | None = None,
+        im_web: bool = False,
         neue_po: bool = False,
         vorlage: dict | None = None,
     ):
@@ -108,6 +150,9 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # Marco 16.12.2026: Hat der Teilnehmer schon gespeicherte Ergebnisse, bekommt er bei einer Ummeldung keine
         # neue Nummer von selbst (Ergebnisse im Web werden über die Startnummer zugeordnet), nur einen Hinweis.
         self._hat_ergebnisse = hat_ergebnisse
+        # Gespeicherte Ergebniszeile (get_ergebnis) für den Wortlaut der Rückfrage „Schon bewertet“ (Marco 23.12.2026).
+        self._ergebnis_gespeichert = ergebnis
+        self._im_web = im_web  # steuert web_hinweis und den Zusatz in _wechsel_mit_ergebnissen_pruefen
         # Funktionstest 16.12.2026 (F5): die übrigen Meldungen des Termins (ohne diese), damit
         # dieselbe Meldung eines Hundes nicht ohne Rückfrage ein zweites Mal entsteht.
         self._andere_meldungen = andere_meldungen or []
@@ -188,6 +233,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         for auswahl in (self.art, self.stufe, self.disziplin):
             auswahl.currentTextChanged.connect(self._vorschlag_nachfuehren)
             auswahl.currentTextChanged.connect(self._nummer_fuer_neue_pruefung)
+            auswahl.currentTextChanged.connect(self._web_hinweis_nachfuehren)
         self._schriftgroesse_anwenden()
         self.nachname.setFocus()  # Teil 2 Nr. 6
 
@@ -246,6 +292,9 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         self.startnummer_hinweis = QLabel("")
         self.startnummer_hinweis.setTextFormat(Qt.PlainText)
         self.startnummer_hinweis.setWordWrap(True)
+        self.web_hinweis = QLabel("")  # Marco 23.12.2026, siehe _web_hinweis_nachfuehren
+        self.web_hinweis.setTextFormat(Qt.PlainText)
+        self.web_hinweis.setWordWrap(True)
 
     def _pruefungsfelder_erstellen(self) -> None:
         """Prüfung, Art/Leistungsklasse/Disziplin, Gegenstände und Bezahlt."""
@@ -449,6 +498,9 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         form_rechts.addRow("Gegenstand 2", self._gegenstand_zeilen[0])
         form_rechts.addRow("Gegenstand 3", self._gegenstand_zeilen[1])
         self._form_rechts = form_rechts
+        # Unter den Prüfungsfeldern, sonst rückt das gerade bediente Feld weg (Verifikation 23.12.2026).
+        form_rechts.insertRow(form_rechts.getWidgetPosition(self.disziplin)[0] + 1, "", self.web_hinweis)
+        form_rechts.setRowVisible(self.web_hinweis, False)
         form_rechts.addRow("", self.bezahlt)
 
         gruppe_rechts = QGroupBox("Hund && Prüfung")
@@ -632,11 +684,13 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         name = pruefung.bezeichnung if pruefung else kuerzel
         if self._umgemeldete_nummer is not None:
             # UX-Test 12/2026 (B9e): „im Web veröffentlicht“ verstand niemand - gemeint ist die Ergebniserfassung
-            # der Richter im Browser, die Ergebnisse über die Startnummer zuordnet.
+            # der Richter im Browser. Marco 23.12.2026: Die bisherige Nummer zu behalten reicht nicht, beim Holen
+            # muss auch die Prüfung gleich sein. Ist der Termin sicher im Web, sagt das schon web_hinweis.
             hinweis = (f"Neue Startnummer {neu} aus dem Bereich {bereich[0]}–{bereich[1]} für „{name}“ "
-                       f"(bisher {alte_nummer}). Nur falls die Richter schon im Browser Ergebnisse erfassen "
-                       "(Termin im Web veröffentlicht): die bisherige Nummer behalten – dort werden die "
-                       "Ergebnisse über die Startnummer zugeordnet.")
+                       f"(bisher {alte_nummer}).")
+            if not self._im_web:
+                hinweis += (" Nur falls die Richter schon im Browser Ergebnisse erfassen (Termin im Web "
+                            f"veröffentlicht): {_WEB_REIHENFOLGE}")
         elif ausserhalb and self._hat_ergebnisse:
             hinweis = (f"Startnummer {alte_nummer} bleibt, weil schon Ergebnisse gespeichert sind; sie liegt "
                        f"außerhalb des Bereichs {bereich[0]}–{bereich[1]} für „{name}“.")
@@ -644,6 +698,14 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             hinweis = ""
         self.startnummer_hinweis.setText(hinweis)
         self._form_rechts.setRowVisible(self.startnummer_hinweis, bool(hinweis))
+
+    def _web_hinweis_nachfuehren(self, _text: str = "") -> None:
+        """Marco 23.12.2026: Steht der Termin im Web, sagt der Dialog bei jeder geänderten Prüfung, dass Ergebnisse
+        von dort nur bei gleicher Prüfung übernommen werden - auch wenn in der Datei noch keine stehen."""
+        gespeichert = self._gespeicherte_nummer_und_pruefung
+        zeigen = self._im_web and gespeichert is not None and self._gewaehlte_pruefung() != gespeichert[1]
+        self.web_hinweis.setText(f"{_WEB_NUR_GLEICHE_PRUEFUNG} Deshalb {_WEB_REIHENFOLGE}" if zeigen else "")
+        self._form_rechts.setRowVisible(self.web_hinweis, zeigen)
 
     def _hund_eingabe_merkmale(self) -> dict:
         """Die Angaben, an denen gleicher_hund einen Hund erkennt (Hundeführer, Rufname, Kennzeichnung)."""
@@ -867,6 +929,30 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         self.stufe.setFocus()
         return False
 
+    def _wechsel_mit_ergebnissen_pruefen(self, kuerzel: str, name: str) -> bool:
+        """Marco 23.12.2026: Wechsel der Prüfung eines schon bewerteten Teams nur nach Rückfrage mit Vorgabe „Nein“,
+        keine Sperre. Die Punkte bleiben gespeichert, gewertet wird aber nur, was zur neuen Prüfung gehört; die Frage
+        nennt die Folge nach dem gespeicherten Stand (_folge_des_wechsels)."""
+        if not self._hat_ergebnisse or self._gespeicherte_nummer_und_pruefung is None:
+            return True
+        if kuerzel == self._gespeicherte_nummer_und_pruefung[1]:
+            return True
+        bisher = _disziplinen(self._gespeicherte_nummer_und_pruefung[1])
+        neu = _disziplinen(kuerzel)
+        folge = _folge_des_wechsels(self._ergebnis_gespeichert or {}, bisher, neu, name, self._neue_po)
+        # Die Web-Kopie behält ihre Prüfung, db_sync übernimmt für abweichende Teilnehmer nichts. Beim Zurückwechseln
+        # stimmen beide wieder überein, deshalb kein „nicht mehr“.
+        web = f"{_WEB_NUR_GLEICHE_PRUEFUNG}\n\n" if self._im_web else ""
+        if _ja_nein(
+            self, "Schon bewertet",
+            "Für dieses Team sind schon Ergebnisse eingetragen. Sie bleiben gespeichert.\n\n"
+            f"{folge}\n\n{web}Prüfung trotzdem ändern?",
+        ):
+            return True
+        # Mit angebotenen Prüfungen ist „Art“ meist ausgeblendet, dann zurück zur Auswahl „Prüfung“.
+        (self.art if self.art.isVisible() else self.pruefung_auswahl).setFocus()
+        return False
+
     def _startnummer_frei_pruefen(self) -> bool:
         if self.startnummer_unbekannt.isChecked() or self.startnummer.value() not in self._vergebene_nummern:
             return True
@@ -1050,15 +1136,16 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         kuerzel = self._gewaehlte_pruefung()
         pruefung = pruefung_nach_kuerzel(kuerzel)
         name = pruefung.bezeichnung if pruefung else kuerzel
-        # Die Rückfragen ohne Eingabefehler (doppelte Meldung, Ummeldung) zuletzt: ein „Ja“ gefolgt von einer
-        # anderen gescheiterten Prüfung fragte sonst beim nächsten Speichern noch einmal (Verifikation 15.12. und
+        # Die Rückfragen ohne Eingabefehler (doppelte Meldung, Ummeldung, schon bewertet) zuletzt: ein „Ja“ gefolgt
+        # von einer anderen gescheiterten Prüfung fragte sonst beim nächsten Speichern noch einmal (Verifikation 15.12. und
         # 16.12.2026).
         if not (self._pruefung_angeboten_pruefen(kuerzel, name)
                 and self._startnummernbereich_pruefen(kuerzel, name)
                 and self._ed_gegenstaende_pruefen(kuerzel)
                 and self._gegenstand_zuordnung_pruefen()
                 and self._doppelte_meldung_pruefen(kuerzel, name)
-                and self._ummeldung_pruefen()):
+                and self._ummeldung_pruefen()
+                and self._wechsel_mit_ergebnissen_pruefen(kuerzel, name)):
             return
         if not _speichern_vor_dem_schliessen(self, self._speichern):
             return

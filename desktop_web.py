@@ -96,6 +96,13 @@ def zuordnung_vergessen(adresse: str, pfad: str) -> None:
     _einstellungen().remove(_zuordnung_schluessel(adresse, pfad))
 
 
+def im_web_veroeffentlicht(pfad: str | None) -> bool:
+    """Ob diese Termin-Datei von diesem Rechner aus auf dem eingestellten Server steht (gemerkte Zuordnung, ohne
+    Netzzugriff). Von einem anderen Rechner aus veröffentlicht oder die Datei seitdem verschoben: False."""
+    adresse = einstellungen_lesen().adresse
+    return bool(pfad and adresse and zuordnung_lesen(adresse, pfad))
+
+
 # --- Arbeit im Hintergrund -----------------------------------------------------------------------
 
 class _Abgebrochen(Exception):

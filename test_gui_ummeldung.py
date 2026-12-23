@@ -9,7 +9,11 @@ import pytest
 from PySide6.QtWidgets import QDialog, QMessageBox
 
 import desktop_dialoge_teilnehmer
+import desktop_web
+from db import DISZIPLIN_SPALTEN, eintragen_ergebnis, list_teilnehmer, setze_ergebnis_status
 from desktop_dialoge import TeilnehmerDialog
+from desktop_dialoge_teilnehmer import _folge_des_wechsels
+from desktop_teilnehmer import TeilnehmerTab
 from gui_hilfen import *  # noqa: F401,F403
 
 PRUEFUNG = datetime.date(2027, 3, 13)
@@ -126,8 +130,9 @@ def test_ummeldung_vergibt_freie_nummer_im_neuen_bereich_ohne_bereichsfrage(qtbo
     assert dialog.startnummer_hinweis.isVisible()
     assert dialog.startnummer_hinweis.text() == (
         "Neue Startnummer 23 aus dem Bereich 21–40 für „Trümmer LK 2“ (bisher 5). Nur falls die Richter schon im "
-        "Browser Ergebnisse erfassen (Termin im Web veröffentlicht): die bisherige Nummer behalten – dort werden die "
-        "Ergebnisse über die Startnummer zugeordnet.")
+        "Browser Ergebnisse erfassen (Termin im Web veröffentlicht): erst die Ergebnisse aus dem Web holen, dann die "
+        "Prüfung ändern und danach neu veröffentlichen. Bis dahin dürfen die Richter nichts eintragen.")
+    assert not dialog.web_hinweis.isVisible()
     dialog.stufe.setCurrentText("1")
     assert dialog.startnummer.value() == 5 and not dialog.startnummer_hinweis.isVisible()
     dialog.stufe.setCurrentText("2")
@@ -135,6 +140,53 @@ def test_ummeldung_vergibt_freie_nummer_im_neuen_bereich_ohne_bereichsfrage(qtbo
     dialog._pruefen_und_akzeptieren()
     assert fragen == [] and dialog.result() == QDialog.Accepted
     assert gespeichert[0].ergebnis().startnummer == 23
+
+
+@pytest.mark.parametrize("hat_ergebnisse", [False, True])
+def test_web_hinweis_bei_jedem_wechsel_eines_veroeffentlichten_termins(qtbot, conn, monkeypatch, hat_ergebnisse):
+    """Marco 23.12.2026: Der Hinweis kommt auch ohne Ergebnisse in der Datei (im Web können welche liegen), ersetzt
+    den „Nur falls“-Satz zur Nummer und verschwindet beim Zurückwechseln."""
+    _heute_setzen(monkeypatch, PRUEFUNG - datetime.timedelta(days=30))
+    dialog, _ = _ummelde_dialog(qtbot, conn, im_web=True, hat_ergebnisse=hat_ergebnisse)
+    assert not dialog.web_hinweis.isVisible()
+    dialog.stufe.setCurrentText("2")
+    assert dialog.web_hinweis.isVisible()
+    assert dialog.web_hinweis.text() == (
+        "Der Termin steht im Web: Ergebnisse dieses Teams werden von dort nur übernommen, wenn die Prüfung hier und "
+        "im Web dieselbe ist. Deshalb erst die Ergebnisse aus dem Web holen, dann die Prüfung ändern und danach neu "
+        "veröffentlichen. Bis dahin dürfen die Richter nichts eintragen.")
+    if not hat_ergebnisse:
+        assert dialog.startnummer_hinweis.text() == (
+            "Neue Startnummer 23 aus dem Bereich 21–40 für „Trümmer LK 2“ (bisher 5).")
+    dialog.stufe.setCurrentText("1")
+    assert not dialog.web_hinweis.isVisible()
+
+
+@pytest.mark.parametrize("feld, wert, zurueck", [("disziplin", "Flächensuche", "Trümmerfeld"), ("art", "DK", "ED"), ("stufe", "3", "1")])
+def test_web_hinweis_bei_jedem_einzelnen_feld_und_ohne_verschieben(qtbot, conn, monkeypatch, feld, wert, zurueck):
+    dialog, _ = _ummelde_dialog(qtbot, conn, bereiche={}, im_web=True)
+    vorher = dialog.disziplin.y()
+    getattr(dialog, feld).setCurrentText(wert)
+    dialog.layout().activate()
+    assert dialog.web_hinweis.isVisible()
+    assert dialog.web_hinweis.y() > dialog.disziplin.y() == vorher
+    getattr(dialog, feld).setCurrentText(zurueck)
+    assert not dialog.web_hinweis.isVisible()
+
+
+def test_neuer_teilnehmer_ohne_web_hinweis(qtbot):
+    dialog = TeilnehmerDialog(stichtag=PRUEFUNG.isoformat(), im_web=True)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.stufe.setCurrentText("2")
+    assert not dialog.web_hinweis.isVisible()
+
+
+def test_web_hinweis_auch_ohne_startnummer(qtbot, conn, monkeypatch):
+    dialog, _ = _ummelde_dialog(qtbot, conn, im_web=True)
+    dialog.startnummer_unbekannt.setChecked(True)
+    dialog.stufe.setCurrentText("2")
+    assert dialog.web_hinweis.isVisible() and not dialog.startnummer_hinweis.isVisible()
 
 
 def test_ummeldung_mit_ergebnissen_behaelt_die_nummer(qtbot, conn, monkeypatch):
@@ -209,3 +261,130 @@ def test_ummeldung_ohne_startnummer_bleibt_ohne(qtbot, conn, monkeypatch):
 
 def test_heute_ist_das_echte_tagesdatum():
     assert desktop_dialoge_teilnehmer._heute() == datetime.date.today()
+
+
+T, F, B = "Trümmerfeld", "Flächensuche", "Behältnisstrecke"
+ANFANG = "Für dieses Team sind schon Ergebnisse eingetragen. Sie bleiben gespeichert.\n\n"
+ENDE = "\n\nPrüfung trotzdem ändern?"
+
+
+def _bearbeiten_im_reiter(qtbot, conn, monkeypatch, aendern, antwort, bewertet=(), status=None, art="DK", disziplin=None,
+                          pfad=None):
+    """Der ganze Weg über den Reiter „Teilnehmer“: Team in LK 1 anlegen, bewerten, bearbeiten, speichern.
+    Liefert (Texte der Fragen, Dialog, gespeicherter Teilnehmer)."""
+    _heute_setzen(monkeypatch, PRUEFUNG - datetime.timedelta(days=30))
+    teilnehmer_id = _teilnehmer_anlegen(conn, art=art, stufe=1, disziplin=disziplin)
+    for d in bewertet:
+        eintragen_ergebnis(conn, teilnehmer_id, d, 50, 35)
+    if status:
+        setze_ergebnis_status(conn, teilnehmer_id, **status)
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.tabelle.selectRow(0)
+    fragen, dialoge = [], []
+
+    def ausfuehren(dialog):
+        dialoge.append(dialog)
+        dialog.show()
+        aendern(dialog)
+        texte = rueckfragen_sammeln(monkeypatch, antwort, merke="text")
+        dialog._pruefen_und_akzeptieren()
+        fragen.extend(texte)
+        return dialog.result()
+
+    monkeypatch.setattr("desktop_teilnehmer._ausfuehren", ausfuehren)
+    tab._teilnehmer_bearbeiten()
+    return fragen, dialoge[0], list_teilnehmer(conn)[0]
+
+
+def _pruefung(art, stufe, disziplin=None):
+    def setzen(dialog):
+        dialog.art.setCurrentText(art)
+        dialog.stufe.setCurrentText(str(stufe))
+        if disziplin:
+            dialog.disziplin.setCurrentText(disziplin)
+    return setzen
+
+
+def _nicht_fertig(name, fehlt):
+    return f"Für „{name}“ fehlen noch Punkte: {fehlt}. Bis dahin gilt das Team als nicht fertig bewertet."
+
+
+@pytest.mark.parametrize("vorher, bewertet, status, nachher, folge", [
+    (("DK", None), (T, F, B), None, ("ED", 1, T), f"Für „Trümmer LK 1“ zählt nicht mehr: {F}, {B}."),
+    (("DK", None), (F,), None, ("ED", 1, T),
+     f"Für „Trümmer LK 1“ zählt nicht mehr: {F}. " + _nicht_fertig("Trümmer LK 1", T)),
+    (("ED", T), (T,), None, ("ED", 1, F),
+     f"Für „Fläche LK 1“ zählt nicht mehr: {T}. " + _nicht_fertig("Fläche LK 1", F)),
+    (("ED", T), (T,), None, ("ED", 2, T), "Sie zählen dann für „Trümmer LK 2“."),
+    (("ED", T), (T,), None, ("DK", 1, None), _nicht_fertig("DK LK 1", f"{F}, {B}")),
+    (("DK", None), (), {"disqualifiziert": True, "abbruch": False}, ("ED", 1, T), "Die Disqualifikation gilt auch für „Trümmer LK 1“."),
+    (("DK", None), (T, F), {"disqualifiziert": True, "abbruch": False}, ("ED", 1, T),
+     "Die Disqualifikation gilt auch für „Trümmer LK 1“."),
+    # Punkte aus einer noch früheren Prüfung (Fläche) zählten schon vorher nicht.
+    (("ED", T), (T, F), None, ("ED", 2, T), "Sie zählen dann für „Trümmer LK 2“."),
+    (("ED", T), (T,), {"disqualifiziert": False, "abbruch": True}, ("ED", 1, F),
+     "Der Abbruch gilt auch für „Fläche LK 1“."),
+])
+def test_wechsel_der_pruefung_eines_bewerteten_teams_fragt(
+        qtbot, conn, monkeypatch, vorher, bewertet, status, nachher, folge):
+    """Marco 23.12.2026: Rückfrage mit der wirklichen Folge; „Nein“ speichert nicht."""
+    fragen, dialog, gespeichert = _bearbeiten_im_reiter(
+        qtbot, conn, monkeypatch, _pruefung(*nachher), QMessageBox.No, bewertet, status, *vorher)
+    assert fragen == [ANFANG + folge + ENDE]
+    assert (gespeichert["art"], gespeichert["disziplin"]) == vorher and dialog.isVisible()
+    qtbot.waitUntil(dialog.art.hasFocus, timeout=WARTEZEIT_MS)
+
+
+def test_wechsel_eines_bewerteten_teams_mit_ja_und_vorgabe_nein(qtbot, conn, monkeypatch):
+    _fragen, dialog, gespeichert = _bearbeiten_im_reiter(
+        qtbot, conn, monkeypatch, _pruefung("ED", 1, T), QMessageBox.Yes, (T, F, B))
+    assert (gespeichert["art"], gespeichert["disziplin"]) == ("ED", T)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel_vorgabe")
+    dialog._pruefen_und_akzeptieren()
+    assert fragen == [("Schon bewertet", QMessageBox.No)]
+
+
+@pytest.mark.parametrize("bewertet, aendern", [
+    ((), _pruefung("ED", 1, T)),
+    ((T, F, B), lambda dialog: dialog.verein.setText("Anderer Verein")),
+])
+def test_ohne_ergebnisse_oder_ohne_wechsel_keine_frage(qtbot, conn, monkeypatch, bewertet, aendern):
+    fragen, dialog, _ = _bearbeiten_im_reiter(qtbot, conn, monkeypatch, aendern, QMessageBox.No, bewertet)
+    assert fragen == [] and dialog.result() == QDialog.Accepted
+
+
+def test_auswahl_pruefung_bestimmt_text_und_bekommt_nach_nein_den_fokus(qtbot, conn, monkeypatch):
+    """Mit angebotenen Prüfungen ist „Art“ ausgeblendet - der Fokus geht auf die Auswahl „Prüfung“."""
+    _heute_setzen(monkeypatch, PRUEFUNG - datetime.timedelta(days=30))
+    dialog, gespeichert = _ummelde_dialog(qtbot, conn, bereiche={}, vergeben=(), hat_ergebnisse=True,
+                                          angebotene={"ED1-Trümmerfeld", "ED2-Flächensuche"})
+    dialog.pruefung_auswahl.setCurrentIndex(dialog.pruefung_auswahl.findData("ED2-Flächensuche"))
+    dialog.verein.setFocus()
+    texte = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="text")
+    dialog._pruefen_und_akzeptieren()
+    assert gespeichert == []
+    assert texte == [ANFANG + _nicht_fertig("Fläche LK 2", F) + ENDE]
+    qtbot.waitUntil(dialog.pruefung_auswahl.hasFocus, timeout=WARTEZEIT_MS)
+
+
+@pytest.mark.parametrize("neue_po, grund, zaehlte_vorher", [
+    (False, None, False), (False, "krankheit", True), (True, None, True)])
+def test_folge_bei_abbruch_nennt_nur_was_vorher_zaehlte(neue_po, grund, zaehlte_vorher):
+    zeile = {"abbruch": 1, "abbruch_grund": grund} | {s: 30 for s in DISZIPLIN_SPALTEN[T]}
+    folge = _folge_des_wechsels(zeile, [T], [F], "Fläche LK 1", neue_po)
+    assert ("zählt nicht mehr" in folge) is zaehlte_vorher
+
+
+@pytest.mark.parametrize("veroeffentlicht", [True, False])
+def test_rueckfrage_nennt_folge_fuer_web_ergebnisse(qtbot, conn, monkeypatch, tmp_path, veroeffentlicht):
+    """Marco 23.12.2026: Der Zusatz erscheint nur für eine von hier aus veröffentlichte Termin-Datei."""
+    adresse, pfad = "https://shs.example.org", str(tmp_path / "termin.sqlite")
+    desktop_web.einstellungen_speichern(desktop_web.WebEinstellungen(adresse, "admin", "ab"))
+    desktop_web.zuordnung_speichern(adresse, pfad if veroeffentlicht else str(tmp_path / "anderer.sqlite"), "termin_1")
+    fragen, _dialog, _ = _bearbeiten_im_reiter(
+        qtbot, conn, monkeypatch, _pruefung("ED", 1, T), QMessageBox.No, (T, F, B), pfad=pfad)
+    web = ("Der Termin steht im Web: Ergebnisse dieses Teams werden von dort nur übernommen, wenn die Prüfung hier "
+           "und im Web dieselbe ist.\n\n" if veroeffentlicht else "")
+    assert fragen == [ANFANG + f"Für „Trümmer LK 1“ zählt nicht mehr: {F}, {B}.\n\n{web}Prüfung trotzdem ändern?"]

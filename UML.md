@@ -299,6 +299,7 @@ classDiagram
     DatensicherungTab ..> SicherungErstellenDialog
     DatensicherungTab ..> ErgebnisseSicherungDialog : Ergebnisse aus Kopie
     DatensicherungTab ..> desktop_web : Web-Knöpfe
+    TeilnehmerTab ..> desktop_web : im Web veröffentlicht?
     HauptFenster ..> DatensicherungTab : Signal ergebnisse_aus_web_uebernommen → Reiter neu laden
     desktop_web ..> WebVerbindungsDialog
     desktop_web ..> WebBerichtDialog
@@ -464,7 +465,7 @@ sequenceDiagram
         N->>T: „Neu…“ / Doppelklick
         T->>DL: TeilnehmerDialog
         N->>DL: Daten eingeben
-        DL-->>N: Rückfrage bei doppelter Meldung oder später Ummeldung
+        DL-->>N: Rückfrage bei doppelter Meldung, später Ummeldung oder schon bewertetem Team
         DL->>D: add_teilnehmer / update_teilnehmer
         D-->>DL: Startnummer doppelt? → Fehler im Klartext
     else CSV oder OMA-Meldeliste

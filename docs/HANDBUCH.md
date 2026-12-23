@@ -542,7 +542,16 @@ spätestens 6 Tage vor der Prüfung anzuzeigen. Ändert man bei einem vorhandene
 später (auch am Prüfungstag), fragt das Programm beim Speichern „Ummeldung zu spät“ nach: „Ummeldung weniger als
 6 Tage vor der Prüfung (PO 6.1). Ob sie noch angenommen wird, entscheidet die Prüfungsleitung. Trotzdem ändern?“
 „Nein“ (Vorgabe) führt zurück in die Maske. Ein Wechsel von Art oder Disziplin bei gleicher Leistungsklasse und neu angelegte
-Teilnehmer lösen keine Rückfrage aus.
+Teilnehmer lösen diese Rückfrage nicht aus.
+
+**Prüfung ändern, wenn schon Ergebnisse eingetragen sind:** Dann fragt das Programm beim Speichern „Schon bewertet“ nach.
+Die eingetragenen Punkte bleiben gespeichert, gewertet wird aber nur, was zur neuen Prüfung gehört. Wird zum Beispiel aus
+einem Dreikampf eine Trümmersuche, zählt nur noch das Trümmerfeld. Fehlen für die neue Prüfung noch Punkte, gilt das
+Team bis dahin als nicht fertig bewertet; eine Disqualifikation oder ein Abbruch bleibt bestehen. Die Frage nennt die
+Folge für das jeweilige Team. Hast du den Termin von diesem Rechner aus ins Web gestellt, steht dort auch, dass
+Ergebnisse dieses Teams aus dem Web nur übernommen werden, wenn die Prüfung hier und im Web dieselbe ist. Diesen Hinweis
+zeigt die Maske schon, sobald du die Prüfung änderst, auch wenn hier noch keine Ergebnisse stehen. „Nein“
+(Vorgabe) führt zurück in die Maske.
 
 ### Startnummern vergeben
 
@@ -568,7 +577,8 @@ Willst du **alle** Nummern neu vergeben, etwa nach geänderten Bereichen, klicks
 auf **„Alle Startnummern zurücksetzen…“** und dann auf „Fehlende Startnummern vergeben…“.
 Das solltest du nur vor der Prüfung tun: Der Zeitplan richtet sich nach den Startnummern.
 Ist der Termin schon im Web veröffentlicht, werden die dort erfassten Ergebnisse beim
-Zurückholen über die Startnummer zugeordnet – dann nicht mehr umnummerieren.
+Zurückholen über die Startnummer zugeordnet – dann nicht mehr umnummerieren, außer du holst die
+Ergebnisse vorher und veröffentlichst danach neu.
 
 Ist im **„Filter Art/LK“** eine Prüfung gewählt, wirken beide Knöpfe nur auf diese Prüfung,
 z. B. nur auf „Trümmer LK 1“. Rückfrage und Meldung nennen die Prüfung dann
@@ -603,9 +613,12 @@ stattdessen die bestehende Meldung zu bearbeiten.
 **Ummeldung und Startnummer:** Wechselt ein Teilnehmer beim Bearbeiten in eine andere Prüfung und passt seine
 bisherige Startnummer nicht in deren Bereich, bekommt er die kleinste freie Nummer aus diesem Bereich (nur solange im
 Feld noch die bisherige Nummer steht; eine von Hand eingetragene bleibt). Der Dialog zeigt die neue Nummer an („Neue
-Startnummer … (bisher …)“). Nur falls die Richter schon im Browser Ergebnisse erfassen (Termin im Web
-veröffentlicht), behalte die bisherige Nummer, denn dort erfasste Ergebnisse werden über die Startnummer zugeordnet;
-der Dialog sagt das ebenso. Hat der Teilnehmer schon gespeicherte Ergebnisse, bleibt
+Startnummer … (bisher …)“). Erfassen die Richter schon im Browser (Termin im Web veröffentlicht),
+halte die Reihenfolge ein: erst die Ergebnisse aus dem Web holen, dann die Prüfung ändern und danach neu
+veröffentlichen. Denn Ergebnisse aus dem Web werden nur übernommen, wenn Startnummer und Prüfung hier und im Web gleich
+sind; der Dialog sagt das ebenso. **Sag den Richtern vor dem Holen, dass sie nichts
+mehr eintragen, bis der neue Termin im Web steht**, sonst fehlen diese Eintragungen ohne Meldung. Beim erneuten
+Veröffentlichen entsteht auf dem Server ein zweiter Termin, in dem sie danach weiterarbeiten. Hat der Teilnehmer schon gespeicherte Ergebnisse, bleibt
 seine Nummer stehen, und der Dialog sagt das. Kommt eine Ummeldung als neue Zeile einer Liste oder als neues
 Anmeldeformular, nennt die Meldung nach dem Einlesen sie als mögliche Ummeldung oder doppelte Meldung – dann erst die
 neu eingelesene Meldung löschen und danach die alte auf die neue Prüfung ändern. So bleibt „bezahlt“ erhalten; für die
@@ -1738,7 +1751,7 @@ Das Programm fragt dann beim ersten Veröffentlichen oder Zurückholen danach.
    übernommen wurden (eine Behältnis-Angabe, die nach einer Umstufung nicht mehr zur Leistungsklasse
    passt, wird verworfen und genannt), und nur dann,
    wenn es vorkam: welche Teilnehmer übersprungen, nicht gefunden oder **nicht übernommen** wurden
-   (anderer Name oder Hund unter derselben Startnummer) und welche Disziplinen im Web leer, in der
+   (anderer Name, anderer Hund oder andere Prüfung unter derselben Startnummer) und welche Disziplinen im Web leer, in der
    Datei aber gefüllt waren (der Wert der Datei bleibt dann erhalten). In der Rückfrage steht der
    Servertermin mit Verein, Ort und Datum.
 
