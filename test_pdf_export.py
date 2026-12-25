@@ -1634,7 +1634,7 @@ class TestPdfExport(unittest.TestCase):
             vereins_nr="19010", pruefungsnummer="P-2026-04",
             wertungsrichter_1="A. Muster", wertungsrichter_2="B. Beispiel",
             wertungsrichter_3="C. Vorbild", wertungsrichter_4="D. Vorlage", wertungsrichter_5="E. Original",
-            pruefungsleiter="Katja Bruver",
+            pruefungsleiter="Petra Beispiel",
         )
         a = add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="A", vorname="A", rufname_hund="H", art="ED", stufe=1,
@@ -1656,7 +1656,7 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("C. Vorbild", text)
         self.assertIn("D. Vorlage", text)
         self.assertIn("E. Original", text)
-        self.assertIn("Katja Bruver", text)
+        self.assertIn("Petra Beispiel", text)
         self.assertIn("Samstag, 19. September 2026", text)
         # Prädikat-Matrix: Spaltenüberschriften und die Zeile für den erreichten Wert.
         # Nutzerwunsch (21.09., "Kosmetik"): die Spalten wurden verbreitert und die

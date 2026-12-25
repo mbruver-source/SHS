@@ -488,7 +488,7 @@ class TestDatenbank(unittest.TestCase):
             vereins_nr="19010", pruefungsnummer="P-2026-04",
             wertungsrichter_1="A. Muster", wertungsrichter_2="B. Beispiel",
             wertungsrichter_3="C. Vorbild", wertungsrichter_4="D. Vorlage", wertungsrichter_5="E. Original",
-            pruefungsleiter="Katja Bruver",
+            pruefungsleiter="Petra Beispiel",
         )
         v = get_veranstaltung(self.conn)
         self.assertEqual(v["vereins_nr"], "19010")
@@ -498,7 +498,7 @@ class TestDatenbank(unittest.TestCase):
         self.assertEqual(v["wertungsrichter_3"], "C. Vorbild")
         self.assertEqual(v["wertungsrichter_4"], "D. Vorlage")
         self.assertEqual(v["wertungsrichter_5"], "E. Original")
-        self.assertEqual(v["pruefungsleiter"], "Katja Bruver")
+        self.assertEqual(v["pruefungsleiter"], "Petra Beispiel")
 
     def test_pruefungsgebuehr_je_art_ed_und_dk(self):
         # Ohne hinterlegte Gebühren liefert pruefungsgebuehr_fuer_art None statt zu fehlen.
