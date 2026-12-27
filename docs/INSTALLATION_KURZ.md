@@ -7,7 +7,7 @@ Kaputt machen kannst du dabei nichts.
 
 ## Schritt 1: Download-Seite öffnen
 
-Am einfachsten über die Website des Programms, **mbruver-source.github.io/SHS**: Dort oben auf
+Am einfachsten über die Website des Programms, **shs-pruefungsprogramm.de**: Dort oben auf
 den Knopf **„Aktuelle Version herunterladen“** klicken. Oder im Browser direkt die Adresse
 **github.com/mbruver-source/SHS/releases/latest** eingeben.
 Auf der Seite nach unten scrollen bis zum Kasten **„Assets“** (das heißt: Dateien zum

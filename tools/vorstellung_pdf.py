@@ -38,7 +38,7 @@ GRAU = Color(110 / 255, 114 / 255, 118 / 255)
 TEXT = Color(30 / 255, 32 / 255, 34 / 255)
 HELLTEXT = Color(205 / 255, 209 / 255, 212 / 255)
 
-SEITE = "https://mbruver-source.github.io/SHS/"
+SEITE = "https://shs-pruefungsprogramm.de/"
 RELEASE = "https://github.com/mbruver-source/SHS/releases/latest"
 REPO_URL = "https://github.com/mbruver-source/SHS"
 
@@ -132,7 +132,7 @@ class Folien:
         self.rechteck(0, 70, B, 4, GELB)
         self.symbol(32, 12, 46)
         self.text(96, 46, titel, "F", 24, white)
-        fuss = "SHS-Prüfungsprogramm  ·  https://mbruver-source.github.io/SHS/"
+        fuss = "SHS-Prüfungsprogramm  ·  https://shs-pruefungsprogramm.de/"
         self.text(30, 524, fuss, groesse=9, farbe=GRAU)
         self.link(30, 512, 300, 16, SEITE)
         self.text(930, 524, f"{self.nr} / {SEITEN}", groesse=9, farbe=GRAU, rechts=True)
@@ -166,7 +166,7 @@ def erzeuge(ziel: Path) -> Path:
     f.rechteck(70, 430, 400, 50, GELB, radius=6)
     f.text(92, 461, "Zur Programmseite  »", "F", 18, DUNKEL)
     f.link(70, 430, 400, 50, SEITE)
-    f.text(70, 500, "https://mbruver-source.github.io/SHS/", groesse=10.5, farbe=HELLTEXT)
+    f.text(70, 500, "https://shs-pruefungsprogramm.de/", groesse=10.5, farbe=HELLTEXT)
     f.link(70, 488, 330, 16, SEITE)
     f.text(920, 510, f"Stand: Dezember 2026 · aktuelle Version {VERSION}", groesse=9.5, farbe=HELLTEXT,
            rechts=True)
@@ -259,26 +259,26 @@ def erzeuge(ziel: Path) -> Path:
                  abstand=22.5, groesse=12)
     f.bild(BILDER / "handbuch_smartscreen_2.png", 600, 100, 300)
     f.linkblock(600, 412, "Kurzanleitung Installation (PDF)", SEITE + "INSTALLATION_KURZ.pdf",
-                "mbruver-source.github.io/SHS/INSTALLATION_KURZ.pdf")
+                "shs-pruefungsprogramm.de/INSTALLATION_KURZ.pdf")
 
     # 6 Anleitungen
     f.neue_seite("Anleitungen und Hilfe")
     links = [
-        ("Programmseite", SEITE, "mbruver-source.github.io/SHS/", "Überblick, Screenshots, Download"),
-        ("Benutzerhandbuch (online)", SEITE + "handbuch.html", "mbruver-source.github.io/SHS/handbuch.html",
+        ("Programmseite", SEITE, "shs-pruefungsprogramm.de/", "Überblick, Screenshots, Download"),
+        ("Benutzerhandbuch (online)", SEITE + "handbuch.html", "shs-pruefungsprogramm.de/handbuch.html",
          "Alle Funktionen Schritt für Schritt"),
-        ("Benutzerhandbuch (PDF)", SEITE + "HANDBUCH.pdf", "mbruver-source.github.io/SHS/HANDBUCH.pdf",
+        ("Benutzerhandbuch (PDF)", SEITE + "HANDBUCH.pdf", "shs-pruefungsprogramm.de/HANDBUCH.pdf",
          "Zum Ausdrucken oder Offline-Lesen"),
         ("Kurzanleitung Installation (PDF)", SEITE + "INSTALLATION_KURZ.pdf",
-         "mbruver-source.github.io/SHS/INSTALLATION_KURZ.pdf", "Download und Installation auf einen Blick"),
+         "shs-pruefungsprogramm.de/INSTALLATION_KURZ.pdf", "Download und Installation auf einen Blick"),
         ("Neue Prüfungsordnung ab 01.01.2027", SEITE + "handbuch.html#neue-prüfungsordnung-ab-01012027",
          "Benutzerhandbuch, Übersichtsabschnitt", "Was sich ändert, Gründe, Abzüge"),
-        ("Umstieg von der LibreOffice-Datei", SEITE + "umstieg.html", "mbruver-source.github.io/SHS/umstieg.html",
+        ("Umstieg von der LibreOffice-Datei", SEITE + "umstieg.html", "shs-pruefungsprogramm.de/umstieg.html",
          "So übernehmen Sie Ihre bisherigen Daten"),
-        ("Behältnisse", SEITE + "behaeltnisse/", "mbruver-source.github.io/SHS/behaeltnisse/",
+        ("Behältnisse", SEITE + "behaeltnisse/", "shs-pruefungsprogramm.de/behaeltnisse/",
          "Übersicht der Behältnisse"),
         ("Beispiel-Teilnehmerliste (CSV)", SEITE + "beispiel_teilnehmer.csv",
-         "mbruver-source.github.io/SHS/beispiel_teilnehmer.csv", "Vorlage für den Import"),
+         "shs-pruefungsprogramm.de/beispiel_teilnehmer.csv", "Vorlage für den Import"),
         ("Einrichtung der Web-Version", REPO_URL + "/blob/main/README_CONTAINER.md",
          "github.com/mbruver-source/SHS/blob/main/README_CONTAINER.md", "Für technisch Versierte"),
     ]

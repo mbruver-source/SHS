@@ -228,7 +228,7 @@ für den optionalen Formular-Import per KI und für die optionale Web-Version.
 **Kurz für Einsteiger (Windows):**
 
 1. Die [Download-Seite](https://github.com/mbruver-source/SHS/releases/latest) öffnen (oder auf der
-   [Website](https://mbruver-source.github.io/SHS/) auf **„Aktuelle Version herunterladen“** klicken)
+   [Website](https://shs-pruefungsprogramm.de/) auf **„Aktuelle Version herunterladen“** klicken)
    und nach unten bis zum Kasten **„Assets“** (= Dateien zum Herunterladen) scrollen.
 2. Dort `SHS-Pruefungsprogramm-Setup-X.Y.Z.exe` anklicken. Die anderen Dateien (Mac, Linux,
    „Source code“) brauchst du nicht.
@@ -914,7 +914,7 @@ Windows-Kodierung (wie von Excel gespeichert) werden erkannt.
 Um das Programm vor dem ersten echten Termin gefahrlos zu testen, gibt es eine Beispieldatei
 mit 20 frei erfundenen Teilnehmern (Einzeldisziplin in allen Leistungsklassen und Disziplinen
 sowie Dreikampf):
-[beispiel_teilnehmer.csv](https://mbruver-source.github.io/SHS/beispiel_teilnehmer.csv)
+[beispiel_teilnehmer.csv](https://shs-pruefungsprogramm.de/beispiel_teilnehmer.csv)
 (im Browser ggf. mit Rechtsklick → „Ziel speichern unter…“ herunterladen).
 
 1. Einen neuen Test-Termin anlegen (siehe [Kapitel 3](#3-termine)) und dabei alle

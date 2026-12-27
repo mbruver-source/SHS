@@ -13,7 +13,7 @@ Fassung vom 01.07.2022 (wie in der LibreOffice-Datei), ab 01.01.2027 nach der ne
 richtet sich dabei nach dem Prüfungsdatum des Termins.
 **Du nutzt bisher die LibreOffice-Datei?** → [Umstiegsanleitung](docs/UMSTIEG.md)
 
-🌐 **Website mit Handbuch:** [mbruver-source.github.io/SHS](https://mbruver-source.github.io/SHS/)
+🌐 **Website mit Handbuch:** [shs-pruefungsprogramm.de](https://shs-pruefungsprogramm.de/)
 
 ![Ergebniserfassung: Punkte je Disziplin eintragen, ungespeicherte Zeilen sind gelb markiert](docs/bilder/ergebniserfassung.png)
 

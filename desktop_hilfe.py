@@ -133,7 +133,7 @@ erzeugte CSV-Datei mit "Teilnehmerliste einlesen (Excel/CSV)…" einlesen. Jede 
 Gegenstände und Bezahlt-Status); fehlerhafte Zeilen werden mit Grund aufgelistet und
 übersprungen. Achtung Datenschutz: Die Formulare gehen dabei an den gewählten KI-Anbieter.</p>
 <p>Zum Ausprobieren gibt es eine Beispieldatei mit 20 erfundenen Teilnehmern auf der
-Projektseite: https://mbruver-source.github.io/SHS/beispiel_teilnehmer.csv (danach im Reiter
+Projektseite: https://shs-pruefungsprogramm.de/beispiel_teilnehmer.csv (danach im Reiter
 "Teilnehmer" die Startnummern vergeben).</p>
 
 <h3>Reiter "Zeitplan"</h3>
