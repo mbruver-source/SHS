@@ -95,7 +95,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: $GROESSE_KB
 Depends: libc6 (>= 2.35), libglib2.0-0, libgl1, libegl1, libopengl0, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libdbus-1-3, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1
-Maintainer: Marco <m.bruver@gmail.com>
+Maintainer: Marco <kontakt@shs-pruefungsprogramm.de>
 Homepage: https://shs-pruefungsprogramm.de/
 Description: SHS-Prüfungsprogramm (Vorschau)
  Verwaltung von Spürhundsport-Prüfungen: Teilnehmer, Zeitplan, Ergebnisse,

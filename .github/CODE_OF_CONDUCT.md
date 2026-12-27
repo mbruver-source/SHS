@@ -21,4 +21,4 @@ werden, bei wiederholten Verstößen auch mit Ausschluss vom Projekt. Das entsch
 Maintainer ([mbruver-source](https://github.com/mbruver-source)).
 
 Wenn dich etwas stört oder du einen Verstoß melden möchtest, schreib bitte eine E-Mail an
-[m.bruver@gmail.com](mailto:m.bruver@gmail.com). Die Meldung wird vertraulich behandelt.
+[kontakt@shs-pruefungsprogramm.de](mailto:kontakt@shs-pruefungsprogramm.de). Die Meldung wird vertraulich behandelt.

@@ -81,5 +81,5 @@ Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ## Kontakt
 
-Marco – [m.bruver@gmail.com](mailto:m.bruver@gmail.com) – GitHub:
+Marco – [kontakt@shs-pruefungsprogramm.de](mailto:kontakt@shs-pruefungsprogramm.de) – GitHub:
 [mbruver-source](https://github.com/mbruver-source)
