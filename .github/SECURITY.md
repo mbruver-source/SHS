@@ -19,7 +19,7 @@ werden können, bevor eine Korrektur verfügbar ist.
 1. **Bevorzugt:** über GitHub im Reiter
    [**Security → „Report a vulnerability“**](https://github.com/mbruver-source/SHS/security/advisories/new).
    Die Meldung ist nur für dich und den Maintainer sichtbar.
-2. **Alternativ:** per E-Mail an [m.bruver@gmail.com](mailto:m.bruver@gmail.com) mit dem
+2. **Alternativ:** per E-Mail an [kontakt@shs-pruefungsprogramm.de](mailto:kontakt@shs-pruefungsprogramm.de) mit dem
    Betreff „SHS Sicherheit“.
 
 Hilfreich sind:
