@@ -14,6 +14,9 @@ Von Marco nach seiner Abnahme angefordert. Enthält alles, was unten seit dem 23
 - **Bilder:** alle Programm- und Web-Bilder und das Anmeldeformular neu, `handbuch_einstellungen_menue.png` entfernt (Menü gibt es
   nicht mehr). `HANDBUCH.pdf` und `INSTALLATION_KURZ.pdf` unter Windows neu erzeugt.
 - **Handbuch und Website** nennen für Prüfungen ab 2027 jetzt mindestens 1.0.67, wegen der Disqualifikation über mehrere Hunde.
+- **Tests:** kompletter Lauf auf genau diesem Stand grün, alle Datentests und alle 33 Dateien der Oberflächentests, dazu `test_altversionen`
+  mit den neuen Altdaten. Gegen echtes PostgreSQL am selben Tag kurz vorher, sonst in der CI.
+- **Quellcode-Spiegel** nachgezogen, Byte-Abgleich ohne Abweichung.
 - **Nach dem Release prüfen:** Laden der Web-Version aus dem Internet, Installation von WSL und Podman auf einem zweiten Rechner,
   EXE-Selbsttest.
 
