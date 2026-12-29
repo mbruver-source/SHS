@@ -11,13 +11,17 @@ from dataclasses import dataclass
 from typing import Callable
 
 import shiboken6
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QKeySequence, QPainter, QPalette, QPen, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +38,8 @@ class DemoSchritt:
     #: Liefert beim Betreten des Schritts die einzelnen Teilaktionen, die nacheinander
     #: (mit kurzer Pause, damit man zusehen kann) ausgeführt werden.
     aktionen: Callable[[], list[Callable[[], None]]] | None = None
+    #: So lang kann der Hinweis dieses Schritts werden (für DemoPanel.breite_festlegen).
+    hinweis_muster: str = ""
 
 
 def _lebt(objekt) -> bool:
@@ -96,31 +102,79 @@ class DemoMarkierung(QWidget):
         self.deleteLater()
 
 
+class _TextBereich(QScrollArea):
+    """Rollfläche um den Erklärtext: so hoch wie der Text, höchstens aber `grenze`. Erst dann lässt sie sich rollen
+    und bekommt einen Tab-Halt."""
+
+    def __init__(self, label: QLabel):
+        super().__init__()
+        self.setObjectName("ansichtBereich")  # ohne eigenen Grund und Rahmen
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setWidgetResizable(True)
+        self.setWidget(label)
+        self.setAccessibleName("Erklärung")
+        self.setFocusPolicy(Qt.NoFocus)
+        regel = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        regel.setHeightForWidth(True)
+        self.setSizePolicy(regel)
+        self._grenze: int | None = None
+
+    def begrenzen(self, grenze: int | None) -> None:
+        self._grenze = grenze
+        self.setFocusPolicy(Qt.NoFocus if grenze is None else Qt.TabFocus)
+        # Ohne Grenze passt der Text ganz. Ein noch sichtbarer Rollbalken nähme ihm sonst Breite, bräche ihn um eine Zeile
+        # länger um und bliebe deshalb stehen.
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff if grenze is None else Qt.ScrollBarAsNeeded)
+        self.updateGeometry()  # auch ohne neue Grenze: Von einem neuen Text im Label erfährt das äußere Layout sonst nichts
+
+    def texthoehe(self, breite: int) -> int:
+        return self.widget().heightForWidth(breite)
+
+    def heightForWidth(self, breite: int) -> int:  # type: ignore[override]  # noqa: N802
+        hoehe = self.texthoehe(breite)
+        return hoehe if self._grenze is None else min(hoehe, self._grenze)
+
+    def sizeHint(self) -> QSize:  # type: ignore[override]  # noqa: N802
+        wunsch = self.widget().sizeHint()
+        return QSize(wunsch.width(), self.heightForWidth(wunsch.width()))
+
+    def minimumSizeHint(self) -> QSize:  # type: ignore[override]  # noqa: N802
+        return QSize(self.widget().minimumSizeHint().width(), self.fontMetrics().lineSpacing())
+
+
 class DemoPanel(QWidget):
     """Nicht-modales Erklärfenster der Demo: Schritt-Zähler, Überschrift, Erklärung und
     die Knöpfe „Weiter“/„Beenden“ (optional ein Zusatzknopf, z. B. „PDF öffnen“). Alle
     Texte als reiner Text (S-1: nie als HTML deuten)."""
 
     _STARTBREITE = 480
-    # Längste Beschriftung des Zusatzknopfs in der Demo (desktop_demo_schritte.py, extra()).
-    _LAENGSTER_ZUSATZKNOPF = "Neue PO vorführen"
+    #: Zusatzknöpfe der Demo (desktop_demo_schritte.py, extra()) und ob dabei „Vorheriger Text“/„Schritt zurück“
+    #: daneben steht.
+    _ZUSATZKNOEPFE = (("Neue PO vorführen", False), ("PDFs öffnen", True))
+
+    #: Abstand zum linken und unteren Bildschirmrand.
+    _RAND = 24
+    #: So viele Zeilen der Erklärung sind immer zu sehen, auch über `hoehe_begrenzen` hinaus.
+    _ZEILEN_MINDESTENS = 4
 
     def _startbreite(self) -> int:
-        """So breit, dass die Knopfzeile auch mit „Vorheriger Text“ und dem Zusatzknopf
-        hineinpasst: Dann muss das Fenster mitten in der Demo nicht breiter werden (seit der
-        Programmschrift in 1.0.63 reichten 480 px dafür nicht mehr, CI 21.11.2026). Höchstens
-        so breit wie der Bildschirm abzüglich der Ränder von _ecke."""
+        """So breit, dass die Knopfzeile in jedem Schritt hineinpasst: Dann muss das Fenster mitten in der Demo
+        nicht breiter werden (seit der Programmschrift in 1.0.63 reichten 480 px dafür nicht mehr, CI
+        21.11.2026). Höchstens so breit wie der Bildschirm abzüglich der Ränder."""
         vorher = (self.extra_btn.text(), self.extra_btn.isHidden(), self.zurueck_btn.isHidden())
-        self.extra_btn.setText(self._LAENGSTER_ZUSATZKNOPF)
+        breite = 0
         self.extra_btn.setHidden(False)
-        self.zurueck_btn.setHidden(False)
-        self.layout().activate()
-        breite = self.minimumSizeHint().width()
+        for text, mit_zurueck in self._ZUSATZKNOEPFE:
+            self.extra_btn.setText(text)
+            self.zurueck_btn.setHidden(not mit_zurueck)
+            self.layout().activate()
+            breite = max(breite, self.minimumSizeHint().width())
         self.extra_btn.setText(vorher[0])
         self.extra_btn.setHidden(vorher[1])
         self.zurueck_btn.setHidden(vorher[2])
         self.layout().activate()
-        hoechstens = (self.parentWidget() or self).screen().availableGeometry().width() - 48
+        hoechstens = (self.parentWidget() or self).screen().availableGeometry().width() - 2 * self._RAND
         return max(self._STARTBREITE, min(breite, hoechstens))
 
     weiter_geklickt = Signal()
@@ -157,6 +211,10 @@ class DemoPanel(QWidget):
         for label in (self.schritt_label, self.titel_label, self.text_label, self.hinweis_label, self.pause_label):
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
+        self.text_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.text_bereich = _TextBereich(self.text_label)
+        #: Höchste Höhe mit Rahmen, solange ein Eingabefenster der Demo offen ist (hoehe_begrenzen).
+        self._hoechstens: int | None = None
         self.text_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.hinweis_label.setVisible(False)
 
@@ -196,6 +254,12 @@ class DemoPanel(QWidget):
         # Symbole statt „▶“/„✔“).
         self.weiter_btn.setLayoutDirection(Qt.RightToLeft)
         symbol_setzen(self.weiter_btn, "chevron-right", "AKZENT_TEXT")
+        # „Weiter“ behält auch mit Countdown und als „Fertig“ seine Größe.
+        breiten = []
+        for text in ("Weiter (99)", "Fertig", "Weiter"):
+            self.weiter_btn.setText(text)
+            breiten.append(self.weiter_btn.sizeHint().width())
+        self.weiter_btn.setMinimumWidth(max(breiten))
         self.weiter_btn.setDefault(True)
         self.weiter_btn.clicked.connect(self._weiter_gedrueckt)
         # setDefault wirkt nur in QDialog - das Erklärfenster ist ein QWidget (UX-Test
@@ -204,18 +268,22 @@ class DemoPanel(QWidget):
             QShortcut(QKeySequence(taste), self, activated=self._enter_gedrueckt)
 
     def _layout_aufbauen(self) -> None:
+        # „Automatisch weiter“ steht oben: Mit ihm in der Knopfzeile war das Fenster bei „Sehr groß“ über 800 px
+        # breit und verdeckte auf 1366 px die halbe Tabelle, die es erklärt (UX-Test 12/2026, B14).
+        kopf_zeile = QHBoxLayout()
+        kopf_zeile.addWidget(self.schritt_label, 1)
+        kopf_zeile.addWidget(self.auto_box)
         knopf_zeile = QHBoxLayout()
         knopf_zeile.addWidget(self.zurueck_btn)
         knopf_zeile.addWidget(self.extra_btn)
-        knopf_zeile.addWidget(self.auto_box)
         knopf_zeile.addStretch()
         knopf_zeile.addWidget(self.beenden_btn)
         knopf_zeile.addWidget(self.weiter_btn)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(self.schritt_label)
+        layout.addLayout(kopf_zeile)
         layout.addWidget(self.titel_label)
-        layout.addWidget(self.text_label, 1)
+        layout.addWidget(self.text_bereich, 1)
         layout.addWidget(self.hinweis_label)
         layout.addWidget(self.pause_label)
         layout.addLayout(knopf_zeile)
@@ -231,13 +299,46 @@ class DemoPanel(QWidget):
         self._anpassung_aufgeschoben = False
         # True, während eine Zeile ein-/ausgeblendet wird (_sichtbarkeit_setzen).
         self._anpassung_folgt = False
-        self.resize(self._startbreite(), 320)
+        #: Übliche Breite; nur Texte, die so nicht auf den Bildschirm passen, bekommen mehr (_passende_groesse).
+        self._breite = self._startbreite()
+        self._gesetzte_breite = self._breite  # vom Programm, nicht vom Anwender gezogen
+        self.resize(self._breite, 320)
+
+    def breite_festlegen(self, schritte: list[DemoSchritt]) -> None:
+        """Eine Breite für die ganze Demo: so schmal wie möglich, aber so, dass auch der längste Text auf den
+        Bildschirm passt. Würde das Fenster erst dort breiter, rückte „Weiter“ mitten in der Demo weg
+        (Marco 01.11.2026 und 24.12.2026)."""
+        gemerkt = (self.schritt_label.text(), self.titel_label.text(), self.text_label.text())
+        sichtbar = [(w, w.isHidden()) for w in (self.pause_label, self.hinweis_label)]
+        self._anpassung_folgt = True  # keine Größe übernehmen, die Qt zwischendurch setzt
+        try:
+            breite = self._startbreite()
+            for w, _verborgen in sichtbar:
+                w.setHidden(False)
+            for schritt in schritte:
+                self.titel_label.setText(schritt.titel)
+                self.text_label.setText(schritt.text)
+                self.hinweis_label.setText(self._umbrechbar(schritt.hinweis_muster))
+                self.hinweis_label.setHidden(not schritt.hinweis_muster)
+                breite = self._groesse_fuer(breite)[0]
+            for label, text in zip((self.schritt_label, self.titel_label, self.text_label), gemerkt, strict=True):
+                label.setText(text)
+            self.hinweis_label.setText("")
+            for w, verborgen in sichtbar:
+                w.setHidden(verborgen)
+            self.layout().activate()
+        finally:
+            self._anpassung_folgt = False
+        if breite != self._breite:
+            self._breite = breite
+            self._positioniert = False  # anzeigen() setzt es neu in die Ecke
 
     def anzeigen(self, nummer: int, anzahl: int, schritt: DemoSchritt, letzter: bool) -> None:
         # Nummer 0 = Begrüßung; die übrigen Schritte tragen ihre Nummer auch im Titel.
         self.schritt_label.setText(f"Schritt {nummer} von {anzahl}" if nummer else "Einführung")
         self.titel_label.setText(schritt.titel)
         self.text_label.setText(schritt.text)
+        self.text_bereich.verticalScrollBar().setValue(0)
         self._verlauf.append((self.schritt_label.text(), schritt.titel, schritt.text))
         self._rueckblick = None
         self._sichtbar_vor_rueckblick = None  # hinweis()/extra() unten setzen die Zeilen neu
@@ -258,7 +359,7 @@ class DemoPanel(QWidget):
         self._groesse_anpassen()
         if not self._positioniert:
             self._positioniert = True
-            self._in_ecke_setzen(rechts=True)
+            self._in_ecke_setzen()
         self.show()
         # B5 (UX-Test 12/2026): Fokus auf „Weiter“ - sonst bekam beim Öffnen der erste Knopf der Zeile
         # („Neue PO vorführen“) den Fokus, und Enter löste ihn statt „Weiter“ aus (_enter_gedrueckt).
@@ -284,6 +385,7 @@ class DemoPanel(QWidget):
         self.schritt_label.setText(f"Rückblick – {schritt}" if rueckblick else schritt)
         self.titel_label.setText(titel)
         self.text_label.setText(text)
+        self.text_bereich.verticalScrollBar().setValue(0)
         # Hinweis- und Zusatzzeile gehören zum laufenden Schritt - im Rückblick ausblenden
         # (Verifikation A6, Befund 4), danach wie vorher zeigen.
         if rueckblick:
@@ -391,11 +493,14 @@ class DemoPanel(QWidget):
         self._zeile_zeigen(2, self.pause_label, angehalten)
         self._groesse_anpassen()
 
+    @staticmethod
+    def _umbrechbar(text: str) -> str:
+        """Unsichtbare Umbruchstellen nach jedem Pfadtrenner: ein langer Speicherpfad bricht so im Fenster um,
+        statt rechts abgeschnitten zu werden (Marco 01.11.2026)."""
+        return text.replace("\\", "\\​").replace("/", "/​")
+
     def hinweis(self, text: str | None) -> None:
-        # Unsichtbare Umbruchstellen nach jedem Pfadtrenner: ein langer Speicherpfad bricht so
-        # im Fenster um, statt rechts abgeschnitten zu werden (Marco 01.11.2026).
-        anzeige = (text or "").replace("\\", "\\​").replace("/", "/​")
-        self.hinweis_label.setText(anzeige)
+        self.hinweis_label.setText(self._umbrechbar(text or ""))
         self._zeile_zeigen(0, self.hinweis_label, bool(text))
         self._groesse_anpassen()
 
@@ -405,9 +510,49 @@ class DemoPanel(QWidget):
         self._zeile_zeigen(1, self.extra_btn, bool(beschriftung))
         self._groesse_anpassen()
 
+    def _passende_groesse(self) -> tuple[int, int]:
+        """Festgelegte Breite und die Höhe dazu; nur wenn der Text so nicht auf den Bildschirm passt, breiter. Mit
+        `hoehe_begrenzen` niedriger: Dann rollt der Erklärtext, die Knöpfe bleiben stehen."""
+        breite, hoehe = self._groesse_fuer(self._breite)
+        if self._hoechstens is not None:
+            zu_viel = hoehe + self.frameGeometry().height() - self.height() - self._hoechstens
+            if zu_viel > 0:
+                raender = self.layout().contentsMargins()
+                text = self.text_bereich.texthoehe(breite - raender.left() - raender.right())
+                self.text_bereich.begrenzen(max(self._ZEILEN_MINDESTENS * self.fontMetrics().lineSpacing(),
+                                                text - zu_viel))
+                self.layout().activate()
+                hoehe = max(self.layout().totalHeightForWidth(breite), self.minimumSizeHint().height())
+        return breite, hoehe
+
+    def hoehe_begrenzen(self, hoechstens: int | None) -> None:
+        """Das Fenster samt Rahmen höchstens so hoch, damit ein Eingabefenster der Demo darüber passt (UX-Test 12/2026,
+        G2); None: wieder so hoch wie der Text. Die Unterkante und damit „Weiter“ bleiben stehen."""
+        if hoechstens != self._hoechstens:
+            self._hoechstens = hoechstens
+            self._groesse_anpassen()
+
+    def _groesse_fuer(self, breite: int) -> tuple[int, int]:
+        """Breite (mindestens `breite`) und Höhe, bei denen der ganze Text zu sehen ist."""
+        self.text_bereich.begrenzen(None)
+        frei = self.screen().availableGeometry()
+        self.layout().activate()
+        klein = self.minimumSizeHint()
+        # Vor dem ersten Anzeigen kennt Qt den Fensterrahmen noch nicht: Titelleiste aus dem Stil.
+        rahmen = max(self.frameGeometry().height() - self.height(),
+                     self.style().pixelMetric(QStyle.PM_TitleBarHeight) + 8)
+        platz = frei.height() - rahmen - self._RAND
+        breite = max(breite, klein.width())
+        while True:
+            hoehe = self.layout().totalHeightForWidth(breite)
+            hoehe = max(hoehe, klein.height()) if hoehe > 0 else self.height()
+            if hoehe <= platz or breite + 20 > frei.width() - 2 * self._RAND:
+                return breite, hoehe
+            breite += 20
+
     def _groesse_anpassen(self) -> None:
-        """Höhe passend zum Inhalt, Breite bleibt (außer die Knopfzeile braucht mehr, s. u.). Kommt während eines Schritts eine Zeile
-        dazu (z. B. „Gespeichert unter …“), wächst das Fenster mit - sonst quetschte Qt den
+        """Höhe passend zum Inhalt, Breite gleich (siehe breite_festlegen). Kommt während eines
+        Schritts eine Zeile dazu (z. B. „Gespeichert unter …“), wächst das Fenster mit - sonst quetschte Qt den
         umbrechenden Erklärtext, er war mitten in der Zeile abgeschnitten (A4-Prüfung am
         echten Windows, Marco 01.11.2026). Bewusst nicht adjustSize(): das änderte je Schritt
         auch die Breite (und damit die Lage von „Weiter“) und machte das Fenster für einen
@@ -432,14 +577,13 @@ class DemoPanel(QWidget):
         finally:
             self._anpassung_folgt = False
         geo = self.geometry()
-        breite = max(geo.width(), self.minimumSizeHint().width())
-        hoehe = self.layout().totalHeightForWidth(breite)
-        hoehe = max(hoehe, self.minimumSizeHint().height()) if hoehe > 0 else geo.height()
+        breite, hoehe = self._passende_groesse()
         x, y = geo.x(), geo.y()
         if self._positioniert:
             rahmen = self.frameGeometry()
-            links = self.screen().availableGeometry().left()
-            x -= max(0, min(breite - geo.width(), rahmen.left() - links))  # nie über den linken Rand
+            frei = self.screen().availableGeometry()
+            # Die rechte Kante bleibt stehen, solange links Platz ist.
+            x -= min(breite - geo.width(), rahmen.left() - frei.left())
             oben = self._oben_fuer(hoehe + rahmen.height() - geo.height())
             y += oben - rahmen.top()
         # Auch die Lage vergleichen: Hat Qt die Höhe beim Einblenden einer Zeile schon selbst
@@ -447,6 +591,7 @@ class DemoPanel(QWidget):
         if (x, y, breite, hoehe) == (geo.x(), geo.y(), geo.width(), geo.height()):
             return
         self._eigene_groessenaenderung = True
+        self._gesetzte_breite = breite
         try:
             self.setGeometry(x, y, breite, hoehe)
         finally:
@@ -462,28 +607,13 @@ class DemoPanel(QWidget):
         self.hinweis(text)
         self.weiter_btn.setEnabled(False)
 
-    def ausweichen(self, ziel: QWidget | None) -> None:
-        """Rückt das Fenster in die andere untere Ecke, wenn es das markierte Element
-        verdeckt - aber nur, wenn es dort das Element NICHT ebenfalls verdeckt (sonst
-        sprang es bei großen Zielen wie Tabellen bei jedem Schritt hin und her,
-        Desktop-Prüfung 14.10.2026, Teil 10 Nr. 2)."""
-        if not _lebt(ziel) or not ziel.isVisible() or not self.isVisible():
-            return
-        ziel_rechteck = QRect(ziel.mapToGlobal(QPoint(0, 0)), ziel.size())
-        if not self.frameGeometry().intersects(ziel_rechteck):
-            return
-        bildschirm = self.screen().availableGeometry()
-        rechts = self.frameGeometry().center().x() < bildschirm.center().x()
-        andere_ecke = QRect(self._ecke(rechts), self.frameGeometry().size())
-        if not andere_ecke.intersects(ziel_rechteck):
-            self._in_ecke_setzen(rechts=rechts)
-
-    def _ecke(self, rechts: bool) -> QPoint:
+    def _in_ecke_setzen(self) -> None:
+        """Unten links, für die ganze Demo: Dort liegt ein Teil über der Seitenleiste und nicht über der erklärten
+        Tabelle (UX-Test 12/2026, B14). Früher wich das Fenster in die andere Ecke aus, wenn es die erklärte Stelle
+        verdeckte; dabei sprang „Weiter“ weg (Marco 24.12.2026)."""
         bildschirm = (self.parentWidget() or self).screen().availableGeometry()
-        groesse = self.frameGeometry().size()
-        x = bildschirm.right() - groesse.width() - 24 if rechts else bildschirm.left() + 24
-        y = bildschirm.bottom() - groesse.height() - 48
-        return QPoint(max(bildschirm.left(), x), max(bildschirm.top(), y))
+        y = bildschirm.bottom() - self.frameGeometry().height() + 1 - self._RAND  # wie _oben_fuer
+        self.move(bildschirm.left() + self._RAND, max(bildschirm.top(), y))
 
     def _im_bildschirm_halten(self) -> None:
         """Unterkante verankern: Ändert sich die Höhe (anderer Schritt, „Gespeichert unter …“),
@@ -505,7 +635,7 @@ class DemoPanel(QWidget):
         # Bildschirm, auf dem das Erklärfenster gerade steht (ggf. vom Anwender auf einen
         # zweiten Monitor gezogen).
         bildschirm = self.screen().availableGeometry()
-        unten_max = bildschirm.bottom() - 48
+        unten_max = bildschirm.bottom() - self._RAND
         unten = min(self._unten if self._unten is not None else self.frameGeometry().bottom(), unten_max)
         return max(bildschirm.top(), unten - rahmen_hoehe + 1)
 
@@ -516,15 +646,14 @@ class DemoPanel(QWidget):
         if not self._eigene_groessenaenderung and self._positioniert:
             # Der Anwender zieht selbst am Rand: dort bleiben, die neue Unterkante gilt.
             self._unten = self.frameGeometry().bottom()
+            if event.size().width() not in (event.oldSize().width(), self._gesetzte_breite):
+                self._breite = event.size().width()
         self._im_bildschirm_halten()
 
     def moveEvent(self, event) -> None:  # type: ignore[override]
         super().moveEvent(event)
         if self._positioniert:
             self._unten = self.frameGeometry().bottom()
-
-    def _in_ecke_setzen(self, rechts: bool) -> None:
-        self.move(self._ecke(rechts))
 
     def _extra_ausfuehren(self) -> None:
         if self._extra_aktion is not None:

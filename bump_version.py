@@ -14,7 +14,9 @@ einbettet, siehe build.spec) sowie in version.py (von app.py importiert,
 für die Versionsanzeige in der GUI - siehe Version-Button neben "Hilfe").
 Außerdem wird die Zeile "Stand: Version X.Y.Z." in docs/HANDBUCH.md
 nachgezogen (docs/HANDBUCH.pdf danach mit tools/handbuch_pdf.py neu erzeugen),
-ebenso der Image-Tag "shs-web:X.Y.Z" in compose.yaml (Sicherheitshinweis H-2).
+ebenso der Image-Tag "shs-web:X.Y.Z" in compose.yaml (Sicherheitshinweis H-2). Die
+Container-Verwaltung des Programms (container_verwaltung.py) nimmt die Version aus
+version.py und lädt genau dieses Image.
 
 Wird von build_installer.bat VOR dem PyInstaller-Build aufgerufen und gibt
 die neue Versionsnummer (z.B. "1.0.1") auf stdout aus, damit das Batch-Skript

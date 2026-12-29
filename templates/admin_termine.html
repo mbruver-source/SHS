@@ -1,113 +1,111 @@
 {% extends "base.html" %}
+{% import "_symbole.html" as s %}
 {% block titel %}Termine verwalten – SHS Prüfung{% endblock %}
+{% block stil %}
+<style>
+  .termin-aktionen { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin-top: 8px; }
+  .termin-aktionen form { min-width: 0; max-width: 100%; }
+  .zurueckholen { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 20em; }
+  .zurueckholen input[type=file] { flex: 1 1 12em; min-width: 0; }
+  .bericht { margin: 0; padding-left: 1.2em; }
+  .bericht li { margin: 4px 0; }
+</style>
+{% endblock %}
 {% block inhalt %}
+<div class="seitenkopf">
+  <div>
+    <h1>Termine verwalten</h1>
+    <p>{{ termine | length }} {{ "Termin" if termine | length == 1 else "Termine" }} veröffentlicht</p>
+  </div>
+</div>
+{% if geloescht_meldung %}<div class="karte karte-erfolg" role="status">{{ geloescht_meldung }}</div>{% endif %}
+{% if fehler %}<div class="fehler" role="alert">{{ fehler }}</div>{% endif %}
+{% if veroeffentlicht %}
+<div class="karte karte-erfolg" role="status">
+  Termin veröffentlicht: <strong>{{ veroeffentlicht.verein or "(ohne Vereinsnamen)" }}</strong>
+  {%- if veroeffentlicht.ort %}, {{ veroeffentlicht.ort }}{% endif %}
+  – {{ veroeffentlicht.anzahl_teilnehmer }} Teilnehmer.
+  {% if dublette_hinweis %}<br><small>{{ dublette_hinweis }}</small>{% endif %}
+</div>
+{% endif %}
+
+{% if zurueckgeholt_bericht %}
+{% set r = zurueckgeholt_bericht %}
+{# Grün nur, wenn wirklich etwas übernommen wurde. #}
+<div class="karte {% if r.aktualisiert %}karte-erfolg{% else %}karte-warnung{% endif %}" role="status">
+  <h2>{% if r.aktualisiert %}Ergebnisse zurückgeholt{% else %}Keine Ergebnisse übernommen{% endif %}</h2>
+  <p>{{ r.aktualisiert }} Teilnehmer geändert, {{ r.unveraendert }} unverändert.</p>
+  {% if zurueckgeholt_abweichung %}<p><strong>{{ zurueckgeholt_abweichung }}</strong></p>{% endif %}
+  {% if r.nicht_zugeordnet %}<p><strong>Nicht alles aus dem Web ist in der Datei angekommen.</strong></p>{% endif %}
+  {% for titel, zeilen in r.abschnitte() %}
+  <p>{{ titel }}</p>
+  <ul class="bericht">{% for zeile in zeilen %}<li>{{ zeile }}</li>{% endfor %}</ul>
+  {% endfor %}
+  {% if r.nachfrage_moeglich %}<p>Weicht nur der Nachname oder der Hund ab, zum Beispiel nach einem berichtigten Schreibfehler, kannst du
+    die Punkte im Programm übernehmen: „Richter am Handy“, dann „Ergebnisse der Richter holen…“. Das Programm fragt dort nach,
+    ob es derselbe Start ist.</p>{% endif %}
+  <ul class="bericht">
+    {% if r.notizen_uebernommen %}<li>{{ r.notizen_uebernommen }} Notiz(en) zum Bewertungsbogen übernommen.</li>{% endif %}
+    {% if r.notizen_geloescht %}<li>{{ r.notizen_geloescht }} Notiz(en) im Web gelöscht und in der Datei entfernt.</li>{% endif %}
+    {% if r.skizzen_uebernommen %}<li>{{ r.skizzen_uebernommen }} Skizzen-Angabe(n) (Position des Gegenstands) übernommen.</li>{% endif %}
+  </ul>
+  <p class="knopfreihe"><a class="knopf" href="{{ url_for('admin_termin_download', token=zurueckgeholt_token) }}">
+    {{ zurueckgeholt_name }} herunterladen</a></p>
+  <p><small>Die aktualisierte Datei ersetzt in der Desktop-Version die ursprüngliche
+    Termin-Datei – danach laufen PDF-Export/Auswertung/Zeitplan dort wie gewohnt weiter.
+    Der Download-Link funktioniert nur einmal.</small></p>
+</div>
+{% endif %}
+
 <div class="karte">
-  <h1>Termin veröffentlichen</h1>
-  <p>
-    Termin-Datei (<code>.sqlite</code>) aus der Desktop-Version hochladen – erscheint
-    danach sofort in der Termin-Auswahl der Web-Oberfläche. Alternative zur
-    Kommandozeile (<code>sync_termin.py export</code>, siehe README_CONTAINER.md).
-  </p>
-  {% if fehler %}<div class="fehler">{{ fehler }}</div>{% endif %}
-  {% if veroeffentlicht %}
-    <div class="karte karte-erfolg">
-      Termin veröffentlicht: <strong>{{ veroeffentlicht.verein or "(ohne Vereinsnamen)" }}</strong>
-      {% if veroeffentlicht.ort %}, {{ veroeffentlicht.ort }}{% endif %}
-      – {{ veroeffentlicht.anzahl_teilnehmer }} Teilnehmer.
-      {% if dublette_hinweis %}<br><small>{{ dublette_hinweis }}</small>{% endif %}
-    </div>
-  {% endif %}
+  <h2>Termin veröffentlichen</h2>
+  <p>Termin-Datei (<code>.sqlite</code>) aus der Desktop-Version hochladen – sie erscheint danach sofort in der
+    Termin-Auswahl.</p>
   <form method="post" action="{{ url_for('admin_termin_veroeffentlichen') }}" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label for="sqlite_datei_veroeffentlichen">Termin-Datei</label>
     <input type="file" id="sqlite_datei_veroeffentlichen" name="sqlite_datei" accept=".sqlite" required>
-    <p class="termine-ordner-hinweis"><small>Die Termine der Desktop-Version liegen im Ordner
-      <code>%USERPROFILE%\SHS-Pruefungsprogramm\Termine</code>. Den Pfad im Dateidialog in die
-      Adressleiste einfügen, dann öffnet sich der Ordner.</small></p>
     {# Ein Hauptknopf je Ansicht (Marco 21.11.2026): nach dem Zurückholen ist der Download der
        nächste Schritt, „Veröffentlichen“ dann sekundär. #}
-    <p><button type="submit"{% if zurueckgeholt_token %} class="knopf-sekundaer"{% endif %}>Veröffentlichen</button></p>
+    <p class="knopfreihe"><button type="submit"{% if zurueckgeholt_token %} class="knopf-sekundaer"{% endif %}>Veröffentlichen</button></p>
   </form>
+  <details class="mehr">
+    <summary>{{ s.symbol('chevron-right') }}Wo liegt die Datei?</summary>
+    <p class="termine-ordner-hinweis"><small>Die Termine der Desktop-Version liegen im Ordner
+      <code>%USERPROFILE%\SHS-Pruefungsprogramm\Termine</code>. Den Pfad im Dateidialog in die
+      Adressleiste einfügen, dann öffnet sich der Ordner. Wer den Server selbst betreut, kann auch die Kommandozeile
+      nehmen (<code>sync_termin.py export</code>, Anleitung in <code>README_CONTAINER.md</code>).</small></p>
+  </details>
 </div>
 
-{% if zurueckgeholt_bericht %}
-  <div class="karte karte-erfolg">
-    <h2 style="margin-top: 0;">Ergebnisse zurückgeholt</h2>
-    <p>
-      {{ zurueckgeholt_bericht.aktualisiert }} Teilnehmer geändert, {{ zurueckgeholt_bericht.unveraendert }} unverändert.
-      {% if zurueckgeholt_bericht.ohne_startnummer_uebersprungen %}
-        <br>Übersprungen (keine Startnummer in der Termin-Datei):
-        {{ zurueckgeholt_bericht.ohne_startnummer_uebersprungen | join(", ") }}
-      {% endif %}
-      {% if zurueckgeholt_bericht.nicht_gefunden %}
-        <br>Startnummern aus der Web-Erfassung ohne Entsprechung in der Termin-Datei:
-        {{ zurueckgeholt_bericht.nicht_gefunden | join(", ") }}
-      {% endif %}
-      {% if zurueckgeholt_bericht.fehler %}
-        <br>Fehler beim Übertragen (bitte für diese Teilnehmer manuell prüfen):
-        {{ zurueckgeholt_bericht.fehler | join(", ") }}
-      {% endif %}
-      {% if zurueckgeholt_bericht.abweichungen %}
-        <br><strong>NICHT übernommen</strong> - Startnummer gehört in der Termin-Datei zu einem
-        anderen Teilnehmer (bitte manuell prüfen/nachtragen):
-        {{ zurueckgeholt_bericht.abweichungen | join("; ") }}
-      {% endif %}
-      {# Codeprüfung 22.09., G2 #}
-      {% if zurueckgeholt_bericht.im_web_leer %}
-        <br><strong>Hinweis</strong> - im Web leer, Wert der Termin-Datei beibehalten (bitte
-        prüfen, ob das so gewollt ist):
-        {{ zurueckgeholt_bericht.im_web_leer | join("; ") }}
-      {% endif %}
-      {% if zurueckgeholt_bericht.status_geaendert %}
-        <br><strong>Disqualifikation/Abbruch aus dem Web übernommen</strong> (Stand der Datei ersetzt):
-        {{ zurueckgeholt_bericht.status_geaendert | join("; ") }}
-      {% endif %}
-      {% if zurueckgeholt_bericht.notizen_uebernommen %}
-        <br>{{ zurueckgeholt_bericht.notizen_uebernommen }} Notiz(en) zum Bewertungsbogen übernommen.
-      {% endif %}
-      {% if zurueckgeholt_bericht.notizen_geloescht %}
-        <br>{{ zurueckgeholt_bericht.notizen_geloescht }} Notiz(en) im Web gelöscht und in der Datei entfernt.
-      {% endif %}
-      {% if zurueckgeholt_bericht.skizzen_uebernommen %}
-        <br>{{ zurueckgeholt_bericht.skizzen_uebernommen }} Skizzen-Angabe(n) (Position des Gegenstands) übernommen.
-      {% endif %}
-      {% if zurueckgeholt_bericht.skizzen_verworfen %}
-        <br>Skizzen-Angabe verworfen (passt nicht zur Leistungsklasse):
-        {{ zurueckgeholt_bericht.skizzen_verworfen | join("; ") }}
-      {% endif %}
-    </p>
-    <p>
-      <a class="knopf" href="{{ url_for('admin_termin_download', token=zurueckgeholt_token) }}">
-        {{ zurueckgeholt_name }} herunterladen
-      </a>
-    </p>
-    <p><small>Die aktualisierte Datei ersetzt in der Desktop-Version die ursprüngliche
-      Termin-Datei – danach laufen PDF-Export/Auswertung/Zeitplan dort wie gewohnt weiter.
-      Der Download-Link funktioniert nur einmal.</small></p>
-  </div>
-{% endif %}
-
-<div class="karte" style="padding: 0;">
+<div class="karte ohne-rand">
   {% for termin in termine %}
-    <div style="padding: 1em; border-bottom: {% if not loop.last %}1px solid var(--grau-rand){% else %}none{% endif %};">
-      <strong>{{ termin.verein or "(ohne Vereinsnamen)" }}</strong>{% if termin.ort %}, {{ termin.ort }}{% endif %}<br>
-      <small>{{ termin.datum | datum or "ohne Datum" }} · {{ termin.anzahl_teilnehmer }} Teilnehmer · {{ termin.schema_name }}</small>
-      <div style="display: flex; gap: 0.5em; margin-top: 0.6em; flex-wrap: wrap; align-items: center;">
-        <form method="post" action="{{ url_for('admin_termin_zurueckholen', schema_name=termin.schema_name) }}"
-              enctype="multipart/form-data" style="display: flex; gap: 0.5em; align-items: center; margin: 0;">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <input type="file" name="sqlite_datei" accept=".sqlite" required style="width: auto;"
-                 aria-label="Termin-Datei zum Zurückholen für {{ termin.verein or termin.schema_name }}">
-          <button type="submit" class="knopf-sekundaer">Ergebnisse zurückholen</button>
-        </form>
-        <form method="post" action="{{ url_for('admin_termin_loeschen', schema_name=termin.schema_name) }}" style="margin: 0;">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <button type="submit" class="knopf-gefahr">Termin löschen</button>
-        </form>
-      </div>
+  <div class="zeile">
+    {% if termin.lesbar %}
+    <strong>{{ termin.verein or "(ohne Vereinsnamen)" }}</strong>{% if termin.ort %}, {{ termin.ort }}{% endif %}<br>
+    <small>{{ termin.datum | datum or "ohne Datum" }} · {{ termin.anzahl_teilnehmer }} Teilnehmer · {{ termin.schema_name }}
+        {%- if termin.erstellt_am | hochgeladen %}<br>{{ termin.erstellt_am | hochgeladen }}{% endif %}</small>
+    {% else %}
+    <strong>Nicht lesbar</strong> ({{ termin.schema_name }})<br>
+    <small>Die Daten dieses Termins sind beschädigt oder unvollständig. Er lässt sich nicht öffnen, nur löschen.</small>
+    {% endif %}
+    <div class="termin-aktionen">
+      {% if termin.lesbar %}<form class="zurueckholen" method="post" action="{{ url_for('admin_termin_zurueckholen', schema_name=termin.schema_name) }}"
+            enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="file" name="sqlite_datei" accept=".sqlite" required
+               aria-label="Termin-Datei zum Zurückholen für {{ termin.verein or termin.schema_name }}">
+        <button type="submit" class="knopf-sekundaer">Ergebnisse zurückholen</button>
+      </form>{% endif %}
+      <form method="post" action="{{ url_for('admin_termin_loeschen', schema_name=termin.schema_name) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {# Der Tipp öffnet nur die Rückfrage (loeschen_bestaetigen.html). #}
+        <button type="submit" class="knopf-gefahr">Termin löschen</button>
+      </form>
     </div>
+  </div>
   {% else %}
-    <p style="padding: 1em;">Aktuell ist kein Termin veröffentlicht.</p>
+  <p class="zeile">Aktuell ist kein Termin veröffentlicht.</p>
   {% endfor %}
 </div>
 {% endblock %}

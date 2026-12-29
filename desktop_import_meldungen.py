@@ -11,8 +11,10 @@ import sqlite3
 import unicodedata
 
 from PySide6.QtCore import (
+    QRect,
     Qt,
 )
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -22,11 +24,15 @@ from PySide6.QtWidgets import (
 from db import (
     MAX_HUNDE_JE_HUNDEFUEHRER,
     chip_schluessel,
+    chip_ziffern_falsch,
+    dq_hinweis_zeilen,
     get_veranstaltung,
     gleicher_hund,
     hund_schluessel,
+    hund_und_hundefuehrer_text,
     hunde_gruppieren,
     hunde_in_mehreren_pruefungen,
+    hunde_mit_mehreren_hundefuehrern,
     hundefuehrer_mit_zu_vielen_hunden,
     leistungsklasse_label,
     list_teilnehmer,
@@ -36,25 +42,28 @@ from db import (
     pruefung_nach_kuerzel,
     pruefungs_kuerzel,
     startnummer_bereiche,
+    StartnummernVergabe,
 )
 from db_import import (
     DK_UND_ED_RAT,
+    LISTEN_ENDUNGEN,
     importiere_teilnehmer_aus_csv,
     rat_bei_ablehnung,
 )
+from desktop_dialoge_basis import RollMeldung
 from desktop_gemeinsam import (
     _wartecursor,
     _klartext_fehler,
     _db_fehler_anzeigen,
-    _ja_nein,
     _import_ordner_merken,
     _import_startordner,
     _ausfuehren,
 )
+from desktop_startnummern import vergabe_hinweis, vergabe_vorschau
 
 
 def _pruefung_bezeichnung(kuerzel: str) -> str:
-    """Bezeichnung einer Prüfung wie im Filter Art/LK (seit N5 überall dieselbe)."""
+    """Bezeichnung einer Prüfung wie im Filter „Prüfung“ (seit N5 überall dieselbe)."""
     pruefung = pruefung_nach_kuerzel(kuerzel)
     return pruefung.bezeichnung if pruefung is not None else kuerzel
 
@@ -140,6 +149,16 @@ def _hunde_verstoesse(teilnehmer: list[dict], neue_po: bool,
             for t in meldungen:
                 fuehrer[t["id"]] = grund
     return hund, fuehrer
+
+
+def _hundefuehrer_verstoesse(teilnehmer: list[dict], neue_po: bool) -> dict[int, str]:
+    """{Teilnehmer-ID: Grund} der Hunde, die bei mehreren Hundeführern gemeldet sind (neue PO 6.1, Marco 23.12.2026);
+    leer nach alter PO. Eigene Funktion neben _hunde_verstoesse, weil diese Hunde nicht zu oft gemeldet sein müssen."""
+    if not neue_po:
+        return {}
+    return {t["id"]: "Prüfungsordnung: Ein Hund darf an einem Prüfungstag nur von einem Hundeführer vorgeführt werden. "
+                     f"Mit mehreren gemeldet: {hund_und_hundefuehrer_text(gruppe)}."
+            for gruppe in hunde_mit_mehreren_hundefuehrern(teilnehmer) for t in gruppe}
 
 
 class _HundeIndex:
@@ -247,7 +266,7 @@ def _hunde_hinweise_nach_import(conn, importiert: int) -> list[tuple[str, list[s
         # Marco 16.12.2026: die alte Meldung bearbeiten statt löschen - „bezahlt“ bleibt. Erst die neue löschen,
         # sonst fragt der Dialog beim Ändern „Schon gemeldet“ (Verifikation 16.12.2026).
         ("Derselbe Hund war schon gemeldet – mögliche Ummeldung oder doppelte Meldung. Bei einer Ummeldung "
-         "im Reiter „Teilnehmer“ erst die neu eingelesene Meldung löschen, dann die alte auf die neue Prüfung "
+         "unter „Teilnehmer“ erst die neu eingelesene Meldung löschen, dann die alte auf die neue Prüfung "
          "ändern:",
          schon_gemeldet),
         ("Gleicher Hundename beim selben Hundeführer, aber andere Chip-Nr. – als eigener Hund angelegt "
@@ -257,25 +276,83 @@ def _hunde_hinweise_nach_import(conn, importiert: int) -> list[tuple[str, list[s
     ]
 
 
+def _nennt_doppelmeldung(hunde_abschnitte: list[tuple[str, list[str]]]) -> bool:
+    """Nennen die Abschnitte aus _hunde_hinweise_nach_import einen schon oder zu oft gemeldeten Hund?"""
+    if not hunde_abschnitte:
+        return False
+    schon_gemeldet, _gleicher_name, zu_oft, _zu_viele_hunde = (e for _titel, e in hunde_abschnitte)
+    return bool(schon_gemeldet or zu_oft)
+
+
+def _termindaten_ansicht(parent):
+    """Die Ansicht „Termindaten“ des Hauptfensters; None ohne Hauptfenster oder wenn sie gerade gesperrt ist."""
+    rahmen = getattr(parent.window(), "rahmen", None) if parent is not None else None
+    if rahmen is None or rahmen.ist_gesperrt("termindaten"):
+        return None
+    return rahmen.ansicht("termindaten")
+
+
+def _bereiche_fehlen_melden(parent, titel: str, text: str) -> None:
+    """Meldung, dass Startnummern-Bereiche fehlen, mit dem Weg dorthin als Knopf (UX-Test 24.12.2026: Sie nannte ihn
+    nur und hatte allein „OK“)."""
+    ansicht = _termindaten_ansicht(parent)
+    if ansicht is None:
+        QMessageBox.information(parent, titel, text)
+        return
+    box = QMessageBox(parent)
+    box.setTextFormat(Qt.PlainText)
+    box.setIcon(QMessageBox.Information)
+    box.setWindowTitle(titel)
+    box.setText(text)
+    festlegen_btn = box.addButton("Startnummern-Bereiche festlegen…", QMessageBox.ActionRole)
+    box.setEscapeButton(box.addButton(QMessageBox.Ok))
+    box.setDefaultButton(festlegen_btn)
+    _ausfuehren(box)
+    if box.clickedButton() is festlegen_btn:
+        ansicht.bereiche_bearbeiten()
+
+
+def _loeschen_verlust(parent) -> str:
+    """Wen das Vergeben endgültig löschen würde (TeilnehmerTab.loeschen_verlust_text). "" = niemanden, auch in
+    „Meldungen einlesen“: Dort lässt das Vergeben „Löschen rückgängig“ stehen."""
+    text = getattr(parent, "loeschen_verlust_text", None)
+    return text("nach dem Vergeben") if text is not None else ""
+
+
 def _fehlende_startnummern_vergeben_mit_meldung(
-    parent, conn, pruefung: str | None = None, bezeichnung: str | None = None
-) -> None:
+    parent, conn, pruefung: str | None = None, bezeichnung: str | None = None, *, verlust_geklaert: bool = False
+) -> StartnummernVergabe | None:
     """UX-Test 02.10.2026, U1: Sammelvergabe (db.fehlende_startnummern_vergeben) mit
     verständlicher Abschlussmeldung - wer hat eine Nummer bekommen, wer nicht und warum.
-    Mit `pruefung`/`bezeichnung` nur für diese Prüfung (Filter Art/LK, Marco 09.10.2026)."""
+    Mit `pruefung`/`bezeichnung` nur für diese Prüfung (Filter „Prüfung“, Marco 09.10.2026).
+    Liefert die Vergabe (für „Rückgängig“ in der Ansicht „Teilnehmer“) oder None, wenn es keine gab.
+    UX-Test 25.12.2026: Hat der Nutzer die Bereiche gerade erst festgelegt, geht die Vergabe danach weiter; gefragt
+    wird dann vorher, ebenso, wenn alte Nummern nicht zu ihrem Bereich passen oder ein Gelöschter danach nicht mehr
+    mit aktuellem Stand zurückzuholen wäre (Vorgabe dann „Abbrechen“). `verlust_geklaert`: Danach hat schon die Meldung
+    nach dem Einlesen gefragt."""
+    fragen = False
+    verlust = "" if verlust_geklaert else _loeschen_verlust(parent)
     if not startnummer_bereiche(get_veranstaltung(conn)):
-        QMessageBox.information(
-            parent, "Keine Startnummern-Bereiche",
-            "Bitte zuerst in den Veranstaltungsdaten (Reiter „Verwaltung“ → "
-            "„Veranstaltungsdaten bearbeiten…“) je Prüfung einen Startnummern-Bereich "
-            "eintragen, z. B. DK LK 1: 1 bis 20.",
+        _bereiche_fehlen_melden(
+            parent, "Startnummern vergeben",
+            "Leg zuerst fest, welche Nummern jede Prüfung bekommt, z. B. DK LK 1: 1 bis 20. Das nennt das Programm "
+            "Startnummern-Bereiche. Sie stehen unter „Termindaten“ → „Veranstaltungsdaten bearbeiten…“.\n\n"
+            "Danach werden die Startnummern vergeben.",
         )
-        return
+        if not startnummer_bereiche(get_veranstaltung(conn)):
+            return None
+        fragen = True
+    if (fragen or verlust or vergabe_hinweis(conn, pruefung)) and (vorschau := vergabe_vorschau(conn, pruefung, verlust)):
+        frage = RollMeldung(parent, "Startnummern vergeben", vorschau, [("nein", "Abbrechen"), ("ja", "Vergeben")], abbruch="nein",
+                            vorgabe="nein" if verlust else None)
+        _ausfuehren(frage)
+        if frage.gewaehlt != "ja":
+            return None
     try:
         ergebnis = fehlende_startnummern_vergeben(conn, pruefung)
     except sqlite3.Error as exc:
         _db_fehler_anzeigen(parent, exc)
-        return
+        return None
 
     def namen(liste):
         return [f"{t['vorname']} {t['nachname']} – {leistungsklasse_label(t)}" for t in liste]
@@ -285,57 +362,53 @@ def _fehlende_startnummern_vergeben_mit_meldung(
         ("Keine Nummer, weil für die Prüfung kein Bereich eingetragen ist:", namen(ergebnis.ohne_bereich)),
         ("Keine Nummer, weil der Bereich der Prüfung voll ist:", namen(ergebnis.bereich_voll)),
     ])
+    return ergebnis
 
 
-# Desktop-Prüfung 14.10.2026 (Teil 1 Nr. 4, Teil 5 Nr. 5): lange Namenslisten machten die
-# Meldung höher als den Bildschirm (OK-Knopf nicht mehr sichtbar) - jetzt höchstens so viele
-# Einträge je Liste, die vollständige Liste steht unter „Details“.
-_MELDUNG_LISTE_MAX = 15
+def _passt_ohne_rollen(parent, text: str) -> bool:
+    """Bleibt eine QMessageBox mit diesem Text sicher unter der Bildschirmhöhe? Sie bricht je nach Schrift ab etwa
+    60 Zeichen um; für Titel, Knöpfe und Ränder bleibt die halbe Höhe."""
+    bildschirm = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+    metrik = QFontMetrics(QApplication.font())
+    bereich = QRect(0, 0, 60 * metrik.averageCharWidth(), 1)
+    return metrik.boundingRect(bereich, Qt.TextWordWrap, text).height() <= bildschirm.availableGeometry().height() / 2
 
 
 def _meldungstext_voll(einleitung: str, abschnitte: list[tuple[str, list[str]]]) -> str:
-    """Der ungekürzte Text einer _meldung_mit_listen-Meldung (leere Abschnitte entfallen)."""
+    """Der Text einer _meldung_mit_listen-Meldung (leere Abschnitte entfallen)."""
     return einleitung + "".join(
         f"\n\n{ueberschrift}\n" + "\n".join(eintraege) for ueberschrift, eintraege in abschnitte if eintraege
     )
 
 
 def _meldung_mit_listen(parent, titel: str, einleitung: str, abschnitte: list[tuple[str, list[str]]],
-                        warnung: bool = False, kopieren: bool = False) -> None:
+                        warnung: bool = False, kopieren: bool = False, ergaenzen: bool = False,
+                        startnummern: str = "", erst_klaeren: bool = False) -> str:
     """Informationsmeldung aus `einleitung` und Abschnitten (Überschrift, Einträge); leere
-    Abschnitte entfallen. Ist eine Liste länger als _MELDUNG_LISTE_MAX, wird sie gekürzt
-    und die vollständige Fassung über „Details“ angeboten. UX-Test 03.11.2026, X10:
-    `warnung` zeigt das Warnsymbol statt „i“, `kopieren` einen Knopf „Meldung kopieren und schließen“ - die
-    Liste war nach „OK“ sonst nirgends mehr nachzulesen."""
-    kurz = einleitung
-    voll = _meldungstext_voll(einleitung, abschnitte)
-    gekuerzt = False
-    for ueberschrift, eintraege in abschnitte:
-        if not eintraege:
-            continue
-        zeilen = list(eintraege[:_MELDUNG_LISTE_MAX])
-        if len(eintraege) > _MELDUNG_LISTE_MAX:
-            zeilen.append(f"… und {len(eintraege) - _MELDUNG_LISTE_MAX} weitere (siehe „Details“)")
-            gekuerzt = True
-        kurz += f"\n\n{ueberschrift}\n" + "\n".join(zeilen)
-    if not (gekuerzt or warnung or kopieren):
-        QMessageBox.information(parent, titel, kurz)
-        return
-    box = QMessageBox(parent)
-    box.setTextFormat(Qt.PlainText)
-    box.setIcon(QMessageBox.Warning if warnung else QMessageBox.Information)
-    box.setWindowTitle(titel)
-    box.setText(kurz)
-    if gekuerzt:
-        box.setDetailedText(voll)
-    box.setStandardButtons(QMessageBox.Ok)
-    kopieren_btn = box.addButton("Meldung kopieren und schließen", QMessageBox.ActionRole) if kopieren else None
-    box.setDefaultButton(QMessageBox.Ok)
-    # Mit dem Zusatzknopf findet Qt sonst keine Esc-Taste mehr (Verifikation A8, Befund 1).
-    box.setEscapeButton(QMessageBox.Ok)
-    _ausfuehren(box)
-    if kopieren_btn is not None and box.clickedButton() is kopieren_btn:
-        QApplication.clipboard().setText(voll)
+    Abschnitte entfallen. UX-Test 03.11.2026, X10: `warnung` zeigt das Warnsymbol statt „i“, `kopieren` einen Knopf
+    „Meldung kopieren und schließen“ - die Liste war nach „OK“ sonst nirgends mehr nachzulesen.
+    UX-Test 24.12.2026: Langer Text rollt in einer RollMeldung und steht dort ganz (vorher höchstens 15 Einträge je
+    Liste, der Rest unter „Details“, und bei mehreren Listen trotzdem höher als der Bildschirm).
+    `ergaenzen`: dazu „Später“ und „Jetzt ergänzen…“. `startnummern` (UX-Test 25.12.2026, vorher eine zweite Meldung):
+    Frage am Ende der Meldung, dazu „Später“ und „Startnummern vergeben…“; mit `erst_klaeren` ist „Später“ die
+    Vorgabe. Liefert die Kennung des gewählten Knopfs: ok, kopieren, ergaenzen oder vergeben."""
+    text = _meldungstext_voll(einleitung, abschnitte)
+    if not (warnung or kopieren or startnummern) and _passt_ohne_rollen(parent, text):
+        QMessageBox.information(parent, titel, text)
+        return "ok"
+    knoepfe = [("kopieren", "Meldung kopieren und schließen")] if kopieren else []
+    if ergaenzen:
+        knoepfe += [("ok", "Später"), ("ergaenzen", "Jetzt ergänzen…")]
+    elif startnummern:
+        knoepfe += [("ok", "Später"), ("vergeben", "Startnummern vergeben…")]
+    else:
+        knoepfe += [("ok", "OK")]
+    meldung = RollMeldung(parent, titel, f"{text}\n\n{startnummern}" if startnummern else text, knoepfe, abbruch="ok",
+                          warnung=warnung, vorgabe="ok" if startnummern and erst_klaeren else None)
+    _ausfuehren(meldung)
+    if meldung.gewaehlt == "kopieren":
+        QApplication.clipboard().setText(text)
+    return meldung.gewaehlt
 
 
 #: UX-Test 03.11.2026, X10: was mit abgelehnten Meldungen zu tun ist (vorher fehlte der Rat).
@@ -343,15 +416,15 @@ _RAT_BEI_ABLEHNUNG = ("Abgelehnte Meldungen: beim Teilnehmer nachfragen und von 
                       "(„Teilnehmer hinzufügen…“) oder korrigiert erneut einlesen – bereits "
                       "übernommene Meldungen werden dabei nicht doppelt angelegt. Ist die ganze "
                       "Datei betroffen, die Datei prüfen und erneut einlesen. Mit dem Kopier-Knopf "
-                      "lässt sich alles z. B. in eine E-Mail einfügen; nachlesbar bleibt es im "
-                      "Reiter „Formular-Import“ unter „Letzter Import“.")
+                      "lässt sich alles z. B. in eine E-Mail einfügen; nachlesbar bleibt es "
+                      "in „Meldungen einlesen“ unter „Letzter Import“.")
 
 
 def _letzten_import_zeigen(parent, text: str) -> None:
-    """UX-Test 2026-11, T2: Die Abschlussmeldung eines Imports bleibt im Reiter
-    „Formular-Import“ unter „Letzter Import“ nachlesbar - nach „OK“ (oder Enter) war die
-    Ablehnungsliste sonst weg. Gilt auch für Importe aus dem Reiter „Teilnehmer“."""
-    # Kein isinstance(parent, FormularImportTab): der Reiter liegt in desktop_formular.py, das
+    """UX-Test 2026-11, T2: Die Abschlussmeldung eines Imports bleibt in der Ansicht
+    „Meldungen einlesen“ unter „Letzter Import“ nachlesbar - nach „OK“ (oder Enter) war die
+    Ablehnungsliste sonst weg. Gilt auch für Importe aus der Ansicht „Teilnehmer“."""
+    # Kein isinstance(parent, FormularImportTab): die Ansicht liegt in desktop_formular.py, das
     # dieses Modul importiert (sonst ein Importkreis).
     if hasattr(parent, "letzten_import_zeigen"):
         tab = parent
@@ -395,25 +468,131 @@ def _neue_meldungen_text(conn, importiert: int) -> list[str]:
             + ", ".join(leistungsklasse_label(t) for t in gruppe) for gruppe in je_hund.values()]
 
 
+def _hundefuehrer_abschnitt(conn, importiert: int) -> tuple[str, list[str]]:
+    """Neue PO 6.1 (Marco 23.12.2026): Hunde mit einer neu eingelesenen Meldung, die bei mehreren Hundeführern gemeldet
+    sind, gesammelt für die Abschlussmeldung (nur Hinweis; neu = die `importiert` höchsten IDs wie oben)."""
+    zeilen: list[str] = []
+    if conn is not None and importiert:
+        try:
+            if neue_po_gilt_fuer_veranstaltung(conn):
+                alle = list_teilnehmer(conn)
+                neue_ids = set(sorted(t["id"] for t in alle)[-importiert:])
+                zeilen = [
+                    f"{hund_und_hundefuehrer_text(gruppe)}: "
+                    + ", ".join(f"{leistungsklasse_label(t)} mit {t['vorname']} {t['nachname']}" for t in gruppe)
+                    for gruppe in hunde_mit_mehreren_hundefuehrern([t for t in alle if not t.get("keine_teilnahme")])
+                    if any(t["id"] in neue_ids for t in gruppe)]
+        except sqlite3.Error:
+            pass  # nur der Hinweis entfällt, der Import ist gespeichert
+    return ("Derselbe Hund (gleiche Chip- oder Tätowiernummer) ist bei mehreren Hundeführern gemeldet. Nach der "
+            "Prüfungsordnung darf ihn an einem Prüfungstag nur einer vorführen. Bitte klären:", zeilen)
+
+
+def _dq_abschnitt(conn, importiert: int) -> tuple[str, list[str]]:
+    """Marco 23.12.2026: neu eingelesene Starts eines schon disqualifizierten Hundes oder Hundeführers gesammelt in
+    der Abschlussmeldung (nur Hinweis; neu = die `importiert` höchsten IDs wie oben)."""
+    zeilen: list[str] = []
+    if conn is not None and importiert:
+        try:
+            neue_ids = sorted(t["id"] for t in list_teilnehmer(conn))[-importiert:]
+            zeilen = dq_hinweis_zeilen(conn, neue_ids)
+        except sqlite3.Error:
+            pass  # nur der Hinweis entfällt, der Import ist gespeichert
+    return ("Hund oder Hundeführer ist schon disqualifiziert – die neuen Starts sind es nicht automatisch. Bitte "
+            "prüfen und bei Bedarf unter „Ergebnisse eintragen“ disqualifizieren:", zeilen)
+
+
+def _chip_hinweise(conn, importiert: int) -> list[str]:
+    """Marco 24.12.2026 (Frage 71): neu eingelesene Chip-Nummern, die nicht 15 Ziffern haben, in einer Zeile (nur
+    Hinweis; neu = die `importiert` höchsten IDs wie oben)."""
+    if conn is None or not importiert:
+        return []
+    try:
+        neue = sorted(list_teilnehmer(conn), key=lambda t: t["id"])[-importiert:]
+    except sqlite3.Error:
+        return []  # nur der Hinweis entfällt, der Import ist gespeichert
+    hunde = list(dict.fromkeys(f"{t['rufname_hund']} ({t['vorname']} {t['nachname']})"
+                               for t in neue if chip_ziffern_falsch(t["chip_nr"])))
+    if not hunde:
+        return []
+    weitere = f" und {len(hunde) - 5} weitere" if len(hunde) > 5 else ""
+    return [f"Die Chip-Nr. hat nicht 15 Ziffern, bitte prüfen (unter „Teilnehmer“ mit „Angaben prüfen“): "
+            f"{', '.join(hunde[:5])}{weitere}"]
+
+
 def _import_ergebnis_melden(parent, ergebnis, fehler_ueberschrift: str = "Zeile(n) übersprungen:",
-                            conn=None, gelesen_einheit: tuple[str, str] = ("Zeile", "Zeilen")) -> bool:
+                            conn=None, gelesen_einheit: tuple[str, str] = ("Zeile", "Zeilen"),
+                            ergaenzen=None, vorher_ohne: set[int] | None = None) -> StartnummernVergabe | None:
+    """Abschlussmeldung eines Imports, siehe _import_auswerten. Fehlt in Anmeldungen nur die Prüfung,
+    bietet sie „Jetzt ergänzen…“ an: `ergaenzen(anmeldungen)` liefert die, die offen geblieben sind, und die IDs der
+    angelegten Meldungen; `ergebnis` und „Letzter Import“ stimmen danach wieder.
+    Fehlen Startnummern (_startnummern_nach_import_anbieten), fragt die letzte Meldung gleich danach. Liefert die
+    Vergabe, wenn es eine gab."""
+    conn = conn if conn is not None else getattr(parent, "conn", None)
+    argumente = parent, ergebnis, fehler_ueberschrift, conn, gelesen_einheit
+    einleitung, abschnitte, warnung, kopieren, doppelmeldung = _import_auswerten(*argumente)
+    _letzten_import_zeigen(parent, _meldungstext_voll(einleitung, abschnitte))
+
+    def startnummern() -> str:
+        if conn is None or not ergebnis.importiert:
+            return ""
+        return _startnummern_nach_import_anbieten(parent, conn, vorher_ohne, doppelmeldung)
+
+    offene = ergebnis.ohne_pruefung if ergaenzen is not None else []
+    # Solange Anmeldungen zu ergänzen sind, nur die Frage danach; die nach den Nummern kommt am Schluss einmal. Wer mit
+    # „Später“ oder „Meldung kopieren und schließen“ aufhört, sieht sie nicht mehr, deshalb steht der Weg hier schon.
+    satz = _starts_ohne_nummer_satz(conn, vorher_ohne) if offene and conn is not None and ergebnis.importiert else ""
+    klaeren = " Kläre zuerst, was oben zu doppelt gemeldeten Hunden steht." if doppelmeldung else ""
+    zeilen = [f"{satz}{klaeren} Du vergibst sie {_VERGEBEN_UNTER}."] if satz else []
+    gewaehlt = _meldung_mit_listen(parent, "Import abgeschlossen", einleitung,
+                                   [*abschnitte, ("Startnummern:", zeilen)], warnung=warnung,
+                                   kopieren=kopieren, ergaenzen=bool(offene),
+                                   startnummern="" if offene else startnummern(),
+                                   erst_klaeren=doppelmeldung or bool(_loeschen_verlust(parent)))
+    if gewaehlt == "ergaenzen":
+        uebrig, neue_ids = ergaenzen(offene)
+        ergebnis.ohne_pruefung = uebrig
+        ergebnis.importiert += len(neue_ids)
+        einleitung, abschnitte, _warnung, _kopieren, doppelmeldung = _import_auswerten(*argumente)
+        _letzten_import_zeigen(parent, _meldungstext_voll(einleitung, abschnitte))
+        frage = startnummern()
+        if uebrig or frage:
+            gewaehlt = _meldung_mit_listen(
+                parent, "Angaben ergänzen",
+                f"{len(offene) - len(uebrig)} von {_anzahl(len(offene), 'Anmeldung', 'Anmeldungen')} ergänzt.",
+                [("Nicht ergänzt und deshalb nicht angelegt:", _ohne_pruefung_zeilen(uebrig)),
+                 ("Was tun?", [_OHNE_PRUEFUNG_SPAETER] if uebrig else [])],
+                startnummern=frage, erst_klaeren=doppelmeldung or bool(_loeschen_verlust(parent)))
+    if gewaehlt != "vergeben":
+        return None
+    return _fehlende_startnummern_vergeben_mit_meldung(parent, conn, verlust_geklaert=True)
+
+
+_OHNE_PRUEFUNG_SPAETER = "Liest du dieselbe Datei später noch einmal ein, kannst du die Prüfung dann ergänzen."
+
+
+def _ohne_pruefung_zeilen(anmeldungen) -> list[str]:
+    return [f"{a.datei} – {a.wer}" for a in anmeldungen]
+
+
+def _import_auswerten(parent, ergebnis, fehler_ueberschrift: str, conn,
+                      gelesen_einheit: tuple[str, str]) -> tuple[str, list[tuple[str, list[str]]], bool, bool, bool]:
     """Gemeinsame Abschlussmeldung für CSV-, OMA- und Anmeldeformular-Import (Teil 5 Nr. 5). Mit der Termin-
-    Verbindung (`conn`, sonst die des Reiters `parent`) nennt sie auch Hinweise zu den neuen Meldungen
+    Verbindung (`conn`, sonst die der Ansicht `parent`) nennt sie auch Hinweise zu den neuen Meldungen
     (Funktionstest 16.12.2026, V2/V3: schon gemeldeter Hund, zu viele Meldungen oder Hunde) und die neu
     angelegten Meldungen mit Hund und Hundeführer (B2). `gelesen_einheit`: Ein- und Mehrzahl des Gelesenen für
-    die erste Zeile („Formular“/„Formulare“ beim Anmeldeformular). Liefert True, wenn die Meldung eine Doppel- oder
+    die erste Zeile („Formular“/„Formulare“ beim Anmeldeformular). Liefert Einleitung, Abschnitte, ob gewarnt wird, ob
+    sich die Meldung kopieren lässt, und True, wenn sie eine Doppel- oder
     Mehrfachmeldung desselben Hundes nennt (A2, Marco 16.12.2026: mögliche Ummeldung, öfter gemeldet als erlaubt,
     Dreikampf + Einzeldisziplin - dann fragt die Startnummernvergabe mit Vorgabe „Nein“). Gleicher Hundename mit
     anderer Chip-Nr. und zu viele Hunde je Hundeführer betreffen verschiedene Hunde und zählen nicht."""
     if conn is None:
         conn = getattr(parent, "conn", None)
     hunde_abschnitte = _hunde_hinweise_nach_import(conn, ergebnis.importiert)
-    hat_hunde_hinweis = any(eintraege for _titel, eintraege in hunde_abschnitte)
-    doppelmeldung = False
-    if hunde_abschnitte:
-        schon_gemeldet, _gleicher_name, zu_oft, _zu_viele_hunde = (e for _titel, e in hunde_abschnitte)
-        doppelmeldung = bool(schon_gemeldet or zu_oft)
-    doppelmeldung = doppelmeldung or any(DK_UND_ED_RAT in h for h in ergebnis.hinweise)
+    fuehrer_abschnitt = _hundefuehrer_abschnitt(conn, ergebnis.importiert)
+    dq_abschnitt = _dq_abschnitt(conn, ergebnis.importiert)
+    hat_hunde_hinweis = bool(fuehrer_abschnitt[1] or dq_abschnitt[1]) or any(eintraege for _titel, eintraege in hunde_abschnitte)
+    doppelmeldung = _nennt_doppelmeldung(hunde_abschnitte) or any(DK_UND_ED_RAT in h for h in ergebnis.hinweise)
     einleitung = _import_einleitung(ergebnis, gelesen_einheit)
     fehler_wer = getattr(ergebnis, "fehler_wer", None) or {}
 
@@ -427,6 +606,8 @@ def _import_ergebnis_melden(parent, ergebnis, fehler_ueberschrift: str = "Zeile(
 
     abschnitte = [
         ("Angelegt:", _neue_meldungen_text(conn, ergebnis.importiert)),
+        (f"Noch nicht angelegt, bei {_anzahl(len(ergebnis.ohne_pruefung), 'Anmeldung', 'Anmeldungen')} fehlt nur die "
+         "Prüfung (bitte erfragen):", _ohne_pruefung_zeilen(ergebnis.ohne_pruefung)),
         # UX-Nachtest 03.10.2026, N1: bereits vorhandene Meldungen werden nicht doppelt angelegt.
         (f"{len(ergebnis.uebersprungen)} Meldung(en) bereits vorhanden, nicht erneut angelegt:",
          ergebnis.uebersprungen),
@@ -436,13 +617,13 @@ def _import_ergebnis_melden(parent, ergebnis, fehler_ueberschrift: str = "Zeile(
           for i, fehler in enumerate(ergebnis.fehler)]),
         ("Was tun?", [_RAT_BEI_ABLEHNUNG] if ergebnis.fehler else []),
         *hunde_abschnitte,
-        ("Hinweis:", ergebnis.hinweise),
+        fuehrer_abschnitt,
+        dq_abschnitt,
+        ("Hinweis:", [*ergebnis.hinweise, *_chip_hinweise(conn, ergebnis.importiert)]),
     ]
-    _letzten_import_zeigen(parent, _meldungstext_voll(einleitung, abschnitte))
-    _meldung_mit_listen(parent, "Import abgeschlossen", einleitung, abschnitte,
-                        warnung=bool(ergebnis.fehler) or hat_hunde_hinweis,
-                        kopieren=bool(ergebnis.fehler or ergebnis.uebersprungen) or hat_hunde_hinweis)
-    return doppelmeldung
+    offen = bool(ergebnis.ohne_pruefung)
+    return (einleitung, abschnitte, bool(ergebnis.fehler) or hat_hunde_hinweis or offen,
+            bool(ergebnis.fehler or ergebnis.uebersprungen) or hat_hunde_hinweis or offen, doppelmeldung)
 
 
 _NICHTS_ZU_TAUSCHEN = ("Beide Teilnehmer haben noch keine Startnummer. Startnummern vergibst du "
@@ -466,39 +647,39 @@ def _ohne_startnummer_ids(conn) -> set[int] | None:
 
 
 def _startnummern_nach_import_anbieten(parent, conn, vorher_ohne: set[int] | None = None,
-                                       doppelmeldung_offen: bool = False) -> None:
-    """UX-Test 02.10.2026, U1: Nach einem Import fehlen die Startnummern meist - direkt
-    anbieten, sie gesammelt zu vergeben. Bewusst immer für alle Prüfungen, auch wenn im
-    Reiter "Teilnehmer" ein Filter Art/LK gesetzt ist (Marco 09.10.2026). UX-Test 03.11.2026
-    (X10/L-B): nur, wenn der Import neue Teilnehmer ohne Nummer gebracht hat (`vorher_ohne`).
+                                       doppelmeldung_offen: bool = False) -> str:
+    """Frage am Ende der Abschlussmeldung, ob die fehlenden Startnummern gleich vergeben werden sollen; "" = nichts
+    anzubieten. UX-Test 02.10.2026, U1: Nach einem Import fehlen sie meist. Gezählt werden bewusst alle Prüfungen,
+    auch wenn in der Ansicht "Teilnehmer" ein Filter „Prüfung“ gesetzt ist (Marco 09.10.2026). UX-Test 03.11.2026
+    (X10/L-B): nur, wenn der Import neue Starts ohne Nummer gebracht hat (`vorher_ohne`).
     UX-Test 12/2026 (A2, Marco 16.12.2026): Hat die Abschlussmeldung eine Doppel- oder Mehrfachmeldung desselben
-    Hundes genannt (`doppelmeldung_offen`), steht die Frage auf „Nein“ - sonst nummerierte Enter genau die
-    Doppelmeldungen."""
-    ohne = teilnehmer_ohne_startnummer(conn)
-    if not ohne:
-        return
-    if vorher_ohne is not None and all(t["id"] in vorher_ohne for t in ohne):
-        return
-    haben = "hat" if len(ohne) == 1 else "haben"
-    if not startnummer_bereiche(get_veranstaltung(conn)):
-        QMessageBox.information(
-            parent, "Startnummern fehlen",
-            f"{len(ohne)} Teilnehmer {haben} noch keine Startnummer. Für die gesammelte Vergabe "
-            "(„Fehlende Startnummern vergeben…“ im Reiter „Teilnehmer“) zuerst je Prüfung einen "
-            "Startnummern-Bereich in den Veranstaltungsdaten eintragen (Reiter „Verwaltung“).",
-        )
-        return
-    erst_klaeren = ("\n\nDer Import hat Doppel- oder Mehrfachmeldungen desselben Hundes gemeldet (z. B. eine "
-                    "mögliche Ummeldung) – erst diese klären, dann die Startnummern vergeben („Fehlende "
-                    "Startnummern vergeben…“ im Reiter „Teilnehmer“)."
-                    if doppelmeldung_offen else "")
-    if _ja_nein(
-        parent, "Startnummern fehlen",
-        f"{len(ohne)} Teilnehmer {haben} noch keine Startnummer.{erst_klaeren}\n\nJetzt „Fehlende "
-        "Startnummern vergeben“? (Bereits vergebene Nummern bleiben unverändert.)",
-        vorgabe_ja=not doppelmeldung_offen,
-    ):
-        _fehlende_startnummern_vergeben_mit_meldung(parent, conn)
+    Hundes genannt (`doppelmeldung_offen`), ist „Später“ die Vorgabe - sonst nummerierte Enter genau die
+    Doppelmeldungen. UX-Test 25.12.2026: Teil der Abschlussmeldung statt eines zweiten Fensters.
+    Würde das Vergeben ein Löschen endgültig machen (_loeschen_verlust), steht das dabei; auch dann „Später“."""
+    text = _starts_ohne_nummer_satz(conn, vorher_ohne)
+    if not text:
+        return ""
+    verlust = f"\n\n{verlust}" if (verlust := _loeschen_verlust(parent)) else ""
+    if doppelmeldung_offen:
+        return (f"{text} Kläre zuerst, was oben zu doppelt gemeldeten Hunden steht. Die Nummern vergibst du danach "
+                f"{_VERGEBEN_UNTER}.{verlust}")
+    return (f"{text} Jetzt vergeben? Schon vergebene Nummern bleiben, wie sie sind. Später vergibst du die fehlenden "
+            f"{_VERGEBEN_UNTER}.{verlust}")
+
+
+_VERGEBEN_UNTER = "unter „Teilnehmer“ mit „Fehlende Startnummern vergeben…“"
+
+
+def _starts_ohne_nummer_satz(conn, vorher_ohne: set[int] | None = None) -> str:
+    """„2 Starts haben noch keine Startnummer.“; "" = keiner oder keiner davon neu (`vorher_ohne`: IDs vor dem
+    Import)."""
+    try:
+        ohne = teilnehmer_ohne_startnummer(conn)
+    except sqlite3.Error:
+        return ""  # nur der Satz entfällt, der Import ist gespeichert
+    if not ohne or (vorher_ohne is not None and all(t["id"] in vorher_ohne for t in ohne)):
+        return ""
+    return f"{len(ohne)} {'Start hat' if len(ohne) == 1 else 'Starts haben'} noch keine Startnummer."
 
 
 def _import_db_fehler_melden(parent, exc: sqlite3.Error, conn=None, vorher: int | None = None,
@@ -519,12 +700,14 @@ def _import_db_fehler_melden(parent, exc: sqlite3.Error, conn=None, vorher: int 
     )
 
 
-def _teilnehmerliste_importieren(parent, conn) -> None:
-    """CSV-/Excel-Teilnehmerliste einlesen - gemeinsam für den Reiter "Formular-Import" und
-    den Knopf im Reiter "Teilnehmer" (UX-Test 02.10.2026, U10)."""
-    pfad, _ = QFileDialog.getOpenFileName(parent, "Teilnehmerliste einlesen", _import_startordner(), "CSV- oder Textdatei (*.csv *.txt)")
+def _teilnehmerliste_importieren(parent, conn) -> StartnummernVergabe | None:
+    """Teilnehmerliste (CSV-Datei) einlesen - gemeinsam für die Ansicht "Meldungen einlesen"
+    und den Knopf in der Ansicht "Teilnehmer" (UX-Test 02.10.2026, U10). Liefert die Startnummern-Vergabe danach,
+    wenn es eine gab."""
+    pfad, _ = QFileDialog.getOpenFileName(parent, "CSV-Datei einlesen", _import_startordner(),
+                                          f"CSV- oder Textdatei ({LISTEN_ENDUNGEN})")
     if not pfad:
-        return
+        return None
     _import_ordner_merken(pfad)
     vorher = _teilnehmerzahl(conn)
     vorher_ohne = _ohne_startnummer_ids(conn)
@@ -534,14 +717,11 @@ def _teilnehmerliste_importieren(parent, conn) -> None:
     except OSError as exc:
         QMessageBox.warning(parent, "Import fehlgeschlagen",
                             f"Die Datei konnte nicht gelesen werden.\n\n{_klartext_fehler(exc)}")
-        return
+        return None
     except sqlite3.Error as exc:
         _import_db_fehler_melden(parent, exc, conn, vorher)
-        return
+        return None
     if ergebnis.abbruch:
         QMessageBox.warning(parent, "Import nicht möglich", ergebnis.abbruch)
-        return
-    doppelmeldung_offen = _import_ergebnis_melden(parent, ergebnis, conn=conn)
-    if ergebnis.importiert:
-        # Als Position: die Test-Attrappe in gui_hilfen.py nimmt nur Positionsargumente.
-        _startnummern_nach_import_anbieten(parent, conn, vorher_ohne, doppelmeldung_offen)
+        return None
+    return _import_ergebnis_melden(parent, ergebnis, conn=conn, vorher_ohne=vorher_ohne)

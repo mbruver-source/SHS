@@ -1,20 +1,26 @@
 """Erzeugt die Desktop-Screenshots für Handbuch, README und Website neu (docs/bilder).
 
     python tools/screenshots.py                     # alle Bilder nach docs/bilder
+    python tools/screenshots.py --liste             # Namen und Größen, ohne Aufnahme
     python tools/screenshots.py --nur handbuch_teilnehmer,handbuch_zeitplan
     python tools/screenshots.py --ziel C:\\temp\\bilder
+    python tools/screenshots.py --pruefungstag 2026-11-14   # Termine nach der bisherigen PO
+
+`--nur` nimmt die Dateinamen ohne „.png“ (BILD_DATEIEN); geschrieben werden nur diese Bilder.
 
 Marcos Wunsch (09.10.2026): bisher entstand bei jedem Build ein neues Ad-hoc-Skript, die
-Bilder waren dadurch uneinheitlich (Version, Testdaten, Pfade). Dieses Skript legt alles
-fest:
-- offscreen, Grundschrift Segoe UI in 9 pt (das Programm ersetzt die Familie beim Anwenden der
-  Darstellung durch die mitgelieferte Schrift aus schrift/), Standard-Design (die gespeicherte Auswahl des Rechners wird
-  nur übergangen, nicht verändert), deutsche Qt-Texte, aktuelle Version aus version.py;
-- feste, erfundene Testdaten (Testuser1-9, für das Teilnehmer-Bild zusätzlich 10-12 ohne
-  Startnummer), alle Termine nur in einem temporären Ordner;
-- angezeigter Termine-Ordner immer C:\\Users\\Name\\SHS-Pruefungsprogramm\\Termine.
+Bilder waren dadurch uneinheitlich (Version, Testdaten, Pfade). Dieses Skript legt alles fest:
+- offscreen, mitgelieferte Programmschrift (Abbruch, wenn sie fehlt), Standard-Design und Schriftgröße
+  „Normal“, deutsche Qt-Texte, aktuelle Version aus version.py;
+- abgeschottet: Benutzerordner und Einstellungen (QSettings, unter Windows sonst die Registry) liegen während
+  des Laufs in einem temporären Ordner. Die Bilder hängen dadurch nicht vom Rechner ab, und nichts davon
+  wird verändert;
+- feste, erfundene Testdaten (Testuser1-9, dazu je Bild einzelne weitere), je Bild ein eigener Termin;
+- „heute“ ist TAGE_VORHER Tage vor PRUEFUNGSTAG, unabhängig vom Tag der Aufnahme;
+- angezeigter Termine-Ordner immer C:\\Users\\Name\\SHS-Pruefungsprogramm\\Termine. Steht doch ein Pfad, Benutzer-
+  oder Rechnername dieses Rechners in einem Bild oder passt ein Fenster nicht in die Bildgröße, bricht der Lauf ab.
 
-Nicht enthalten (Handarbeit, selten geändert): Web-Bilder, handbuch_anmeldeformular
+Nicht enthalten: Web-Bilder (tools/web_screenshots.py) und die Handarbeit: handbuch_anmeldeformular
 (per LibreOffice aus dem PDF), bewertungsbogen, handbuch_edge_download_1/_2,
 handbuch_smartscreen_1/_2, handbuch_setup_1 bis _3 (echte Aufnahmen von Marco),
 handbuch_github_assets (Ausschnitt der GitHub-Release-Seite, siehe Skill shs-build).
@@ -24,7 +30,10 @@ Programm und wird nicht mit ausgeliefert.
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
+import re
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -38,27 +47,51 @@ _FONTS = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
 if _FONTS.is_dir():
     os.environ.setdefault("QT_QPA_FONTDIR", str(_FONTS))
 
-from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtCore import QPoint, QRect  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QAbstractButton,
+    QApplication,
+    QComboBox,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QTextEdit,
+    QWidget,
+)
 
 import db  # noqa: E402
 
 #: Angezeigter Termine-Ordner (nie der echte Profilpfad).
 ANZEIGE_ORDNER = Path(r"C:\Users\Name\SHS-Pruefungsprogramm\Termine")
 
+#: Prüfungstag der gezeigten Termine (--pruefungstag). Vor dem 01.01.2027 gilt darin die bisherige PO.
+PRUEFUNGSTAG = datetime.date(2027, 3, 13)
+#: Prüfungstag der Bilder, die es nur nach der neuen PO gibt (Rückfrage zur Disqualifikation), auch bei einem
+#: --pruefungstag vor 2027.
+PRUEFUNGSTAG_NEUE_PO = datetime.date(2027, 3, 13)
+#: So viele Tage vor dem Prüfungstag ist in den Bildern „heute“.
+TAGE_VORHER = 14
+
 #: Größe des Hauptfensters für die Handbuch-Bilder (og:image der Website nutzt
 #: handbuch_zeitplan.png, siehe Fortschritt.md 06.10.2026 - Größe beibehalten).
 HAUPTFENSTER = (1400, 820)
 
 VERANSTALTUNG = dict(
-    verein="Musterverein", datum="2026-11-14", ort="Musterstadt", verband="HSVRM",
+    verein="Musterverein", ort="Musterstadt", verband="MUSTER",
     wertungsrichter_1="Richterin A", wertungsrichter_2="Richter B",
     angebotene_pruefungen="DK1,DK2,DK3,ED1-Trümmerfeld,ED2-Flächensuche,ED3-Behältnisstrecke",
     startnummer_bereiche="DK1=1-10,DK2=11-20,DK3=21-30,ED1-Trümmerfeld=31-40,"
                          "ED2-Flächensuche=41-50,ED3-Behältnisstrecke=51-60",
     startnummer_bereichsgroesse="10",
+)
+
+#: Nur für die „Termindaten“: die übrigen Angaben, damit die Ansicht nicht halb leer ist.
+TERMINDATEN = dict(
+    vereins_nr="1234", pruefungsnummer="2027-01", pruefungsleiter="Prüfungsleiterin P",
+    meldestelle="Meldestelle Musterverein\nMusterweg 1, 12345 Musterstadt\nmeldung@musterverein.example",
+    pruefungsgebuehr_ed="15,00", pruefungsgebuehr_dk="25,00",
 )
 
 _DK_GEGENSTAENDE = dict(
@@ -68,15 +101,13 @@ _DK_GEGENSTAENDE = dict(
 )
 
 
-def _t(nachname, vorname, hund, art, stufe, disziplin, verein, startnummer, bezahlt,
-       chip=True, geschlecht=None):
+def _t(nachname, vorname, hund, art, stufe, disziplin, verein, startnummer, bezahlt, chip=True):
     daten = dict(
         nachname=nachname, vorname=vorname, rufname_hund=hund, art=art, stufe=stufe,
         disziplin=disziplin, verein=verein, startnummer=startnummer, bezahlt=bezahlt,
         # 15-stellige Chip-Nr. aus der Startnummer (ohne Startnummer: 80 + laufende Nummer).
         chip_nr=(f"2760999000000{startnummer or 80 + int(nachname.removeprefix('Testuser')):02d}"
                  if chip else None),
-        geschlecht=geschlecht,
     )
     if art == "DK":
         daten.update(_DK_GEGENSTAENDE)
@@ -91,7 +122,7 @@ TEILNEHMER = [
     _t("Testuser2", "Ben", "Luna", "DK", 1, None, "Beispielverein", 2, True),
     _t("Testuser3", "Clara", "Rocky", "DK", 2, None, "Musterverein", 11, False),
     _t("Testuser4", "David", "Emma", "DK", 3, None, "Beispielverein", 21, True),
-    _t("Testuser5", "Eva", "Max", "ED", 1, "Trümmerfeld", "Musterverein", 31, True, geschlecht="Hündin"),
+    _t("Testuser5", "Eva", "Max", "ED", 1, "Trümmerfeld", "Musterverein", 31, True),
     _t("Testuser6", "Felix", "Nala", "ED", 1, "Trümmerfeld", "Musterverein", 32, True),
     _t("Testuser7", "Greta", "Balu", "ED", 2, "Flächensuche", "Beispielverein", 41, False),
     _t("Testuser8", "Hannes", "Kira", "ED", 3, "Behältnisstrecke", "Musterverein", 51, True, chip=False),
@@ -99,11 +130,11 @@ TEILNEHMER = [
 ]
 KEINE_TEILNAHME = {"Testuser9"}
 
-#: Nur für das Teilnehmer-Bild: noch ohne Startnummer (Hinweis "Ohne Startnummer").
+#: Nur für „Teilnehmer“ und „Überblick“: noch ohne Startnummer (Hinweis "Ohne Startnummer"). Höchstens zwei,
+#: sonst rutscht die ausgegraute Zeile „keine Teilnahme“ aus dem Bild.
 OHNE_STARTNUMMER = [
-    _t("Testuser10", "Jana", "Simba", "DK", 2, None, "Beispielverein", None, False),
+    _t("Testuser10", "Jana", "Simba", "DK", 2, None, "Beispielverein", None, False, chip=False),
     _t("Testuser11", "Kai", "Lotte", "ED", 1, "Trümmerfeld", "Musterverein", None, True),
-    _t("Testuser12", "Lena", "Ronja", "ED", 1, "Trümmerfeld", "Beispielverein", None, False),
 ]
 
 #: Ergebnisse (Suche, Anzeige) je Disziplin. EINGETIPPT werden sie in der
@@ -129,54 +160,140 @@ ERGEBNISSE_UNGESPEICHERT = {
     "Testuser3": {"Trümmerfeld": (50, 32), "Flächensuche": (47, 30)},
 }
 
+#: Erwartete Dateien und Größen (auch für den Test). Die Fenster müssen hineinpassen, siehe _speichern.
+BILD_DATEIEN = {
+    "handbuch_start": (900, 560),
+    "handbuch_termin_anlegen": (1080, 940),
+    "handbuch_ueberblick": HAUPTFENSTER,
+    "handbuch_termindaten": HAUPTFENSTER,
+    "handbuch_teilnehmer": HAUPTFENSTER,
+    "handbuch_teilnehmer_dialog_ed": (1000, 800),
+    "handbuch_teilnehmer_dialog_dk": (1000, 800),
+    "handbuch_formular_import": HAUPTFENSTER,
+    "handbuch_zeitplan": HAUPTFENSTER,
+    "zeitplan": (1880, 835),
+    "handbuch_ergebniserfassung": HAUPTFENSTER,
+    "ergebniserfassung": (1917, 651),
+    "handbuch_dq_rueckfrage": HAUPTFENSTER,
+    "handbuch_auswertung": HAUPTFENSTER,
+    "handbuch_uebersicht": HAUPTFENSTER,
+    "handbuch_abrechnung": HAUPTFENSTER,
+    "handbuch_verwaltung": HAUPTFENSTER,
+    "handbuch_export": HAUPTFENSTER,
+    "handbuch_datensicherung": HAUPTFENSTER,
+    "handbuch_aus_sicherung_holen": (760, 460),
+    "handbuch_ergebnisse_aus_kopie": (900, 520),
+    "handbuch_richter_handy": HAUPTFENSTER,
+    "handbuch_web_verbindung": (760, 560),
+    "handbuch_web_bericht": (760, 420),
+    "handbuch_einstellungen": HAUPTFENSTER,
+    "handbuch_demo": HAUPTFENSTER,
+}
+
 
 # --- Umgebung -------------------------------------------------------------------------
 
+#: „heute“ in allen Desktop-Modulen, gesetzt von _heute_setzen vor jedem Bild.
+_heute = PRUEFUNGSTAG - datetime.timedelta(days=TAGE_VORHER)
+#: Texte, die in keinem Bild stehen dürfen (Pfade, Benutzer- und Rechnername), gefüllt von _abschotten.
+_verboten: list[re.Pattern] = []
+
+
+def _heute_setzen(tag: datetime.date) -> None:
+    global _heute
+    _heute = tag
+
+
+def _abschotten(ordner: Path) -> None:
+    """Benutzerordner und Einstellungen für diesen Prozess in `ordner` umlenken, wie conftest.py für die Tests.
+    Muss vor dem Import der Programm-Module laufen (sie holen sich QSettings beim Import). Bewusst nicht schon beim
+    Import dieses Moduls: gui_hilfen.py lädt daraus nur die Testdaten."""
+    geladen = [m for m in sys.modules if m == "app" or m.startswith("desktop_")]
+    if geladen:
+        raise RuntimeError(f"Programm-Module sind schon geladen, Abschotten kommt zu spät: {geladen}")
+    # Kurze und übliche Namen kämen auch in den Testdaten vor („admin“ in der Web-Verbindung).
+    for name in {Path.home().name, os.environ.get("USERNAME", ""), os.environ.get("USER", ""), socket.gethostname()}:
+        if len(name) >= 4 and name.lower() not in ("admin", "name", "user", "root", "runner", "localhost"):
+            _verboten.append(re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE))
+    for pfad in {str(Path.home()), tempfile.gettempdir(), str(ordner), str(REPO)}:
+        _verboten.append(re.compile(re.escape(pfad).replace(r"\\", r"[\\/]"), re.IGNORECASE))
+
+    heim = ordner / "heim"
+    heim.mkdir()
+    os.environ["USERPROFILE"] = os.environ["HOME"] = str(heim)
+    if Path.home() != heim or heim not in db.termine_ordner().parents:
+        raise RuntimeError("Der Benutzerordner lässt sich nicht umlenken - abgebrochen.")
+    for variable in ("QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_FONT_DPI"):  # sonst andere Bildgrößen
+        os.environ.pop(variable, None)
+
+    from PySide6 import QtCore
+
+    echte = QtCore.QSettings
+
+    class _BilderQSettings(echte):
+        """`QSettings(org, app)` nimmt unter Windows immer die Registry; hier eine Ini-Datei (siehe conftest.py)."""
+
+        def __init__(self, *args, **kwargs):
+            if len(args) == 2 and not kwargs and all(isinstance(a, str) for a in args):
+                super().__init__(echte.IniFormat, echte.UserScope, *args)
+            else:
+                super().__init__(*args, **kwargs)
+
+    echte.setPath(echte.IniFormat, echte.UserScope, str(ordner / "einstellungen"))
+    QtCore.QSettings = _BilderQSettings
+
 
 def _umgebung_einrichten() -> QApplication:
-    """QApplication mit fester Darstellung; leitet Termine-Ordner und Meldungen um."""
-    import app as app_modul
-    import desktop_darstellung
-    from desktop_gemeinsam import deutsche_qt_texte_laden, meldungsfenster_als_klartext
-
-    for modul in (app_modul, desktop_darstellung):
-        if hasattr(modul, "_gespeichertes_design_lesen"):
-            modul._gespeichertes_design_lesen = lambda: desktop_darstellung._DESIGN_DEFAULT
-        if hasattr(modul, "_gespeicherte_schriftstufe_lesen"):  # X2: Bilder immer in „Normal“
-            modul._gespeicherte_schriftstufe_lesen = lambda: desktop_darstellung._SCHRIFT_DEFAULT
-    # Jedes Desktop-Modul, das termine_ordner selbst importiert (seit der Aufteilung von app.py):
-    # alle desktop_*.py des Repos, damit neue Module (Reiter, Dialoggruppen …) nicht vergessen werden.
+    """QApplication mit fester Darstellung; leitet Termine-Ordner, „heute“ und Meldungen um. Einstellungen gibt es
+    nach _abschotten keine, das Programm zeigt also überall den Werkszustand."""
     import importlib
 
-    desktop_module = (app_modul, *(importlib.import_module(p.stem)
-                                   for p in sorted(Path(__file__).resolve().parent.parent.glob("desktop_*.py"))))
-    for modul in desktop_module:
-        if hasattr(modul, "termine_ordner"):
-            modul.termine_ordner = lambda: ANZEIGE_ORDNER
-    # Die zwei Schalter im Menü „Einstellungen“ zeigen in allen Bildern den Werkszustand (an), nicht
-    # die gespeicherte Auswahl des Rechners.
-    for modul in desktop_module:
-        for lesen in ("_ohne_nachfrage_lesen", "_sicherung_vor_loeschen_lesen"):
-            if hasattr(modul, lesen):
-                setattr(modul, lesen, lambda: True)
-    stumm = lambda *args, **kwargs: None  # noqa: E731
-    for modul in desktop_module:
-        if hasattr(modul, "_datei_gespeichert_melden"):
-            modul._datei_gespeichert_melden = stumm
-    app_modul._startnummern_nach_import_anbieten = stumm
+    import desktop_darstellung
+    import desktop_demo
+    from desktop_gemeinsam import deutsche_qt_texte_laden, meldungsfenster_als_klartext
+
+    einstellungen = desktop_darstellung.QSettings(desktop_darstellung._SETTINGS_ORG, desktop_darstellung._SETTINGS_APP)
+    if "einstellungen" not in Path(einstellungen.fileName()).parts:
+        raise RuntimeError(f"Einstellungen nicht umgelenkt: {einstellungen.fileName()}")
+
+    # Jedes Modul holt sich diese Namen selbst per „from … import“. Deshalb in allen desktop_*.py des Repos
+    # ersetzen, damit neue Module (Ansichten, Dialoggruppen …) nicht vergessen werden.
+    module = [importlib.import_module(name)
+              for name in ("app", *sorted(p.stem for p in REPO.glob("desktop_*.py")))]
+
+    def ueberall(name: str, ersatz) -> None:
+        treffer = [m for m in module if hasattr(m, name)]
+        if not treffer:
+            raise RuntimeError(f"„{name}“ gibt es in keinem Programm-Modul mehr - tools/screenshots.py anpassen")
+        for modul in treffer:
+            setattr(modul, name, ersatz)
+
+    ueberall("termine_ordner", lambda: ANZEIGE_ORDNER)
+    ueberall("_heute", lambda: _heute)
+    ueberall("_datei_gespeichert_melden", lambda *args, **kwargs: None)
+    ueberall("_startnummern_nach_import_anbieten", lambda *args, **kwargs: "")
+
+    class _FestesDatum(datetime.date):
+        @classmethod
+        def today(cls):
+            return _heute
+
+    # Die Demo spielt am Tag der Aufnahme und fragt dafür die Uhr direkt.
+    desktop_demo.datetime = type("datetime", (), {"date": _FestesDatum, "timedelta": datetime.timedelta})
 
     app = QApplication.instance() or QApplication([])
     if _FONTS.is_dir():
         from PySide6.QtGui import QFontDatabase
 
-        for datei in _FONTS.glob("segoe*.ttf"):
-            QFontDatabase.addApplicationFont(str(datei))
-        for datei in _FONTS.glob("segui*.ttf"):
-            QFontDatabase.addApplicationFont(str(datei))
+        for muster in ("segoe*.ttf", "segui*.ttf"):  # Ersatz für Zeichen, die der Programmschrift fehlen
+            for datei in _FONTS.glob(muster):
+                QFontDatabase.addApplicationFont(str(datei))
     app.setFont(QFont("Segoe UI", 9))
     meldungsfenster_als_klartext()
     deutsche_qt_texte_laden(app)
     desktop_darstellung._darstellung_anwenden(app)
+    if app.font().families()[:1] != [desktop_darstellung.PROGRAMMSCHRIFT]:
+        raise RuntimeError(f"Programmschrift nicht geladen, sondern {app.font().families()}")
     return app
 
 
@@ -184,32 +301,109 @@ def _warten(ms: int = 150) -> None:
     QTest.qWait(ms)
 
 
-def _speichern(widget: QWidget, ziel: Path, name: str, groesse: tuple[int, int] | None = None) -> Path:
-    _warten()
-    bild = widget.grab()
-    if groesse is not None and (bild.width(), bild.height()) != groesse:
-        bild = bild.copy(0, 0, *groesse)
-    pfad = ziel / f"{name}.png"
-    bild.save(str(pfad))
-    return pfad
+def _texte(widget: QWidget):
+    """Alle sichtbaren Texte in `widget` (ohne Tabelleninhalte, die kommen nur aus den Testdaten)."""
+    for w in (widget, *widget.findChildren(QWidget)):
+        if not w.isVisible():
+            continue
+        if isinstance(w, QLabel):
+            yield re.sub(r"<img [^>]*>", "", w.text())  # der Pfad eines Symbols ist nicht zu sehen
+        elif isinstance(w, (QLineEdit, QAbstractButton)):
+            yield w.text()
+        elif isinstance(w, QComboBox):
+            yield w.currentText()
+        elif isinstance(w, (QPlainTextEdit, QTextEdit)):
+            yield w.toPlainText()
+
+
+class _Lauf:
+    """Ziel und Auswahl eines Laufs, dazu Termin-Dateien in einem temporären Ordner."""
+
+    def __init__(self, ordner: Path, ziel: Path, auswahl: set[str]):
+        self.termine = _Termine(ordner)
+        self.ziel = ziel
+        self.auswahl = auswahl
+        self.erzeugt: list[Path] = []
+
+    def will(self, *namen: str) -> bool:
+        return bool(self.auswahl.intersection(namen))
+
+    def aufnehmen(self, widget: QWidget, name: str, davor: QWidget | None = None) -> None:
+        """Nimmt `widget` als `name`.png auf, wenn das Bild gewünscht ist. `davor`: ein eigenes Fenster, das im
+        Programm mitten über `widget` steht (offscreen gibt es keinen passenden Bildschirm)."""
+        if name not in self.auswahl:
+            return
+        _warten()
+        bild = self._bild(widget, name)
+        if davor is not None:
+            self.malen(bild, davor, name,
+                       (bild.width() - davor.width()) // 2, (bild.height() - davor.height()) // 2)
+        self.speichern(bild, name)
+
+    @staticmethod
+    def _bild(widget: QWidget, name: str) -> QPixmap:
+        for text in _texte(widget):
+            for muster in _verboten:
+                if muster.search(text):
+                    raise RuntimeError(f"{name}: Im Bild stünde eine Angabe dieses Rechners: {text!r}")
+        return widget.grab()
+
+    @classmethod
+    def malen(cls, bild: QPixmap, fenster: QWidget, name: str, links: int, oben: int) -> None:
+        """Malt `fenster` mit dünnem Rahmen auf `bild`."""
+        oberes = cls._bild(fenster, name)
+        if not bild.rect().contains(QRect(links, oben, oberes.width(), oberes.height())):
+            raise RuntimeError(f"{name}: Das Fenster davor ({oberes.width()} x {oberes.height()}) ragt aus dem Bild")
+        maler = QPainter(bild)
+        maler.drawPixmap(QPoint(links, oben), oberes)
+        maler.setPen(QColor("#8a8a8a"))
+        maler.drawRect(links - 1, oben - 1, oberes.width() + 1, oberes.height() + 1)
+        maler.end()
+
+    def speichern(self, bild: QPixmap, name: str) -> None:
+        breite, hoehe = BILD_DATEIEN[name]
+        if (bild.width(), bild.height()) != (breite, hoehe):
+            # Bis 24.12.2026 wurde hier still abgeschnitten: Ein Fenster, das mehr Platz braucht, verlor den
+            # rechten Rand samt Knopf.
+            raise RuntimeError(f"{name}: Das Fenster ist {bild.width()} x {bild.height()} groß, in BILD_DATEIEN stehen "
+                               f"{breite} x {hoehe}")
+        pfad = self.ziel / f"{name}.png"
+        if not bild.save(str(pfad)):
+            raise RuntimeError(f"{pfad} lässt sich nicht schreiben")
+        self.erzeugt.append(pfad)
+
+    def dialog(self, dialog: QWidget, name: str) -> None:
+        """Zeigt ein Fenster in der Bildgröße und nimmt es auf (schließen muss es der Aufrufer)."""
+        dialog.resize(*BILD_DATEIEN[name])
+        dialog.show()
+        _warten()
+        self.aufnehmen(dialog, name)
 
 
 class _Termine:
-    """Legt Termin-Dateien in einem temporären Ordner an."""
+    """Legt Termin-Dateien an, jede in einem eigenen Unterordner von `ordner` (oder in `unterordner`), damit der
+    Dateiname in allen Bildern gleich aussieht."""
 
     def __init__(self, ordner: Path):
         self.ordner = ordner
         self._nr = 0
 
-    def neu(self, mit_ohne_startnummer: bool = False, ergebnisse: str = "keine",
-            datum: str = "2026-11-14"):
-        """ergebnisse: "keine" | "vorhanden" (nur ERGEBNISSE_VORHANDEN + DQ) | "alle"."""
+    def neuer_ordner(self) -> Path:
         self._nr += 1
-        pfad = self.ordner / f"{datum}_Musterverein_{self._nr}.sqlite"
+        ordner = self.ordner / f"termin{self._nr:02d}"
+        ordner.mkdir()
+        return ordner
+
+    def neu(self, mit_ohne_startnummer: bool = False, ergebnisse: str = "keine",
+            datum: datetime.date | None = None, unterordner: Path | None = None, zusaetzlich=(), **angaben):
+        """ergebnisse: "keine" | "vorhanden" (nur ERGEBNISSE_VORHANDEN + DQ) | "alle". `angaben` ergänzen die
+        Veranstaltungsdaten, `zusaetzlich` sind weitere Teilnehmer (Einträge wie TEILNEHMER)."""
+        datum = datum or PRUEFUNGSTAG
+        pfad = (unterordner or self.neuer_ordner()) / f"{datum.isoformat()}_Musterverein.sqlite"
         conn = db.init_db(str(pfad))
-        db.set_veranstaltung(conn, **{**VERANSTALTUNG, "datum": datum})
+        db.set_veranstaltung(conn, **{**VERANSTALTUNG, "datum": datum.isoformat(), **angaben})
         ids = {}
-        for daten in TEILNEHMER + (OHNE_STARTNUMMER if mit_ohne_startnummer else []):
+        for daten in (*TEILNEHMER, *(OHNE_STARTNUMMER if mit_ohne_startnummer else ()), *zusaetzlich):
             ids[daten["nachname"]] = db.add_teilnehmer(conn, db.NeuerTeilnehmer(**daten))
         for name in KEINE_TEILNAHME:
             db.setze_keine_teilnahme(conn, ids[name], True)
@@ -236,83 +430,94 @@ def _hauptfenster(conn, pfad, groesse=HAUPTFENSTER):
     return fenster
 
 
-def _reiter(fenster, name: str) -> None:
-    """Wählt einen Reiter über sein Attribut am Hauptfenster (z. B. "zeitplan_tab")."""
-    fenster._tabs.setCurrentWidget(getattr(fenster, name))
+def _ansicht(fenster, schluessel: str) -> None:
+    """Öffnet eine Ansicht über ihren Schlüssel (desktop_seitenleiste.ANSICHTEN, z. B. "zeitplan")."""
+    if not fenster.rahmen.oeffnen(schluessel, rueckfrage=False):
+        raise RuntimeError(f"Ansicht „{schluessel}“ lässt sich nicht öffnen")
     _warten(250)
 
 
-def _schliessen(fenster, conn) -> None:
+def _schliessen(fenster, conn=None) -> None:
     fenster.hide()
     fenster.deleteLater()
-    conn.close()
+    if conn is not None:
+        conn.close()
     _warten(50)
 
 
 # --- Bilder ---------------------------------------------------------------------------
 
 
-def _bild_start(termine: _Termine, ziel: Path) -> list[Path]:
-    import app as app_modul
+def _bild_ansicht(schluessel: str, name: str, **termin):
+    """Eine Ansicht, zu der außer dem Termin nichts vorzubereiten ist. `termin`: Angaben für _Termine.neu."""
+    def bild(lauf: _Lauf) -> None:
+        conn, pfad, _ids = lauf.termine.neu(**termin)
+        fenster = _hauptfenster(conn, pfad)
+        _ansicht(fenster, schluessel)
+        lauf.aufnehmen(fenster, name)
+        _schliessen(fenster, conn)
+    return bild
 
-    conn, _pfad, _ids = termine.neu()
+
+def _bild_start(lauf: _Lauf) -> None:
+    import desktop_start
+
+    ordner = lauf.termine.neuer_ordner()
+    conn, _pfad, _ids = lauf.termine.neu(unterordner=ordner)
     conn.close()
-    alt, _alt_pfad, alt_ids = termine.neu(datum="2026-04-18")
+    # Der frühere Termin (15.08.2026 beim Prüfungstag 13.03.2027) hatte nur vier Teilnehmer.
+    alt, _alt_pfad, alt_ids = lauf.termine.neu(unterordner=ordner, datum=PRUEFUNGSTAG - datetime.timedelta(weeks=30))
     for name in ("Testuser5", "Testuser6", "Testuser7", "Testuser8", "Testuser9"):
         db.delete_teilnehmer(alt, alt_ids[name])
     alt.close()
-    app_modul.liste_termine = lambda: db.liste_termine(termine.ordner)
-    dialog = app_modul.StartDialog()
-    dialog.resize(900, 520)
-    dialog.show()
-    pfad = _speichern(dialog, ziel, "handbuch_start", (900, 520))
+    desktop_start.liste_termine = lambda: db.liste_termine(ordner)
+    dialog = desktop_start.StartDialog()
+    lauf.dialog(dialog, "handbuch_start")
     dialog.close()
-    for datei in termine.ordner.glob("*.sqlite"):
-        datei.unlink()
-    return [pfad]
 
 
-def _bild_termin_anlegen(_termine: _Termine, ziel: Path) -> list[Path]:
-    import datetime
-
-    import desktop_dialoge_termin
+def _bild_termin_anlegen(lauf: _Lauf) -> None:
     from desktop_dialoge import VeranstaltungsDialog
 
-    # Build 1.0.66: Seit B8 färbt der Dialog ein vergangenes Datum rot. Die festen Testdaten (14.11.2026)
-    # lägen dann in der Vergangenheit - "heute" ist für das Bild deshalb ein fester Tag davor.
-    desktop_dialoge_termin._heute = lambda: datetime.date(2026, 10, 1)
     dialog = VeranstaltungsDialog(vorbelegung={
-        "verein": "Musterverein", "ort": "Musterstadt", "verband": "HSVRM",
+        "verein": "Musterverein", "ort": "Musterstadt", "verband": "MUSTER",
         "angebotene_pruefungen": "DK1,DK2,ED1-Trümmerfeld",
         "startnummer_bereiche": "DK1=1-20,DK2=21-40,ED1-Trümmerfeld=41-60",
         "startnummer_bereichsgroesse": "20",
     })
-    dialog.datum.setText("14.11.2026")
+    dialog.datum.setText(f"{PRUEFUNGSTAG:%d.%m.%Y}")
     dialog.pfad_feld.setCursorPosition(0)
-    # Seit Nachtest 2 (N14) zweispaltig - mit den drei vorbelegten Prüfungen passt das ganze
-    # Fenster ohne Bildlauf.
-    dialog.resize(1080, 680)
-    dialog.show()
-    _warten()
-    pfad = _speichern(dialog, ziel, "handbuch_termin_anlegen", (1080, 680))
+    lauf.dialog(dialog, "handbuch_termin_anlegen")
     dialog.close()
-    return [pfad]
 
 
-def _bild_teilnehmer(termine: _Termine, ziel: Path) -> list[Path]:
-    conn, pfad, _ids = termine.neu(mit_ohne_startnummer=True)
+def _checkliste_abhaken(conn, haken: set[str], eigene: dict | None = None) -> None:
+    import checkliste
+    from desktop_gemeinsam import _aktualisiere_veranstaltung_feld
+
+    eigene_text = checkliste.eigene_als_text(eigene) if eigene else None
+    kennungen = checkliste.alle_kennungen(checkliste.struktur(
+        db.get_veranstaltung(conn) | {"checkliste_eigene": eigene_text}))
+    if not haken <= set(kennungen):
+        raise RuntimeError(f"Unbekannte Punkte der Checkliste: {haken - set(kennungen)}")
+    _aktualisiere_veranstaltung_feld(
+        conn, checkliste_eigene=eigene_text, checkliste=checkliste.als_text(haken, kennungen))
+
+
+def _bild_ueberblick(lauf: _Lauf) -> None:
+    """Zwei Wochen vor der Prüfung: Startnummern, Gebühren und Chip-Nummern offen, noch kein Zeitplan."""
+    conn, pfad, _ids = lauf.termine.neu(mit_ohne_startnummer=True)
+    _checkliste_abhaken(conn, {"veranstaltung", "anmeldeformular"})
     fenster = _hauptfenster(conn, pfad)
-    _reiter(fenster, "teilnehmer_tab")
-    ergebnis = _speichern(fenster, ziel, "handbuch_teilnehmer", HAUPTFENSTER)
+    _ansicht(fenster, "ueberblick")
+    lauf.aufnehmen(fenster, "handbuch_ueberblick")
     _schliessen(fenster, conn)
-    return [ergebnis]
 
 
-def _bild_teilnehmer_dialoge(termine: _Termine, ziel: Path) -> list[Path]:
+def _bild_teilnehmer_dialoge(lauf: _Lauf) -> None:
     from desktop_dialoge import TeilnehmerDialog
 
-    conn, _pfad, ids = termine.neu()
-    pfade = []
+    conn, _pfad, ids = lauf.termine.neu()
     for name, datei in (("Testuser5", "handbuch_teilnehmer_dialog_ed"),
                         ("Testuser4", "handbuch_teilnehmer_dialog_dk")):
         dialog = TeilnehmerDialog(
@@ -322,189 +527,189 @@ def _bild_teilnehmer_dialoge(termine: _Termine, ziel: Path) -> list[Path]:
             # UX-Test 03.11.2026, X12: mit Angebot, damit das Bild „wird angeboten“ zeigt.
             angebotene={p.kuerzel for p in db.angebotene_pruefungen(db.get_veranstaltung(conn))},
         )
-        dialog.resize(1000, 760)
-        dialog.show()
-        pfade.append(_speichern(dialog, ziel, datei, (1000, 760)))
+        lauf.dialog(dialog, datei)
         dialog.close()
     conn.close()
-    return pfade
 
 
 def _kopien_vorbereiten(termine: _Termine):
     """Termin mit Ergebnissen, eine Kopie „vor dem Löschen“ und eine normale Kopie (beide mit
     allen Teilnehmern), danach ein gelöschter Teilnehmer und geänderte Ergebnisse. Liefert
-    (conn, pfad, ids, ordner der Kopien, Liste der Kopien)."""
-    import datetime
-
+    (conn, Liste der Kopien)."""
     from db_sicherung import auto_sicherung_erstellen, auto_sicherungen_zu_termin
 
     conn, pfad, ids = termine.neu(ergebnisse="vorhanden")
-    ordner = Path(tempfile.mkdtemp(prefix="shs_kopien_"))
-    auto_sicherung_erstellen(conn, pfad, ordner=ordner, mindestabstand_sekunden=0,
-                             jetzt=datetime.datetime(2026, 11, 14, 8, 5, 12))
-    auto_sicherung_erstellen(conn, pfad, ordner=ordner, vor_loeschen=True,
-                             jetzt=datetime.datetime(2026, 11, 14, 9, 41, 30))
+    ordner = termine.neuer_ordner()
+
+    def um(*uhrzeit: int) -> datetime.datetime:
+        return datetime.datetime.combine(PRUEFUNGSTAG, datetime.time(*uhrzeit))
+
+    auto_sicherung_erstellen(conn, pfad, ordner=ordner, mindestabstand_sekunden=0, jetzt=um(8, 5, 12))
+    auto_sicherung_erstellen(conn, pfad, ordner=ordner, vor_loeschen=True, jetzt=um(9, 41, 30))
     db.delete_teilnehmer(conn, ids["Testuser3"])
     db.delete_teilnehmer(conn, ids["Testuser2"])
     # Ergebnisse, die sich vom Stand der Kopie unterscheiden (überschrieben bzw. geleert).
     db.eintragen_ergebnis(conn, ids["Testuser1"], "Trümmerfeld", 41, 22)
     db.eintragen_ergebnis(conn, ids["Testuser1"], "Flächensuche", None, None)
     db.setze_ergebnis_status(conn, ids["Testuser6"], True, False)
-    return conn, pfad, ids, ordner, auto_sicherungen_zu_termin(pfad, ordner=ordner)
+    kopien = auto_sicherungen_zu_termin(pfad, ordner=ordner)
+    if len(kopien) != 2:  # Kopien „aus der Zukunft“ blendet das Programm aus
+        raise RuntimeError(f"Zwei Sicherungskopien erwartet, gefunden: {len(kopien)}")
+    return conn, kopien
 
 
-def _bild_sicherung_dialoge(termine: _Termine, ziel: Path) -> list[Path]:
-    import shutil
+def _bild_sicherung_dialoge(lauf: _Lauf) -> None:
+    from PySide6.QtCore import Qt
 
     from desktop_dialoge import ErgebnisseSicherungDialog, SicherungTeilnehmerDialog
 
-    conn, _pfad, _ids, ordner, kopien = _kopien_vorbereiten(termine)
-    pfade = []
+    conn, kopien = _kopien_vorbereiten(lauf.termine)
     dialog = SicherungTeilnehmerDialog(None, conn, [k for k in kopien if "_vor-Loeschen" in k[0].name],
                                        loeschkopien=True)
-    dialog.resize(900, 420)
-    dialog.show()
-    pfade.append(_speichern(dialog, ziel, "handbuch_aus_sicherung_holen", (900, 420)))
+    dialog.teilnehmer_liste.item(0).setCheckState(Qt.Checked)  # damit „OK“ frei ist
+    lauf.dialog(dialog, "handbuch_aus_sicherung_holen")
     dialog.schliesse_quelle()
     dialog.close()
     dialog = ErgebnisseSicherungDialog(None, conn, kopien)
-    dialog.resize(900, 520)
-    dialog.show()
-    _warten()
     for i in range(dialog.baum.topLevelItemCount()):  # Haken setzen, damit die Bedienung sichtbar wird
         kopf = dialog.baum.topLevelItem(i)
         if kopf.text(0).startswith("Testuser1"):
-            kopf.setCheckState(0, kopf.checkState(0).__class__.Checked)
-    pfade.append(_speichern(dialog, ziel, "handbuch_ergebnisse_aus_kopie", (900, 520)))
+            kopf.setCheckState(0, Qt.Checked)
+    lauf.dialog(dialog, "handbuch_ergebnisse_aus_kopie")
     dialog.schliesse_quelle()
     dialog.close()
     conn.close()
-    shutil.rmtree(ordner, ignore_errors=True)
-    return pfade
 
 
-def _bild_web_dialoge(termine: _Termine, ziel: Path) -> list[Path]:
-    """Dialoge der Web-Anbindung (Datensicherung, Gruppe „Web-Version“): „Web-Verbindung“ mit
-    bestätigtem Fingerabdruck und der Bericht nach „Ergebnisse aus Web holen“. Ohne Netzwerk und
-    ohne den echten Windows-Tresor; die Einstellungen des Rechners werden weder gelesen noch
-    geschrieben (die Dialoge bekommen ihre Werte übergeben)."""
-    import desktop_web
+#: Frei erfundener Fingerabdruck (SHA-256, 64 Hexzeichen).
+_FINGERABDRUCK = "3A7F9C21D84E05B6A1C93F7E2D0B48A5C6E1F3079B2D4A8E5C7016F9AB3D2E41"
+
+
+def _bild_web_dialoge(lauf: _Lauf) -> None:
+    """Dialoge der Web-Anbindung (Ansicht „Richter am Handy“): „Web-Verbindung“ mit
+    bestätigtem Fingerabdruck und der Bericht nach „Ergebnisse der Richter holen“. Ohne Netzwerk und
+    ohne den echten Windows-Tresor (die Dialoge bekommen ihre Werte übergeben)."""
     import web_tresor
-    from db import ImportBericht
+    from db import Bewertungsstand, ImportBericht
     from desktop_web import WebBerichtDialog, WebEinstellungen, WebVerbindungsDialog
 
     web_tresor.verfuegbar = lambda: True
     web_tresor.passwort_lesen = lambda adresse: "gespeichert"
-    pfade = []
-    # Frei erfundener Fingerabdruck (SHA-256, 64 Hexzeichen).
-    fingerabdruck = "3A7F9C21D84E05B6A1C93F7E2D0B48A5C6E1F3079B2D4A8E5C7016F9AB3D2E41"
-    dialog = WebVerbindungsDialog(None, WebEinstellungen("https://localhost:5443", "admin", fingerabdruck))
-    dialog.resize(760, 560)
-    dialog.show()
-    pfade.append(_speichern(dialog, ziel, "handbuch_web_verbindung", (760, 560)))
+    dialog = WebVerbindungsDialog(None, WebEinstellungen("https://musterverein.example:5443", "admin", _FINGERABDRUCK))
+    lauf.dialog(dialog, "handbuch_web_verbindung")
     dialog.close()
     bericht = ImportBericht(
-        aktualisiert=18, ohne_startnummer_uebersprungen=[], nicht_gefunden=["99"],
-        fehler=[], abweichungen=[], im_web_leer=["Nr. 4 Testuser4 – Flächensuche: leer"],
-        status_geaendert=["Nr. 51 Testuser8: kein Status → disqualifiziert"])
-    dialog = WebBerichtDialog(None, bericht, "Musterverein")
-    dialog.resize(760, 420)
-    dialog.show()
-    pfade.append(_speichern(dialog, ziel, "handbuch_web_bericht", (760, 420)))
+        aktualisiert=6, unveraendert=3, ohne_startnummer_uebersprungen=[], nicht_gefunden=[],
+        ersetzt=["Nr. 4 Testuser2, Anna – Trümmerfeld: 40/20 → 47/36", "Nr. 51 Testuser8, Emil: kein Status → disqualifiziert"],
+        beide_geaendert=["Nr. 12 Testuser5, Dora – Flächensuche: vorher hier 41/30, im Web 44/30"],
+        neu_eingetragen=["Nr. 7 Testuser3, Bernd – Flächensuche: 52/31"],
+        im_web_leer=["Nr. 21 Testuser4, Cora – Flächensuche: 45/30"])
+    dialog = WebBerichtDialog(None, bericht, stand=Bewertungsstand(
+        [{}] * 9, [({"startnummer": 21, "nachname": "Testuser4", "vorname": "Cora"}, [("Trümmerfeld", "Anzeige")])],
+        [{"startnummer": 31, "nachname": "Testuser6", "vorname": "Finn"}, {"startnummer": 32, "nachname": "Testuser7", "vorname": "Greta"}]))
+    lauf.dialog(dialog, "handbuch_web_bericht")
     dialog.close()
-    return pfade
 
 
-def _bild_einstellungen_menue(termine: _Termine, ziel: Path) -> list[Path]:
-    """Das aufgeklappte Menü „Einstellungen“ auf einer festen Fläche (die Menübreite hängt von der
-    Schrift ab)."""
-    from PySide6.QtGui import QColor as _Farbe, QPixmap as _Pixmap, QPainter as _Maler
-    from PySide6.QtWidgets import QMenu
+def _bild_richter_handy(lauf: _Lauf) -> None:
+    """Ansicht „Richter am Handy“ am Prüfungstag mit laufender Web-Version auf diesem Rechner und veröffentlichtem Termin. Die Lage des
+    Containers ist gestellt, es wird weder Podman noch das Netz benutzt."""
+    import container_voraussetzungen as cv
+    import desktop_container
+    import desktop_web
+    from container_verwaltung import ROLLEN, Generation, Stand, TerminStand
 
-    conn, pfad, _ids = termine.neu()
+    desktop_container.AUTOMATISCH = False
+    _heute_setzen(PRUEFUNGSTAG)
+    r = desktop_container.rahmen()
+    adresse = r.adresse
+    fakten = cv.Fakten(windows_build=26100, hypervisor=True, wsl="ok", podman_pfad="podman", podman_version=(5, 8, 1),
+                       maschinen=[{"name": "podman", "laeuft": True}], platz=150 * 1024 ** 3, ram=16 * 1024 ** 3, images_fehlen=0,
+                       eigener_laeuft=True, netze=[cv.Netz("Vereinsheim", 1, ["192.168.178.20"])], firewall="ok", weiterleitung="ok")
+    laufend = {rolle: {"State": {"Running": True}} for rolle in ROLLEN}
+    desktop_container.steuerung().lage = desktop_container.Lage(
+        fakten, cv.bewerten(fakten, r.port_lokal, r.port_netz), None,
+        Stand(Generation(1, laufend, {"Name": "daten"}), version=r.version, fingerabdruck=_FINGERABDRUCK), [], ["admin"], 3)
+    desktop_container.steuerung().antwortet = True
+    desktop_container.steuerung().lage.ergebnisse[""] = ("1", [TerminStand("termin_demo", "", "aa", 0)])
+    desktop_container._merken("eigener", r.version)
+    desktop_container._merken("vorbereitet", desktop_container.container_weg.Vorbereitet(
+        r.version, "02.03.2027", True, 3, True, True).als_text())
+    conn, pfad, _ids = lauf.termine.neu()
+    desktop_web.einstellungen_speichern(desktop_web.WebEinstellungen(adresse, "admin", _FINGERABDRUCK))
+    desktop_web.zuordnung_speichern(adresse, pfad, "termin_demo")
     fenster = _hauptfenster(conn, pfad)
-    menue = next(m for m in fenster.findChildren(QMenu) if m.title().replace("&", "") == "Einstellungen")
-    menue.popup(fenster.mapToGlobal(QPoint(20, 40)))
-    _warten(250)
-    bild = menue.grab()
-    menue.hide()
-    flaeche = _Pixmap(400, 80)
-    flaeche.fill(_Farbe("#FBF8F3"))
-    maler = _Maler(flaeche)
-    maler.drawPixmap(10, 10, bild)
-    maler.end()
-    datei = ziel / "handbuch_einstellungen_menue.png"
-    flaeche.save(str(datei))
+    _ansicht(fenster, "web")
+    lauf.aufnehmen(fenster, "handbuch_richter_handy")
     _schliessen(fenster, conn)
-    return [datei]
+    desktop_container.steuerung().lage = desktop_container.steuerung().antwortet = None
+    for merker in ("eigener", "vorbereitet", "laeuft"):
+        desktop_container._merken(merker, None)
+    desktop_web.zuordnung_vergessen(adresse, pfad)
+    desktop_web.einstellungen_speichern(desktop_web.WebEinstellungen("", "", ""))
 
 
-def _bild_einfacher_reiter(reiter: str, name: str):
-    def bild(termine: _Termine, ziel: Path) -> list[Path]:
-        conn, pfad, _ids = termine.neu()
-        fenster = _hauptfenster(conn, pfad)
-        _reiter(fenster, reiter)
-        ergebnis = _speichern(fenster, ziel, name, HAUPTFENSTER)
-        _schliessen(fenster, conn)
-        return [ergebnis]
-    return bild
-
-
-def _bild_abrechnung(termine: _Termine, ziel: Path) -> list[Path]:
-    """Reiter „Abrechnung Leistungsrichter“ (Marco 09.11.2026) mit zwei Richtern."""
+def _bild_abrechnung(lauf: _Lauf) -> None:
+    """Ansicht „Richter abrechnen“ (Marco 09.11.2026) mit zwei Richtern."""
     import lr_abrechnung
     from desktop_gemeinsam import _aktualisiere_veranstaltung_feld
 
-    conn, pfad, _ids = termine.neu()
+    conn, pfad, _ids = lauf.termine.neu()
     _aktualisiere_veranstaltung_feld(conn, lr_abrechnung=lr_abrechnung.richter_eingaben_als_text(
         {1: {"km": "120"}, 2: {"km": "85,5", "pauschale": "25"}}))
     fenster = _hauptfenster(conn, pfad)
-    _reiter(fenster, "abrechnung_tab")
-    ergebnis = _speichern(fenster, ziel, "handbuch_abrechnung", HAUPTFENSTER)
+    _ansicht(fenster, "abrechnung")
+    lauf.aufnehmen(fenster, "handbuch_abrechnung")
     _schliessen(fenster, conn)
-    return [ergebnis]
 
 
-def _bild_verwaltung(termine: _Termine, ziel: Path) -> list[Path]:
-    """Reiter „Verwaltung“ mit der Checkliste (Marco 09.11.2026): einige Haken, zwei Kategorien
-    aufgeklappt, eine eigene Kategorie."""
+def _bild_verwaltung(lauf: _Lauf) -> None:
+    """Ansicht „Checkliste“ (Marco 09.11.2026): einige Haken und eine eigene Kategorie, alles aufgeklappt."""
     import checkliste
-    from desktop_gemeinsam import _aktualisiere_veranstaltung_feld
 
-    conn, pfad, _ids = termine.neu()
+    conn, pfad, _ids = lauf.termine.neu()
     eigene = checkliste.kategorie_hinzufuegen(checkliste.eigene_lesen(None), "Verein")
     eigene = checkliste.punkt_hinzufuegen(eigene, "e1", "Pokale besorgen")
-    _aktualisiere_veranstaltung_feld(
-        conn, checkliste_eigene=checkliste.eigene_als_text(eigene),
-        checkliste=checkliste.als_text(
-            {"veranstaltung", "anmeldeformular", "teilnehmer", "zeitplan"},
-            checkliste.alle_kennungen(checkliste.struktur(db.get_veranstaltung(conn) | {
-                "checkliste_eigene": checkliste.eigene_als_text(eigene)}))))
+    _checkliste_abhaken(conn, {"veranstaltung", "anmeldeformular", "teilnehmer", "zeitplan"}, eigene)
     fenster = _hauptfenster(conn, pfad)
-    _reiter(fenster, "verwaltung_tab")
-    for schluessel in ("vorher", "tage8"):
-        fenster.verwaltung_tab.checkliste_koepfe[schluessel].setChecked(True)
+    _ansicht(fenster, "checkliste")
+    for kopf in fenster.checkliste_ansicht.checkliste_koepfe.values():
+        kopf.setChecked(True)
     _warten(250)
-    ergebnis = _speichern(fenster, ziel, "handbuch_verwaltung", HAUPTFENSTER)
+    lauf.aufnehmen(fenster, "handbuch_verwaltung")
     _schliessen(fenster, conn)
-    return [ergebnis]
 
 
-def _bild_zeitplan(termine: _Termine, ziel: Path) -> list[Path]:
-    conn, pfad, _ids = termine.neu()
+def _bild_datensicherung(lauf: _Lauf) -> None:
+    """Ansicht „Datensicherung“ mit dem Vermerk der letzten Sicherung, danach nichts geändert."""
+    import desktop_sicherungsvermerk
+
+    conn, pfad, _ids = lauf.termine.neu()
+    desktop_sicherungsvermerk.merken({pfad: db.termin_stand(conn)}, _heute - datetime.timedelta(days=3))
+    fenster = _hauptfenster(conn, pfad)
+    _ansicht(fenster, "sicherung")
+    lauf.aufnehmen(fenster, "handbuch_datensicherung")
+    _schliessen(fenster, conn)
+    desktop_sicherungsvermerk.vergessen(pfad)
+
+
+def _bild_zeitplan(lauf: _Lauf) -> None:
+    conn, pfad, _ids = lauf.termine.neu(
+        angebotene_pruefungen=VERANSTALTUNG["angebotene_pruefungen"] + ",ED1-Flächensuche")
     richter = [db.add_zeitplan_richter(conn, "Richterin A"), db.add_zeitplan_richter(conn, "Richter B")]
     db.automatische_zeitplan_verteilung(conn, richter, standard_dauer_minuten=10)
-    db.add_zeitplan_pause_bei_allen(conn, "10:00", 30, "Mittagspause")
-    pfade = []
-    for groesse, name in ((HAUPTFENSTER, "handbuch_zeitplan"), ((1880, 835), "zeitplan")):
-        fenster = _hauptfenster(conn, pfad, groesse)
-        _reiter(fenster, "zeitplan_tab")
-        pfade.append(_speichern(fenster, ziel, name, groesse))
-        fenster.hide()
-        fenster.deleteLater()
-        _warten(50)
+    db.add_zeitplan_pause_bei_allen(conn, "10:00", 30, "Pause")
+    # Erst nach dem Verteilen gemeldet: So steht rechts unter „Offene Starts“ auch etwas Offenes.
+    for daten in (_t("Testuser12", "Lena", "Ronja", "ED", 1, "Flächensuche", "Beispielverein", 61, True),
+                  _t("Testuser13", "Mia", "Oskar", "ED", 1, "Flächensuche", "Musterverein", 62, True)):
+        db.add_teilnehmer(conn, db.NeuerTeilnehmer(**daten))
+    for name in ("handbuch_zeitplan", "zeitplan"):
+        if lauf.will(name):
+            fenster = _hauptfenster(conn, pfad, BILD_DATEIEN[name])
+            _ansicht(fenster, "zeitplan")
+            lauf.aufnehmen(fenster, name)
+            _schliessen(fenster)
     conn.close()
-    return pfade
 
 
 def _ergebnisse_eintippen(fenster, ids, werte_je_name) -> None:
@@ -516,167 +721,172 @@ def _ergebnisse_eintippen(fenster, ids, werte_je_name) -> None:
     _warten()
 
 
-def _bild_ergebniserfassung(termine: _Termine, ziel: Path) -> list[Path]:
-    conn, pfad, ids = termine.neu(ergebnisse="vorhanden")
+def _bild_ergebniserfassung(lauf: _Lauf) -> None:
+    conn, pfad, ids = lauf.termine.neu(ergebnisse="vorhanden")
     # B20: eine Notiz aus dem Online-Bogen, damit das Notiz-Symbol im Bild ist
     db.setze_notiz(conn, ids["Testuser1"], "Trümmerfeld", "Gegenstand unter dem Brett, Hund zeigte ruhig an.")
     fenster = _hauptfenster(conn, pfad)
-    _reiter(fenster, "ergebnis_tab")
+    _ansicht(fenster, "ergebnisse")
     tab = fenster.ergebnis_tab
     _ergebnisse_eintippen(fenster, ids, ERGEBNISSE_EINGETIPPT)
     tab.alle_speichern()  # Statuszeile "2 Teilnehmer gespeichert."
     _ergebnisse_eintippen(fenster, ids, ERGEBNISSE_UNGESPEICHERT)
     tab._spaltenbreiten_anpassen()  # wie nach einer Größenänderung
-    pfade = [_speichern(fenster, ziel, "handbuch_ergebniserfassung", HAUPTFENSTER)]
-    # README/Website: dasselbe Fenster in die Breite gezogen.
-    fenster.resize(1917, 651)
-    _warten(250)
-    tab._spaltenbreiten_anpassen()
-    pfade.append(_speichern(fenster, ziel, "ergebniserfassung", (1917, 651)))
+    lauf.aufnehmen(fenster, "handbuch_ergebniserfassung")
+    if lauf.will("ergebniserfassung"):  # README/Website: dasselbe Fenster in die Breite gezogen.
+        fenster.resize(*BILD_DATEIEN["ergebniserfassung"])
+        _warten(250)
+        tab._spaltenbreiten_anpassen()
+        lauf.aufnehmen(fenster, "ergebniserfassung")
     # Ungespeichertes verwerfen, damit beim Schließen keine Rückfrage kommt.
     tab.aktualisieren()
     _schliessen(fenster, conn)
-    return pfade
 
 
-def _bild_auswertung(termine: _Termine, ziel: Path) -> list[Path]:
-    conn, pfad, _ids = termine.neu(ergebnisse="alle")
+#: Prüfung nach der neuen PO: Testuser5 startet mit Max ein zweites Mal und dazu mit einem zweiten Hund.
+_ZWEITER_START = {**_t("Testuser5", "Eva", "Max", "ED", 1, "Flächensuche", "Musterverein", 61, True),
+                  "chip_nr": "276099900000031"}
+_ZWEITER_HUND = _t("Testuser5", "Eva", "Frieda", "ED", 2, "Flächensuche", "Musterverein", 42, True)
+
+
+def neuer_po_termin(termine: _Termine, mit_zweitem_hund: bool):
+    """Termin ab dem 01.01.2027, in dem eine Disqualifikation mehrere Starts trifft (auch für web_screenshots.py).
+    Liefert (conn, pfad, ID des Starts von Testuser5 mit Max im Trümmerfeld)."""
+    conn, pfad, _ids = termine.neu(
+        datum=PRUEFUNGSTAG_NEUE_PO,
+        angebotene_pruefungen=VERANSTALTUNG["angebotene_pruefungen"] + ",ED1-Flächensuche",
+        zusaetzlich=[_ZWEITER_START, *([_ZWEITER_HUND] if mit_zweitem_hund else [])])
+    start = next(t["id"] for t in db.list_teilnehmer(conn) if t["startnummer"] == 31)
+    db.eintragen_ergebnis(conn, start, "Trümmerfeld", 58, 39)
+    return conn, pfad, start
+
+
+def _bild_dq_rueckfrage(lauf: _Lauf) -> None:
+    """Rückfrage zur Disqualifikation wegen unsportlichen Verhaltens: drei Starts, zwei Hunde, dieselbe Person."""
+    conn, pfad, start = neuer_po_termin(lauf.termine, mit_zweitem_hund=True)
     fenster = _hauptfenster(conn, pfad)
-    _reiter(fenster, "auswertung_tab")
-    ergebnis = _speichern(fenster, ziel, "handbuch_auswertung", HAUPTFENSTER)
+    _ansicht(fenster, "ergebnisse")
+    tab = fenster.ergebnis_tab
+    frage = tab.dq_rueckfrage_zum_zeigen(tab.zeile_von(start), "fehlverhalten_hf")
+    if frage is None:
+        raise RuntimeError("Die Disqualifikation trifft keine weiteren Starts, es gibt keine Rückfrage")
+    frage.show()
+    _warten()
+    lauf.aufnehmen(fenster, "handbuch_dq_rueckfrage", davor=frage)
+    frage.close()
     _schliessen(fenster, conn)
-    return [ergebnis]
 
 
-def _bild_uebersicht(termine: _Termine, ziel: Path) -> list[Path]:
-    conn, pfad, _ids = termine.neu(ergebnisse="alle")
-    fenster = _hauptfenster(conn, pfad)
-    _reiter(fenster, "teilnehmer_uebersicht_tab")
-    ergebnis = _speichern(fenster, ziel, "handbuch_uebersicht", HAUPTFENSTER)
-    _schliessen(fenster, conn)
-    return [ergebnis]
-
-
-def _bild_demo(termine: _Termine, ziel: Path) -> list[Path]:
+def _bild_demo(lauf: _Lauf) -> None:
     import desktop_demo
 
     alt_tempdir = tempfile.tempdir
-    tempfile.tempdir = str(termine.ordner)
+    tempfile.tempdir = str(lauf.termine.neuer_ordner())
     tempo = desktop_demo.DemoTour.TEMPO
     desktop_demo.DemoTour.TEMPO = 0
-    conn, pfad, _ids = termine.neu()
+    _heute_setzen(PRUEFUNGSTAG)  # Die Demo findet „heute“ statt.
+    conn, pfad, _ids = lauf.termine.neu()
     fenster = _hauptfenster(conn, pfad)
     tour = desktop_demo.DemoTour(fenster=fenster)
     try:
         tour.starten()
         for _ in range(30):
             _warten(100)
-            titel = tour._schritte[tour._index].titel
-            if titel.startswith("8."):
+            if tour._schritte[tour._index].titel.endswith("Ergebnisse eintragen"):
                 break
             tour.weiter()
         else:
-            raise RuntimeError("Demo: Schritt „8.“ (Ergebnisse eintragen) nicht gefunden")
+            raise RuntimeError("Demo: Schritt „Ergebnisse eintragen“ nicht gefunden")
         _warten(800)
         # Countdown auf die echte Wartezeit des Schritts einfrieren (seit X6 nach Textlänge).
         tour._countdown.stop()
         tour._panel.countdown_anzeigen(tour._wartezeit())
         _warten()
-        bild = fenster.grab()
-        panel = tour._panel.grab()
-        # Das Erklärfenster ist ein eigenes Fenster und sitzt im Programm unten rechts
+        bild = lauf._bild(fenster, "handbuch_demo")
+        # Das Erklärfenster ist ein eigenes Fenster und sitzt im Programm unten links
         # (DemoPanel._in_ecke_setzen); offscreen gibt es keinen passenden Bildschirm,
-        # deshalb hier an dieselbe Stelle malen, mit dünnem Fensterrahmen.
-        links = HAUPTFENSTER[0] - panel.width() - 14
-        oben = HAUPTFENSTER[1] - panel.height() - 24
-        maler = QPainter(bild)
-        maler.drawPixmap(QPoint(links, oben), panel)
-        maler.setPen(QColor("#8a8a8a"))
-        maler.drawRect(links - 1, oben - 1, panel.width() + 1, panel.height() + 1)
-        maler.end()
-        bild = bild.copy(0, 0, *HAUPTFENSTER)
-        datei = ziel / "handbuch_demo.png"
-        bild.save(str(datei))
+        # deshalb hier an dieselbe Stelle malen.
+        lauf.malen(bild, tour._panel, "handbuch_demo", 24, bild.height() - tour._panel.height() - 24)
+        lauf.speichern(bild, "handbuch_demo")
     finally:
         tour.beenden()
         _warten(300)
         desktop_demo.DemoTour.TEMPO = tempo
         tempfile.tempdir = alt_tempdir
     _schliessen(fenster, conn)
-    return [datei]
 
 
-#: Name -> Funktion (eine Funktion kann mehrere Bilder liefern, siehe BILD_DATEIEN).
-BILDER = {
-    "handbuch_start": _bild_start,
-    "handbuch_termin_anlegen": _bild_termin_anlegen,
-    "handbuch_teilnehmer": _bild_teilnehmer,
-    "handbuch_teilnehmer_dialoge": _bild_teilnehmer_dialoge,
-    "handbuch_formular_import": _bild_einfacher_reiter("formular_import_tab", "handbuch_formular_import"),
-    "handbuch_zeitplan": _bild_zeitplan,
-    "handbuch_ergebniserfassung": _bild_ergebniserfassung,
-    "handbuch_auswertung": _bild_auswertung,
-    "handbuch_uebersicht": _bild_uebersicht,
-    "handbuch_abrechnung": _bild_abrechnung,
-    "handbuch_verwaltung": _bild_verwaltung,
-    "handbuch_export": _bild_einfacher_reiter("export_tab", "handbuch_export"),
-    "handbuch_datensicherung": _bild_einfacher_reiter("datensicherung_tab", "handbuch_datensicherung"),
-    "handbuch_sicherung_dialoge": _bild_sicherung_dialoge,
-    "handbuch_web_dialoge": _bild_web_dialoge,
-    "handbuch_einstellungen_menue": _bild_einstellungen_menue,
-    "handbuch_demo": _bild_demo,
-}
+#: Funktion je Aufnahme und die Bilder, die sie liefert. Jede steht für sich und läuft nur, wenn eines ihrer Bilder
+#: gewünscht ist.
+AUFNAHMEN = (
+    (_bild_start, ("handbuch_start",)),
+    (_bild_termin_anlegen, ("handbuch_termin_anlegen",)),
+    (_bild_ueberblick, ("handbuch_ueberblick",)),
+    (_bild_ansicht("termindaten", "handbuch_termindaten", **TERMINDATEN), ("handbuch_termindaten",)),
+    (_bild_ansicht("teilnehmer", "handbuch_teilnehmer", mit_ohne_startnummer=True), ("handbuch_teilnehmer",)),
+    (_bild_teilnehmer_dialoge, ("handbuch_teilnehmer_dialog_ed", "handbuch_teilnehmer_dialog_dk")),
+    (_bild_ansicht("meldungen", "handbuch_formular_import"), ("handbuch_formular_import",)),
+    (_bild_zeitplan, ("handbuch_zeitplan", "zeitplan")),
+    (_bild_ergebniserfassung, ("handbuch_ergebniserfassung", "ergebniserfassung")),
+    (_bild_dq_rueckfrage, ("handbuch_dq_rueckfrage",)),
+    (_bild_ansicht("rangliste", "handbuch_auswertung", ergebnisse="alle"), ("handbuch_auswertung",)),
+    (_bild_ansicht("bedarf", "handbuch_uebersicht"), ("handbuch_uebersicht",)),
+    (_bild_abrechnung, ("handbuch_abrechnung",)),
+    (_bild_verwaltung, ("handbuch_verwaltung",)),
+    (_bild_ansicht("ausdrucke", "handbuch_export"), ("handbuch_export",)),
+    (_bild_datensicherung, ("handbuch_datensicherung",)),
+    (_bild_sicherung_dialoge, ("handbuch_aus_sicherung_holen", "handbuch_ergebnisse_aus_kopie")),
+    (_bild_richter_handy, ("handbuch_richter_handy",)),
+    (_bild_web_dialoge, ("handbuch_web_verbindung", "handbuch_web_bericht")),
+    (_bild_ansicht("einstellungen", "handbuch_einstellungen"), ("handbuch_einstellungen",)),
+    (_bild_demo, ("handbuch_demo",)),
+)
 
-#: Erwartete Dateien und Größen (auch für den Test).
-BILD_DATEIEN = {
-    "handbuch_start": (900, 520),
-    "handbuch_termin_anlegen": (1080, 680),
-    "handbuch_teilnehmer": HAUPTFENSTER,
-    "handbuch_teilnehmer_dialog_ed": (1000, 760),
-    "handbuch_teilnehmer_dialog_dk": (1000, 760),
-    "handbuch_formular_import": HAUPTFENSTER,
-    "handbuch_zeitplan": HAUPTFENSTER,
-    "zeitplan": (1880, 835),
-    "handbuch_ergebniserfassung": HAUPTFENSTER,
-    "ergebniserfassung": (1917, 651),
-    "handbuch_auswertung": HAUPTFENSTER,
-    "handbuch_uebersicht": HAUPTFENSTER,
-    "handbuch_abrechnung": HAUPTFENSTER,
-    "handbuch_verwaltung": HAUPTFENSTER,
-    "handbuch_export": HAUPTFENSTER,
-    "handbuch_datensicherung": HAUPTFENSTER,
-    "handbuch_aus_sicherung_holen": (900, 420),
-    "handbuch_ergebnisse_aus_kopie": (900, 520),
-    "handbuch_web_verbindung": (760, 560),
-    "handbuch_web_bericht": (760, 420),
-    "handbuch_einstellungen_menue": (400, 80),
-    "handbuch_demo": HAUPTFENSTER,
-}
+
+def argumente(argv: list[str] | None, beschreibung: str, groessen: dict[str, tuple[int, int]]) -> argparse.Namespace:
+    """Kommandozeile, gemeinsam mit web_screenshots.py. `nur` ist danach die Liste der gewünschten Bilder."""
+    global PRUEFUNGSTAG
+    parser = argparse.ArgumentParser(description=beschreibung)
+    parser.add_argument("--ziel", type=Path, default=REPO / "docs" / "bilder", help="Ordner (Vorgabe: docs/bilder)")
+    parser.add_argument("--nur", default="", help="kommagetrennte Bildnamen ohne .png, siehe --liste")
+    parser.add_argument("--liste", action="store_true", help="nur Namen und Größen der Bilder ausgeben")
+    parser.add_argument("--pruefungstag", type=datetime.date.fromisoformat, default=PRUEFUNGSTAG, metavar="JJJJ-MM-TT",
+                        help="Prüfungstag der gezeigten Termine (Vorgabe: %(default)s)")
+    args = parser.parse_args(argv)
+    args.nur = [n.strip().removesuffix(".png") for n in args.nur.split(",") if n.strip()] or list(groessen)
+    unbekannt = [n for n in args.nur if n not in groessen]
+    if unbekannt:
+        parser.error(f"unbekannte Bilder: {', '.join(unbekannt)} (möglich: {', '.join(groessen)})")
+    PRUEFUNGSTAG = args.pruefungstag
+    if args.liste:
+        for name in args.nur:
+            print(f"{name}.png: {groessen[name][0]} x {groessen[name][1]}")
+    return args
 
 
 def main(argv: list[str] | None = None) -> list[Path]:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--ziel", type=Path, default=REPO / "docs" / "bilder")
-    parser.add_argument("--nur", default="", help="kommagetrennte Namen aus BILDER")
-    args = parser.parse_args(argv)
-    auswahl = [n.strip() for n in args.nur.split(",") if n.strip()] or list(BILDER)
-    unbekannt = [n for n in auswahl if n not in BILDER]
-    if unbekannt:
-        parser.error(f"unbekannte Bilder: {', '.join(unbekannt)} (möglich: {', '.join(BILDER)})")
+    args = argumente(argv, __doc__.splitlines()[0], BILD_DATEIEN)
+    if args.liste:
+        return []
     args.ziel.mkdir(parents=True, exist_ok=True)
 
-    _umgebung_einrichten()
-    erzeugt: list[Path] = []
     # ignore_cleanup_errors: nach der Demo hält das Hauptfenster die Datei ggf. noch offen.
     with tempfile.TemporaryDirectory(prefix="shs-screenshots-", ignore_cleanup_errors=True) as tmp:
-        termine = _Termine(Path(tmp))
-        for name in auswahl:
-            erzeugt += BILDER[name](termine, args.ziel)
+        _abschotten(Path(tmp))
+        _umgebung_einrichten()
+        lauf = _Lauf(Path(tmp), args.ziel, set(args.nur))
+        for aufnahme, namen in AUFNAHMEN:
+            if lauf.will(*namen):
+                _heute_setzen(PRUEFUNGSTAG - datetime.timedelta(days=TAGE_VORHER))
+                aufnahme(lauf)
         _warten(300)
-    for pfad in erzeugt:
-        bild = QPixmap(str(pfad))
-        print(f"{pfad.name}: {bild.width()} x {bild.height()}")
-    return erzeugt
+    fehlt = set(args.nur) - {pfad.stem for pfad in lauf.erzeugt}
+    if fehlt:
+        raise RuntimeError(f"Nicht aufgenommen: {', '.join(sorted(fehlt))}")
+    for pfad in lauf.erzeugt:
+        breite, hoehe = BILD_DATEIEN[pfad.stem]
+        print(f"{pfad.name}: {breite} x {hoehe}, {pfad.stat().st_size // 1024} KB")
+    return lauf.erzeugt
 
 
 def _sauber_beenden() -> None:

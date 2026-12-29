@@ -23,8 +23,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from version import VERSION  # noqa: E402
 
-#: Erste Version mit der neuen Prüfungsordnung (Website und Release-Notes nennen dieselbe).
-PO_AB_VERSION = "1.0.66"
+#: Erste Version, die die neue Prüfungsordnung vollständig umsetzt (Website und Handbuch nennen dieselbe).
+PO_AB_VERSION = "1.0.67"
 
 DATEINAME = "SHS-Pruefungsprogramm-Vorstellung_PO-2027.pdf"
 B, H = 960, 540
@@ -177,7 +177,7 @@ def erzeuge(ziel: Path) -> Path:
         "Termine anlegen, öffnen, nach Abschluss löschen",
         "Teilnehmer mit Startnummer und Zahlungsstatus",
         "PDF-Anmeldeformular zum Ausfüllen – Rücklauf\nwird automatisch eingelesen",
-        "Import aus Excel/CSV und OMA-Export",
+        "Import aus CSV-Datei und OMA-Export",
         "Zeitplan je Leistungsrichter, Prüfung auf\nÜberschneidungen (Dreikampf, Hund mit zwei Starts)",
         "Ergebnisse, Wertnoten, Rangliste je LK",
         "Abrechnung der Leistungsrichter",
@@ -203,17 +203,17 @@ def erzeuge(ziel: Path) -> Path:
     y = f.punktliste(48, 178, [
         "Zwei Einzeldisziplinen oder ein Dreikampf je Hund (keine Mischung)",
         "Derselbe Hund wird an Chip- oder Tätowiernummer erkannt",
-        "Disqualifikation gilt für alle Starts des Hundes an diesem Tag",
+        "Disqualifikation gilt für alle Starts des Hundes,\nbei unsportlichem Verhalten für alle Starts des Hundeführers",
         "Jeder Abbruch endet mit einer Teilbewertung – neuer Grund „Fehlverhalten“",
         "Kein Stechen: bei Gleichstand entscheiden die Suchpunkte",
         "Freitagsprüfungen ab 12:00 Uhr, Ummeldung bis 6 Tage vorher",
-        "Bewertungsbogen mit den neuen Verleitungen, Behältnis-Bedarf LK 3",
+        "Bewertungsbogen mit den neuen Verleitungen, Anzahl Behältnisse LK 3",
     ], abstand=27, groesse=13)
     f.rechteck(40, 384, 880, 104, DUNKEL, radius=8)
     f.text(62, 412, "Vor der ersten Prüfung 2027 bitte aktualisieren", "F", 16, GELB)
-    f.text(62, 436, f"Alle PCs mit denselben Terminen auf mindestens Version {PO_AB_VERSION} – ältere Versionen werten",
+    f.text(62, 436, f"Alle PCs mit denselben Terminen auf mindestens Version {PO_AB_VERSION} – ältere Versionen",
            groesse=12, farbe=white)
-    f.text(62, 453, "Termine ab 2027 noch nach der bisherigen PO. Web-Server (Container) ebenso aktualisieren,",
+    f.text(62, 453, "setzen die neue PO nicht oder nicht ganz um. Web-Server (Container) ebenso aktualisieren,",
            groesse=12, farbe=white)
     f.text(62, 470, "Anmeldeformulare für 2027 neu erzeugen. Einzelheiten: Benutzerhandbuch, Abschnitt "
            "„Neue Prüfungsordnung“.", groesse=12, farbe=white)

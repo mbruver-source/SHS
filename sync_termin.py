@@ -20,7 +20,7 @@ Ablauf am Prüfungstag:
      aus und tragen währenddessen gleichzeitig Ergebnisse ein.
   4. NACH der Prüfung: `python sync_termin.py import <Schema-Name> <Termin-Datei>
      --dsn <Postgres-DSN>` holt die eingetragenen Ergebnisse zurück in dieselbe
-     Termin-Datei (Zuordnung über die Startnummer) - danach laufen
+     Termin-Datei (Zuordnung über die Startnummer, haben beide geändert, gilt der Wert der Richter) - danach laufen
      PDF-Export/Auswertung/Zeitplan wie gewohnt in der Desktop-Version weiter.
 
 Beispiele (empfohlen: Verbindungsstring ohne Passwort über die Umgebungsvariable
@@ -88,6 +88,11 @@ def _export(sqlite_pfad: str, postgres_dsn: str | None) -> None:
     postgres_conn = db.verbinde_postgres_server(dsn)
     try:
         termin = db.exportiere_termin_nach_postgres(sqlite_conn, postgres_conn)
+        try:
+            db.basis_nach_export(sqlite_conn, postgres_conn, termin)
+        except Exception as fehler:  # noqa: BLE001 - veröffentlicht ist der Termin trotzdem
+            print(f"Hinweis: Der veröffentlichte Stand ließ sich nicht in der Termin-Datei merken ({type(fehler).__name__}). Beim "
+                  "ersten Zurückholen gilt deshalb der Stand aus dem Web.", file=sys.stderr)
     finally:
         sqlite_conn.close()
         postgres_conn.close()
@@ -114,45 +119,16 @@ def _import(postgres_dsn: str | None, schema_name: str, sqlite_pfad: str) -> Non
     # „aktualisiert“ zählt nur Teilnehmer mit einer Änderung in der Datei (UX-Test Web U9); Text wie im
     # Desktop-Bericht und in der Web-Verwaltung.
     print(f"{bericht.aktualisiert} Teilnehmer geändert, {bericht.unveraendert} unverändert.")
-    if bericht.ohne_startnummer_uebersprungen:
-        print(
-            "Übersprungen (keine Startnummer in der Termin-Datei, nicht zuordenbar): "
-            + ", ".join(bericht.ohne_startnummer_uebersprungen)
-        )
-    if bericht.nicht_gefunden:
-        print(
-            "Startnummern aus der Web-Erfassung ohne Entsprechung in der Termin-Datei: "
-            + ", ".join(bericht.nicht_gefunden)
-        )
-    if bericht.fehler:
-        print(
-            "Fehler beim Übertragen (bitte für diese Teilnehmer manuell prüfen): "
-            + ", ".join(bericht.fehler)
-        )
-    if bericht.abweichungen:
-        print(
-            "NICHT übernommen - Startnummer gehört in der Termin-Datei zu einem anderen "
-            "Teilnehmer (bitte manuell prüfen/nachtragen): " + "; ".join(bericht.abweichungen)
-        )
-    if bericht.status_geaendert:
-        print(
-            "Disqualifikation/Abbruch aus dem Web übernommen (Stand der Datei ersetzt): "
-            + "; ".join(bericht.status_geaendert)
-        )
     if bericht.notizen_uebernommen:
         print(f"{bericht.notizen_uebernommen} Notiz(en) zum Bewertungsbogen übernommen.")
     if bericht.notizen_geloescht:
         print(f"{bericht.notizen_geloescht} Notiz(en) im Web gelöscht und in der Datei entfernt.")
     if bericht.skizzen_uebernommen:
         print(f"{bericht.skizzen_uebernommen} Skizzen-Angabe(n) (Position des Gegenstands) übernommen.")
-    if bericht.skizzen_verworfen:
-        print("Skizzen-Angabe verworfen (passt nicht zur Leistungsklasse): " + "; ".join(bericht.skizzen_verworfen))
-    if bericht.im_web_leer:
-        # Codeprüfung 22.09., G2
-        print(
-            "Hinweis - im Web leer, Wert der Termin-Datei beibehalten (bitte prüfen, ob das "
-            "so gewollt ist): " + "; ".join(bericht.im_web_leer)
-        )
+    for titel, zeilen in bericht.abschnitte():
+        print(titel)
+        for zeile in zeilen:
+            print(f"  {zeile}")
 
 
 def main() -> None:

@@ -1,7 +1,8 @@
 """Test-Hilfe für die aufgeteilte Datenschicht (nur für Tests, wird nicht ausgeliefert).
 
 Seit 11.11.2026 liegt der Code von db.py in den Schichtmodulen db_verbindung, db_stamm,
-db_ergebnisse, db_zeitplan, db_termine, db_web und db_sync; db.py ist nur noch eine Fassade.
+db_ergebnisse, db_zeitplan, db_disqualifikation, db_termine, db_web, db_web_basis und db_sync; db.py ist nur
+noch eine Fassade.
 Ein Aufruf innerhalb der Datenschicht schlägt den Namen im Modul nach, in dem er steht
 (oder in das er importiert wurde). Ein `patch("db.NAME")` auf die Fassade erreicht ihn deshalb
 nicht. `patch_db` ersetzt den Namen in der Fassade und in jedem Schichtmodul, das ihn hat.
@@ -29,7 +30,8 @@ def journal_mit_verweis_schreiben(termin_pfad, ziel) -> pathlib.Path:
 
 
 MODULE = (
-    "db", "db_verbindung", "db_stamm", "db_ergebnisse", "db_zeitplan", "db_termine", "db_web", "db_sync",
+    "db", "db_verbindung", "db_stamm", "db_ergebnisse", "db_zeitplan", "db_disqualifikation",
+    "db_termine", "db_web", "db_web_basis", "db_sync",
 )
 
 

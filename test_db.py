@@ -1,13 +1,27 @@
 """Tests für db.py - Datenschicht + Zusammenspiel mit shs_core."""
 
+import contextlib
+import datetime
+import io
+import json
 import os
 import pathlib
+import random
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import logging
 import unittest
+import zipfile
+from collections import Counter
 from contextlib import closing
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import container_verwaltung
+import db
+import web_beleg
 from db_testhilfen import patch_db
 
 from db import (
@@ -32,13 +46,17 @@ from db import (
     add_zeitplan_pruefungsblock,
     add_zeitplan_richter,
     admin_einrichten,
+    admin_passwort_setzen,
     aktualisiere_zeitplan_eintrag,
     alle_leistungsklassen,
     automatische_zeitplan_verteilung,
     benutzer_anlegen,
     benutzer_loeschen,
     berechne_auswertung,
+    behaeltnis_bedarf,
     behaeltnis_bedarf_zeilentexte,
+    behaeltnis_gesamt_text,
+    behaeltnis_lk3_texte,
     berechne_behaeltnis_bedarf,
     berechne_teilnehmer_lk_uebersicht,
     berechne_zeitplan,
@@ -56,6 +74,8 @@ from db import (
     gibt_es_admin,
     hat_erfasste_ergebnisse,
     importiere_ergebnisse_aus_liste,
+    moegliche_berichtigungen,
+    setze_skizze,
     importiere_ergebnisse_aus_postgres,
     importiere_ergebnisse_nach_startnummer,
     init_db,
@@ -75,7 +95,9 @@ from db import (
     list_teilnehmer,
     list_zeitplan_eintraege,
     list_zeitplan_richter,
+    lesestand_festhalten,
     loesche_termin_postgres,
+    loesche_termin_wenn_unveraendert,
     loesche_zeitplan_eintrag,
     loesche_zeitplan_richter,
     naechste_freie_startnummer,
@@ -109,6 +131,7 @@ from db import (
     startnummer_bereiche,
     startnummer_bereiche_als_text,
     startnummer_bereichsgroesse,
+    startnummern_entfernen,
     startnummern_wiederherstellen,
     startnummern_zuruecksetzen,
     teilnehmer_sichern,
@@ -403,8 +426,8 @@ class TestDatenbank(unittest.TestCase):
         self.assertEqual(get_ergebnis(self.conn, tid)["notiz_truemmerfeld"], "zwei")
 
     def test_setze_notiz_braucht_kein_rowcount_des_cursors(self):
-        """Der PostgreSQL-Wrapper (_PostgresCursor) hat kein `rowcount`: setze_notiz darf es nicht
-        nutzen (im Container gab es sonst einen 500er beim Speichern einer Notiz, 18.11.2026)."""
+        """Der PostgreSQL-Wrapper (_PostgresCursor) hatte bis 27.12.2026 kein `rowcount`; setze_notiz
+        kommt ohne aus (im Container gab es sonst einen 500er beim Speichern einer Notiz, 18.11.2026)."""
         class _CursorOhneRowcount:
             def __init__(self, cursor):
                 self._cursor = cursor
@@ -583,66 +606,77 @@ class TestDatenbank(unittest.TestCase):
             ))
 
     def test_behaeltnis_bedarf_ohne_teilnehmer(self):
-        zeilen = berechne_behaeltnis_bedarf(self.conn)
-        self.assertEqual(
-            [z["bezeichnung"] for z in zeilen],
-            ["LK 1", "LK 2", "LK 3 ohne separates Behältnis", "LK 3 mit separatem Behältnis"],
-        )
-        for z in zeilen:
-            self.assertEqual((z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["gesamt"]), (0, 0, 0, 0))
-        self.assertEqual([z["material_verleitung"] for z in zeilen], [None, None, None, 0])
+        bedarf = berechne_behaeltnis_bedarf(self.conn)
+        self.assertEqual([(k["bezeichnung"], k["starts"], k["von"], k["bis"]) for k in bedarf["klassen"]],
+                         [("LK 1", 0, 0, 0), ("LK 2", 0, 0, 0), ("LK 3", 0, 0, 0)])
+        self.assertEqual([behaeltnis_bedarf_zeilentexte(z) for z in bedarf["zeilen"]],
+                         [["LK 1", *"00000"], ["LK 2", *"00000"], ["LK 3", *"00000"]])
+        self.assertEqual(bedarf["gesamt"], [0])
+        self.assertEqual(behaeltnis_gesamt_text(bedarf), "Alle Klassen zusammen: 0 Behältnisse")
 
-    def test_behaeltnis_bedarf_beispiel(self):
-        # Abgenommenes Beispiel vom 25.09.: LK1 2, LK2 3, LK3 4 Teilnehmer mit
-        # Behältnisstrecke. ED Trümmerfeld/Flächensuche zählen nicht mit, DK schon.
+    def test_behaeltnis_bedarf_formeln(self):
+        """Marco 23.12.2026: LK 1 5+n, LK 2 7+n; LK 3 neue PO 9+n, 9+n+3, 9+n+3n, bis 31.12.2026
+        9+n, 9+n+1, 9+n+n; 0 Starts ergibt 0."""
+        for n, lk1, lk2, alt, neu in (
+            (0, 0, 0, [0], [0]), (1, 6, 8, [10, 11, 11], [10, 13, 13]), (2, 7, 9, [11, 12, 13], [11, 14, 17]),
+            (60, 65, 67, [69, 70, 129], [69, 72, 249]),
+        ):
+            for neue_po, lk3 in ((False, alt), (True, neu)):
+                with self.subTest(n=n, neue_po=neue_po):
+                    bedarf = behaeltnis_bedarf({1: n, 2: n, 3: n}, neue_po)
+                    self.assertEqual([z["gesamt"] for z in bedarf["zeilen"]], [lk1, lk2, *lk3])
+                    self.assertEqual([(k["von"], k["bis"]) for k in bedarf["klassen"]],
+                                     [(lk1, lk1), (lk2, lk2), (min(lk3), max(lk3))])
+                    self.assertEqual(bedarf["gesamt"], sorted({lk1 + lk2 + wert for wert in lk3}))
+                    for z in bedarf["zeilen"]:
+                        self.assertEqual(z["leer"] + z["mit_gegenstand"] + z["verleitung"], z["gesamt"])
+
+    def test_behaeltnis_bedarf_zaehlt_ed_behaeltnis_und_dk(self):
+        # ED Trümmerfeld/Flächensuche zählen nicht mit, DK schon (Beispiel vom 25.09.2026).
         self._behaeltnis_teilnehmer([
             (1, "ED", "Behältnisstrecke"), (1, "DK", None), (1, "ED", "Flächensuche"),
             (2, "ED", "Behältnisstrecke"), (2, "ED", "Behältnisstrecke"), (2, "DK", None),
             (3, "ED", "Behältnisstrecke"), (3, "ED", "Behältnisstrecke"), (3, "DK", None), (3, "DK", None),
             (3, "ED", "Trümmerfeld"),
         ])
-        zeilen = berechne_behaeltnis_bedarf(self.conn)
-        self.assertEqual(
-            [(z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["material_verleitung"], z["gesamt"]) for z in zeilen],
-            [(2, 5, 2, None, 7), (3, 7, 3, None, 10), (4, 9, 4, None, 13), (4, 9, 4, 4, 17)],
-        )
-        self.assertEqual(behaeltnis_bedarf_zeilentexte(zeilen[3]),
-                         ["LK 3 mit separatem Behältnis", "4", "9", "4", "4", "17"])
-        self.assertEqual(behaeltnis_bedarf_zeilentexte(zeilen[0])[4], "–")
-
-    def test_behaeltnis_bedarf_nach_po_datum(self):
-        """PO6 (Marco 15.12.2026): ab 01.01.2027 in LK 3 mit separaten Behältnissen 3 Verleitungs-
-        Behältnisse je Teilnehmer statt 1; ohne separate Behältnisse und LK 1/2 unverändert."""
-        from db import behaeltnis_bedarf_hinweis, BEHAELTNIS_BEDARF_HINWEIS
-        self._behaeltnis_teilnehmer([
-            (1, "ED", "Behältnisstrecke"), (2, "DK", None),
-            (3, "ED", "Behältnisstrecke"), (3, "ED", "Behältnisstrecke"), (3, "DK", None), (3, "DK", None),
-        ])
-        for datum, erwartet in (
-            ("2026-12-31", [(1, 5, 1, None, 6), (1, 7, 1, None, 8), (4, 9, 4, None, 13), (4, 9, 4, 4, 17)]),
-            ("2027-01-01", [(1, 5, 1, None, 6), (1, 7, 1, None, 8), (4, 9, 4, None, 13), (4, 9, 4, 12, 25)]),
-        ):
+        for datum, lk3 in (("2026-12-31", [13, 14, 17]), ("2027-01-01", [13, 16, 25])):
             with self.subTest(datum=datum):
                 set_veranstaltung(self.conn, verein="Testverein", datum=datum)
-                zeilen = berechne_behaeltnis_bedarf(self.conn)
-                self.assertEqual(
-                    [(z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["material_verleitung"], z["gesamt"])
-                     for z in zeilen], erwartet)
-                neu = datum.startswith("2027")
-                self.assertEqual(zeilen[3]["bezeichnung"],
-                                 "LK 3 mit separaten Behältnissen" if neu else "LK 3 mit separatem Behältnis")
-        self.assertEqual(behaeltnis_bedarf_hinweis(False), BEHAELTNIS_BEDARF_HINWEIS)
-        self.assertIn("3 Behältnisse für die materialähnlichen Gegenstände", behaeltnis_bedarf_hinweis(True))
-        # A7 (Marco 16.12.2026): „gesamt“ = alle bereitzustellenden Behältnisse, auf der Strecke nur die Positionen.
-        from db import behaeltnis_bedarf_spalten
-        positionen = "Auf der Strecke stehen gleichzeitig nur die Positionen: LK1 6, LK2 8, LK3 10."
-        for neu in (False, True):
-            with self.subTest(neue_po=neu):
-                hinweis = behaeltnis_bedarf_hinweis(neu)
-                self.assertTrue(hinweis.startswith("Gesamt bereitzustellen: leere Behältnisse einmal je LK"), hinweis)
-                self.assertIn("für jeden Teilnehmer frisch", hinweis)
-                self.assertTrue(hinweis.endswith(positionen), hinweis)
-                self.assertEqual(behaeltnis_bedarf_spalten(neu)[5], "gesamt\nbereitzustellen")
+                bedarf = berechne_behaeltnis_bedarf(self.conn)
+                self.assertEqual([k["starts"] for k in bedarf["klassen"]], [2, 3, 4])
+                self.assertEqual([z["gesamt"] for z in bedarf["zeilen"]], [7, 10, *lk3])
+                self.assertEqual(bedarf["gesamt"], [17 + wert for wert in lk3])
+        self.assertEqual(behaeltnis_gesamt_text(bedarf),
+                         "Alle Klassen zusammen: 30, 33 oder 42 Behältnisse, je nach Verleitung in LK 3")
+        self.assertEqual(behaeltnis_bedarf_zeilentexte(bedarf["zeilen"][4]),
+                         ["LK 3, separat, unterschiedliche Suchgegenstände", "4", "9", "4", "12", "25"])
+
+    def test_behaeltnis_gesamt_ohne_doppelte_werte(self):
+        """Bei einem Start in LK 3 sind „für alle dieselben“ und „für jeden eigene“ gleich viele."""
+        self.assertEqual(behaeltnis_gesamt_text(behaeltnis_bedarf({3: 1}, True)),
+                         "Alle Klassen zusammen: 10 oder 13 Behältnisse, je nach Verleitung in LK 3")
+        self.assertEqual(behaeltnis_gesamt_text(behaeltnis_bedarf({1: 2, 2: 1}, True)),
+                         "Alle Klassen zusammen: 15 Behältnisse")
+
+    def test_behaeltnis_lk3_texte_je_po(self):
+        """Marco 23.12.2026 (Runde 5): Fälle und Satz vor und nach dem Stichtag gleich, nur der Titel nicht."""
+        self.assertEqual(behaeltnis_lk3_texte(True)["titel"],
+                         "LK 3 hängt davon ab, wo die Verleitungen (materialähnliche Gegenstände) liegen")
+        self.assertEqual(behaeltnis_lk3_texte(False)["titel"],
+                         "LK 3 hängt davon ab, wo die Verleitung (Material-/baugleicher Gegenstand) liegt")
+        for neue_po in (False, True):
+            texte = behaeltnis_lk3_texte(neue_po)
+            self.assertEqual(texte["faelle"], ("in vorhandenen Behältnissen", "separat, gleiche Suchgegenstände",
+                                               "separat, unterschiedliche Suchgegenstände"))
+            self.assertEqual(texte["hinweis"],
+                             "Die materialähnlichen Gegenstände richten sich nach dem Suchgegenstand. Bei "
+                             "unterschiedlichen Suchgegenständen braucht jeder Start eigene. Ob sie in zusätzlichen "
+                             "Behältnissen bereitliegen, bitte mit dem Richter klären.")
+
+    def test_behaeltnis_spaltenbeschriftungen(self):
+        from db import BEHAELTNIS_BEDARF_SPALTEN
+        self.assertEqual(BEHAELTNIS_BEDARF_SPALTEN,
+                         ["Klasse", "Starts", "leer", "mit Gegenstand", "Verleitung", "zusammen"])
 
     def test_verleitungen_nach_po(self):
         """PO6: Hinweise der alten Vorlagen bzw. Wortlaut der neuen PO (12.1 bis 12.3), gleiche Schlüssel."""
@@ -706,30 +740,18 @@ class TestDatenbank(unittest.TestCase):
                          "Behältnisstrecke positioniert")
 
     def test_po6_ohne_oder_mit_unlesbarem_datum_gilt_die_alte_po(self):
-        """PO6: ohne Veranstaltung oder mit unlesbarem Datum alte Bedarfsliste und alte Spaltenköpfe."""
-        from db import BEHAELTNIS_BEDARF_SPALTEN, behaeltnis_bedarf_spalten, neue_po_gilt_fuer_veranstaltung
-        self._behaeltnis_teilnehmer([(3, "DK", None)])
-        alt = [(1, 9, 1, None, 10), (1, 9, 1, 1, 11)]
+        """PO6: ohne Veranstaltung oder mit unlesbarem Datum rechnet LK 3 mit einer Verleitung."""
+        from db import neue_po_gilt_fuer_veranstaltung
+        self._behaeltnis_teilnehmer([(3, "DK", None), (3, "DK", None)])
+        alt = behaeltnis_bedarf({3: 2}, False)
         self.assertFalse(neue_po_gilt_fuer_veranstaltung(self.conn))  # ohne Veranstaltung
-        self.assertEqual([(z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["material_verleitung"], z["gesamt"])
-                          for z in berechne_behaeltnis_bedarf(self.conn)][2:], alt)
+        self.assertEqual(berechne_behaeltnis_bedarf(self.conn), alt)
         set_veranstaltung(self.conn, verein="Testverein", datum="2027-01-01")
+        self.assertEqual(berechne_behaeltnis_bedarf(self.conn), behaeltnis_bedarf({3: 2}, True))
         self.conn.execute("UPDATE veranstaltung SET datum = ?", ("kein Datum",))
         self.conn.commit()
         self.assertFalse(neue_po_gilt_fuer_veranstaltung(self.conn))
-        zeilen = berechne_behaeltnis_bedarf(self.conn)
-        self.assertEqual([(z["teilnehmer"], z["leer"], z["mit_gegenstand"], z["material_verleitung"], z["gesamt"])
-                          for z in zeilen][2:], alt)
-        self.assertEqual(zeilen[3]["bezeichnung"], "LK 3 mit separatem Behältnis")
-        self.assertEqual(behaeltnis_bedarf_spalten(False), BEHAELTNIS_BEDARF_SPALTEN)
-        self.assertIn("materialähnliche", behaeltnis_bedarf_spalten(True)[4])
-
-    def test_behaeltnis_bedarf_nur_lk2_belegt(self):
-        # Unbelegte LK zeigen überall 0 (auch keine leeren Behältnisse).
-        self._behaeltnis_teilnehmer([(2, "DK", None)])
-        zeilen = berechne_behaeltnis_bedarf(self.conn)
-        self.assertEqual([z["gesamt"] for z in zeilen], [0, 8, 0, 0])
-        self.assertEqual(zeilen[1]["leer"], 7)
+        self.assertEqual(berechne_behaeltnis_bedarf(self.conn), alt)
 
     def test_migration_ergaenzt_zusatzfelder_in_alter_termin_datei(self):
         # Simuliert eine Termin-Datei/-Datenbank, die vor Einführung der Zusatzfelder
@@ -1069,53 +1091,291 @@ class TestDatenbank(unittest.TestCase):
         with self.assertRaises(ValueError):
             setze_ergebnis_status(self.conn, c, True, False, dq_grund="unbekannt")
 
-    def test_neue_po_dq_gilt_fuer_alle_starts_des_hundes(self):
-        """PO3 (neue PO 13, Marco 15.12.2026): eine DQ trifft alle Starts desselben Hundes; vor dem
-        Stichtag nur den einen Start."""
-        def start(disziplin, nr, hund="Rex", vorname="Ina"):
-            return add_teilnehmer(self.conn, NeuerTeilnehmer(
-                nachname="Meier", vorname=vorname, rufname_hund=hund, art="ED", stufe=1,
-                disziplin=disziplin, startnummer=nr))
+    # --- Umfang einer Disqualifikation (Marco 23.12.2026, db_disqualifikation) ---------------------
 
-        erster, zweiter = start("Trümmerfeld", 81), start("Flächensuche", 82)
-        anderer_hund, andere_person = start("Flächensuche", 83, hund="Bea"), start("Flächensuche", 84, vorname="Jan")
+    def _dq_start(self, nr, hund="Rex", disziplin="Trümmerfeld", nachname="Muster", vorname="Ina", chip=None):
+        return add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname=nachname, vorname=vorname, rufname_hund=hund, art="ED", stufe=1, disziplin=disziplin,
+            startnummer=nr, chip_nr=chip))
+
+    def _dq(self, *ids):
+        """DQ-Werte (None, "ohne_grund" oder Code) der Starts, aus der Datenbank."""
+        from shs_core import dq_wert
+
+        return [dq_wert(get_ergebnis(self.conn, tid)) for tid in ids]
+
+    def _dq_setzen(self, tid, wert, **kwargs):
+        """Setzt nur die DQ eines Starts wie die Oberflächen (None = Rücknahme)."""
+        from db import setze_status_mehrere
+
+        return setze_status_mehrere(self.conn, {tid: wert}, **kwargs)
+
+    def _zwei_hunde(self):
+        """Eine Person mit Rex (zwei Starts) und Bea (ein Start), dazu eine andere Person; neue PO."""
+        self._veranstaltung_am("2027-01-01")
+        return (self._dq_start(81), self._dq_start(82, disziplin="Flächensuche"),
+                self._dq_start(83, hund="Bea", disziplin="Flächensuche"),
+                self._dq_start(84, hund="Ulk", vorname="Jan", disziplin="Flächensuche"))
+
+    def test_dq_vor_dem_stichtag_nur_fuer_den_einen_start(self):
         self._veranstaltung_am("2026-12-31")
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False), [])
-        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
-
+        a = self._dq_start(81)
+        b = self._dq_start(82, disziplin="Flächensuche")
+        c = self._dq_start(83, hund="Bea", disziplin="Flächensuche")
+        self.assertEqual(setze_ergebnis_status(self.conn, a, True, False, dq_grund="fehlverhalten_hf"), [])
+        self.assertEqual(self._dq(a, b, c), ["fehlverhalten_hf", None, None])
+        self._dq_setzen(b, "sozialvertraeglichkeit")
+        self._dq_setzen(a, None)
+        self.assertEqual(self._dq(a, b, c), [None, "sozialvertraeglichkeit", None])
         # Datumsverlegung: eine schon bestehende DQ wird nicht nachträglich übertragen (Marco 15.12.2026).
         self._veranstaltung_am("2027-01-01")
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False), [])
-        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
-        setze_ergebnis_status(self.conn, erster, False, False)
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, dq_grund="fehlverhalten_hf"), [zweiter])
-        self.assertEqual((get_ergebnis(self.conn, zweiter)["disqualifiziert"], get_ergebnis(self.conn, zweiter)["dq_grund"]),
-                         (1, "fehlverhalten_hf"))
-        for tid in (anderer_hund, andere_person):
-            self.assertEqual(get_ergebnis(self.conn, tid)["disqualifiziert"], 0)
-        # Rücknahme je Start hält: eine spätere Änderung am schon disqualifizierten Start (Grund,
-        # Abbruch) überträgt nicht erneut (Verifikation 15.12.2026, A2).
-        setze_ergebnis_status(self.conn, zweiter, False, False)
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, dq_grund="sozialvertraeglichkeit"), [])
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, True, abbruch_grund="krankheit"), [])
-        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
-        # Abgleich/Kopie: weitergeben=False überträgt nie.
-        setze_ergebnis_status(self.conn, erster, False, False)
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, weitergeben=False), [])
-        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 0)
-        # Zurückgenommen wird nur der eine Start.
-        setze_ergebnis_status(self.conn, erster, False, False)
-        setze_ergebnis_status(self.conn, erster, True, False)
-        setze_ergebnis_status(self.conn, erster, False, False)
-        self.assertEqual(get_ergebnis(self.conn, zweiter)["disqualifiziert"], 1)
-        # Ein schon disqualifizierter Start behält seinen eigenen Grund (Marco 15.12.2026, Punkt 5).
-        setze_ergebnis_status(self.conn, zweiter, True, False, dq_grund="sozialvertraeglichkeit")
-        self.assertEqual(setze_ergebnis_status(self.conn, erster, True, False, dq_grund="fehlverhalten_hf"), [])
-        self.assertEqual(get_ergebnis(self.conn, zweiter)["dq_grund"], "sozialvertraeglichkeit")
+        self.assertEqual(setze_ergebnis_status(self.conn, b, True, True, dq_grund="sozialvertraeglichkeit"), [])
+        self.assertEqual(self._dq(a, b, c), [None, "sozialvertraeglichkeit", None])
+
+    def test_dq_grund_hund_und_ohne_grund_nur_fuer_diesen_hund(self):
+        a, b, c, d = self._zwei_hunde()
+        for wert in ("sozialvertraeglichkeit", "ohne_grund"):
+            with self.subTest(wert=wert):
+                self.assertEqual(self._dq_setzen(a, wert).weitere, (b,))
+                self.assertEqual(self._dq(a, b, c, d), [wert, wert, None, None])
+                self._dq_setzen(b, None)  # a) Rücknahme bei einem Start gilt für beide
+                self.assertEqual(self._dq(a, b, c, d), [None] * 4)
+
+    def test_dq_unsportliches_verhalten_fuer_alle_starts_der_person(self):
+        a, b, c, d = self._zwei_hunde()
+        plan = self._dq_setzen(a, "fehlverhalten_hf")
+        self.assertEqual((plan.weitere, [(f.ausloeser, f.betroffen) for f in plan.faelle]), ((b, c), [((a,), (c,))]))
+        self.assertEqual(self._dq(a, b, c, d), ["fehlverhalten_hf"] * 3 + [None])
+        self.assertEqual(self._dq_setzen(c, None).weitere, (a, b))  # Rücknahme beim zweiten Hund: alle
+        self.assertEqual(self._dq(a, b, c, d), [None] * 4)
+
+    def test_dq_unsportliches_verhalten_nur_starts_dieses_hundes(self):
+        a, b, c, d = self._zwei_hunde()
+        self.assertEqual(self._dq_setzen(a, "fehlverhalten_hf", nur_hund={a}).weitere, (b,))
+        self.assertEqual(self._dq(a, b, c, d), ["fehlverhalten_hf", "fehlverhalten_hf", None, None])
+
+    def test_dq_ruecknahme_gilt_auch_bei_anderem_grund_desselben_hundes(self):
+        """a) Verschiedene Gründe desselben Hundes gibt es nur aus älteren Ständen oder dem Abgleich."""
+        a, b, c, _d = self._zwei_hunde()
+        self._dq_setzen(a, "sozialvertraeglichkeit", weitergeben=False)
+        self._dq_setzen(b, "ohne_grund", weitergeben=False)
+        self._dq_setzen(a, None)
+        self.assertEqual(self._dq(a, b, c), [None] * 3)
+
+    def test_dq_zweiter_hund_behaelt_eigenen_grund(self):
+        a, b, c, _d = self._zwei_hunde()
+        for eigener in ("sozialvertraeglichkeit", "ohne_grund"):
+            with self.subTest(eigener=eigener):
+                self._dq_setzen(c, eigener)
+                plan = self._dq_setzen(a, "fehlverhalten_hf")
+                self.assertEqual((plan.weitere, plan.bleiben), ((b,), (c,)))
+                self.assertEqual(self._dq_setzen(a, None).bleiben, (c,))
+                self.assertEqual(self._dq(a, b, c), [None, None, eigener])
+                self._dq_setzen(c, None)
+
+    def test_dq_grundwechsel(self):
+        a, b, c, _d = self._zwei_hunde()
+        self._dq_setzen(a, "ohne_grund")
+        self._dq_setzen(b, "fehlverhalten_hf")  # c) alle bekommen den Grund, der zweite Hund kommt dazu
+        self.assertEqual(self._dq(a, b, c), ["fehlverhalten_hf"] * 3)
+        for grund in ("sozialvertraeglichkeit", "ohne_grund"):  # b) der zweite Hund wird frei
+            with self.subTest(grund=grund):
+                self._dq_setzen(a, grund)
+                self.assertEqual(self._dq(a, b, c), [grund, grund, None])
+                self._dq_setzen(a, "fehlverhalten_hf")
+
+    def test_dq_eigener_grund_faellt_weg_waehrend_die_person_disqualifiziert_ist(self):
+        a, b, c, _d = self._zwei_hunde()
+        self._dq_setzen(c, "sozialvertraeglichkeit")
+        self._dq_setzen(a, "fehlverhalten_hf")
+        plan = self._dq_setzen(c, None)
+        self.assertEqual((plan.weitere, plan.nachher), ((c,), {c: "fehlverhalten_hf"}))
+        self.assertEqual(self._dq(a, b, c), ["fehlverhalten_hf"] * 3)
+        self.assertEqual(setze_ergebnis_status(self.conn, c, False, False), [a, b])
+
+    def test_dq_gleicher_hund_mit_anderem_hundefuehrer(self):
+        """Marco 23.12.2026: Bei unsportlichem Verhalten zählt nur die Person, beim Grund Hund und ohne Grund
+        der Hund. Ein schon mit disqualifizierter Start des anderen Hundeführers bleibt unverändert."""
+        self._veranstaltung_am("2027-01-01")
+        chip = "999000000000001"
+        a = self._dq_start(81, chip=chip)
+        zweiter_hund = self._dq_start(82, hund="Bea", disziplin="Flächensuche")
+        fremd = self._dq_start(83, vorname="Jan", disziplin="Flächensuche", chip=chip)
+        fremd_bea = self._dq_start(84, hund="Ulk", vorname="Jan", disziplin="Behältnisstrecke")
+        alle = (a, zweiter_hund, fremd, fremd_bea)
+        self._dq_setzen(a, "fehlverhalten_hf")
+        self.assertEqual(self._dq(*alle), ["fehlverhalten_hf", "fehlverhalten_hf", None, None])
+        self._dq_setzen(a, None)
+        for wert in ("sozialvertraeglichkeit", "ohne_grund"):
+            with self.subTest(wert=wert):
+                self._dq_setzen(a, wert)
+                self.assertEqual(self._dq(*alle), [wert, None, wert, None])
+                plan = self._dq_setzen(a, "fehlverhalten_hf")
+                self.assertEqual(plan.bleiben, (fremd,))
+                self.assertEqual(self._dq(*alle), ["fehlverhalten_hf", "fehlverhalten_hf", wert, None])
+                self._dq_setzen(zweiter_hund, None)  # die Rücknahme trifft nie den anderen Hundeführer
+                self.assertEqual(self._dq(*alle), [None, None, wert, None])
+                self._dq_setzen(fremd, None)
+                self.assertEqual(self._dq(*alle), [None] * 4)
+        # Umgekehrt: die DQ des anderen Hundeführers wegen dessen Verhaltens ist nicht die des Hundes.
+        self._dq_setzen(fremd, "fehlverhalten_hf")
+        self._dq_setzen(a, "sozialvertraeglichkeit")
+        self._dq_setzen(a, None)
+        self.assertEqual(self._dq(*alle), [None, None, "fehlverhalten_hf", "fehlverhalten_hf"])
+
+    def test_dq_gleicher_hund_zwei_hundefuehrer_gemischte_gruende(self):
+        """Verschiedene Gründe bei demselben Hund (ältere Stände, Abgleich) und zwei Hundeführern."""
+        self._veranstaltung_am("2027-01-01")
+        chip, hf, sozial, ohne = "999000000000001", "fehlverhalten_hf", "sozialvertraeglichkeit", "ohne_grund"
+        a = self._dq_start(81, chip=chip)
+        a2 = self._dq_start(82, disziplin="Flächensuche", chip=chip)
+        fremd = self._dq_start(83, vorname="Jan", disziplin="Flächensuche", chip=chip)
+        bea = self._dq_start(84, hund="Bea", disziplin="Flächensuche")
+        alle = (a, a2, fremd, bea)
+        for vorher, neu, nachher in (
+            # Rücknahme von „unsportlich“: a2 desselben Hundes wird trotz anderem Grund frei, Bea behält den eigenen.
+            ((hf, ohne, sozial, ohne), None, [None, None, sozial, ohne]),
+            ((hf, ohne, hf, hf), None, [None, None, hf, None]),
+            # Grund Hund: auch der eigene Start mit „unsportlich“ bekommt ihn, der des anderen Hundeführers nicht.
+            ((None, hf, hf, None), sozial, [sozial, sozial, hf, None]),
+            # Grundwechsel: nur „unsportliche“ Starts der Person werden frei.
+            ((hf, hf, ohne, ohne), sozial, [sozial, sozial, sozial, ohne]),
+            ((hf, hf, ohne, hf), sozial, [sozial, sozial, sozial, None]),
+            # Rücknahme eines Grundes beim Hund: a2 mit „unsportlich“ wird frei, der andere Hundeführer nicht.
+            ((sozial, hf, hf, None), None, [None, None, hf, None]),
+        ):
+            with self.subTest(vorher=vorher, neu=neu):
+                for tid, wert in zip(alle, vorher):
+                    self._dq_setzen(tid, wert, weitergeben=False)
+                self._dq_setzen(a, neu)
+                self.assertEqual(self._dq(*alle), nachher)
+
+    def test_dq_person_nach_schreibweise_und_ohne_nachnamen(self):
+        self._veranstaltung_am("2027-01-01")
+        a = self._dq_start(81, nachname="Müller")
+        gleich = self._dq_start(82, hund="Bea", nachname=" MU\u0308LLER ", vorname="ina")
+        anders = self._dq_start(83, hund="Cid", nachname="Müller", vorname="Ina Maria")
+        self._dq_setzen(a, "fehlverhalten_hf")
+        self.assertEqual(self._dq(a, gleich, anders), ["fehlverhalten_hf", "fehlverhalten_hf", None])
+        # Ohne Nachnamen verbindet die Person nie; derselbe Hund (hier: Vorname + Rufname) gilt weiter mit.
+        leer = self._dq_start(84, nachname=" ")
+        leer_gleicher_hund = self._dq_start(85, nachname="", disziplin="Flächensuche")
+        leer_anderer_hund = self._dq_start(86, nachname="", hund="Bea", disziplin="Flächensuche")
+        self._dq_setzen(leer, "fehlverhalten_hf")
+        self.assertEqual(self._dq(leer, leer_gleicher_hund, leer_anderer_hund),
+                         ["fehlverhalten_hf", "fehlverhalten_hf", None])
+
+    def test_dq_trifft_zurueckgezogene_starts(self):
+        """e) Auch „keine Teilnahme“, beim selben und beim zweiten Hund."""
+        from db import setze_keine_teilnahme
+
+        a, b, c, _d = self._zwei_hunde()
+        for tid in (b, c):
+            setze_keine_teilnahme(self.conn, tid, True)
+        self.assertEqual(self._dq_setzen(a, "fehlverhalten_hf").weitere, (b, c))
+        self.assertEqual(self._dq(a, b, c), ["fehlverhalten_hf"] * 3)
+        self._dq_setzen(a, None)
+        self.assertEqual(self._dq(a, b, c), [None] * 3)
+
+    def test_dq_ruecknahme_laesst_abbruch_und_punkte_wieder_gelten(self):
+        a, b, _c, _d = self._zwei_hunde()
+        eintragen_ergebnis(self.conn, b, "Flächensuche", 30, 10)
+        setze_ergebnis_status(self.conn, b, False, True, abbruch_grund="krankheit")
+        self._dq_setzen(a, "sozialvertraeglichkeit")
+        self._dq_setzen(a, None)
+        zeile = get_ergebnis(self.conn, b)
+        self.assertEqual((zeile["disqualifiziert"], zeile["dq_grund"], zeile["abbruch"], zeile["abbruch_grund"],
+                          zeile["suche_flaechensuche"]), (0, None, 1, "krankheit", 30))
+
+    def test_dq_mehrere_aenderungen_unabhaengig_von_der_reihenfolge(self):
+        """Ersetzt C47: der Endzustand steht vor dem Schreiben fest; Setzen geht vor Zurücknehmen."""
+        import itertools
+
+        from db import setze_status_mehrere
+
+        a, b, c, d = self._zwei_hunde()
+        hf, sozial = "fehlverhalten_hf", "sozialvertraeglichkeit"
+        faelle = [  # (Stand davor, Änderungen, Endzustand) in der Reihenfolge a, b, c, d
+            ((None, "ohne_grund", None, None), {a: sozial, b: None}, [sozial, sozial, None, None]),
+            ((None, sozial, sozial, None), {a: hf, b: None, c: None}, [hf, hf, hf, None]),
+            ((hf, hf, hf, None), {a: None, c: sozial}, [None, None, sozial, None]),
+            ((hf, hf, hf, None), {a: None, b: None, c: None}, [None] * 4),
+            ((None, None, None, None), {a: sozial, b: "ohne_grund", d: hf}, [sozial, sozial, None, hf]),
+            ((None, None, None, None), {a: "ohne_grund", c: hf}, ["ohne_grund", "ohne_grund", hf, None]),
+        ]
+        for vorher, aenderungen, erwartet in faelle:
+            for reihenfolge in itertools.permutations(aenderungen.items()):
+                with self.subTest(vorher=vorher, reihenfolge=reihenfolge):
+                    setze_status_mehrere(self.conn, dict(zip((a, b, c, d), vorher)), weitergeben=False)
+                    setze_status_mehrere(self.conn, dict(reihenfolge))
+                    self.assertEqual(self._dq(a, b, c, d), erwartet)
+
+    def test_dq_vorschau_schreibt_nichts_und_rechnet_auf_angegebenem_stand(self):
+        from db import dq_vorschau
+
+        a, b, c, d = self._zwei_hunde()
+        plan = dq_vorschau(self.conn, {a: "fehlverhalten_hf"})
+        self.assertEqual(plan.nachher, dict.fromkeys((a, b, c), "fehlverhalten_hf"))
+        self.assertEqual(self._dq(a, b, c, d), [None] * 4)
+        plan = dq_vorschau(self.conn, {a: None}, stand=plan.nachher)
+        self.assertEqual((plan.weitere, plan.nachher), ((b, c), dict.fromkeys((a, b, c))))
+        self.assertEqual(dq_vorschau(self.conn, {a: None}).nachher, {})
+        with self.assertRaises(ValueError):
+            dq_vorschau(self.conn, {a: "unbekannt"})
+
+    def test_dq_schreiben_scheitert_ganz(self):
+        """Ein Fehler beim zweiten Start nimmt auch die DQ des ersten zurück."""
+        a, b, c, _d = self._zwei_hunde()
+        echt = self.conn
+
+        class Stoerung:
+            def __init__(self):
+                self.updates = 0
+
+            def execute(self, sql, *args):
+                if sql.startswith("UPDATE ergebnisse"):
+                    self.updates += 1
+                    if self.updates == 2:
+                        raise RuntimeError("Stick abgezogen")
+                return echt.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(echt, name)
+
+        from db import setze_status_mehrere
+
+        with self.assertRaises(RuntimeError):
+            setze_status_mehrere(Stoerung(), {a: "fehlverhalten_hf"})
+        self.assertEqual(self._dq(a, b, c), [None] * 3)
+
+    def test_dq_hinweis_fuer_nachtraeglich_angelegten_start(self):
+        """Marco 23.12.2026: nur ein Hinweis, keine Sperre und keine Übertragung."""
+        from db import bestehende_dq_je_start, dq_hinweis_neue_starts, setze_keine_teilnahme
+
+        chip = "999000000000001"
+        self._veranstaltung_am("2027-01-01")
+        a = self._dq_start(81, chip=chip)
+        self._dq_setzen(a, "fehlverhalten_hf")
+        person = self._dq_start(82, hund="Bea", disziplin="Flächensuche")
+        fremd = self._dq_start(83, vorname="Jan", disziplin="Flächensuche", chip=chip)
+        self.assertEqual(self._dq(person, fremd), [None, None])
+        self.assertEqual(bestehende_dq_je_start(self.conn, [a, person, fremd]), {person: [a]})
+        text = dq_hinweis_neue_starts(self.conn, [person])
+        for teil in ("Nr. 82 Ina Muster mit Bea", "Nr. 81 Ina Muster mit Rex", "Unsportliches Verhalten",
+                     "nicht automatisch disqualifiziert"):
+            self.assertIn(teil, text)
+        self.assertIsNone(dq_hinweis_neue_starts(self.conn, [person], bekannt={person: [a]}))
+        self._dq_setzen(a, "sozialvertraeglichkeit", weitergeben=False)
+        self.assertEqual(bestehende_dq_je_start(self.conn, [person, fremd]), {fremd: [a]})
+        setze_keine_teilnahme(self.conn, fremd, True)
+        self.assertEqual(bestehende_dq_je_start(self.conn, [fremd]), {})
+        setze_keine_teilnahme(self.conn, fremd, False)
+        self._veranstaltung_am("2026-12-31")
+        self.assertIsNone(dq_hinweis_neue_starts(self.conn, [person, fremd]))
 
     def test_neue_po_abgleich_uebertraegt_dq_eins_zu_eins(self):
         """Verifikation 15.12.2026, A1: Abgleich und Veröffentlichen übertragen den Stand 1:1 - eine
-        im Web je Start zurückgenommene PO3-DQ kommt nicht zurück, unabhängig von der Reihenfolge."""
+        nur bei einem Start eingetragene DQ bleibt dort, unabhängig von der Reihenfolge."""
         import tempfile
 
         from db import importiere_ergebnisse_nach_startnummer, kopiere_termin_daten, set_veranstaltung
@@ -1133,8 +1393,7 @@ class TestDatenbank(unittest.TestCase):
             return c, ids
 
         web, (wa, wb) = termin("web.sqlite")
-        setze_ergebnis_status(web, wa, True, False)
-        setze_ergebnis_status(web, wb, False, False)
+        setze_ergebnis_status(web, wa, True, False, weitergeben=False)
         datei, (da, db_) = termin("datei.sqlite")
         importiere_ergebnisse_nach_startnummer(web, datei)
         self.assertEqual((get_ergebnis(datei, da)["disqualifiziert"], get_ergebnis(datei, db_)["disqualifiziert"]), (1, 0))
@@ -1351,6 +1610,33 @@ class TestDatenbank(unittest.TestCase):
             nachname="Fehlt", vorname="B", rufname_hund="H", art="ED", stufe=1,
             disziplin="Trümmerfeld", startnummer=2))
         return a, b
+
+    def test_termin_stand_erkennt_jede_aenderung_ausser_haken_und_vermerken(self):
+        """Marco 24.12.2026 (15, 24): Grundlage der Erinnerung an die Datensicherung nach dem Prüfungstag."""
+        from db import speichere_ausdrucke, termin_stand  # noqa: PLC0415
+        set_veranstaltung(self.conn, verein="HSV", datum="2027-03-06")
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="D", vorname="V", rufname_hund="H", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=1))
+        staende = [termin_stand(self.conn)]
+        speichere_ausdrucke(self.conn, '{"sicherung": "2027-03-07"}')
+        self.conn.execute("UPDATE veranstaltung SET checkliste = ?", ('["sicherung"]',))
+        self.conn.commit()
+        self.assertEqual(termin_stand(self.conn), staende[0])
+        # Neue Programmversion: leere Spalten zählen nicht, solange nichts darin steht.
+        self.conn.execute("ALTER TABLE teilnehmer ADD COLUMN spaeter_ergaenzt TEXT")
+        self.conn.commit()
+        self.assertEqual(termin_stand(self.conn), staende[0])
+        for aenderung in (
+            lambda: eintragen_ergebnis(self.conn, tid, "Trümmerfeld", 50, 30),
+            lambda: eintragen_ergebnis(self.conn, tid, "Trümmerfeld", 50, 31),
+            lambda: setze_keine_teilnahme(self.conn, tid, True),
+            lambda: set_veranstaltung(self.conn, verein="HSV", datum="2027-03-06", lr_km_satz="0,40"),
+            lambda: add_zeitplan_richter(self.conn, "Rita Richter"),
+        ):
+            aenderung()
+            staende.append(termin_stand(self.conn))
+        self.assertEqual(len(set(staende)), len(staende))
+        self.assertEqual(termin_stand(self._neu_verbinden()), staende[-1])
 
     def test_setze_keine_teilnahme_filtert_nur_bei_nur_teilnehmende(self):
         a, b = self._zwei_ed1_teilnehmer()
@@ -2083,6 +2369,84 @@ class TestDatenbank(unittest.TestCase):
         finally:
             os.remove(pfad)
 
+    @staticmethod
+    def _tabellendateien() -> dict:
+        """Künstliche Dateien mit den Merkmalen, an denen ein Tabellenprogramm erkannt wird; `None` = keine Tabelle."""
+        import zipfile
+        from db_import import MAX_LISTE_BYTES
+
+        def zip_datei(*eintraege):
+            puffer = io.BytesIO()
+            with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED) as archiv:
+                for name, inhalt in eintraege:
+                    archiv.writestr(name, inhalt, zipfile.ZIP_STORED if name in ("mimetype", "fuell") else None)
+            return puffer.getvalue()
+
+        def ole_datei(*namen):
+            kopf = bytearray(512)
+            kopf[:8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+            kopf[30:32] = (9).to_bytes(2, "little")   # Sektoren zu 512 Byte
+            kopf[48:52] = (5000).to_bytes(4, "little")  # Verzeichnis hinter 2,5 MB Inhalt
+            eintraege = b"".join(n.encode("utf-16-le").ljust(128, b"\0") for n in ("Root Entry", *namen))
+            return bytes(kopf) + bytes(5000 * 512) + eintraege.ljust(512, b"\0")
+
+        xlsx = [("[Content_Types].xml", "<x/>"), ("xl/workbook.xml", "<x/>"), ("xl/worksheets/sheet1.xml", "<x/>")]
+        ods = [("mimetype", "application/vnd.oasis.opendocument.spreadsheet"), ("content.xml", "<x/>")]
+        docx = [("[Content_Types].xml", "<x/>"), ("word/document.xml", "<x/>")]
+        fuell = ("fuell", os.urandom(MAX_LISTE_BYTES + 1000))
+        # Eingebettete Dokumente liegen unkomprimiert am Ende, ihre Eintragsnamen sind im Inhalt lesbar.
+        eingebettet = {name: ("fuell", zip_datei(*inhalt)) for name, inhalt in (("docx", docx), ("xlsx", xlsx))}
+        return {
+            "xlsx": (zip_datei(*xlsx), "Excel-Datei"),
+            "xlsm": (zip_datei(*xlsx, ("xl/vbaProject.bin", "x")), "Excel-Datei"),
+            "xlsx über 2 MB": (zip_datei(fuell, *xlsx), "Excel-Datei"),
+            "xls über 2 MB": (ole_datei("Workbook"), "Excel-Datei"),
+            "altes xls": (ole_datei("Book"), "Excel-Datei"),
+            "xlsx mit Kennwort": (ole_datei("EncryptedPackage"), "Excel-Datei"),
+            "ods": (zip_datei(*ods), "OpenDocument-Tabelle (.ods)"),
+            "ods über 2 MB": (zip_datei(*ods, fuell), "OpenDocument-Tabelle (.ods)"),
+            "xlsx mit Word-Dokument darin": (zip_datei(*xlsx, eingebettet["docx"]), "Excel-Datei"),
+            "xlsx abgeschnitten": (zip_datei(*xlsx, fuell)[:9000], "Excel-Datei"),
+            "docx": (zip_datei(*docx), None),
+            "docx mit Excel-Tabelle darin": (zip_datei(*docx, eingebettet["xlsx"]), None),
+            "pptx": (zip_datei(("[Content_Types].xml", "<x/>"), ("ppt/presentation.xml", "<x/>")), None),
+            "doc": (ole_datei("WordDocument"), None),
+        }
+
+    def test_tabellendateien_werden_am_inhalt_erkannt_und_nicht_importiert(self):
+        """Marco 23.12.2026: .xlsx, .xls, .xlsm und .ods mit eigener Meldung ablehnen, auch umbenannt und über
+        2 MB; beim OMA-Import ebenso."""
+        self._behaeltnis_teilnehmer([(1, "DK", None)])
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = os.path.join(ordner, "umbenannt.csv")
+            for name, (inhalt, art) in self._tabellendateien().items():
+                with open(pfad, "wb") as datei:
+                    datei.write(inhalt)
+                for importiere in (importiere_teilnehmer_aus_csv, importiere_teilnehmer_aus_oma):
+                    with self.subTest(datei=name, importiere=importiere.__name__):
+                        ergebnis = importiere(self.conn, pfad)
+                        self.assertEqual(ergebnis.importiert, 0)
+                        if art is None:
+                            self.assertNotIn("Das ist eine", ergebnis.abbruch or "")
+                            continue
+                        self.assertTrue(ergebnis.abbruch.startswith(f"Das ist eine {art}. Bitte "), ergebnis.abbruch)
+                        self.assertTrue(ergebnis.abbruch.endswith("Es wurde nichts importiert."), ergebnis.abbruch)
+                        self.assertNotIn("zu groß", ergebnis.abbruch)
+                        self.assertEqual("Bitte als CSV speichern" in ergebnis.abbruch,
+                                         importiere is importiere_teilnehmer_aus_csv)
+                        if importiere is importiere_teilnehmer_aus_csv:
+                            weg = "in Excel:" if art == "Excel-Datei" else "in LibreOffice:"
+                            self.assertIn(weg, ergebnis.abbruch)
+                            self.assertEqual("Excel" in ergebnis.abbruch, art == "Excel-Datei")
+        self.assertEqual(len(list_teilnehmer(self.conn)), 1)
+
+    def test_csv_spalten_erklaerung_passt_zu_den_spalten(self):
+        from db_import import CSV_IMPORT_SPALTEN, CSV_PFLICHTSPALTEN, CSV_SPALTEN_ERKLAERUNG, csv_pflicht
+        self.assertEqual(list(CSV_SPALTEN_ERKLAERUNG), CSV_IMPORT_SPALTEN)
+        self.assertTrue(all(beschriftung for beschriftung, _ in CSV_SPALTEN_ERKLAERUNG.values()))
+        self.assertEqual([s for s in CSV_IMPORT_SPALTEN if csv_pflicht(s) == "Pflicht"], CSV_PFLICHTSPALTEN)
+        self.assertEqual([s for s in CSV_IMPORT_SPALTEN if csv_pflicht(s) == "Pflicht bei ED"], ["disziplin"])
+
     def test_csv_import_erkennt_von_excel_verstuemmelte_nummern(self):
         """Desktop-Prüfung 14.10.2026, Teil 5 Nr. 1: übernehmen, aber je Zeile warnen."""
         ergebnis = self._csv_import(
@@ -2461,10 +2825,68 @@ class TestDatenbank(unittest.TestCase):
     def test_importiere_teilnehmer_aus_oma_lehnt_andere_datei_ab(self):
         pfad = self._oma_datei(["Holst,Katrin,Freda"], kopf=["nachname,vorname,rufname_hund"])
         ergebnis = importiere_teilnehmer_aus_oma(self.conn, pfad)
-        self.assertEqual(ergebnis.importiert, 0)
-        self.assertEqual(len(ergebnis.fehler), 1)
-        self.assertIn("kein OMA-Export", ergebnis.fehler[0])
+        self.assertEqual((ergebnis.importiert, ergebnis.fehler), (0, []))
+        self.assertIn("kein OMA-Export", ergebnis.abbruch)
+        self.assertIn("„CSV-Datei einlesen…“", ergebnis.abbruch)
         self.assertEqual(list_teilnehmer(self.conn), [])
+
+    def test_oma_und_csv_import_nennen_bei_falscher_datei_den_grund(self):
+        """Funktionstest 24.12.2026: „Import nicht möglich“ statt „Import abgeschlossen: … 1 Zeile(n) übersprungen“."""
+        for name, inhalt in (("a.pdf", b"%PDF-1.7\n1 0 obj\n"), ("a.txt", "Grüße vom Verein".encode()),
+                             ("a.png", b"\x89PNG\r\n\x1a\n\x00\x00"), ("leer.csv", b""), ("zeilen.csv", b" \r\n\r\n"),
+                             ("bom.csv", b"\xef\xbb\xbf")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as ordner:
+                pfad = os.path.join(ordner, name)
+                with open(pfad, "wb") as datei:
+                    datei.write(inhalt)
+                for importieren in (importiere_teilnehmer_aus_oma, importiere_teilnehmer_aus_csv):
+                    ergebnis = importieren(self.conn, pfad)
+                    self.assertEqual((ergebnis.importiert, ergebnis.fehler), (0, []))
+                    self.assertTrue(ergebnis.abbruch.endswith("Es wurde nichts importiert."), ergebnis.abbruch)
+                    self.assertEqual(ergebnis.abbruch.startswith("Die Datei ist leer."), name.endswith(".csv"))
+        self.assertEqual(list_teilnehmer(self.conn), [])
+
+    def test_formular_import_erkennt_listen(self):
+        """Funktionstest 24.12.2026: Eine Excel-, CSV- oder OMA-Datei ist keine beschädigte PDF."""
+        from db_import import importiere_anmeldeformular_pdf, rat_bei_ablehnung
+        kopf = "nachname;vorname;rufname_hund;art;stufe\n"
+        with tempfile.TemporaryDirectory() as ordner:
+            excel = os.path.join(ordner, "liste.pdf")
+            with zipfile.ZipFile(excel, "w") as archiv:
+                archiv.writestr("xl/workbook.xml", "x")
+            faelle = [(excel, "das ist eine Excel-Datei, keine PDF-Datei", "Als CSV speichern")]
+            for name, inhalt, grund, rat in (
+                    ("a.csv", kopf.encode(), "das ist eine CSV-Datei, keine PDF-Datei", "„CSV-Datei einlesen…“"),
+                    ("utf16.pdf", kopf.encode("utf-16"), "das ist eine CSV-Datei, keine PDF-Datei", "„CSV-Datei einlesen…“"),
+                    ("oma.pdf", b"[Sport]\nStarter_Nachname\tStarter_Vorname\n", "das ist ein OMA-Export, keine PDF-Datei",
+                     "„OMA-Export importieren…“"),
+                    ("kaputt.pdf", b"%PDF-1.7 a;b", "Datei ist keine lesbare PDF-Datei", "erneut schicken")):
+                pfad = os.path.join(ordner, name)
+                with open(pfad, "wb") as datei:
+                    datei.write(inhalt)
+                faelle.append((pfad, grund, rat))
+            for pfad, grund, rat in faelle:
+                with self.subTest(os.path.basename(pfad)):
+                    (fehler,) = importiere_anmeldeformular_pdf(self.conn, [pfad]).fehler
+                    self.assertIn(f"{os.path.basename(pfad)}: {grund}", fehler)
+                    self.assertIn(rat, rat_bei_ablehnung(fehler))
+
+    def test_aendern_eines_geloeschten_teilnehmers_wird_gemeldet(self):
+        """Funktionstest 24.12.2026: Das UPDATE traf keine Zeile, und die Eingabe ging still verloren."""
+        from db import NeuerTeilnehmer, TeilnehmerGeloescht, tausche_startnummern, update_teilnehmer
+        bleibt, weg = (add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname=name, vorname="Y", rufname_hund="H", art="DK", stufe=1, startnummer=nummer))
+            for name, nummer in (("Bleibt", 1), ("Weg", 2)))
+        delete_teilnehmer(self.conn, weg)
+        neu = NeuerTeilnehmer(nachname="Neu", vorname="N", rufname_hund="H", art="DK", stufe=1)
+        for name, aendern in (
+                ("Stammdaten", lambda: update_teilnehmer(self.conn, weg, neu)),
+                ("bezahlt", lambda: setze_bezahlt(self.conn, weg, True)),
+                ("Teilnahme", lambda: setze_keine_teilnahme(self.conn, weg, True)),
+                ("Tausch", lambda: tausche_startnummern(self.conn, bleibt, weg))):
+            with self.subTest(name), self.assertRaises(TeilnehmerGeloescht):
+                aendern()
+        self.assertEqual([(t["id"], t["startnummer"]) for t in list_teilnehmer(self.conn)], [(bleibt, 1)])
 
     # Randfälle aus der Verifikation vom 25.09.2026 (auf Marcos Wunsch behoben):
 
@@ -2517,10 +2939,11 @@ class TestDatenbank(unittest.TestCase):
         self.assertIn("zu groß", csv_ergebnis.abbruch)
         oma_ergebnis = importiere_teilnehmer_aus_oma(self.conn, oma_pfad)
         self.assertEqual(oma_ergebnis.importiert, 0)
-        self.assertIn("zu groß", oma_ergebnis.fehler[0])
+        self.assertIn("zu groß", oma_ergebnis.abbruch)
         pdf_ergebnis = importiere_anmeldeformular_pdf(self.conn, [pdf_pfad])
         self.assertEqual(pdf_ergebnis.importiert, 0)
         self.assertIn("formular.pdf: Die Datei ist zu groß", pdf_ergebnis.fehler[0])
+        self.assertTrue(pdf_ergebnis.fehler[0].endswith("das ist kein Anmeldeformular dieses Programms."))
         self.assertEqual(list_teilnehmer(self.conn), [])
 
     def test_importiere_teilnehmer_aus_csv_riesiges_feld_bricht_sauber_ab(self):
@@ -2773,25 +3196,37 @@ class TestDatenbank(unittest.TestCase):
         )
         self.assertEqual(teilnehmer_fehlende_pflichtangaben(lk1), [])
 
-        # Rückmeldung (22.09.): Gegenstand_3 hat weiterhin einen Text ("X"), steht aber
-        # auf "gesucht in: frei" (disziplin=None) - das ist bewusst KEIN Fehler mehr
-        # (die Zuordnung fehlt lediglich, der Gegenstand selbst ist ja erfasst), sondern
-        # nur noch eine milde Info über teilnehmer_gegenstand_hinweis().
+        # Gegenstand_3 steht auf "gesucht in: frei" (disziplin=None): kein Fehler und seit dem 24.12.2026 auch kein
+        # Hinweis mehr - der eine Gegenstand gilt im Dreikampf LK 1 ohnehin für alle drei Disziplinen.
         nicht_alle_disziplinen_abgedeckt = dict(lk1, gegenstand_3_disziplin=None)
         self.assertEqual(teilnehmer_fehlende_pflichtangaben(nicht_alle_disziplinen_abgedeckt), [])
-        self.assertEqual(
-            teilnehmer_gegenstand_hinweis(nicht_alle_disziplinen_abgedeckt),
-            "Gegenstände den Suchdisziplinen nicht vollständig zugeordnet",
-        )
+        self.assertIsNone(teilnehmer_gegenstand_hinweis(nicht_alle_disziplinen_abgedeckt))
+
+    def test_gegenstand_dk_lk1_gilt_fuer_alle_disziplinen(self):
+        # Frage 80/81 (24.12.2026): nur im Dreikampf LK 1 und nur, wenn genau ein Gegenstand erfasst ist.
+        def je_disziplin(**felder):
+            t = dict(art="DK", stufe=1, disziplin=None) | felder
+            return [gegenstand_fuer_disziplin(t, d) for d in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke")]
+
+        self.assertEqual(je_disziplin(gegenstand_1="Ball"), ["Ball"] * 3)
+        self.assertEqual(je_disziplin(gegenstand_3="Ball", gegenstand_3_disziplin="Flächensuche"), ["Ball"] * 3)
+        self.assertEqual(je_disziplin(gegenstand_1="Ball", gegenstand_2=" ball"), ["Ball"] * 3)
+        self.assertEqual(je_disziplin(), [None] * 3)
+        self.assertEqual(je_disziplin(gegenstand_1="  "), [None] * 3)
+        self.assertEqual(je_disziplin(gegenstand_1="Ball", gegenstand_1_disziplin="Trümmerfeld", gegenstand_2="Seil"),
+                         ["Ball", None, None])
+        for andere in (dict(stufe=2), dict(stufe=3), dict(art="ED", disziplin="Trümmerfeld")):
+            self.assertEqual(je_disziplin(gegenstand_1="Ball", **andere), [None] * 3)
 
     def test_teilnehmer_gegenstand_hinweis_dk_mischfall_nur_info(self):
         # Abstimmung 23.09.: Sobald eine Disziplin ausgewählt ist, müssen alle 3 belegt
         # sein - ist die Mindestanzahl an Gegenständen erreicht, ist eine unvollständige
         # Zuordnung aber nur ein Hinweis, kein Fehler.
+        # Bei LK 1 seit dem 24.12.2026 nur noch, wenn mehrere verschiedene Gegenstände erfasst sind.
         mischfall = dict(
             chip_nr="1", art="DK", stufe=1,
             gegenstand_1="Schlüssel", gegenstand_1_disziplin="Trümmerfeld",
-            gegenstand_2=None, gegenstand_2_disziplin=None,
+            gegenstand_2="Ball", gegenstand_2_disziplin=None,
             gegenstand_3=None, gegenstand_3_disziplin=None,
         )
         self.assertEqual(teilnehmer_fehlende_pflichtangaben(mischfall), [])
@@ -2814,10 +3249,9 @@ class TestDatenbank(unittest.TestCase):
             "Gegenstände den Suchdisziplinen nicht vollständig zugeordnet",
         )
 
-    def test_teilnehmer_gegenstand_hinweis_dk_lk1_mit_zwei_zuordnungen_ist_nur_info(self):
-        # Abstimmung 23.09.: bei LK1 reicht ein Gegenstand - dass Gegenstand_3 leer ist,
-        # ist daher kein Fehler mehr (früher: jedes leere Textfeld = Fehler), sondern nur
-        # eine unvollständige Zuordnung (Behältnisstrecke fehlt) -> Info.
+    def test_teilnehmer_gegenstand_hinweis_dk_lk1_mit_zwei_zuordnungen_ist_in_ordnung(self):
+        # Abstimmung 23.09.: bei LK1 reicht ein Gegenstand - dass Gegenstand_3 leer ist, ist kein Fehler.
+        # Seit dem 24.12.2026 auch kein Hinweis: der eine Gegenstand gilt für alle drei Disziplinen.
         lk1_ohne_dritten_text = dict(
             chip_nr="1", art="DK", stufe=1,
             gegenstand_1="X", gegenstand_1_disziplin="Trümmerfeld",
@@ -2825,10 +3259,7 @@ class TestDatenbank(unittest.TestCase):
             gegenstand_3=None, gegenstand_3_disziplin=None,
         )
         self.assertEqual(teilnehmer_fehlende_pflichtangaben(lk1_ohne_dritten_text), [])
-        self.assertEqual(
-            teilnehmer_gegenstand_hinweis(lk1_ohne_dritten_text),
-            "Gegenstände den Suchdisziplinen nicht vollständig zugeordnet",
-        )
+        self.assertIsNone(teilnehmer_gegenstand_hinweis(lk1_ohne_dritten_text))
 
     def test_teilnehmer_gegenstand_hinweis_none_bei_echtem_dk_fehler(self):
         # Fehlt die Mindestanzahl an Gegenständen, ist das ein echter Fehler - die Info
@@ -3114,6 +3545,40 @@ class TestHundeJeHundefuehrer(unittest.TestCase):
             hunde_hinweis(beide),
             "Hinweis: Nach der Prüfungsordnung darf ein Hundeführer höchstens 2 Hunde je Prüfung führen. Mehr gemeldet: "
             "Ina Meier (3 Hunde). Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: Rex (Ina Meier, 2 Meldungen).")
+
+    def test_ein_hund_nur_ein_hundefuehrer(self):
+        """Neue PO 6.1 (Marco 23.12.2026): derselbe Chip bei zwei Hundeführern - Hinweis nur ab der neuen PO."""
+        from db import anders_gefuehrt, hunde_hinweis, hunde_mit_mehreren_hundefuehrern
+
+        chip = "276000000000001"
+
+        def ed(nachname, vorname, hund, nummer, disziplin="Flächensuche", **werte):
+            return {**self._t(nachname, vorname, hund, "ED"), "disziplin": disziplin, "chip_nr": nummer, **werte}
+
+        ina = ed("Meier", "Ina", "Rex", chip)
+        olaf = ed("Probe", "Olaf", "Rex", "276 0000 0000 0001", "Trümmerfeld")
+        self.assertEqual(hunde_mit_mehreren_hundefuehrern([ina, olaf]), [[ina, olaf]])
+        self.assertEqual(anders_gefuehrt(ina, [olaf]), [olaf])
+        self.assertEqual(
+            hunde_hinweis([ina, olaf], neue_po=True),
+            "Hinweis: Ein Hund darf an einem Prüfungstag nur von einem Hundeführer vorgeführt werden. Mit mehreren "
+            "gemeldet: Rex (Ina Meier, Olaf Probe).")
+        self.assertNotIn("nur von einem Hundeführer", hunde_hinweis([ina, olaf]) or "")
+
+        for name, andere in (
+            ("dieselbe Person, andere Schreibweise", ed("MEIER ", "ina", "Rex", chip, "Trümmerfeld")),
+            ("anderer Chip", ed("Probe", "Olaf", "Rex", "276000000000002", "Trümmerfeld")),
+            ("ohne Nachname", ed("", "Olaf", "Rex", chip, "Trümmerfeld")),
+        ):
+            with self.subTest(name):
+                self.assertEqual(hunde_mit_mehreren_hundefuehrern([ina, andere]), [])
+                self.assertEqual(anders_gefuehrt(ina, [andere]), [])
+                self.assertEqual(anders_gefuehrt(andere, [ina]), [])
+        taeto = [ed("Meier", "Ina", "Rex", "Täto AB 12345678"), ed("Probe", "Olaf", "Rex", "Tätowier-Nr. ab12345678")]
+        self.assertEqual(hunde_mit_mehreren_hundefuehrern(taeto), [taeto])
+        platzhalter = [ed("Meier", "Ina", "Rex", "unbekannt"), ed("Probe", "Olaf", "Bea", "unbekannt")]
+        self.assertEqual(hunde_mit_mehreren_hundefuehrern(platzhalter), [])
+        self.assertEqual(anders_gefuehrt(ina, [{**olaf, "keine_teilnahme": 1}]), [])
 
     def test_neue_po_zwei_ed_oder_ein_dreikampf(self):
         """PO2 (neue PO 6.1, Marco 15.12.2026): je Hund ein Dreikampf oder bis zu zwei verschiedene
@@ -3603,6 +4068,20 @@ class TestZeitplan(unittest.TestCase):
         self.assertEqual(nummern, {a: 5, b: None, c: 7})
         self.assertEqual(startnummern_wiederherstellen(self.conn, vorher), 0)  # nichts mehr zu tun
 
+    def test_startnummern_entfernen_alle_oder_keine(self):
+        a = self._teilnehmer("DK", 1, startnummer=5, nachname="Bauer")
+        b = self._teilnehmer("DK", 1, startnummer=7, nachname="Albrecht")
+        self._teilnehmer("DK", 1, startnummer=9, nachname="Neu")
+
+        def nummern():
+            return {t["nachname"]: t["startnummer"] for t in list_teilnehmer(self.conn)}
+
+        self.assertEqual(startnummern_entfernen(self.conn, {a: 5, b: 8}), 0)  # b hat inzwischen eine andere
+        self.assertEqual(startnummern_entfernen(self.conn, {a: 5, 9999: 1}), 0)  # einen gibt es nicht mehr
+        self.assertEqual(nummern(), {"Bauer": 5, "Albrecht": 7, "Neu": 9})
+        self.assertEqual(startnummern_entfernen(self.conn, {a: 5, b: 7}), 2)
+        self.assertEqual(nummern(), {"Bauer": None, "Albrecht": None, "Neu": 9})
+
     def test_startnummern_zuruecksetzen(self):
         # Marco 09.10.2026: alle Startnummern auf einmal entfernen, danach neu vergeben.
         set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14",
@@ -3675,6 +4154,69 @@ class TestZeitplan(unittest.TestCase):
             bereiche_automatisch_berechnen({"DK1": 500, "DK2": 500})
         self.assertIn("DK LK 2", str(kontext.exception))
 
+    def test_naechste_freie_nummern_in_einem_schritt(self):
+        """UX-Test 27.12.2026: Für eine fehlende Nummer ging es durch drei Fenster."""
+        import db
+        self.conn.execute("DELETE FROM veranstaltung")
+        self.assertIsNone(db.bereiche_ergaenzt(self.conn))
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14", startnummer_bereichsgroesse="3",
+                          startnummer_bereiche=db.startnummer_bereiche_als_text({"DK1": (1, 3)}))
+        self._teilnehmer("DK", 1, startnummer=1, nachname="Alpha")
+        self._teilnehmer("DK", 1, nachname="Beta")
+        self.assertEqual(db.bereiche_ergaenzt(self.conn), {"DK1": (1, 3)})  # passt schon
+        for n in range(4):
+            self._teilnehmer("DK", 2, nachname=f"Neu{n}")
+        bereiche = db.bereiche_ergaenzt(self.conn)
+        self.assertEqual(bereiche, {"DK1": (1, 3), "DK2": (4, 7)})  # angehängt, groß genug
+        self.assertEqual(startnummer_bereiche(get_veranstaltung(self.conn)), {"DK1": (1, 3)})  # noch nichts geschrieben
+        gezeigt = db.startnummern_planen(self.conn, bereiche=bereiche)
+        anderer = self._teilnehmer("DK", 2, startnummer=4, nachname="Dazwischen")
+        with self.assertRaises(db.StartnummernGeaendert):  # die gezeigte Nummer ist inzwischen vergeben
+            db.fehlende_startnummern_vergeben(self.conn, bereiche=bereiche, gezeigt=gezeigt)
+        delete_teilnehmer(self.conn, anderer)
+        gespeichert = lambda text: self.conn.execute("UPDATE veranstaltung SET startnummer_bereiche = ? WHERE id = 1", (text,))
+        gespeichert("DK1=101-103")
+        self.conn.commit()
+        with self.assertRaises(db.StartnummernGeaendert):
+            db.fehlende_startnummern_vergeben(self.conn, bereiche=bereiche, gezeigt=gezeigt)
+        self.assertEqual(get_veranstaltung(self.conn)["startnummer_bereiche"], "DK1=101-103")
+        self.assertEqual(sum(t["startnummer"] is None for t in list_teilnehmer(self.conn)), 5)
+        # Gespeicherte bleiben Zeichen für Zeichen, auch was dieses Programm nicht kennt.
+        gespeichert("DK1=1-3,NEU=x")
+        db.fehlende_startnummern_vergeben(self.conn, bereiche=bereiche, gezeigt=gezeigt)
+        self.assertEqual(get_veranstaltung(self.conn)["startnummer_bereiche"], "DK1=1-3,NEU=x,DK2=4-7")
+        db.fehlende_startnummern_vergeben(self.conn, bereiche=bereiche)  # nichts mehr festzulegen: kein Schreiben
+        self.assertEqual(get_veranstaltung(self.conn)["startnummer_bereiche"], "DK1=1-3,NEU=x,DK2=4-7")
+        for t in list_teilnehmer(self.conn):
+            if t["nachname"] != "Alpha":
+                self.conn.execute("UPDATE teilnehmer SET startnummer = NULL WHERE id = ?", (t["id"],))
+        gespeichert("DK1=1-3")
+        db.fehlende_startnummern_vergeben(self.conn, bereiche=bereiche, gezeigt=gezeigt)
+        self.assertEqual(startnummer_bereiche(get_veranstaltung(self.conn)), bereiche)
+        self.assertEqual({t["nachname"]: t["startnummer"] for t in list_teilnehmer(self.conn)},
+                         {"Alpha": 1, "Beta": 2, "Neu0": 4, "Neu1": 5, "Neu2": 6, "Neu3": 7})
+        for n in range(2):  # DK1 hat nur noch eine freie: von Hand
+            self._teilnehmer("DK", 1, nachname=f"Voll{n}")
+        self.assertIsNone(db.bereiche_ergaenzt(self.conn))
+
+    def test_bewertungsstand_geht_auf(self):
+        import db
+        self._teilnehmer("DK", 1, startnummer=1, nachname="Offen")
+        halb = self._teilnehmer("DK", 1, startnummer=2, nachname="Halb")
+        fertig = self._teilnehmer("ED", 1, "Flächensuche", startnummer=3, nachname="Fertig")
+        abbruch = self._teilnehmer("DK", 1, startnummer=4, nachname="Abbruch")
+        weg = self._teilnehmer("DK", 1, startnummer=5, nachname="Weg")
+        setze_keine_teilnahme(self.conn, weg, True)
+        eintragen_ergebnis(self.conn, halb, "Trümmerfeld", 0, None)
+        eintragen_ergebnis(self.conn, fertig, "Flächensuche", 50, 30)
+        setze_ergebnis_status(self.conn, abbruch, False, True)
+        stand = db.bewertungsstand(self.conn)
+        self.assertEqual([[t["nachname"] for t in g] for g in (stand.fertig, stand.offen)], [["Fertig", "Abbruch"], ["Offen"]])
+        (t, fehlen), = stand.teilweise
+        self.assertEqual((t["nachname"], len(fehlen)), ("Halb", 5))  # 0 Punkte sind eingetragen
+        self.assertIn(("Trümmerfeld", "Anzeige"), fehlen)
+        self.assertNotIn(("Trümmerfeld", "Suche"), fehlen)
+
     def test_startnummer_bereichsgroesse_standard_und_gespeichert(self):
         self.assertEqual(startnummer_bereichsgroesse(None), 20)
         self.assertEqual(startnummer_bereichsgroesse({"startnummer_bereichsgroesse": "abc"}), 20)
@@ -3685,11 +4227,99 @@ class TestZeitplan(unittest.TestCase):
     def _dk_teams(self, stufe, anzahl, start=1):
         return [self._teilnehmer("DK", stufe, startnummer=start + i, nachname=f"DK{stufe}-{i}") for i in range(anzahl)]
 
+    def test_standard_pruefungsdauer_gespeichert_kopiert_und_zurueckgenommen(self):
+        from db import (
+            speichere_standard_dauer,
+            standard_dauer_unlesbar,
+            zeitplan_stand,
+            zeitplan_stand_herstellen,
+            zeitplan_standard_dauer,
+        )
+
+        self.assertEqual(zeitplan_standard_dauer(None), 10)
+        for wert, dauer, unlesbar in (("1", 1, False), ("240", 240, False), ("", 10, False), ("0", 10, True),
+                                      ("241", 10, True), ("viel", 10, True), (b"\xff", 10, True)):
+            v = {"zeitplan_standard_dauer": wert}
+            self.assertEqual((zeitplan_standard_dauer(v), standard_dauer_unlesbar(v)), (dauer, unlesbar), wert)
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14")
+        vorher = zeitplan_stand(self.conn)
+        speichere_standard_dauer(self.conn, "20")
+        ziel = init_db(":memory:")
+        try:
+            kopiere_termin_daten(self.conn, ziel)
+            self.assertEqual(get_veranstaltung(ziel)["zeitplan_standard_dauer"], "20")
+        finally:
+            ziel.close()
+        self.assertTrue(zeitplan_stand_herstellen(self.conn, vorher, zeitplan_stand(self.conn)))
+        self.assertIsNone(get_veranstaltung(self.conn)["zeitplan_standard_dauer"])
+
+    def test_hoch_kommt_an_zwei_festen_pausen_vorbei(self):
+        """Verifikation 25.12.2026: Der Block wechselte sonst endlos zwischen den beiden Pausen."""
+        for nr, anzahl in ((1, 9), (2, 3)):
+            for i in range(anzahl):
+                add_teilnehmer(self.conn, NeuerTeilnehmer(
+                    nachname=f"N{nr}-{i}", vorname="T", rufname_hund="H", art="ED", stufe=1,
+                    disziplin=("Trümmerfeld", "Flächensuche")[nr - 1], startnummer=nr * 20 + i))
+        richter = add_zeitplan_richter(self.conn, "Anna")
+        a, b = (add_zeitplan_pruefungsblock(self.conn, richter, "ED", 1, d, 20) for d in ("Trümmerfeld", "Flächensuche"))
+        for dauer in (45, 15):
+            add_zeitplan_pause_bei_allen(self.conn, "12:00", dauer, "Pause", fest=True)
+        for _ in range(3):
+            verschiebe_zeitplan_eintrag(self.conn, b, -1)
+        ids = [e["id"] for e in list_zeitplan_eintraege(self.conn, richter)]
+        self.assertLess(ids.index(b), ids.index(a))
+
+    def test_selbst_verschobene_feste_pause_bleibt_liegen(self):
+        for nr, disziplin in enumerate(("Trümmerfeld", "Flächensuche", "Behältnisstrecke")):
+            for i in range(4):
+                add_teilnehmer(self.conn, NeuerTeilnehmer(
+                    nachname=f"N{nr}-{i}", vorname="T", rufname_hund="H", art="ED", stufe=1, disziplin=disziplin,
+                    startnummer=nr * 10 + i + 1))
+        richter = add_zeitplan_richter(self.conn, "Anna")
+        bloecke = [add_zeitplan_pruefungsblock(self.conn, richter, "ED", 1, d, 20)
+                   for d in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke")]
+        add_zeitplan_pause_bei_allen(self.conn, "09:40", 30, "Pause", fest=True)
+        pause = next(e["id"] for e in list_zeitplan_eintraege(self.conn, richter) if e["typ"] == "pause")
+        verschiebe_zeitplan_eintrag(self.conn, pause, -1)
+        verschiebe_zeitplan_eintrag(self.conn, bloecke[2], -1)
+        self.assertEqual([e["id"] for e in list_zeitplan_eintraege(self.conn, richter)],
+                         [pause, bloecke[0], bloecke[2], bloecke[1]])
+
+    def test_wahl_ein_suchbereich_gespeichert_kopiert_und_zurueckgenommen(self):
+        """Marco 25.12.2026: „Dieselbe Disziplin nicht gleichzeitig bei zwei Richtern“, Vorgabe aus."""
+        from db import (
+            speichere_disziplin_einzeln,
+            zeitplan_disziplin_einzeln,
+            zeitplan_stand,
+            zeitplan_stand_herstellen,
+        )
+
+        for wert, an in ((None, False), ("", False), ("1", True), ("0", False), ("viel", False), (b"\xff", False)):
+            self.assertIs(zeitplan_disziplin_einzeln({"zeitplan_disziplin_einzeln": wert}), an, wert)
+        self.assertFalse(zeitplan_disziplin_einzeln(None))
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14")
+        vorher = zeitplan_stand(self.conn)
+        speichere_disziplin_einzeln(self.conn, True)
+        ziel = init_db(":memory:")
+        try:
+            kopiere_termin_daten(self.conn, ziel)
+            self.assertTrue(zeitplan_disziplin_einzeln(get_veranstaltung(ziel)))
+        finally:
+            ziel.close()
+        set_veranstaltung(self.conn, verein="Neuer Verein", datum="2026-11-14")
+        self.assertTrue(zeitplan_disziplin_einzeln(get_veranstaltung(self.conn)))
+        jetzt = zeitplan_stand(self.conn)
+        self.assertTrue(zeitplan_stand_herstellen(self.conn, vorher, jetzt))
+        self.assertFalse(zeitplan_disziplin_einzeln(get_veranstaltung(self.conn)))
+
     def test_dk_mindestabstand_standard_und_gespeichert(self):
         # UX-Test 02.10.2026, U2: Standard 10 Minuten, ungültige Angaben fallen darauf zurück.
         self.assertEqual(dk_mindestabstand(None), 10)
         self.assertEqual(dk_mindestabstand({"dk_mindestabstand": "25"}), 25)
         self.assertEqual(dk_mindestabstand({"dk_mindestabstand": "abc"}), 10)
+        for wert in ("99999999999", "3000000000", "241", "-5", 1e999):  # daran brachen Überblick und Zeitplan ab
+            self.assertEqual(dk_mindestabstand({"dk_mindestabstand": wert}), 10, wert)
+        self.assertEqual([dk_mindestabstand({"dk_mindestabstand": w}) for w in ("0", "240")], [0, 240])
         set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14", dk_mindestabstand="15")
         self.assertEqual(dk_mindestabstand(get_veranstaltung(self.conn)), 15)
 
@@ -4071,6 +4701,608 @@ class TestZeitplan(unittest.TestCase):
         # Ohne „genau“: auch ein kurz vorher begonnener Block läuft zu Ende (bisheriges Verhalten).
         self.assertEqual(add_zeitplan_pause_bei_allen(self.conn, "09:50", 5, "Kaffee"), [("Richter 1", "10:15")])
         self.assertIsNone(list_zeitplan_eintraege(self.conn, r1)[-1]["fest_um"])
+
+    def test_zeitplan_stand_kommt_vollstaendig_zurueck(self):
+        """„Rückgängig“ im Zeitplan (Marco 24.12.2026): Gelöschtes kommt mit derselben ID und allen Spalten zurück,
+        Neues verschwindet, Geändertes hat den alten Wert."""
+        from db import zeitplan_stand, zeitplan_stand_herstellen
+
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14")
+        for nr in range(1, 5):
+            self._teilnehmer("DK", 1, startnummer=nr)
+        anna, bernd = add_zeitplan_richter(self.conn, "Anna"), add_zeitplan_richter(self.conn, "Bernd")
+        automatische_zeitplan_verteilung(self.conn, [anna, bernd], 10)
+        add_zeitplan_pause_bei_allen(self.conn, "09:15", 20, "Mittag", fest=True)
+        vorher = zeitplan_stand(self.conn)
+        self.assertTrue(any(e["startversatz"] for e in vorher["eintraege"]))
+        self.assertTrue(any(e["fest_um"] for e in vorher["eintraege"]))
+
+        automatische_zeitplan_verteilung(self.conn, [anna, bernd], 25)
+        loesche_zeitplan_richter(self.conn, bernd)
+        umbenennen_zeitplan_richter(self.conn, anna, "Berta")
+        add_zeitplan_pause(self.conn, add_zeitplan_richter(self.conn, "Neu"), 15)
+        self.conn.execute("UPDATE veranstaltung SET zeitplan_start = '10:30', dk_mindestabstand = '45' WHERE id = 1")
+        self.conn.commit()
+        nachher = zeitplan_stand(self.conn)
+        self.assertTrue(zeitplan_stand_herstellen(self.conn, vorher, nachher))
+        self.assertEqual(zeitplan_stand(self.conn), vorher)
+        # Danach vergibt die Datenbank weiter freie IDs.
+        self.assertNotIn(add_zeitplan_richter(self.conn, "Danach"), (anna, bernd))
+
+    def test_zeitplan_stand_ueberschreibt_nichts_neueres(self):
+        """Steht nicht mehr genau der gemerkte Stand in der Datei, ändert „Rückgängig“ nichts."""
+        from db import zeitplan_stand, zeitplan_stand_herstellen
+
+        anna = add_zeitplan_richter(self.conn, "Anna")
+        t = self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1)
+        vorher = zeitplan_stand(self.conn)
+        block = add_zeitplan_pruefungsblock(self.conn, anna, "ED", 1, "Trümmerfeld", 10)
+        nachher = zeitplan_stand(self.conn)
+        aktualisiere_zeitplan_eintrag(self.conn, block, dauer_minuten=11)
+        self.assertFalse(zeitplan_stand_herstellen(self.conn, vorher, nachher))
+        if hasattr(self.conn, "in_transaction"):
+            self.assertFalse(self.conn.in_transaction)  # sonst bliebe die Datei für andere gesperrt
+        self.assertEqual(list_zeitplan_eintraege(self.conn, anna)[0]["dauer_minuten"], 11)
+        aktualisiere_zeitplan_eintrag(self.conn, block, dauer_minuten=10)
+        setze_keine_teilnahme(self.conn, t, True)  # andere Starts: die alten Zeiten gäbe es nicht mehr
+        self.assertFalse(zeitplan_stand_herstellen(self.conn, vorher, nachher))
+        setze_keine_teilnahme(self.conn, t, False)
+        self.assertTrue(zeitplan_stand_herstellen(self.conn, vorher, nachher))
+        self.assertEqual(list_zeitplan_eintraege(self.conn, anna), [])
+
+    def _feste_pause_im_plan(self):
+        """Anna 09:00-09:30 DK Trümmer, 09:30-10:00 DK Fläche, 10:00-10:30 DK Behältnis, Pause fest um 09:30."""
+        if not list_teilnehmer(self.conn):
+            self._dk_teams(1, 3)
+        anna = add_zeitplan_richter(self.conn, "Anna")
+        for disziplin in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke"):
+            add_zeitplan_pruefungsblock(self.conn, anna, "DK", 1, disziplin, 10)
+        add_zeitplan_pause_bei_allen(self.conn, "09:30", 15, "Mittag", fest=True)
+        return anna, next(e["id"] for e in list_zeitplan_eintraege(self.conn, anna) if e["typ"] == "pause")
+
+    def test_feste_pause_bekommt_eine_andere_uhrzeit(self):
+        """Marco 24.12.2026 (Frage 5): Die Pause landet da, wo sie beim Anlegen um diese Uhrzeit läge."""
+        from db import aendere_feste_pause
+
+        for uhrzeit, beginn, stelle in (("10:00", "10:00", 2), ("9:5", "09:05", 0), ("09:20", "09:30", 1),
+                                        ("10:10", "10:10", 2), ("08:00", "09:00", 0)):
+            with self.subTest(uhrzeit=uhrzeit):
+                anna, pause = self._feste_pause_im_plan()
+                self.assertEqual(aendere_feste_pause(self.conn, pause, uhrzeit, 20, "Essen"), beginn)
+                eintraege = list_zeitplan_eintraege(self.conn, anna)
+                self.assertEqual([e["id"] for e in eintraege].index(pause), stelle)
+                self.assertEqual([e["reihenfolge"] for e in eintraege], [0, 1, 2, 3])
+                self.assertEqual((eintraege[stelle]["dauer_minuten"], eintraege[stelle]["bezeichnung"]), (20, "Essen"))
+                # Dasselbe Ergebnis wie neu angelegt:
+                neu = [(e["typ"], e["disziplin"], e["fest_um"], e["dauer_minuten"]) for e in eintraege]
+                loesche_zeitplan_eintrag(self.conn, pause)
+                add_zeitplan_pause_bei_allen(self.conn, uhrzeit, 20, "Essen", fest=True)
+                self.assertEqual([(e["typ"], e["disziplin"], e["fest_um"], e["dauer_minuten"])
+                                  for e in list_zeitplan_eintraege(self.conn, anna)], neu)
+                loesche_zeitplan_richter(self.conn, anna)
+
+    def test_feste_pause_nach_dem_letzten_block_behaelt_ihre_uhrzeit(self):
+        from db import aendere_feste_pause
+
+        anna, pause = self._feste_pause_im_plan()
+        self.assertIsNone(aendere_feste_pause(self.conn, pause, "15:00", 20, "Essen"))
+        eintraege = list_zeitplan_eintraege(self.conn, anna)
+        self.assertEqual((eintraege[1]["id"], eintraege[1]["fest_um"], eintraege[1]["dauer_minuten"]),
+                         (pause, "09:30", 20))
+
+    def _pausen_plan(self, teams: int, dauer: int, start: str = "09:00", fest: str | None = None, minuten: int = 45):
+        """Anna: ED Trümmer LK 1 ab `start`, danach ED Fläche mit zwei Teams; dazu ggf. eine feste Pause."""
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14", zeitplan_start=start)
+        for t in list_teilnehmer(self.conn):
+            delete_teilnehmer(self.conn, t["id"])
+        for i in range(teams):
+            self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=i + 1, nachname=f"T{i + 1}")
+        for i in range(2):
+            self._teilnehmer("ED", 1, "Flächensuche", startnummer=100 + i, nachname=f"F{i + 1}")
+        anna = add_zeitplan_richter(self.conn, "Anna")
+        ids = [add_zeitplan_pruefungsblock(self.conn, anna, "ED", 1, disziplin, dauer)
+               for disziplin in ("Trümmerfeld", "Flächensuche")]
+        if fest:
+            add_zeitplan_pause_bei_allen(self.conn, fest, minuten, "Mittag", fest=True)
+        return anna, ids
+
+    def _zeilen(self):
+        """Der Plan als kurze Zeilen: „09:00 T1“, „12:00 Pause“, erstes Team nach einer Unterbrechung mit „+“."""
+        return [z["start"].strftime("%H:%M ") + ("Pause" if z["typ"] == "pause" else z["teilnehmer"]["nachname"])
+                + ("+" if z.get("fortsetzung") else "")
+                for spur in berechne_zeitplan(self.conn) for z in spur["zeilen"]]
+
+    def test_feste_pause_unterbricht_den_laufenden_block_zwischen_zwei_teams(self):
+        """Marco 25.12.2026: sein Beispiel, Trümmer von 11:20 bis 13:00, Pause um 12:00. Gespeichert bleibt ein Block."""
+        from db import pausen_vorschau, zeitplan_stand, zeitplan_stand_herstellen
+
+        _anna, (block, _flaeche) = self._pausen_plan(5, 20, "11:20")
+        vorher = zeitplan_stand(self.conn)
+        vorschau = pausen_vorschau(self.conn, "12:00", True)
+        add_zeitplan_pause_bei_allen(self.conn, "12:00", 45, "Mittag", fest=True)
+        self.assertEqual(self._zeilen(), ["11:20 T1", "11:40 T2", "12:00 Pause", "12:45 T3+", "13:05 T4", "13:25 T5",
+                                          "13:45 F1", "14:05 F2"])
+        self.assertEqual((vorschau[0]["beginn"], vorschau[0]["unterbricht"]["id"], vorschau[0]["davor"]),
+                         ("12:00", block, None))
+        bloecke = berechne_zeitplan_bloecke(self.conn)[0]["bloecke"]
+        self.assertEqual([(b["start"].strftime("%H:%M"), b["ende"].strftime("%H:%M"), b["unterbricht"] is not None)
+                          for b in bloecke], [("11:20", "13:45", False), ("12:00", "12:45", True), ("13:45", "14:25", False)])
+        self.assertTrue(all(g["eingeplant"] and len(g["bloecke"]) == 1 for g in zeitplan_gruppen_status(self.conn)))
+        self.assertTrue(zeitplan_stand_herstellen(self.conn, vorher, zeitplan_stand(self.conn)))
+        self.assertEqual(zeitplan_stand(self.conn), vorher)
+
+    def test_grenzen_der_unterbrechung(self):
+        """Erste Teamgrenze zur Wunschzeit oder danach; davor und danach mindestens 15 Minuten, sonst wie bisher."""
+        for teams, dauer, wunsch, pause, danach in (
+                (6, 10, "09:25", "09:30", "T4+"),   # nie mitten im Team
+                (6, 10, "09:15", "09:20", "T3+"),
+                (6, 10, "09:14", "09:14", "T1"),   # erst 14 Minuten gelaufen: ganz nach die Pause
+                (4, 10, "09:20", "09:20", "T3+"),   # danach bleiben genau 20 Minuten
+                (4, 10, "09:25", "09:40", "F1"),    # danach blieben nur 10 Minuten
+                (4, 15, "09:45", "09:45", "T4+"),   # genau 15 Minuten danach
+                (4, 14, "09:42", "09:56", "F1"),    # 14 Minuten danach
+                (2, 60, "09:01", "09:01", "T1"),
+                (2, 60, "09:20", "10:00", "T2+"),
+                (1, 90, "09:45", "10:30", "F1")):   # ein Team wird nie geteilt
+            with self.subTest(teams=teams, dauer=dauer, wunsch=wunsch):
+                anna, _ids = self._pausen_plan(teams, dauer, fest=wunsch)
+                zeilen = self._zeilen()
+                loesche_zeitplan_richter(self.conn, anna)
+                stelle = next(i for i, z in enumerate(zeilen) if z.endswith("Pause"))
+                self.assertEqual((zeilen[stelle][:5], zeilen[stelle + 1][6:]), (pause, danach))
+                self.assertEqual(len(zeilen), teams + 3)
+
+    def test_lose_und_fruehere_feste_pausen_unterbrechen_nicht(self):
+        """Eine lose Pause teilt nie. Eine feste aus einer älteren Programmversion behält ihr Verhalten, bis sie
+        geändert wird."""
+        from db import aendere_feste_pause, loese_feste_pause
+
+        danach = ["09:00 T1", "09:20 T2", "09:40 T3", "10:00 T4", "10:20 Pause", "11:05 F1", "11:25 F2"]
+        mitten = ["09:00 T1", "09:20 T2", "09:40 Pause", "10:25 T3+", "10:45 T4", "11:05 F1", "11:25 F2"]
+        anna, _ids = self._pausen_plan(4, 20)
+        add_zeitplan_pause_bei_allen(self.conn, "09:40", 45, "Mittag")
+        self.assertEqual(self._zeilen(), danach)
+        loesche_zeitplan_richter(self.conn, anna)
+
+        anna, _ids = self._pausen_plan(4, 20, fest="09:40")
+        self.assertEqual(self._zeilen(), mitten)
+        self.conn.execute("UPDATE zeitplan_eintrag SET teilt_block = NULL")  # wie aus Version 1.0.66
+        self.conn.commit()
+        self.assertEqual(self._zeilen(), danach)
+        pause = next(e["id"] for e in list_zeitplan_eintraege(self.conn, anna) if e["typ"] == "pause")
+        aktualisiere_zeitplan_eintrag(self.conn, pause, dauer_minuten=45)
+        self.assertEqual(self._zeilen(), danach)
+        self.assertEqual(aendere_feste_pause(self.conn, pause, "09:40", 45, "Mittag"), "09:40")
+        self.assertEqual(self._zeilen(), mitten)
+        loese_feste_pause(self.conn, pause, 45, "Mittag")
+        self.assertEqual(self._zeilen(), danach)
+
+    def test_unterbrochener_block_und_pause_verschieben(self):
+        """Der Block wandert samt Pause; die Pause selbst rückt vor den Block bzw. dahinter und unterbricht dann nicht."""
+        anna, (block, flaeche) = self._pausen_plan(4, 20, fest="09:40")
+        pause = next(e["id"] for e in list_zeitplan_eintraege(self.conn, anna) if e["typ"] == "pause")
+
+        def ids():
+            return [e["id"] for e in list_zeitplan_eintraege(self.conn, anna)]
+
+        verschiebe_zeitplan_eintrag(self.conn, block, -1)  # steht schon oben
+        self.assertEqual(ids(), [block, pause, flaeche])
+        verschiebe_zeitplan_eintrag(self.conn, block, 1)
+        self.assertEqual(ids(), [flaeche, pause, block])  # die Pause bleibt um 09:40
+        verschiebe_zeitplan_eintrag(self.conn, block, -1)
+        self.assertEqual(ids(), [flaeche, block, pause])  # über die Pause gerückt, das ist gewollt
+        verschiebe_zeitplan_eintrag(self.conn, block, -1)
+        self.assertEqual(ids(), [block, pause, flaeche])
+        self.assertEqual(self._zeilen()[2:4], ["09:40 Pause", "10:25 T3+"])
+        weitere = add_zeitplan_pause(self.conn, anna, 5, "Kaffee", nach_eintrag_id=block)
+        self.assertEqual(ids(), [block, pause, weitere, flaeche])  # nach dem ganzen Block
+        loesche_zeitplan_eintrag(self.conn, weitere)
+        verschiebe_zeitplan_eintrag(self.conn, pause, 1)
+        self.assertEqual(self._zeilen()[2:6], ["09:40 T3", "10:00 T4", "10:20 Pause", "11:05 F1"])
+        verschiebe_zeitplan_eintrag(self.conn, pause, -1)
+        self.assertEqual(self._zeilen()[:2], ["09:40 Pause", "10:25 T1"])
+
+    def test_zwei_feste_pausen_in_einem_block(self):
+        self._pausen_plan(8, 20, fest="09:40", minuten=20)
+        add_zeitplan_pause_bei_allen(self.conn, "10:50", 15, "Kaffee", fest=True)
+        self.assertEqual(self._zeilen(), [
+            "09:00 T1", "09:20 T2", "09:40 Pause", "10:00 T3+", "10:20 T4", "10:40 T5", "11:00 Pause", "11:15 T6+",
+            "11:35 T7", "11:55 T8", "12:15 F1", "12:35 F2"])
+
+    def test_unterbrechung_nach_spaeterer_startzeit(self):
+        """Mutationstest 25.12.2026: Beginnt der Plan später, laufen vor der Pause trotzdem mindestens 15 Minuten; ein
+        Block, der erst zur Pausenzeit beginnt, wird nicht mehr unterbrochen."""
+        self._pausen_plan(12, 5, fest="09:30")
+        for start, pause, danach in (("09:20", "09:35 Pause", "10:20 T4+"), ("09:30", "10:30 Pause", "11:15 F1")):
+            with self.subTest(start=start):
+                set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14", zeitplan_start=start)
+                zeilen = self._zeilen()
+                stelle = zeilen.index(pause)
+                self.assertEqual(zeilen[stelle + 1], danach)
+
+    def test_zweite_pause_waehrend_der_ersten_schliesst_direkt_an(self):
+        """Mutationstest 25.12.2026: kein Team zwischen zwei Pausen, wenn die zweite schon fällig ist."""
+        self._pausen_plan(12, 10, fest="09:30")
+        add_zeitplan_pause_bei_allen(self.conn, "10:00", 10, "Kaffee", fest=True)
+        self.assertEqual(self._zeilen()[2:6], ["09:20 T3", "09:30 Pause", "10:15 Pause", "10:25 T4+"])
+
+    def test_plan_endet_mit_dem_unterbrochenen_block(self):
+        """Mutationstest 25.12.2026: Der letzte Eintrag ist die Pause im Block, der Plan endet aber erst mit ihm."""
+        _anna, (_block, flaeche) = self._pausen_plan(6, 10, fest="09:30", minuten=60)
+        loesche_zeitplan_eintrag(self.conn, flaeche)
+        self.assertEqual(add_zeitplan_pause_bei_allen(self.conn, "10:45", 15, "Kaffee", fest=True), [("Anna", "11:00")])
+
+    def test_verschobener_block_macht_die_pause_nicht_spaeter(self):
+        """Mutationstest 25.12.2026: Neu eingeordnet begänne die Pause erst um 10:10, also bleibt sie stehen."""
+        _anna, (block, _flaeche) = self._pausen_plan(5, 10, fest="10:00")
+        verschiebe_zeitplan_eintrag(self.conn, block, 1)
+        verschiebe_zeitplan_eintrag(self.conn, block, 1)
+        self.assertEqual(self._zeilen()[:3], ["10:00 Pause", "10:45 F1", "10:55 F2"])
+
+    def _umzug_plan(self):
+        """Anna: DK Trümmer 09:00-09:20, Pause 09:20-09:40, ED Fläche 09:40-09:50. Bernd: ED Trümmer 09:00-09:30,
+        ED Behältnis 09:30-10:00. Clara: nichts. Liefert Richter und Einträge nach Namen."""
+        self._dk_teams(1, 2)
+        for i in range(3):
+            self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=10 + i, nachname=f"T{i}")
+            self._teilnehmer("ED", 1, "Behältnisstrecke", startnummer=20 + i, nachname=f"B{i}")
+        self._teilnehmer("ED", 1, "Flächensuche", startnummer=30, nachname="F")
+        r = {name: add_zeitplan_richter(self.conn, name) for name in ("Anna", "Bernd", "Clara")}
+        e = {"dk": add_zeitplan_pruefungsblock(self.conn, r["Anna"], "DK", 1, "Trümmerfeld", 10),
+             "pause": add_zeitplan_pause(self.conn, r["Anna"], 20, "Kaffee"),
+             "flaeche": add_zeitplan_pruefungsblock(self.conn, r["Anna"], "ED", 1, "Flächensuche", 10),
+             "truemmer": add_zeitplan_pruefungsblock(self.conn, r["Bernd"], "ED", 1, "Trümmerfeld", 10),
+             "behaeltnis": add_zeitplan_pruefungsblock(self.conn, r["Bernd"], "ED", 1, "Behältnisstrecke", 10)}
+        return r, e
+
+    def _spur(self, richter_id):
+        eintraege = list_zeitplan_eintraege(self.conn, richter_id)
+        self.assertEqual([e["reihenfolge"] for e in eintraege], list(range(len(eintraege))))
+        return [e["id"] for e in eintraege]
+
+    def test_eintrag_zu_anderem_richter_an_bestimmte_stelle(self):
+        """Marco 24.12.2026: ein Schritt, beide Spalten danach lückenlos gezählt."""
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        r, e = self._umzug_plan()
+        self.assertEqual(zu_richter(self.conn, e["pause"], r["Bernd"], vor_eintrag_id=e["behaeltnis"]), "09:30")
+        self.assertEqual(self._spur(r["Anna"]), [e["dk"], e["flaeche"]])
+        self.assertEqual(self._spur(r["Bernd"]), [e["truemmer"], e["pause"], e["behaeltnis"]])
+        self.assertEqual(zu_richter(self.conn, e["dk"], r["Bernd"]), "10:20")  # ohne Angabe ans Ende
+        self.assertEqual(self._spur(r["Bernd"]), [e["truemmer"], e["pause"], e["behaeltnis"], e["dk"]])
+        self.assertEqual(zu_richter(self.conn, e["truemmer"], r["Clara"]), "09:00")  # leere Spalte
+        self.assertEqual(self._spur(r["Clara"]), [e["truemmer"]])
+        pause = next(z for z in list_zeitplan_eintraege(self.conn, r["Bernd"]) if z["id"] == e["pause"])
+        self.assertEqual((pause["dauer_minuten"], pause["bezeichnung"], pause["fest_um"]), (20, "Kaffee", None))
+
+    def test_eintrag_zu_anderem_richter_an_die_bisherige_uhrzeit(self):
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        r, e = self._umzug_plan()
+        # Fläche bisher 09:40: bei Bernd ginge 09:00, 09:30 oder 10:00; am nächsten liegt 09:30.
+        self.assertEqual(zu_richter(self.conn, e["flaeche"], r["Bernd"], nach_uhrzeit=True), "09:30")
+        self.assertEqual(self._spur(r["Bernd"]), [e["truemmer"], e["flaeche"], e["behaeltnis"]])
+        self.assertEqual(zu_richter(self.conn, e["dk"], r["Bernd"], nach_uhrzeit=True), "09:00")
+        self.assertEqual(self._spur(r["Bernd"]), [e["dk"], e["truemmer"], e["flaeche"], e["behaeltnis"]])
+
+    def test_eintrag_zu_anderem_richter_weicht_ueberschneidungen_aus(self):
+        """Gäbe die bisherige Uhrzeit eine neue Überschneidung, zählt die nächste Stelle ohne, sonst das Ende."""
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        self._dk_teams(1, 2)
+        for nr in (10, 11):
+            self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=nr, nachname=f"T{nr}")
+        anna, bernd, clara = (add_zeitplan_richter(self.conn, n) for n in ("Anna", "Bernd", "Clara"))
+        dk_a = add_zeitplan_pruefungsblock(self.conn, anna, "DK", 1, "Trümmerfeld", 10)  # 09:00-09:20
+        lange = add_zeitplan_pause(self.conn, bernd, 40, "Pause")
+        ed = add_zeitplan_pruefungsblock(self.conn, bernd, "ED", 1, "Trümmerfeld", 10)  # 09:40-10:00
+        dk_c = add_zeitplan_pruefungsblock(self.conn, clara, "DK", 1, "Flächensuche", 10)  # 09:00-09:20, stößt an
+        vorher = len(zeitplan_ueberschneidungen(self.conn))
+        self.assertGreater(vorher, 0)
+        self.assertEqual(zu_richter(self.conn, dk_c, bernd, nach_uhrzeit=True), "09:40")
+        self.assertEqual(self._spur(bernd), [lange, dk_c, ed])
+        self.assertEqual(zeitplan_ueberschneidungen(self.conn), [])
+        # Jetzt ist nirgends Platz ohne Überschneidung: ans Ende.
+        loesche_zeitplan_eintrag(self.conn, lange)
+        loesche_zeitplan_eintrag(self.conn, ed)
+        self.assertTrue(zeitplan_ueberschneidungen(self.conn))
+        aktualisiere_zeitplan_eintrag(self.conn, dk_a, dauer_minuten=100)
+        zusatz = add_zeitplan_pruefungsblock(self.conn, clara, "ED", 1, "Trümmerfeld", 10)
+        self.assertEqual(zu_richter(self.conn, dk_c, clara, nach_uhrzeit=True), "09:20")
+        self.assertEqual(self._spur(clara), [zusatz, dk_c])
+
+    def test_feste_pause_zu_anderem_richter_behaelt_ihre_uhrzeit(self):
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        anna, pause = self._feste_pause_im_plan()  # Pause fest um 09:30
+        bernd, clara = add_zeitplan_richter(self.conn, "Bernd"), add_zeitplan_richter(self.conn, "Clara")
+        for i in range(2):
+            self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=10 + i, nachname=f"T{i}")
+            self._teilnehmer("ED", 1, "Behältnisstrecke", startnummer=20 + i, nachname=f"B{i}")
+        a = add_zeitplan_pruefungsblock(self.conn, bernd, "ED", 1, "Trümmerfeld", 10)  # 09:00-09:20
+        b = add_zeitplan_pruefungsblock(self.conn, bernd, "ED", 1, "Behältnisstrecke", 10)  # erst 10 Minuten im Gang
+        self.assertEqual(zu_richter(self.conn, pause, bernd, nach_uhrzeit=True), "09:30")
+        self.assertEqual(self._spur(bernd), [a, pause, b])
+        self.assertEqual(zu_richter(self.conn, pause, clara, nach_uhrzeit=True), "09:30")  # nichts im Plan
+        self.assertEqual(self._spur(clara), [pause])
+
+    def _umzug_vor_feste_pause(self, dauer_umziehend):
+        """Karin: 09:00 Trümmer, 11:00 Behältnis bis 12:00, dann die feste Pause und Fläche LK 2. Bernds Fläche LK 1
+        (09:00) zieht zu ihr um."""
+        for nr, (stufe, disziplin) in enumerate(((1, "Trümmerfeld"), (1, "Behältnisstrecke"), (2, "Flächensuche"),
+                                                 (1, "Flächensuche")), start=1):
+            self._teilnehmer("ED", stufe, disziplin, startnummer=nr, nachname=f"T{nr}")
+        bernd, karin = add_zeitplan_richter(self.conn, "Bernd"), add_zeitplan_richter(self.conn, "Karin")
+        zieht_um = add_zeitplan_pruefungsblock(self.conn, bernd, "ED", 1, "Flächensuche", dauer_umziehend)
+        a = add_zeitplan_pruefungsblock(self.conn, karin, "ED", 1, "Trümmerfeld", 120)
+        b = add_zeitplan_pruefungsblock(self.conn, karin, "ED", 1, "Behältnisstrecke", 60)
+        c = add_zeitplan_pruefungsblock(self.conn, karin, "ED", 2, "Flächensuche", 30)
+        add_zeitplan_pause_bei_allen(self.conn, "12:00", 45, "Mittagspause", fest=True)
+        pause = next(e["id"] for e in list_zeitplan_eintraege(self.conn, karin) if e["typ"] == "pause")
+        self.assertEqual(self._spur(karin), [a, b, pause, c])
+        return karin, zieht_um, a, b, pause, c
+
+    def _beginn(self, richter_id, eintrag_id):
+        return next(b["start"].strftime("%H:%M") for s in berechne_zeitplan_bloecke(self.conn)
+                    for b in s["bloecke"] if s["richter_id"] == richter_id and b["id"] == eintrag_id)
+
+    def test_umzug_haelt_die_feste_pause_des_anderen_richters(self):
+        """UX-Test 12/2026, S3: Nach „Zu …“ rutschte die feste Mittagspause nach hinten, obwohl der Block davor erst
+        zur Pausenzeit begann."""
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        karin, zieht_um, a, b, pause, c = self._umzug_vor_feste_pause(50)  # b begänne um 11:50
+        self.assertEqual(zu_richter(self.conn, zieht_um, karin, nach_uhrzeit=True), "09:00")
+        self.assertEqual(self._spur(karin), [zieht_um, a, pause, b, c])
+        self.assertEqual(self._beginn(karin, pause), "12:00")
+
+    def test_umzug_hin_und_zurueck_ergibt_wieder_denselben_plan(self):
+        """„Zu Karin“ und wieder zurück: Vor der festen Pause blieb sonst eine Stunde Lücke, der Block davor stand
+        danach dahinter."""
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        karin, zieht_um, a, b, pause, c = self._umzug_vor_feste_pause(120)  # b begänne um 13:00
+        bernd = next(r["id"] for r in list_zeitplan_richter(self.conn) if r["name"] == "Bernd")
+        zu_richter(self.conn, zieht_um, karin, nach_uhrzeit=True)
+        self.assertLess(self._spur(karin).index(pause), self._spur(karin).index(b))
+        zu_richter(self.conn, zieht_um, bernd, nach_uhrzeit=True)
+        self.assertEqual(self._spur(karin), [a, b, pause, c])
+        self.assertEqual(self._beginn(karin, pause), "12:00")
+
+    def test_umzug_weg_verschiebt_die_feste_pause_des_abgebenden_nicht(self):
+        """Gibt Karin den Block vor der Mittagspause ab, bleibt ihre Pause um 12:00 und der Nachmittag, wie er ist: Der
+        Block danach liefe sonst über die Pausenzeit (90 Min.) oder die Pause stünde nach Lücke am Ende (30 Min.)."""
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        karin, _zieht_um, a, b, pause, c = self._umzug_vor_feste_pause(20)
+        bernd = next(r["id"] for r in list_zeitplan_richter(self.conn) if r["name"] == "Bernd")
+        for dauer in (90, 30):
+            with self.subTest(dauer=dauer):
+                self.conn.execute("UPDATE zeitplan_eintrag SET dauer_minuten = ? WHERE id = ?", (dauer, c))
+                zu_richter(self.conn, b, bernd, nach_uhrzeit=True)
+                self.assertEqual(self._spur(karin), [a, pause, c])
+                self.assertEqual((self._beginn(karin, pause), self._beginn(karin, c)), ("12:00", "12:45"))
+                zu_richter(self.conn, b, karin, pause)
+
+    def test_umzug_weg_laesst_eine_gewollte_luecke_vor_der_festen_pause(self):
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        karin, _zieht_um, a, b, pause, c = self._umzug_vor_feste_pause(20)
+        bernd = next(r["id"] for r in list_zeitplan_richter(self.conn) if r["name"] == "Bernd")
+        verschiebe_zeitplan_eintrag(self.conn, pause, -1)  # von Hand: Pause vor b, davor eine Stunde frei
+        zu_richter(self.conn, a, bernd, nach_uhrzeit=True)
+        self.assertEqual(self._spur(karin), [pause, b, c])
+
+    def test_umzug_teilt_keinen_laenger_laufenden_block(self):
+        """Marco 05.11.2026: Läuft davor ein Block schon 15 Minuten oder länger, folgt die Pause direkt nach ihm."""
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+
+        karin, zieht_um, a, b, pause, c = self._umzug_vor_feste_pause(20)  # b läuft 11:20-12:20
+        self.assertEqual(zu_richter(self.conn, zieht_um, karin, nach_uhrzeit=True), "09:00")
+        self.assertEqual(self._spur(karin), [zieht_um, a, b, pause, c])
+        self.assertEqual(self._beginn(karin, pause), "12:20")
+
+    def test_eintrag_zu_anderem_richter_inzwischen_geloescht(self):
+        """Zweites Programmfenster: Fehlt Eintrag, Richter oder Zielstelle, ändert sich nichts."""
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+        from db import zeitplan_stand
+
+        r, e = self._umzug_plan()
+        loesche_zeitplan_richter(self.conn, r["Clara"])
+        weg = add_zeitplan_pause(self.conn, r["Bernd"], 5, "weg")
+        loesche_zeitplan_eintrag(self.conn, weg)
+        vorher = zeitplan_stand(self.conn)
+        for eintrag, richter, vor in ((e["dk"], r["Clara"], None), (weg, r["Bernd"], None), (e["dk"], r["Bernd"], weg),
+                                      (e["dk"], r["Bernd"], e["pause"]), (e["dk"], r["Anna"], None)):
+            for nach_uhrzeit in (False, True):
+                self.assertIsNone(zu_richter(self.conn, eintrag, richter, vor, nach_uhrzeit))
+        self.assertEqual(zeitplan_stand(self.conn), vorher)
+        self.assertFalse(getattr(self.conn, "in_transaction", False))
+
+    def test_eintrag_zu_anderem_richter_fehler_mittendrin(self):
+        from db import verschiebe_zeitplan_eintrag_zu_richter as zu_richter
+        from db import zeitplan_stand
+
+        r, e = self._umzug_plan()
+        vorher, echte = zeitplan_stand(self.conn), self.conn
+
+        class _ViertesUpdateScheitert:
+            updates = 0
+
+            def execute(self, sql, *args):
+                if sql.lstrip().upper().startswith("UPDATE"):
+                    self.updates += 1
+                    if self.updates == 4:
+                        raise sqlite3.OperationalError("disk I/O error")
+                return echte.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(echte, name)
+
+        with self.assertRaises(sqlite3.OperationalError):
+            zu_richter(_ViertesUpdateScheitert(), e["dk"], r["Bernd"])
+        self.assertEqual(zeitplan_stand(self.conn), vorher)
+
+    def test_pausen_zur_uhrzeit(self):
+        """UX-Test 12/2026: Eine vorhandene Pause zur selben Uhrzeit oder direkt daneben wird erkannt."""
+        from db import WARTEZEIT_BEZEICHNUNG, pausen_zur_uhrzeit
+
+        anna, pause = self._feste_pause_im_plan()  # 09:00 Block, 09:30 Pause, 09:45 Block, 10:15 Block
+        add_zeitplan_richter(self.conn, "Bernd")
+        for uhrzeit, fest in (("09:30", True), ("9:30", False), ("09:20", False), ("09:45", False)):
+            self.assertEqual([(p["id"], p["richter_name"]) for p in pausen_zur_uhrzeit(self.conn, uhrzeit, fest)],
+                             [(pause, "Anna")], uhrzeit)
+        self.assertEqual(pausen_zur_uhrzeit(self.conn, "10:10", False), [])
+        self.assertEqual(add_zeitplan_pause_bei_allen(self.conn, "09:30", 15, "Mittag", ohne_richter={anna}),
+                         [("Bernd", None)])
+        aktualisiere_zeitplan_eintrag(self.conn, pause, dauer_minuten=15, bezeichnung=WARTEZEIT_BEZEICHNUNG)
+        self.conn.execute("UPDATE zeitplan_eintrag SET fest_um = NULL WHERE id = ?", (pause,))
+        self.conn.commit()
+        self.assertEqual(pausen_zur_uhrzeit(self.conn, "09:30", True), [])
+
+    def test_feste_pause_loesen(self):
+        from db import loese_feste_pause
+
+        anna, pause = self._feste_pause_im_plan()
+        stelle = zeitplan_eintrag(self.conn, pause)["reihenfolge"]
+        loese_feste_pause(self.conn, pause, 25, "Kaffee")
+        eintrag = zeitplan_eintrag(self.conn, pause)
+        self.assertEqual((eintrag["fest_um"], eintrag["dauer_minuten"], eintrag["bezeichnung"], eintrag["reihenfolge"]),
+                         (None, 25, "Kaffee", stelle))
+
+    def test_doppelt_eingeplante_pruefung(self):
+        """UX-Test 12/2026: zwei Blöcke für dieselbe Prüfung; der Dreikampf je Disziplin ist keine Doppelung."""
+        from db import doppelt_eingeplante_pruefungen
+
+        self.assertEqual(doppelt_eingeplante_pruefungen(self.conn), [])
+        self._dk_teams(1, 2)
+        self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=10)
+        anna, bernd = add_zeitplan_richter(self.conn, "Anna"), add_zeitplan_richter(self.conn, "Bernd")
+        for i, disziplin in enumerate(("Trümmerfeld", "Flächensuche", "Behältnisstrecke")):
+            add_zeitplan_pruefungsblock(self.conn, (anna, bernd)[i % 2], "DK", 1, disziplin, 10)
+        add_zeitplan_pruefungsblock(self.conn, anna, "ED", 1, "Trümmerfeld", 10)
+        self.assertTrue(all(len(g["bloecke"]) == 1 for g in zeitplan_gruppen_status(self.conn)))
+        add_zeitplan_pruefungsblock(self.conn, bernd, "ED", 1, "Trümmerfeld", 10)
+        doppelt = [g for g in zeitplan_gruppen_status(self.conn) if len(g["bloecke"]) > 1]
+        self.assertEqual([(g["art"], [b["richter_name"] for b in g["bloecke"]]) for g in doppelt],
+                         [("ED", ["Anna", "Bernd"])])
+        self.assertEqual(doppelt_eingeplante_pruefungen(self.conn),
+                         [{"bezeichnung": "Trümmer LK 1", "richter": ["Anna", "Bernd"]}])
+
+    def test_gleiche_richternamen(self):
+        """Marco 24.12.2026 (Frage 8): Groß-/Kleinschreibung und Leerzeichen sind kein Unterschied."""
+        from db import gleiche_richter_satz, gleiche_richternamen
+
+        self.assertEqual(gleiche_richternamen(["Anna Muster", " anna  MUSTER ", "AnnaMuster", "Bernd"]), ["Anna Muster"])
+        self.assertEqual(gleiche_richternamen(["Straße", "STRASSE", "Müller", "Mu\u0308ller"]), ["Straße", "Müller"])
+        self.assertEqual(gleiche_richternamen(["", None, "  ", "Anna", "Anne", "Muller", "Müller"]), [])
+        self.assertEqual(gleiche_richter_satz(["Anna", "anna"]), "Mehrere Richter haben denselben Namen: „Anna“.")
+        self.assertEqual(gleiche_richter_satz(["Anna"]), "")
+
+    def test_automatischer_richtername_ist_frei(self):
+        """Nach dem Löschen von „Richter 1“ hieß der nächste neue ebenfalls „Richter 2“."""
+        r1 = add_zeitplan_richter(self.conn)
+        add_zeitplan_richter(self.conn)
+        loesche_zeitplan_richter(self.conn, r1)
+        add_zeitplan_richter(self.conn)
+        self.assertEqual([r["name"] for r in list_zeitplan_richter(self.conn)], ["Richter 2", "Richter 3"])
+
+    def test_zeitplan_schaeden_ohne_schaden(self):
+        """Alles, was das Programm selbst speichert, ist lesbar; auch in PostgreSQL."""
+        from db import zeitplan_schaeden
+
+        self.assertEqual(zeitplan_schaeden(self.conn), ([], []))
+        anna, _pause = self._feste_pause_im_plan()
+        automatische_zeitplan_verteilung(self.conn, [anna, add_zeitplan_richter(self.conn)], 240)
+        self.assertEqual(zeitplan_schaeden(self.conn), ([], []))
+
+    def test_zeitplan_schaeden_nennt_die_stelle(self):
+        """Marco 24.12.2026 (Frage 44): Was nicht lesbar ist, steht mit Fundstelle da; alles Übrige lässt sich rechnen."""
+        from db import berechne_zeitplan, zeitplan_schaeden
+
+        if not hasattr(self.conn, "backup"):
+            self.skipTest("PostgreSQL prüft die Spaltentypen selbst")
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14")
+        self._feste_pause_im_plan()
+        self.conn.execute("PRAGMA ignore_check_constraints = ON")
+        faelle = (
+            ("UPDATE zeitplan_eintrag SET startversatz = 'abc' WHERE id = 2", 0, "Bei „Anna“, Eintrag 3: das zuerst startende Team"),
+            ("UPDATE zeitplan_eintrag SET bezeichnung = X'FF' WHERE typ = 'pause'", 0, "Eintrag 2: die Bezeichnung"),
+            ("UPDATE zeitplan_eintrag SET bezeichnung = CAST(X'FF' AS TEXT) WHERE typ = 'pause'", 0, "unlesbare Zeichen"),
+            ("UPDATE zeitplan_eintrag SET dauer_minuten = 9000000000000 WHERE id = 1", 0, "Eintrag 1: die Dauer"),
+            ("UPDATE zeitplan_eintrag SET dauer_minuten = 'x' WHERE id = 1", 0, "Eintrag 1: die Dauer"),
+            ("UPDATE zeitplan_eintrag SET reihenfolge = 'x' WHERE id = 1", 0, "Eintrag 4: die Reihenfolge"),
+            ("UPDATE zeitplan_eintrag SET reihenfolge = 9223372036854775807 WHERE id = 1", 0, "Eintrag 4: die Reihenfolge"),
+            ("UPDATE zeitplan_eintrag SET disziplin = X'FF' WHERE id = 1", 0, "Eintrag 1: die Prüfung"),
+            ("UPDATE zeitplan_richter SET name = X'FF'", 0, "Der Name von Richter 1"),
+            ("UPDATE zeitplan_richter SET reihenfolge = 'x'", 0, "Die Stelle der Spalte von „Anna“"),
+            ("UPDATE zeitplan_eintrag SET fest_um = 'mittags' WHERE typ = 'pause'", 1, "Eintrag 2: die feste Uhrzeit"),
+            ("UPDATE veranstaltung SET zeitplan_start = X'FF'", 1, "Die Startzeit"),
+            ("UPDATE veranstaltung SET dk_mindestabstand = 'viel'", 1, "Der Mindestabstand"),
+            ("UPDATE veranstaltung SET zeitplan_standard_dauer = '0'", 1, "Die Standard-Prüfungsdauer ist nicht lesbar"),
+            ("UPDATE veranstaltung SET dk_mindestabstand = '99999999999'", 1, "Der Mindestabstand ist nicht lesbar, es gelten 10"),
+        )
+        for sql, art, text in faelle:
+            with self.subTest(sql=sql):
+                self.conn.execute(sql)
+                ergebnis = zeitplan_schaeden(self.conn)
+                self.assertEqual([len(liste) for liste in ergebnis], [1 - art, art])
+                self.assertIn(text, ergebnis[art][0])
+                if art:
+                    berechne_zeitplan(self.conn)
+                self.conn.rollback()
+
+    def test_eintraege_ohne_richter(self):
+        """Fremde oder beschädigte Datei: Einträge ohne vorhandenen Richter stören den Plan nicht, werden genannt,
+        beim Verteilen ersetzt und von „Rückgängig“ unverändert zurückgebracht."""
+        from db import berechne_zeitplan, zeitplan_schaeden, zeitplan_stand, zeitplan_stand_herstellen
+
+        if not hasattr(self.conn, "backup"):
+            self.skipTest("PostgreSQL lässt solche Einträge nicht zu")
+        set_veranstaltung(self.conn, verein="HSV", datum="2026-11-14")
+        anna, pause = self._feste_pause_im_plan()
+        self.conn.commit()
+        self.conn.execute("PRAGMA foreign_keys = OFF")
+        self.conn.execute("PRAGMA ignore_check_constraints = ON")
+        self.conn.execute("UPDATE zeitplan_eintrag SET richter_id = 77 WHERE id = ?", (pause,))
+        self.conn.commit()
+        self.assertEqual(zeitplan_schaeden(self.conn),
+                         ([], ["1 Eintrag gehört zu keinem Richter und wird nicht angezeigt."]))
+        self.conn.execute("UPDATE zeitplan_eintrag SET startversatz = 'abc' WHERE id = ?", (pause,))
+        self.conn.commit()
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.assertEqual(zeitplan_schaeden(self.conn)[0], [])
+        berechne_zeitplan(self.conn)
+        vorher = zeitplan_stand(self.conn)
+        automatische_zeitplan_verteilung(self.conn, [anna], 10)
+        nachher = zeitplan_stand(self.conn)
+        self.assertEqual({e["richter_id"] for e in nachher["eintraege"]}, {anna})
+        self.assertEqual(zeitplan_schaeden(self.conn), ([], []))
+        # Scheitert das Schreiben, ist die Prüfung der Fremdschlüssel danach trotzdem wieder an.
+        for ereignis in ("INSERT", "UPDATE", "DELETE"):
+            self.conn.execute(f"CREATE TEMP TRIGGER stoert_{ereignis} BEFORE {ereignis} ON zeitplan_eintrag "
+                              "BEGIN SELECT RAISE(ABORT, 'gestört'); END")
+        self.conn.commit()
+        with self.assertRaises(sqlite3.Error):
+            zeitplan_stand_herstellen(self.conn, vorher, nachher)
+        self.assertEqual(self.conn.execute("PRAGMA foreign_keys").fetchall()[0][0], 1)
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(zeitplan_stand(self.conn), nachher)
+        for ereignis in ("INSERT", "UPDATE", "DELETE"):
+            self.conn.execute(f"DROP TRIGGER stoert_{ereignis}")
+        self.conn.commit()
+        self.assertTrue(zeitplan_stand_herstellen(self.conn, vorher, nachher))
+        self.assertEqual(zeitplan_stand(self.conn), vorher)
+        self.assertEqual(self.conn.execute("PRAGMA foreign_keys").fetchall()[0][0], 1)
+
+    def test_zeitplan_stand_kennt_jede_spalte_des_plans(self):
+        """Eine neue Spalte des Zeitplans muss „Rückgängig“ mit zurückbringen."""
+        from db import _soll_spalten, zeitplan_stand
+
+        add_zeitplan_pause(self.conn, add_zeitplan_richter(self.conn, "Anna"), 15)
+        stand = zeitplan_stand(self.conn)
+        self.assertEqual(set(stand["richter"][0]), _soll_spalten()["zeitplan_richter"])
+        self.assertEqual(set(stand["eintraege"][0]), _soll_spalten()["zeitplan_eintrag"])
 
     def test_zeitplan_eintrag_liest_einen_eintrag(self):
         """OFFEN.md B4 (19.10.2026): Einzelabfrage statt ganzem Blockplan."""
@@ -4468,7 +5700,7 @@ class TestTerminuebersicht(unittest.TestCase):
         self.assertEqual(termine[0].verein, "SGV Köppern e.V.")
         # Nutzerwunsch (20.09.): vereins_nr steht in TerminInfo zur Verfügung, damit sich
         # beim Anlegen eines neuen Termins Verein/Vereins-Nr./Ort vorschlagen lassen
-        # (siehe StartDialog._neuer_termin in app.py).
+        # (siehe StartDialog._neuer_termin in desktop_start.py).
         self.assertEqual(termine[0].vereins_nr, "123")
         # Marco, 28.09.2026: auch der Verband wird für den neuen Termin vorgeschlagen.
         self.assertEqual(termine[0].verband, "HSVRM")
@@ -5353,10 +6585,10 @@ class TestTerminSync(unittest.TestCase):
         # importierte Referenz erreichbar (patch() ersetzt nur das Attribut im db-Modul).
         echtes_eintragen_ergebnis = eintragen_ergebnis
 
-        def _eintragen_ergebnis_mit_fehler(conn, teilnehmer_id, disziplin, suche, anzeige):
+        def _eintragen_ergebnis_mit_fehler(conn, teilnehmer_id, disziplin, suche, anzeige, **weiter):
             if teilnehmer_id == fehler_ziel_id:
                 raise sqlite3.IntegrityError("simulierter Fehler")
-            return echtes_eintragen_ergebnis(conn, teilnehmer_id, disziplin, suche, anzeige)
+            return echtes_eintragen_ergebnis(conn, teilnehmer_id, disziplin, suche, anzeige, **weiter)
 
         with patch_db("eintragen_ergebnis", side_effect=_eintragen_ergebnis_mit_fehler):
             bericht = importiere_ergebnisse_nach_startnummer(self.quelle, self.ziel)
@@ -5488,6 +6720,2465 @@ class TestTerminSync(unittest.TestCase):
         self.assertEqual(bericht.im_web_leer, [])
 
 
+class TestZuordnungOhneStartnummer(unittest.TestCase):
+    """UX-Test Container 25.12.2026 (G1, T1, H2): Holen ohne Startnummer und der Bericht mit alten und neuen Werten."""
+
+    def setUp(self):
+        self.web, self.datei = init_db(":memory:"), init_db(":memory:")
+        self.addCleanup(self.web.close)
+        self.addCleanup(self.datei.close)
+
+    @staticmethod
+    def _starter(conn, nummer=None, nachname="Muster", vorname="Anna", hund="Rex", pruefung=("DK", 1, None), punkte=None):
+        tid = add_teilnehmer(conn, NeuerTeilnehmer(
+            nachname=nachname, vorname=vorname, rufname_hund=hund, art=pruefung[0], stufe=pruefung[1],
+            disziplin=pruefung[2], startnummer=nummer))
+        if punkte:
+            eintragen_ergebnis(conn, tid, pruefung[2] or "Trümmerfeld", *punkte)
+        return tid
+
+    def _punkte(self, tid):
+        e = get_ergebnis(self.datei, tid)
+        return next(((e[s], e[a]) for s, a in DISZIPLIN_SPALTEN.values() if e[s] is not None), None)
+
+    def _liste(self):
+        return [dict(t, ergebnis=get_ergebnis(self.web, t["id"])) for t in list_teilnehmer(self.web)]
+
+    def test_fehlende_nummer_auf_einer_oder_beiden_seiten(self):
+        for im_web, in_datei in ((None, None), (None, 7), (7, None)):
+            with self.subTest(im_web=im_web, in_datei=in_datei):
+                self.setUp()
+                self._starter(self.web, im_web, nachname="  MUSTER ", hund="Asta  vom Tal", punkte=(47, 36))
+                tid = self._starter(self.datei, in_datei, hund="asta vom tal")
+                bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+                self.assertEqual(self._punkte(tid), (47, 36))
+                self.assertEqual((bericht.aktualisiert, bericht.ohne_nummer_zugeordnet, bericht.vollstaendig), (1, 1, True))
+                self.assertEqual((bericht.ohne_startnummer_uebersprungen, bericht.nicht_gefunden, bericht.abweichungen), ([], [], []))
+
+    def test_nummer_inzwischen_an_jemand_anderen_vergeben(self):
+        self._starter(self.web, 7, punkte=(47, 36))
+        anna = self._starter(self.datei, None)
+        andere = self._starter(self.datei, 7, nachname="Beispiel", hund="Asta")
+        self.assertTrue(importiere_ergebnisse_nach_startnummer(self.web, self.datei).vollstaendig)
+        self.assertEqual((self._punkte(anna), self._punkte(andere)), ((47, 36), None))
+
+    def test_zwei_verschiedene_nummern_bleiben_eine_abweichung(self):
+        self._starter(self.web, 7, punkte=(47, 36))
+        anna = self._starter(self.datei, 8)
+        bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+        self.assertEqual((bericht.nicht_gefunden, self._punkte(anna)), (["7"], None))
+        self.assertEqual(bericht.nicht_zugeordnet, [
+            "Nr. 7 Muster, Anna (Rex, DK LK 1): Trümmerfeld 47/36 – Startnummer 7 gibt es in dieser Datei nicht; "
+            "Muster hat hier die Startnummer 8"])
+        self.assertFalse(bericht.vollstaendig)
+
+    def test_vertauschte_nummern_bei_gleichem_nachnamen_und_hund(self):
+        """Der Vorname entscheidet, wenn beide Personen auf beiden Seiten stehen; sonst gilt er als berichtigt."""
+        for nummer, vorname, punkte in ((1, "Anna", (10, 5)), (2, "Ina", (20, 6))):
+            self._starter(self.web, nummer, vorname=vorname, punkte=punkte)
+        ids = [self._starter(self.datei, 2, vorname="Anna"), self._starter(self.datei, 1, vorname="Ina")]
+        bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+        self.assertEqual([self._punkte(i) for i in ids], [None, None])
+        self.assertEqual((len(bericht.abweichungen), len(bericht.nicht_zugeordnet)), (2, 2))
+        self.setUp()  # Anna ist abgemeldet, Ina hat jetzt ihre Nummer
+        self._starter(self.web, 1, vorname="Anna", punkte=(10, 5))
+        self._starter(self.web, None, vorname="Ina", punkte=(20, 6))
+        ina = self._starter(self.datei, 1, vorname="Ina")
+        bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+        self.assertEqual((self._punkte(ina), len(bericht.nicht_zugeordnet)), ((20, 6), 1))
+        self.setUp()
+        self._starter(self.web, 1, vorname="Ana", punkte=(10, 5))
+        berichtigt = self._starter(self.datei, 1, vorname="Anna")
+        importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+        self.assertEqual(self._punkte(berichtigt), (10, 5))
+
+    def test_mehrdeutig_keine_teilnahme_und_fehlender_hund(self):
+        def doppelt_in_datei():
+            return [self._starter(self.datei), self._starter(self.datei, 3)]
+
+        def doppelt_im_web():
+            self._starter(self.web, 9)
+            return [self._starter(self.datei)]
+
+        def keine_teilnahme():
+            tid = self._starter(self.datei)
+            setze_keine_teilnahme(self.datei, tid, True)
+            return [tid]
+
+        def zweiter_start():
+            return [self._starter(self.datei, pruefung=("ED", 1, "Trümmerfeld")), self._starter(self.datei, hund="Asta")]
+
+        for lage, grund in ((doppelt_in_datei, "mehrfach"), (doppelt_im_web, "mehrfach"),
+                            (keine_teilnahme, "„keine Teilnahme“"), (zweiter_start, "keine Startnummer")):
+            with self.subTest(lage.__name__):
+                self.setUp()
+                self._starter(self.web, punkte=(47, 36))
+                ids = lage()
+                bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+                self.assertEqual([self._punkte(i) for i in ids], [None] * len(ids))
+                self.assertEqual(len(bericht.nicht_zugeordnet), 1)
+                self.assertIn("Muster, Anna (Rex, DK LK 1): Trümmerfeld 47/36", bericht.nicht_zugeordnet[0])
+                self.assertIn(grund, bericht.nicht_zugeordnet[0])
+
+    def test_ohne_eintrag_im_web_ist_nichts_offen(self):
+        self._starter(self.web)
+        bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+        self.assertEqual((bericht.nicht_zugeordnet, bericht.ohne_startnummer_uebersprungen), ([], ["Muster, Anna"]))
+        self.assertEqual(bericht.nicht_zugeordnet_leer, ["Muster, Anna (Rex, DK LK 1) – keine Startnummer"])
+        self.assertTrue(bericht.vollstaendig)
+
+    def test_nicht_zugeordnet_nennt_auch_status_und_notiz(self):
+        tid = self._starter(self.web)
+        setze_ergebnis_status(self.web, tid, False, True, abbruch_grund=None, weitergeben=False)
+        setze_notiz(self.web, tid, "Flächensuche", "Wind  von\nlinks")
+        text, = importiere_ergebnisse_nach_startnummer(self.web, self.datei).nicht_zugeordnet
+        self.assertIn("Abbruch, Notiz Flächensuche: „Wind von links“", text)
+
+    def test_bericht_nennt_alte_und_neue_werte(self):
+        """H2: ersetzte Werte getrennt von neu hinzugekommenen."""
+        self._starter(self.web, 1, punkte=(47, 36))
+        self._starter(self.web, 2, nachname="Neu", punkte=(30, 20))
+        gleich = self._starter(self.web, 3, nachname="Gleich", punkte=(11, 12))
+        self._starter(self.datei, 1, punkte=(40, 20))
+        self._starter(self.datei, 2, nachname="Neu")
+        self._starter(self.datei, 3, nachname="Gleich", punkte=(11, 12))
+        bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+        self.assertEqual(bericht.ersetzt, ["Nr. 1 Muster, Anna – Trümmerfeld: 40/20 → 47/36"])
+        self.assertEqual(bericht.neu_eingetragen, ["Nr. 2 Neu, Anna – Trümmerfeld: 30/20"])
+        self.assertEqual((bericht.aktualisiert, bericht.unveraendert), (2, 1))
+        setze_notiz(self.web, gleich, "Trümmerfeld", "neu")
+        setze_notiz(self.datei, list_teilnehmer(self.datei)[2]["id"], "Trümmerfeld", "alt")
+        self.assertEqual(importiere_ergebnisse_nach_startnummer(self.web, self.datei).ersetzt,
+                         ["Nr. 3 Gleich, Anna – Notiz Trümmerfeld: „alt“ → „neu“"])
+
+    def test_zufall_nie_zum_falschen_teilnehmer(self):
+        """Erfundene Termine mit vielen Gleichnamigen. Nach dem Veröffentlichen ändert sich die Datei; danach darf jeder
+        Web-Wert nur beim wahren Teilnehmer stehen, sonst steht er im Bericht. Wer der wahre ist, weiß nur der Test."""
+        import random
+
+        pruefungen = [("DK", 1, None), ("ED", 1, "Trümmerfeld"), ("ED", 1, "Flächensuche"), ("ED", 2, "Trümmerfeld")]
+        ueber_namen = offen = gefragt = 0
+        for lauf in range(250):
+            zufall = random.Random(lauf)
+            self.web.close()
+            self.datei.close()
+            self.web, self.datei = init_db(":memory:"), init_db(":memory:")
+            nummern = zufall.sample(range(1, 60), 40)
+            person, im_web = {}, {}  # Datei-ID -> Person; Web-ID -> (Datei-ID, Punkte)
+
+            def neu(nummer, person=person, zufall=zufall):
+                wer = (zufall.choice(["Muster", "Beispiel"]), zufall.choice(["Anna", "Ina"]), zufall.choice(["Rex", "Asta"]),
+                       zufall.choice(pruefungen))
+                person[self._starter(self.datei, nummer, *wer[:3], pruefung=wer[3])] = wer
+
+            for _ in range(zufall.randint(2, 9)):
+                neu(nummern.pop() if zufall.random() < 0.6 else None)
+            for tid in list(person):
+                if zufall.random() < 0.1:
+                    setze_keine_teilnahme(self.datei, tid, True)
+            alte_nummer = {t["id"]: t["startnummer"] for t in list_teilnehmer(self.datei)}
+            for i, (alt, web_id) in enumerate(kopiere_termin_daten(self.datei, self.web).items()):
+                if zufall.random() < 0.85:
+                    im_web[web_id] = (alt, (i + 1, i + 1))
+                    eintragen_ergebnis(self.web, web_id, person[alt][3][2] or "Trümmerfeld", i + 1, i + 1)
+            wer_im_web = dict(person)  # `person` geht ab hier mit den Berichtigungen in der Datei mit
+            for _ in range(zufall.randint(0, 6)):  # was in der Datei seither geschah
+                da = [t for t in list_teilnehmer(self.datei)]
+                was = zufall.choice(["neu", "loeschen", "nummer", "tausch", "fehlt", "schreibweise"] + ["tippfehler"] * 4)
+                if was == "neu" or len(da) < 2:
+                    neu(nummern.pop() if zufall.random() < 0.5 else None)
+                    continue
+                a, b = zufall.sample(da, 2)
+                if was == "loeschen":
+                    delete_teilnehmer(self.datei, a["id"])
+                elif was == "nummer":
+                    self.datei.execute("UPDATE teilnehmer SET startnummer = ? WHERE id = ?",
+                                       (nummern.pop() if zufall.random() < 0.6 else None, a["id"]))
+                elif was == "tausch":
+                    self.datei.execute("UPDATE teilnehmer SET startnummer = NULL WHERE id = ?", (a["id"],))
+                    self.datei.execute("UPDATE teilnehmer SET startnummer = ? WHERE id = ?", (a["startnummer"], b["id"]))
+                    self.datei.execute("UPDATE teilnehmer SET startnummer = ? WHERE id = ?", (b["startnummer"], a["id"]))
+                elif was == "fehlt":
+                    setze_keine_teilnahme(self.datei, a["id"], not a["keine_teilnahme"])
+                elif was == "tippfehler":
+                    n, v, h, p = person[a["id"]]
+                    n, h = zufall.choice([(n + "x", h), (n, h + "x"), (n, h + "x"), (n + "x", h + "x")])
+                    person[a["id"]] = n, v, h, p
+                    self.datei.execute("UPDATE teilnehmer SET nachname = ?, rufname_hund = ? WHERE id = ?", (n, h, a["id"]))
+                else:
+                    self.datei.execute("UPDATE teilnehmer SET nachname = ?, rufname_hund = ? WHERE id = ?",
+                                       (f" {a['nachname'].upper()} ", a["rufname_hund"].lower(), a["id"]))
+            self.datei.commit()
+
+            zweite = init_db(":memory:")
+            self.addCleanup(zweite.close)
+            self.datei.backup(zweite)
+            dritte = init_db(":memory:")
+            self.addCleanup(dritte.close)
+            self.datei.backup(dritte)
+            bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+            self.assertEqual(importiere_ergebnisse_aus_liste(zweite, self._liste()), bericht)
+            jetzt = {t["id"]: t for t in list_teilnehmer(self.datei)}
+            angekommen = {self._punkte(tid): tid for tid in jetzt if self._punkte(tid)}
+            for alt, punkte in im_web.values():
+                ziel = angekommen.pop(punkte, None)
+                if ziel is None:
+                    offen += 1
+                    self.assertTrue(any(f" {punkte[0]}/{punkte[1]} – " in z for z in bericht.nicht_zugeordnet), (lauf, bericht))
+                    continue
+                if ziel == alt:
+                    ueber_namen += alte_nummer[alt] is None or jetzt[ziel]["startnummer"] is None
+                    continue
+                gleiche_nummer = alte_nummer[alt] is not None and alte_nummer[alt] == jetzt[ziel]["startnummer"]
+                if person[ziel] == wer_im_web[alt]:
+                    # Zwei gleichlautende Meldungen: Dann zählt die Nummer, ohne sie nur, wenn die alte weg ist
+                    # oder inzwischen anders heißt (dieselbe Person mit demselben Hund wurde noch einmal gemeldet).
+                    self.assertTrue(gleiche_nummer or alt not in jetzt or person[alt] != wer_im_web[alt], lauf)
+                else:
+                    # Bleibt möglich wie bisher: gleiche Nummer, nur der Vorname anders, und keiner der beiden steht auch
+                    # auf der anderen Seite. Das sieht genauso aus wie ein berichtigter Vorname.
+                    self.assertTrue(gleiche_nummer, lauf)
+                    self.assertNotIn(person[ziel], [wer_im_web[a] for a, _p in im_web.values()], lauf)
+                    self.assertNotIn(wer_im_web[alt], [person[i] for i in jetzt], lauf)
+                    self.assertEqual(person[ziel][0::2], wer_im_web[alt][0::2], lauf)
+            self.assertEqual(angekommen, {}, lauf)
+            self.assertEqual(len(bericht.nicht_zugeordnet), sum(self._punkte_offen(p) for _a, p in im_web.values()), lauf)
+
+            # Alles bestätigen, wonach das Programm fragt: Nur diese Starts bekommen zusätzlich etwas.
+            fragen = moegliche_berichtigungen(dritte, self._liste())
+            gefragt += len(fragen)
+            self.assertEqual((len(fragen), bericht.berichtigt), (bericht.nachfrage_moeglich, []), lauf)
+            mit_ja = importiere_ergebnisse_aus_liste(dritte, self._liste(), fragen)
+            self.assertEqual((len(mit_ja.berichtigt), mit_ja.nachfrage_moeglich), (len(fragen), 0), lauf)
+            nach_nummer = {alte_nummer[alt]: (alt, punkte) for alt, punkte in im_web.values() if alte_nummer[alt] is not None}
+            ziele = {}
+            for b in fragen:
+                alt, punkte = nach_nummer[b.web[0]]
+                ziele[b.ziel_id] = punkte
+                self.assertEqual(b.datei[0], b.web[0], lauf)
+                if b.ziel_id != alt:  # die Nummer hat jetzt jemand anderes: nur, wenn das nicht zu erkennen ist
+                    self.assertNotIn(person[b.ziel_id], wer_im_web.values(), lauf)
+                    self.assertNotIn(wer_im_web[alt], [person[i] for i in jetzt], lauf)
+            for tid in jetzt:
+                e, ohne = get_ergebnis(dritte, tid), get_ergebnis(self.datei, tid)
+                if tid in ziele:
+                    suche, anzeige = DISZIPLIN_SPALTEN[jetzt[tid]["disziplin"] or "Trümmerfeld"]
+                    self.assertEqual((e[suche], e[anzeige]), ziele[tid], lauf)
+                    self.assertIsNone(self._punkte(tid), lauf)
+                else:
+                    self.assertEqual(e, ohne, lauf)
+            nochmal = importiere_ergebnisse_aus_liste(dritte, self._liste())
+            self.assertEqual((nochmal.aktualisiert, nochmal.berichtigt, nochmal.nachfrage_moeglich), (0, [], 0), lauf)
+            self.assertEqual((nochmal.vollstaendig, nochmal.nicht_zugeordnet), (mit_ja.vollstaendig, mit_ja.nicht_zugeordnet), lauf)
+        self.assertGreater(ueber_namen, 150)
+        self.assertGreater(offen, 150)
+        self.assertGreater(gefragt, 40)
+
+    def _fragen(self):
+        return moegliche_berichtigungen(self.datei, self._liste())
+
+    def test_berichtigter_schreibfehler_wird_nur_mit_ja_uebernommen(self):
+        """A7 (Marco 25.12.2026): Nummer, Vorname und Prüfung stimmen, Nachname ODER Hund weicht ab."""
+        for feld, anders in (("Hund", {"hund": "Balu"}), ("Nachname", {"nachname": "Mustermann"})):
+            with self.subTest(feld):
+                self.setUp()
+                self._starter(self.web, 12, hund="Balou", punkte=(47, 36))
+                tid = self._starter(self.datei, 12, **{"hund": "Balou", **anders}, punkte=(40, 20))
+                b, = self._fragen()
+                self.assertEqual((b.feld, [str(a) for a in b.aenderungen]), (feld, ["Trümmerfeld: 40/20 → 47/36"]))
+                self.assertEqual(b.abweichung, {"Hund": "Im Web Hund „Balou“, hier „Balu“",
+                                                "Nachname": "Im Web Nachname „Muster“, hier „Mustermann“"}[feld])
+                # sync_termin.py und der Browser-Weg fragen nicht: Abweichung wie bisher, mit Werten
+                ohne = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+                self.assertEqual((self._punkte(tid), ohne.aktualisiert, ohne.nachfrage_moeglich), ((40, 20), 0, 1))
+                self.assertEqual((len(ohne.abweichungen), ohne.vollstaendig), (1, False))
+                self.assertIn("Trümmerfeld 47/36 – Startnummer 12 hat in dieser Datei", ohne.nicht_zugeordnet[0])
+                ja = importiere_ergebnisse_aus_liste(self.datei, self._liste(), [b])
+                self.assertEqual(self._punkte(tid), (47, 36))
+                self.assertEqual((ja.aktualisiert, ja.ohne_nummer_zugeordnet, ja.nachfrage_moeglich, ja.vollstaendig), (1, 0, 0, True))
+                self.assertEqual((ja.nicht_zugeordnet, ja.abweichungen, ja.nicht_gefunden), ([], [], []))
+                self.assertEqual(ja.berichtigt, [f"Nr. 12 {b.datei[1]}, Anna: {b.abweichung}"])
+
+    def test_bestaetigung_gilt_nur_fuer_den_gezeigten_stand(self):
+        for was in ("web", "datei", "name"):
+            with self.subTest(was):
+                self.setUp()
+                web = self._starter(self.web, 12, hund="Balou", punkte=(47, 36))
+                tid = self._starter(self.datei, 12, hund="Balu", punkte=(40, 20))
+                gezeigt = self._fragen()
+                if was == "web":
+                    eintragen_ergebnis(self.web, web, "Trümmerfeld", 48, 36)
+                elif was == "datei":
+                    eintragen_ergebnis(self.datei, tid, "Trümmerfeld", 41, 20)
+                else:
+                    self.datei.execute("UPDATE teilnehmer SET rufname_hund = 'Balo'")
+                vorher = self._punkte(tid)
+                bericht = importiere_ergebnisse_aus_liste(self.datei, self._liste(), gezeigt)
+                self.assertEqual((self._punkte(tid), bericht.nachfrage_moeglich, bericht.vollstaendig), (vorher, 1, False))
+
+    def test_keine_nachfrage_wenn_es_jemand_anderes_sein_kann(self):
+        ed = ("ED", 1, "Trümmerfeld")
+
+        def lage(im_web, in_datei):
+            self.setUp()
+            for conn, starter in ((self.web, im_web), (self.datei, in_datei)):
+                for nummer, nachname, vorname, hund, pruefung in starter:
+                    self._starter(conn, nummer, nachname, vorname, hund, pruefung, (nummer or 9, 5) if conn is self.web else None)
+
+        dk = ("DK", 1, None)
+        m = lambda nummer, hund, pruefung=dk, nachname="Muster", vorname="Anna": (nummer, nachname, vorname, hund, pruefung)  # noqa: E731
+        for name, im_web, in_datei in (
+                ("beides weicht ab", [m(1, "Balou")], [m(1, "Balu", nachname="Mustermann")]),
+                ("auch der Vorname", [m(1, "Balou")], [m(1, "Balu", vorname="Ina")]),
+                ("andere Prüfung", [m(1, "Balou")], [m(1, "Balu", ed)]),
+                ("anderer Hund ohne Angabe", [m(1, "Balou")], [m(1, "")]),
+                ("Web-Start steht in der Datei unter anderer Nummer", [m(1, "Balou")], [m(1, "Balu"), m(2, "Balou")]),
+                ("Web-Start steht in der Datei ohne Nummer, doppelt", [m(1, "Balou")], [m(1, "Balu"), m(None, "Balou"), m(None, "Balou")]),
+                ("Start der Datei steht im Web unter anderer Nummer", [m(1, "Balou"), m(2, "Balu")], [m(1, "Balu")]),
+                ("zwei Hunde, Nummern getauscht", [m(1, "Rex"), m(2, "Asta")], [m(1, "Asta"), m(2, "Rex")]),
+                ("getauscht, ein Hund berichtigt", [m(1, "Rex"), m(2, "Balou")], [m(1, "Balu"), m(2, "Rex")]),
+                ("getauscht, beide Hunde berichtigt", [m(1, "Rexx"), m(2, "Balou")], [m(1, "Balu"), m(2, "Rex")]),
+                ("getauscht, beide Nachnamen berichtigt", [m(1, "Rex", nachname="Ala"), m(2, "Rex", nachname="Bela")],
+                 [m(1, "Rex", nachname="Bella"), m(2, "Rex", nachname="Alla")]),
+                ("zwei Hunde zwischen zwei Prüfungen getauscht", [m(1, "Rex"), m(2, "Asta", ed)], [m(1, "Asta"), m(2, "Rex", ed)])):
+            with self.subTest(name):
+                lage(im_web, in_datei)
+                self.assertEqual(self._fragen(), [])
+                self.assertEqual(importiere_ergebnisse_nach_startnummer(self.web, self.datei).nachfrage_moeglich, 0)
+        lage([m(1, "Balou"), m(2, "Balu", ed)], [m(1, "Balu"), m(2, "Balu", ed)])  # nur in einem von zwei Starts verschrieben
+        self.assertEqual([b.web[0] for b in self._fragen()], [1])
+        lage([m(1, "Balou")], [m(1, "Balu")])
+        doppelt = self._liste() * 2  # nur eine fehlerhafte Antwort des Servers kann eine Nummer doppelt nennen
+        self.assertEqual(moegliche_berichtigungen(self.datei, doppelt), [])
+        doppelt[1].update(nachname="Vorlage", vorname="Ole")
+        self.assertEqual(moegliche_berichtigungen(self.datei, doppelt), [])
+        setze_keine_teilnahme(self.datei, 1, True)
+        self.assertEqual(self._fragen(), [])
+
+    def test_schreibfehler_erst_nach_dem_holen_berichtigt(self):
+        """Steht der Web-Stand schon in der Datei (auch DQ, Abbruch, Notiz, Position), ist nichts offen und nichts zu fragen."""
+        web = self._starter(self.web, 12, hund="Balou", punkte=(47, 36))
+        tid = self._starter(self.datei, 12, hund="Balou")
+        setze_notiz(self.web, web, "Trümmerfeld", "ruhig")
+        setze_skizze(self.web, web, "Behältnisstrecke", 1)
+        setze_ergebnis_status(self.web, web, False, True, abbruch_grund=None, weitergeben=False)
+        self.assertTrue(importiere_ergebnisse_nach_startnummer(self.web, self.datei).vollstaendig)
+        self.datei.execute("UPDATE teilnehmer SET rufname_hund = 'Balu'")
+        bericht = importiere_ergebnisse_nach_startnummer(self.web, self.datei)
+        self.assertEqual((bericht.aktualisiert, bericht.unveraendert, bericht.nachfrage_moeglich), (0, 1, 0))
+        self.assertEqual((bericht.nicht_zugeordnet, bericht.abweichungen, bericht.berichtigt, bericht.vollstaendig), ([], [], [], True))
+        self.assertEqual([b.aenderungen for b in self._fragen()], [()])
+        for aendern in (lambda: setze_notiz(self.datei, tid, "Trümmerfeld", None),
+                        lambda: setze_skizze(self.datei, tid, "Behältnisstrecke", 2),
+                        lambda: setze_ergebnis_status(self.datei, tid, True, False, weitergeben=False),
+                        lambda: eintragen_ergebnis(self.datei, tid, "Trümmerfeld", 1, 1)):
+            aendern()
+            b, = self._fragen()
+            self.assertEqual(len(b.aenderungen), 1)
+            self.assertFalse(importiere_ergebnisse_nach_startnummer(self.web, self.datei).vollstaendig)
+            importiere_ergebnisse_aus_liste(self.datei, self._liste(), [b])
+            self.assertEqual([x.aenderungen for x in self._fragen()], [()])
+
+    def test_nur_ganze_zahlen_als_punkte(self):
+        for wert in (True, 47.0, 47.5, "47", [47]):
+            with self.subTest(wert=wert):
+                self.setUp()
+                self._starter(self.web, 1, punkte=(47, 36))
+                tid = self._starter(self.datei, 1, punkte=(40, 20))
+                liste = self._liste()
+                liste[0]["ergebnis"].update(suche_truemmerfeld=wert, notiz_truemmerfeld="ruhig")
+                bericht = importiere_ergebnisse_aus_liste(self.datei, liste)
+                self.assertEqual((bericht.fehler, bericht.aktualisiert, bericht.vollstaendig), (["Muster, Anna"], 0, False))
+                self.assertEqual((self._punkte(tid), get_ergebnis(self.datei, tid)["notiz_truemmerfeld"]), ((40, 20), None))
+
+    def test_angaben_vom_server_stehen_kurz_in_einer_zeile(self):
+        lang = "Zeile 1\nZeile 2\u2028\u202e" + "x" * 500
+        self._starter(self.web, 1)
+        self._starter(self.datei, 1, nachname="Beispiel")
+        eintrag = self._liste()[0]
+        werte = {"suche_truemmerfeld": lang, "anzeige_truemmerfeld": 10 ** 50, "notiz_truemmerfeld": lang}
+        bericht = importiere_ergebnisse_aus_liste(self.datei, [
+            dict(eintrag, nachname=lang, vorname=lang, rufname_hund=lang, disziplin=lang, art="ED", ergebnis=werte)])
+        for text in (*bericht.nicht_zugeordnet, *bericht.abweichungen):
+            self.assertTrue(text.isprintable() and len(text) < 700, text)
+        self.web.execute("UPDATE teilnehmer SET rufname_hund = ? WHERE id = ?", (lang, self._starter(self.web, 2, nachname="Vorlage", punkte=(1, 1))))
+        self._starter(self.datei, 2, nachname="Vorlage")
+        b, = self._fragen()
+        self.assertTrue(b.abweichung.isprintable() and len(b.abweichung) < 130, b.abweichung)
+
+    def test_gleiche_nummer_mit_doppeltem_leerzeichen_ist_keine_abweichung(self):
+        self._starter(self.web, 1, hund="Asta  vom Tal", punkte=(47, 36))
+        tid = self._starter(self.datei, 1, hund="Asta vom Tal")
+        self.assertTrue(importiere_ergebnisse_nach_startnummer(self.web, self.datei).vollstaendig)
+        self.assertEqual(self._punkte(tid), (47, 36))
+
+    def test_umlaut_anders_gespeichert_ist_keine_abweichung(self):
+        import unicodedata
+        for nummer in (1, None):  # mit Nummer und bei der Zuordnung über Name, Hund und Prüfung
+            with self.subTest(nummer=nummer):
+                self.setUp()
+                self._starter(self.web, nummer, hund=unicodedata.normalize("NFD", "Bärbel"), punkte=(47, 36))
+                tid = self._starter(self.datei, nummer, hund="Bärbel")
+                self.assertTrue(importiere_ergebnisse_nach_startnummer(self.web, self.datei).vollstaendig)
+                self.assertEqual(self._punkte(tid), (47, 36))
+
+    def _punkte_offen(self, punkte) -> bool:
+        return all(self._punkte(t["id"]) != punkte for t in list_teilnehmer(self.datei))
+
+
+class TestWebBasis(unittest.TestCase):
+    """Welcher Wert beim Holen gilt (Marco 25. und 26.12.2026): was seit dem letzten Mal geändert wurde, bei Änderungen auf beiden
+    Seiten der Wert der Richter. Vergleichsbasis in der Termin-Datei, Nachfrage bei im Web
+    gelöschten Punkten, mehrere Web-Termine zugleich. Web-Termine sind hier SQLite-Datenbanken mit einer Kennung."""
+
+    T = "Trümmerfeld"
+
+    def setUp(self):
+        self.datei = self._db()
+        set_veranstaltung(self.datei, verein="Testverein", datum="2027-05-01")
+        self.anna = self._starter(1, "Alpha")
+        self.web: dict[str, sqlite3.Connection] = {}
+        self.upload_kennungen: dict[str, str] = {}  # was der Server zu jedem Termin abgelegt hat
+
+    def _db(self):
+        conn = init_db(":memory:")
+        self.addCleanup(conn.close)
+        return conn
+
+    def _starter(self, nummer, nachname, **felder):
+        return add_teilnehmer(self.datei, NeuerTeilnehmer(**{
+            "nachname": nachname, "vorname": "Ina", "rufname_hund": "Rex", "art": "DK", "stufe": 1, "startnummer": nummer, **felder}))
+
+    def _hochladen(self, kennung="k1", bestaetigt=True):
+        """Wie das Desktop-Programm: vormerken, hochladen, Basis schreiben (`bestaetigt` False: vorher abgebrochen)."""
+        self.upload_kennungen[kennung] = db.upload_vormerken(self.datei, db.hochgeladener_stand(self.datei)).kennung
+        self.web[kennung] = self._db()
+        kopiere_termin_daten(self.datei, self.web[kennung])
+        if bestaetigt:
+            self._zuordnen()
+
+    def _stand(self, kennung):
+        web = self.web[kennung]
+        # über JSON, wie die Liste vom Server kommt
+        liste = json.loads(json.dumps([dict(t, ergebnis=get_ergebnis(web, t["id"])) for t in list_teilnehmer(web)]))
+        return db.web_stand(liste, kennung, kennung)
+
+    def _zuordnen(self):
+        for upload in db.uploads_lesen(self.datei):
+            for kennung in self.web:
+                db.basis_nach_upload(self.datei, upload, self._stand(kennung), self.upload_kennungen.get(kennung))
+
+    def _holen(self, ja=(), nein=(), kennungen=None):
+        self._zuordnen()
+        return db.importiere_web_staende(self.datei, [self._stand(k) for k in kennungen or self.web], ja, nein)
+
+    def _fragen(self):
+        return db.offene_fragen(self.datei, [self._stand(k) for k in self.web])
+
+    def _im_web(self, nachname, *punkte, kennung="k1"):
+        tid = next(t["id"] for t in list_teilnehmer(self.web[kennung]) if t["nachname"] == nachname)
+        eintragen_ergebnis(self.web[kennung], tid, self.T, *punkte)
+        return tid
+
+    def _punkte(self, tid=None):
+        e = get_ergebnis(self.datei, tid or self.anna)
+        return e["suche_truemmerfeld"], e["anzeige_truemmerfeld"]
+
+    def _kopie(self, quelle=None):
+        kopie = self._db()
+        (quelle or self.datei).backup(kopie)
+        return kopie
+
+    def test_entscheidung_je_wert(self):
+        leer, a, b, c = (None, None), (40, 20), (47, 36), (0, 0)
+        for datei, basis, web, art in (
+                (a, a, a, "gleich"), (b, a, b, "gleich"), (b, a, a, "bleibt"), (leer, a, a, "bleibt"), (a, a, b, "web"),
+                (a, a, c, "web"), (c, a, b, "beide"), (leer, a, b, "beide"), (a, a, leer, "geloescht"), (b, a, leer, "behalten"),
+                (leer, a, leer, "gleich"), (leer, None, leer, "gleich"), (a, None, b, "web"), (a, None, leer, "leer"), (leer, None, a, "web"), (c, leer, a, "beide"),
+                (a, leer, leer, "bleibt")):
+            with self.subTest(datei=datei, basis=basis, web=web):
+                e = db.entscheide("punkte:Trümmerfeld", datei, [db.WebWert(web, basis)])
+                self.assertEqual((e.art, e.wert), (art, web if art in ("web", "beide") else None))
+        # Notiz und Status: Auch das Löschen im Web ist eine Änderung, die gilt.
+        self.assertEqual(db.entscheide("notiz:Trümmerfeld", ("x",), [db.WebWert((None,), ("x",))]).wert, (None,))
+        self.assertEqual(db.entscheide("dq", (True, None), [db.WebWert((False, None), (True, None))]).wert, (False, None))
+        for anzahl in (1, 2):  # ohne Basis löscht es nichts
+            self.assertEqual(db.entscheide("dq", (True, None), [db.WebWert((False, None))] * anzahl).art, "leer")
+
+    def test_entscheidung_bei_zwei_terminen_haengt_nicht_an_der_reihenfolge(self):
+        leer, a, b, c = (None, None), (40, 20), (47, 36), (50, 30)
+        w = db.WebWert
+        for datei, web, art, wert in (
+                (a, [w(b, a), w(a, a)], "web", b),  # nur in einem geändert
+                (a, [w(b, a), w(b, a)], "web", b),
+                (a, [w(b, a), w(c, a)], "widerspruch", None),
+                (b, [w(b, a), w(c, a)], "widerspruch", None),
+                (b, [w(b, b), w(c, a)], "widerspruch", None),  # der eine war schon geholt: gleiches Ergebnis wie zusammen
+                (a, [w(leer, a), w(b, a)], "web", b),  # Punkte in den anderen Termin umgetragen
+                (b, [w(b, b), w(a, a)], "gleich", None),
+                (c, [w(a, a), w(b, b)], "bleibt", None),
+                (a, [w(a, a), w(leer, None)], "gleich", None),
+                (a, [w(leer, leer), w(leer, None)], "bleibt", None),  # aus dem einen ist bekannt, dass es hier dazukam
+                (b, [w(b, b), w(a, None)], "widerspruch", None)):  # ob der ältere Wert neu ist, weiß niemand
+            for reihenfolge in (web, web[::-1]):
+                with self.subTest(datei=datei, web=reihenfolge):
+                    e = db.entscheide("punkte:Trümmerfeld", datei, reihenfolge)
+                    self.assertEqual((e.art, e.wert), (art, wert))
+
+    def _anders(self, kennung, *neuere):
+        return [a.wert for a in db.nicht_in_der_datei(self.datei, self._stand(kennung), neuere)]
+
+    def _bewusst(self):
+        anders = db.bewusst_abweichend(self.datei, self._stand("k1"))
+        return None if anders is None else [wert for _ziel, _gruppe, wert in anders]
+
+    def test_bewusst_abweichend_nur_wenn_holen_nichts_aendert(self):
+        """Geholt und danach nur am PC geändert. Im Zweifel None: Dann gilt der Termin weiter als nicht geholt."""
+        self._hochladen()
+        self._im_web("Alpha", 30, 20)
+        self.assertIsNone(self._bewusst())  # noch nicht geholt
+        self._holen()
+        self.assertEqual(self._bewusst(), [])
+        eintragen_ergebnis(self.datei, self.anna, self.T, 31, 20)
+        self.assertEqual(self._bewusst(), [(30, 20)])
+        self._im_web("Alpha", 35, 20)
+        self.assertIsNone(self._bewusst())  # neu im Web
+        self._im_web("Alpha", 30, 20)
+        self.assertEqual(self._bewusst(), [(30, 20)])
+        kopie = self._kopie()
+        eintragen_ergebnis(self.datei, self.anna, self.T, 5, 5)
+        db.ergebnis_werte_wiederherstellen(self.datei, kopie, [(self.anna, self.T)])
+        self.assertEqual(self._punkte(), (31, 20))
+        self.assertIsNone(self._bewusst())  # derselbe Wert, aber aus einer Kopie
+        kopie.backup(self.datei)
+        self.assertEqual(self._bewusst(), [(30, 20)])
+        db.delete_teilnehmer(self.datei, self.anna)
+        self.assertIsNone(self._bewusst())  # gehört niemandem in der Datei mehr
+
+    def test_im_neueren_termin_berichtigt_ist_erledigt(self):
+        self._hochladen()
+        self._im_web("Alpha", 30, 20)
+        self._holen()
+        self._hochladen("k2")
+        self._im_web("Alpha", 40, 20, kennung="k2")
+        self._holen()
+        self._im_web("Alpha", 41, 20, kennung="k2")
+        self._holen()
+        self.assertEqual(self._punkte(), (41, 20))
+        self.assertEqual((self._anders("k1"), self._anders("k1", "k2"), self._anders("k2", "k1")), ([(30, 20)], [], []))
+        daneben, neuere = [self._stand("k1")], {"k1": ["k2"]}
+        for staende, rest in ((["k1", "k2"], []), (["k2"], daneben), (["k1"], [self._stand("k2")])):
+            with self.subTest(staende=staende):
+                bericht = db.importiere_web_staende(self.datei, [self._stand(k) for k in staende], daneben=rest, neuere=neuere)
+                self.assertEqual((bericht.bleibt, bericht.aktualisiert), ([], 0))
+                self.assertEqual(db.importiere_web_staende(self.datei, [self._stand(k) for k in staende], daneben=rest).bleibt,
+                                 ["Nr. 1 Alpha, Ina – Trümmerfeld: hier 41/20, im Web 30/20"])  # ohne die Reihenfolge: nennen
+        kopie = self._kopie()  # Nach einem Wert aus einer Kopie lässt sich die Reihenfolge nicht mehr sagen.
+        eintragen_ergebnis(self.datei, self.anna, self.T, 5, 5)
+        db.ergebnis_werte_wiederherstellen(self.datei, kopie, [(self.anna, self.T)])
+        self.assertEqual((self._punkte(), self._anders("k1", "k2")), ((41, 20), [(30, 20)]))
+        kopie.backup(self.datei)
+        self.assertEqual(self._anders("k1", "k2"), [])
+        # Ein beschädigter Nachweis ist keiner.
+        self.datei.execute("UPDATE web_basis SET werte = json_set(werte, '$.geholt', json('{\"punkte:Trümmerfeld\": [[41, 20], 5]}')) WHERE termin = 'k2'")
+        self.assertEqual(self._anders("k1", "k2"), [(30, 20)])
+
+    def test_spaeter_im_aelteren_termin_geaendert_ist_nicht_ueberholt(self):
+        """Der neuere hat 30/20 ersetzt, nicht 35/20. Auch wenn der Nutzer dann den Wert der Datei behält."""
+        self._hochladen()
+        self._im_web("Alpha", 30, 20)
+        self._holen()
+        self._hochladen("k2")
+        self._im_web("Alpha", 40, 20, kennung="k2")
+        self._holen()
+        self._im_web("Alpha", 35, 20)
+        self.assertEqual(self._anders("k1", "k2"), [(35, 20)])  # noch nie geholt
+        self._holen(ja=self._fragen())
+        self.assertEqual((self._punkte(), self._anders("k1", "k2")), ((40, 20), [(35, 20)]))
+
+    def test_nur_hochgeladen_ist_nicht_geholt(self):
+        """40/20 kam aus dem dritten Termin; im zweiten stand es nur, weil es mit hochgeladen wurde."""
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        self._hochladen("k2")
+        self._im_web("Alpha", 30, 20)
+        self._holen()
+        self._hochladen("k3")
+        self._im_web("Alpha", 40, 20, kennung="k3")
+        self._holen()
+        self.assertEqual(self._punkte(), (40, 20))
+        self.assertEqual((self._anders("k1", "k2"), self._anders("k1", "k3")), ([(30, 20)], []))
+
+    def test_nur_ein_nachweislich_geholter_wert_ueberholt(self):
+        """Zufällige Abläufe mit zwei Web-Terminen: Fehlt ein Wert aus dem älteren in der Liste, stand er schon in der Datei und wurde dort durch
+        eine Eintragung aus dem neueren ersetzt; der Bericht nennt jeden anderen Unterschied."""
+        zufall, erledigt, offen = random.Random(12), 0, 0
+        for lauf in range(250):
+            self.setUp()
+            self._hochladen()
+            verlauf = [((None, None), "pc")]  # was in der Datei stand, und woher
+            for _schritt in range(zufall.randint(8, 16)):
+                was = zufall.choice(["k1", "k2", "k2", "pc", *["holen"] * 7, "hochladen"])
+                punkte = zufall.choice([(10, 10), (20, 20), (30, 20)])
+                if was == "pc":
+                    eintragen_ergebnis(self.datei, self.anna, self.T, *punkte)
+                    verlauf.append((punkte, "pc"))
+                elif was == "hochladen" and "k2" not in self.web:
+                    self._hochladen("k2")
+                elif was in self.web:
+                    self._im_web("Alpha", *punkte, kennung=was)
+                elif was == "holen":
+                    vorher = self._punkte()
+                    im_web = {k: next((e["suche_truemmerfeld"], e["anzeige_truemmerfeld"]) for _t, e in self._stand(k).paare) for k in self.web}
+                    bericht = self._holen()
+                    if self._punkte() != vorher:
+                        verlauf.append((self._punkte(), {k for k, w in im_web.items() if w == self._punkte()}))
+                    elif "k2" in self.web and not bericht.widersprueche:
+                        for k in self.web:
+                            for wert in self._anders(k):
+                                self.assertIn(f"{wert[0]}/{wert[1]}", " ".join(bericht.bleibt), (lauf, k))
+                if "k2" not in self.web:
+                    continue
+                ohne, mit = self._anders("k1"), self._anders("k1", "k2")
+                offen += len(mit)
+                if ohne != mit:
+                    erledigt += 1
+                    wert, woher = verlauf[-1]
+                    # Von Hand noch einmal derselbe Wert getippt ändert daran nichts.
+                    letzte = next(i for i in range(len(verlauf) - 1, -1, -1) if verlauf[i][0] == wert and "k2" in verlauf[i][1])
+                    self.assertIn(ohne[0], [w for w, _woher in verlauf[:letzte]], (lauf, verlauf))
+        self.assertGreater(erledigt, 20)
+        self.assertGreater(offen, 50)
+
+    def test_aenderung_am_pc_bleibt_und_steht_im_bericht(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        setze_ergebnis_status(self.datei, self.anna, True, False)
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)
+        for _mal in range(2):
+            bericht = self._holen()
+            self.assertEqual(self._punkte(), (41, 21))
+            self.assertEqual(get_ergebnis(self.datei, self.anna)["disqualifiziert"], 1)
+            self.assertEqual(bericht.bleibt, ["Nr. 1 Alpha, Ina – Trümmerfeld: hier 41/21, im Web 40/20",
+                                              "Nr. 1 Alpha, Ina – Disqualifikation: hier ja, im Web nein"])
+            self.assertEqual((bericht.aktualisiert, bericht.vollstaendig), (0, True))
+
+    def test_jeder_wert_fuer_sich(self):
+        """Im Web die Punkte, am PC die Notiz: beides bleibt."""
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        setze_notiz(self.datei, self.anna, self.T, "vom PC")
+        bericht = self._holen()
+        self.assertEqual((self._punkte(), get_ergebnis(self.datei, self.anna)["notiz_truemmerfeld"]), ((47, 36), "vom PC"))
+        self.assertEqual((bericht.neu_eingetragen, bericht.beide_geaendert), (["Nr. 1 Alpha, Ina – Trümmerfeld: 47/36"], []))
+
+    def test_beide_geaendert_gilt_das_web_und_steht_oben(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        eintragen_ergebnis(self.datei, self.anna, self.T, 45, 30)
+        bericht = self._holen()
+        self.assertEqual(self._punkte(), (47, 36))
+        self.assertEqual(bericht.abschnitte()[0], ("Im Web und hier geändert. Es gilt der Wert der Richter:",
+                                                   ["Nr. 1 Alpha, Ina – Trümmerfeld: vorher hier 45/30, im Web 47/36"]))
+        self.assertEqual(self._holen().abschnitte(), [])
+
+    def test_ohne_basis_gilt_was_im_web_eingetragen_ist(self):
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        setze_ergebnis_status(self.datei, self.anna, True, False)
+        self.datei.execute("DROP TABLE web_basis")
+        self._holen()
+        self.assertEqual((self._punkte(), get_ergebnis(self.datei, self.anna)["disqualifiziert"]), ((47, 36), 1))
+        eintragen_ergebnis(self.datei, self.anna, self.T, 48, 36)  # ab jetzt gibt es eine
+        self._holen()
+        self.assertEqual(self._punkte(), (48, 36))
+
+    def test_im_web_geloeschte_punkte_werden_erfragt(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        self._im_web("Alpha", None, None)
+        frage, = self._fragen()
+        self.assertEqual(frage.text, "Nr. 1 Alpha, Ina – Trümmerfeld: im Web gelöscht, hier 40/20")
+        # Ohne Frage (Browser, Kommandozeile): bleibt, wird genannt und später doch noch gefragt.
+        bericht = self._holen()
+        self.assertEqual((self._punkte(), bericht.im_web_geloescht, self._fragen()), ((40, 20), [frage.text], [frage]))
+        kopie = self._kopie()
+        bericht = self._holen(ja=[frage])
+        self.assertEqual((self._punkte(), bericht.ersetzt, bericht.im_web_geloescht),
+                         ((None, None), ["Nr. 1 Alpha, Ina – Trümmerfeld: 40/20 → gelöscht"], []))
+        self.assertEqual((self._fragen(), self._holen().abschnitte()), ([], []))
+        self.datei = kopie
+        self.assertEqual(self._holen(nein=[frage]).im_web_geloescht, [frage.text])
+        self.assertEqual((self._punkte(), self._fragen()), ((40, 20), []))  # nicht jedes Mal neu
+        # UX-Test 27.12.2026: Beim nächsten Holen hieß es „hier geändert“, obwohl niemand etwas geändert hatte.
+        bericht = self._holen()
+        self.assertEqual((bericht.im_web_geloescht, bericht.bleibt), ([frage.text], []))
+        self.assertEqual(dict(bericht.abschnitte())["Im Web gelöscht, hier behalten:"], [frage.text])
+        self.assertTrue(db.holen_vorschau(self.datei, [self._stand("k1")]).nichts_neues)
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)  # jetzt wirklich hier geändert
+        self.assertEqual((self._holen().bleibt, self._fragen()), (["Nr. 1 Alpha, Ina – Trümmerfeld: hier 41/21, im Web nichts"], []))
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._im_web("Alpha", 30, 10)
+        self._holen()
+        self._im_web("Alpha", None, None)  # erst ein neuer Stand fragt wieder
+        self.assertEqual(self._fragen()[0].punkte, (30, 10))
+
+    def test_geaenderte_punkte_werden_nicht_zum_loeschen_angeboten(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        self._im_web("Alpha", None, None)
+        frage, = self._fragen()
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)
+        self.assertEqual(self._fragen(), [])
+        bericht = self._holen(ja=[frage])  # die Antwort galt einem anderen Stand
+        self.assertEqual((self._punkte(), bericht.im_web_geloescht, bericht.bleibt, bericht.neu_geloescht), ((41, 21), [
+            "Nr. 1 Alpha, Ina – Trümmerfeld: im Web gelöscht, hier steht inzwischen 41/21, bleibt"], [], 1))
+        bericht = self._holen()  # beim nächsten Mal schon bekannt
+        self.assertEqual((bericht.im_web_geloescht, bericht.bleibt, bericht.neu_geloescht),
+                         (["Nr. 1 Alpha, Ina – Trümmerfeld: im Web gelöscht, hier 41/21"], [], 0))
+
+    def test_stehen_gebliebener_wert_ist_keine_aenderung_am_pc(self):
+        """Gelöscht, behalten, neu eingetragen: Am PC hat niemand etwas geändert."""
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        self._im_web("Alpha", None, None)
+        self._holen(nein=self._fragen())
+        self._im_web("Alpha", 50, 30)
+        vorschau = db.holen_vorschau(self.datei, [self._stand("k1")])
+        self.assertEqual((vorschau.beide, vorschau.ersetzt), (0, 1))
+        anders = self._kopie()
+        bericht = self._holen()
+        self.assertEqual((bericht.beide_geaendert, bericht.ersetzt), ([], ["Nr. 1 Alpha, Ina – Trümmerfeld: 40/20 → 50/30"]))
+        self.datei = anders  # hat doch jemand geändert, steht es wieder dort
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)
+        self.assertEqual(len(self._holen().beide_geaendert), 1)
+
+    def _listen(self):
+        v = db.holen_vorschau(self.datei, [self._stand(k) for k in self.web])
+        return v.eigene, v.vielleicht_eigene, v.ersetzungen
+
+    def test_vorschau_trennt_eigene_aenderungen(self):
+        """Für die Vorauswahl beim Holen (28.12.2026): Was am PC geändert oder geleert wurde, ist die eigene Änderung."""
+        a, b, c, leer = (40, 20), (41, 21), (50, 30), (None, None)
+        zeile = "Nr. 1 Alpha, Ina – Trümmerfeld: "
+        for vorher, am_pc, im_web, erwartet in (
+                (a, a, c, ([], [], [zeile + "40/20 → 50/30"])),  # nur das Web
+                (a, b, c, ([zeile + "41/21 → 50/30"], [], [])),
+                (a, leer, c, ([zeile + "leer → 50/30"], [], [])),
+                (leer, b, c, ([zeile + "41/21 → 50/30"], [], [])),
+                (leer, leer, c, ([], [], [])),  # nur neu
+                (a, b, a, ([], [], []))):  # nur am PC: bleibt
+            with self.subTest(vorher=vorher, am_pc=am_pc, im_web=im_web):
+                self.setUp()
+                eintragen_ergebnis(self.datei, self.anna, self.T, *vorher)
+                self._hochladen()
+                eintragen_ergebnis(self.datei, self.anna, self.T, *am_pc)
+                self._im_web("Alpha", *im_web)
+                self.assertEqual(self._listen(), erwartet)
+                if not any(erwartet[0]):
+                    continue
+                self.datei.execute("DELETE FROM web_basis")  # Ausgangsstand unbekannt
+                self.assertEqual(self._listen(), ([], [z for z in erwartet[0] if "leer" not in z], []))
+
+    def test_vorschau_trennt_je_wert_und_nicht_je_teilnehmer(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        db.setze_notiz(self.datei, self.anna, self.T, "alt")
+        self._hochladen()
+        tid = self._im_web("Alpha", 50, 30)
+        db.setze_notiz(self.web["k1"], tid, self.T, "Web")
+        db.setze_ergebnis_status(self.web["k1"], tid, False, True)
+        db.setze_notiz(self.datei, self.anna, self.T, "PC")
+        db.setze_ergebnis_status(self.datei, self.anna, True, False)
+        eigene, unklar, rest = self._listen()
+        self.assertEqual((len(eigene), unklar, rest), (1, [], [
+            "Nr. 1 Alpha, Ina – Trümmerfeld: 40/20 → 50/30", "Nr. 1 Alpha, Ina – disqualifiziert → disqualifiziert und Abbruch"]))  # die eigene bleibt
+        self.assertIn("Notiz Trümmerfeld", eigene[0])
+
+    def test_vorschau_status_am_pc_geaendert(self):
+        db.setze_ergebnis_status(self.datei, self.anna, False, True)
+        self._hochladen()
+        tid = self._im_web("Alpha", 1, 1)
+        db.setze_ergebnis_status(self.datei, self.anna, False, False)  # am PC zurückgenommen
+        db.setze_ergebnis_status(self.web["k1"], tid, False, True, abbruch_grund=next(iter(db.ABBRUCH_GRUENDE)))
+        eigene, unklar, rest = self._listen()
+        self.assertEqual((len(eigene), unklar, rest), (1, [], []))
+
+    def test_vorschau_stehen_gebliebener_wert_ist_vielleicht_eigen(self):
+        """Im Web gelöscht, hier geblieben: Ob ihn der Nutzer geändert hatte, steht nirgends mehr."""
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)
+        self._im_web("Alpha", None, None)
+        self._holen()
+        self._im_web("Alpha", 50, 30)
+        self.assertEqual(self._listen(), ([], ["Nr. 1 Alpha, Ina – Trümmerfeld: 41/21 → 50/30"], []))
+
+    def test_uebernommen_wird_nur_was_gezeigt_wurde(self):
+        """Ein zweites Programmfenster ändert die Datei nach der Vorschau."""
+        beta = self._starter(2, "Beta")
+        self._hochladen()
+        self._im_web("Alpha", 50, 30)
+        stand = [self._stand("k1")]
+        gezeigt = db.holen_vorschau(self.datei, stand)
+        eintragen_ergebnis(self.datei, beta, self.T, 7, 7)  # betrifft das Holen nicht
+        ohne = self._kopie()
+        eintragen_ergebnis(self.datei, self.anna, self.T, 11, 11)
+        with self.assertRaises(db.DateiGeaendert):
+            db.importiere_web_staende(self.datei, stand, gezeigt=gezeigt, merken=True)
+        self.assertEqual((self._punkte(), db.offener_bericht(self.datei), self.datei.in_transaction), ((11, 11), None, False))
+        db.importiere_web_staende(self.datei, stand, gezeigt=db.holen_vorschau(self.datei, stand))
+        self.assertEqual(self._punkte(), (50, 30))
+        self.datei = ohne
+        self.assertEqual(db.importiere_web_staende(self.datei, stand, gezeigt=gezeigt).fehler, [])
+        self.assertEqual(self._punkte(), (50, 30))
+
+    def test_aenderung_mitten_im_uebernehmen(self):
+        """Zwischen dem Vergleich und dem Schreiben eines Teilnehmers: Er bleibt, wie er ist, und das Holen gilt als unvollständig."""
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = os.path.join(ordner, "t.sqlite")
+            self.datei = init_db(pfad)
+            set_veranstaltung(self.datei, verein="Testverein", datum="2027-05-01")
+            self.anna = self._starter(1, "Alpha")
+            self._starter(2, "Beta")
+            self._hochladen()
+            self._im_web("Alpha", 50, 30)
+            self._im_web("Beta", 51, 31)
+            zweites = init_db(pfad)
+            zweites.execute("PRAGMA busy_timeout = 0")
+            echt, gesperrt = db.schreibsperre, []
+
+            def sperre(conn):
+                if not gesperrt:
+                    eintragen_ergebnis(zweites, self.anna, self.T, 11, 11)
+                echt(conn)
+                with self.assertRaises(sqlite3.OperationalError):  # ab hier kommt niemand mehr dazwischen
+                    eintragen_ergebnis(zweites, self.anna, self.T, 12, 12)
+                gesperrt.append(1)
+
+            stand = [self._stand("k1")]
+            try:
+                with patch("db_sync.schreibsperre", sperre):
+                    bericht = db.importiere_web_staende(self.datei, stand, gezeigt=db.holen_vorschau(self.datei, stand), merken=True)
+                self.assertEqual((self._punkte(), bericht.aktualisiert, bericht.vollstaendig, len(gesperrt)), ((11, 11), 1, False, 2))
+                self.assertIn("Alpha, Ina: hat sich währenddessen", bericht.fehler[0])
+                self.assertEqual(db.holen_vorschau(self.datei, stand).beide, 1)  # beim nächsten Holen wieder dabei
+            finally:
+                zweites.close()
+                self.datei.close()
+
+    def test_unpassende_inhalte_der_merktabellen(self):
+        """Unlesbare Einträge gelten als nicht vorhanden."""
+        brauchbar = json.dumps({"neu_eingetragen": ["Zeile"], "aktualisiert": ["ja"]})
+        inhalte = [("a", brauchbar), (1, brauchbar), (None, "kein JSON"), (2.5, "[1, 2]"), (b"x", "[" * 5000), (3, None),
+                   (4, '{"ersetzt": "Text"}'), (5, b"\xff"), (6, 7)]
+        for tabelle, lesen, da in (("web_bericht", db.gemerkte_berichte, None),
+                                   ("web_bericht_letzter", db.letzter_bericht_zeilen, db.letzter_bericht_da)):
+            if da:
+                self.assertFalse(da(self.datei))
+            self.datei.execute(f"DROP TABLE IF EXISTS {tabelle}")
+            self.datei.execute(f"CREATE TABLE {tabelle} (id, teilnehmer_id, zeilen)")
+            self.datei.executemany(f"INSERT INTO {tabelle} VALUES (?, ?, ?)", [(i, self.anna, z) for i, z in inhalte])
+            self.datei.commit()
+            self.assertEqual([teil["neu_eingetragen"] for _tid, teil in lesen(self.datei) if "neu_eingetragen" in teil], [["Zeile"]] * 2)
+            if da:
+                self.assertTrue(da(self.datei))
+        self.assertEqual(db.offener_bericht(self.datei).aktualisiert, 2)
+        self.assertEqual(db.letzter_bericht(self.datei)[0].aktualisiert, 2)
+        self.datei.execute("DROP TABLE IF EXISTS web_upload")
+        self.datei.execute("CREATE TABLE web_upload (id, kennung, stand)")
+        self.datei.executemany("INSERT INTO web_upload VALUES (?, ?, '[]')", [("a", "x"), (1, "y"), (None, "z")])
+        self.datei.commit()
+        self.assertEqual([u.kennung for u in db.uploads_lesen(self.datei)], ["x", "y", "z"])
+        db.berichte_vergessen(self.datei, [])
+        self.assertEqual((db.offener_bericht(self.datei), db.letzter_bericht_da(self.datei)), (None, False))
+        for tabelle in ("web_bericht", "web_bericht_letzter"):  # eine Sicht mit denselben Spalten
+            self.datei.execute(f"DROP TABLE {tabelle}")
+            self.datei.execute(f"CREATE VIEW {tabelle} AS SELECT id, teilnehmer_id, fehlt AS zeilen FROM gibt_es_nicht")
+        self.assertEqual((db.gemerkte_berichte(self.datei), db.letzter_bericht_da(self.datei)), ([], False))
+
+    def test_andere_position_ist_ein_anderer_wert(self):
+        eins, zwei = ({"position_truemmerfeld": n} for n in (3, 4))
+        self.assertEqual(db.eingetragene_werte(eins), ["Skizze Trümmerfeld: Feld 3"])
+        self.assertNotEqual(db.eingetragene_werte(eins), db.eingetragene_werte(zwei))
+
+    def test_vorschau_vor_dem_holen(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        vorschau = lambda: db.holen_vorschau(self.datei, [self._stand("k1")])
+        self.assertTrue(vorschau().nichts_neues)
+        self._im_web("Alpha", 47, 36)
+        v = vorschau()
+        self.assertEqual((v.neu, v.ersetzt, v.beide, v.nichts_neues), (1, 1, 0, False))
+        self.assertEqual(self._punkte(), (40, 20))  # schreibt nichts
+        eintragen_ergebnis(self.datei, self.anna, self.T, 45, 30)
+        self.assertEqual(vorschau().beide, 1)
+        self._holen()
+        self.assertTrue(vorschau().nichts_neues)
+        eintragen_ergebnis(self.datei, self.anna, self.T, 48, 36)  # nur hier: Holen ändert nichts
+        self.assertEqual((vorschau().nichts_neues, vorschau().bleibt), (True, 1))
+        self._im_web("Alpha", None, None)
+        v = vorschau()  # hier inzwischen anders: bleibt ohne Frage, ist aber neu
+        self.assertEqual((v.nichts_neues, v.neu, v.entfernt, v.ersetzt, v.fragen), (False, 1, 1, 0, 0))
+        self._holen()
+        self.assertTrue(vorschau().nichts_neues)
+
+    def test_vorschau_ohne_passenden_start_sagt_nie_nichts_neues(self):
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        self.datei.execute("DELETE FROM teilnehmer")
+        v = db.holen_vorschau(self.datei, [self._stand("k1")])
+        self.assertEqual((v.passend, v.ungeklaert, v.nichts_neues), (0, 1, False))
+        self.assertFalse(db.holen_vorschau(self.datei, []).nichts_neues)
+
+    def test_letzter_bericht_bleibt_abrufbar(self):
+        self._hochladen()
+        self.assertIsNone(db.letzter_bericht(self.datei))
+        self._im_web("Alpha", 47, 36)
+        bericht = db.importiere_web_staende(self.datei, [self._stand("k1")], merken=True)
+        bericht.nicht_zugeordnet = ["Nr. 9 Fremd, Fritz: 40/20"]
+        db.bericht_gesehen(self.datei, bericht)
+        self.assertIsNone(db.offener_bericht(self.datei))
+        letzter, wann = db.letzter_bericht(self.datei)
+        self.assertRegex(wann, r"^\d\d\.\d\d\.\d{4}, \d\d:\d\d$")
+        self.assertEqual((letzter.aktualisiert, letzter.abschnitte()), (1, bericht.abschnitte()))
+        # Ein Holen ohne Neues verdrängt ihn nicht, auch wenn etwas zu prüfen bleibt; eines mit Neuem schon.
+        for offen in ({}, {"dq_teilweise": ["x"]}, {"nicht_zugeordnet": ["y"]}):
+            ohne_neues = self._holen()
+            for feld, zeilen in offen.items():
+                setattr(ohne_neues, feld, zeilen)
+            db.bericht_gesehen(self.datei, ohne_neues)
+            self.assertEqual(db.letzter_bericht(self.datei)[0].neu_eingetragen, bericht.neu_eingetragen)
+        self._im_web("Alpha", 48, 36)
+        db.bericht_gesehen(self.datei, self._holen())
+        self.assertEqual(db.letzter_bericht(self.datei)[0].ersetzt, ["Nr. 1 Alpha, Ina – Trümmerfeld: 47/36 → 48/36"])
+        beta = self._starter(2, "Beta")
+        bericht = db.letzter_bericht(self.datei)[0]
+        bericht.je_start.append((beta, {"neu_eingetragen": ["Nr. 2 Beta"], "aktualisiert": ["ja"]}))
+        bericht.aktualisiert, bericht.nicht_zugeordnet = 2, ["Nr. 9 Fremd, Fritz: 40/20"]
+        db.bericht_gesehen(self.datei, bericht)
+        wann = db.letzter_bericht(self.datei)[1]
+        db.delete_teilnehmer(self.datei, beta)  # der Zeitpunkt bleibt, was sonst noch Namen nennen könnte, nicht
+        letzter, danach = db.letzter_bericht(self.datei)
+        self.assertEqual((letzter.nicht_zugeordnet, letzter.neu_eingetragen, len(letzter.ersetzt), danach), ([], [], 1, wann))
+        db.delete_teilnehmer(self.datei, self.anna)  # mit ihm verschwindet auch, was über ihn darin steht
+        self.assertIsNone(db.letzter_bericht(self.datei))
+
+    def test_status_nur_in_der_datei_wird_vor_dem_ersetzen_genannt(self):
+        self._hochladen()
+        self.assertEqual(db.status_nur_hier(self.datei, [self._stand("k1")]), [])
+        setze_ergebnis_status(self.datei, self.anna, True, False)
+        zeile, = db.status_nur_hier(self.datei, [self._stand("k1")])
+        self.assertTrue(zeile.startswith("Nr. 1 Alpha, Ina – Disqualifikation: im Web nein"), zeile)
+        self.assertTrue(zeile.endswith(", hier ja"), zeile)
+        self.assertEqual(db.abweichungen_zum_web(self.datei, [self._stand("k1")]), ([], []))  # hält das Ersetzen nicht auf
+
+    def test_lange_notiz_nennt_die_abweichende_stelle(self):
+        anfang = "Der Hund sucht ruhig und systematisch, die Führerin hält Abstand und lobt zur rechten Zeit. "
+        self.assertIsNone(db._stelle("kurz gut", "kurz sehr gut"))
+        self.assertIsNone(db._stelle(anfang, anfang + " \n"))
+        self.assertEqual(db._stelle(anfang + "Anzeige gut am Ende.", anfang + "Anzeige sehr gut am Ende."),
+                         ("„… Anzeige …“", "„… Anzeige sehr …“"))
+        setze_notiz(self.datei, self.anna, self.T, anfang + "Note gut.")
+        self._hochladen()
+        web = next(t["id"] for t in list_teilnehmer(self.web["k1"]) if t["nachname"] == "Alpha")
+        setze_notiz(self.web["k1"], web, self.T, anfang + "Note mangelhaft.")
+        self.assertIn("(anders ist: „… Note gut.“ → „… Note mangelhaft.“)", self._kopie_holen().ersetzt[0])
+        setze_notiz(self.datei, self.anna, self.T, anfang + "Note befriedigend.")
+        self.assertIn("(anders ist: vorher hier „… Note befriedigend.“, im Web „… Note mangelhaft.“)", self._holen().beide_geaendert[0])
+
+    def _kopie_holen(self):
+        datei, self.datei = self.datei, self._kopie()
+        try:
+            return self._holen()
+        finally:
+            self.datei = datei
+
+    def test_aeltere_kopie_der_datei_holt_alles_noch_einmal(self):
+        """Marco 25.12.2026: holen, alte Kopie wiederherstellen, noch einmal holen. Auch nach mehreren Runden."""
+        self._hochladen()
+        kopien = [self._kopie()]
+        for punkte in ((40, 20), (47, 36)):
+            self._im_web("Alpha", *punkte)
+            self._holen()
+            kopien.append(self._kopie())
+        for kopie in kopien:
+            self.datei = self._kopie(kopie)
+            bericht = self._holen()
+            self.assertEqual((self._punkte(), bericht.bleibt), ((47, 36), []))
+        vor_dem_veroeffentlichen = self._db()
+        kopiere_termin_daten(self.datei, vor_dem_veroeffentlichen)
+        vor_dem_veroeffentlichen.execute("UPDATE ergebnisse SET suche_truemmerfeld = NULL, anzeige_truemmerfeld = NULL")
+        self.datei = vor_dem_veroeffentlichen
+        self._holen()
+        self.assertEqual(self._punkte(), (47, 36))
+
+    def test_geloeschter_teilnehmer_aus_einer_kopie_bekommt_seine_punkte_wieder(self):
+        """Die Basis der Datei ist neuer als die Werte aus der Kopie: Sie darf dann nicht gelten."""
+        self._hochladen()
+        alt = teilnehmer_sichern(self.datei, self.anna)
+        self._im_web("Alpha", 47, 36)
+        self._holen()
+        delete_teilnehmer(self.datei, self.anna)
+        self.assertTrue(teilnehmer_wiederherstellen(self.datei, alt))
+        self.assertEqual(self._punkte(), (None, None))
+        self._holen()
+        self.assertEqual(self._punkte(), (47, 36))
+
+    def test_einzelne_werte_aus_einer_kopie_und_wieder_holen(self):
+        """Werte über „Ergebnisse aus Kopie“ zurückgesetzt: Was dadurch fehlt, holt das Programm wieder. Ein Wert, der aus der
+        Kopie zurückkam, ist die letzte Änderung und bleibt."""
+        beta = self._starter(2, "Beta")
+        eintragen_ergebnis(self.datei, beta, self.T, 40, 20)
+        self._hochladen()
+        kopie = self._kopie()
+        self._im_web("Beta", 47, 36)
+        web_id = self._im_web("Alpha", 47, 36)
+        setze_ergebnis_status(self.web["k1"], web_id, True, False)
+        setze_notiz(self.web["k1"], web_id, self.T, "aus dem Web")
+        setze_skizze(self.web["k1"], web_id, self.T, 3)
+        self._holen()
+        geholt = db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))
+        auswahl = [(tid, w) for tid in (self.anna, beta) for w in db.ERGEBNIS_WERTE]
+        db.ergebnis_werte_wiederherstellen(self.datei, kopie, auswahl)
+        self.assertEqual((self._punkte(), self._punkte(beta)), ((None, None), (40, 20)))
+        bericht = self._holen()
+        self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna)), geholt)
+        self.assertEqual((self._punkte(beta), bericht.bleibt), ((40, 20), ["Nr. 2 Beta, Ina – Trümmerfeld: hier 40/20, im Web 47/36"]))
+
+    def test_nicht_uebernommenes_schiebt_die_basis_nicht_weiter(self):
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        self.datei.execute("UPDATE teilnehmer SET startnummer = 9")
+        self.datei.commit()
+        for _mal in range(2):
+            self.assertEqual(len(self._holen().nicht_zugeordnet), 1)
+        self.datei.execute("UPDATE teilnehmer SET startnummer = 1, rufname_hund = 'Rexi'")
+        self.datei.commit()
+        frage, = self._fragen()
+        for _mal in range(2):  # Nein bei „derselbe Start?“: beim nächsten Mal wieder fragen
+            self.assertEqual(len(self._holen(nein=[frage]).nicht_zugeordnet), 1)
+            self.assertEqual(self._fragen(), [frage])
+        with patch_db("eintragen_ergebnis", side_effect=sqlite3.OperationalError("gesperrt")):
+            self.assertEqual(self._holen(ja=[frage]).fehler, ["Alpha, Ina"])
+        self.assertEqual((self._punkte(), self._fragen()), ((None, None), [frage]))
+        self._holen(ja=[frage])
+        self.assertEqual(self._punkte(), (47, 36))
+        self._im_web("Alpha", 48, 36)  # das Ja gilt weiter
+        self.assertEqual((self._fragen(), len(self._holen().berichtigt), self._punkte()), ([], 1, (48, 36)))
+
+    def test_werte_und_basis_stehen_in_einer_transaktion(self):
+        """Scheitert die Basis, stehen auch die Werte nicht in der Datei, und umgekehrt."""
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        setze_notiz(self.web["k1"], 1, self.T, "Notiz")
+        vorher = db.basis_lesen(self.datei)
+        for name in ("basis_schreiben", "setze_notiz"):
+            with patch_db(name, side_effect=sqlite3.OperationalError("gesperrt")):
+                bericht = self._holen()
+            self.assertEqual((bericht.fehler, bericht.aktualisiert, bericht.neu_eingetragen), (["Alpha, Ina"], 0, []))
+            self.assertEqual((self._punkte(), db.basis_lesen(self.datei)), ((None, None), vorher))
+            self.assertFalse(self.datei.in_transaction)
+        self.assertTrue(self._holen().vollstaendig)
+        self.assertEqual(self._punkte(), (47, 36))
+
+    def test_zwei_termine_reihenfolge_und_getrenntes_holen(self):
+        """Unterbrochenes Ersetzen: alter und neuer Termin stehen im Web, eingetragen wurde nur in einem."""
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        for getrennt in (False, True):
+            for reihenfolge in (("k1", "k2"), ("k2", "k1")):
+                for wo in ("k1", "k2"):
+                    with self.subTest(getrennt=getrennt, reihenfolge=reihenfolge, wo=wo):
+                        self.web = {}
+                        self.datei.execute("DROP TABLE IF EXISTS web_basis")
+                        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+                        self._hochladen("k1")
+                        self._hochladen("k2", bestaetigt=False)
+                        self._im_web("Alpha", 47, 36, kennung=wo)
+                        for kennungen in ([[k] for k in reihenfolge] if getrennt else [reihenfolge]):
+                            self._holen(kennungen=kennungen)
+                        self.assertEqual(self._punkte(), (47, 36))
+
+    def test_widerspruch_zweier_termine_wird_nur_genannt(self):
+        self._starter(2, "Beta")
+        self._hochladen("k1")
+        self._hochladen("k2")
+        self._im_web("Alpha", 47, 36, kennung="k1")
+        self._im_web("Alpha", 50, 30, kennung="k2")
+        self._im_web("Beta", 11, 12, kennung="k2")
+        for _mal in range(2):
+            bericht = self._holen()
+            self.assertEqual((self._punkte(), self._punkte(2)), ((None, None), (11, 12)))
+            self.assertEqual(bericht.widersprueche,
+                             ["Nr. 1 Alpha, Ina – Trümmerfeld: im Web 47/36 (k1) und 50/30 (k2), hier nichts"])
+            self.assertFalse(bericht.vollstaendig)
+        self._im_web("Alpha", 50, 30, kennung="k1")  # geklärt
+        self.assertTrue(self._holen().vollstaendig)
+        self.assertEqual(self._punkte(), (50, 30))
+
+    def _verschieden(self):
+        self._hochladen("k1")
+        self._hochladen("k2")
+        self._im_web("Alpha", 47, 36, kennung="k1")
+        self._im_web("Alpha", 50, 30, kennung="k2")
+
+    def test_widerspruch_endet_mit_dem_wert_am_pc(self):
+        """Marco 26.12.2026: Wert am PC eintragen, noch einmal holen, bestätigen. Danach kommt er nicht wieder."""
+        self._verschieden()
+        self.assertEqual(self._fragen(), [])  # hier steht noch nichts, was gelten könnte
+        self.assertFalse(self._holen().vollstaendig)
+        eintragen_ergebnis(self.datei, self.anna, self.T, 48, 33)
+        frage, = self._fragen()
+        self.assertEqual(frage.text, "Nr. 1 Alpha, Ina – Trümmerfeld: im Web 47/36 (k1) und 50/30 (k2), hier 48/33")
+        for antwort in ({}, {"nein": [frage]}):  # ohne Ja bleibt er offen, auch wenn hier etwas steht
+            bericht = self._holen(**antwort)
+            self.assertEqual((bericht.vollstaendig, bericht.widersprueche, self._fragen()), (False, [frage.text], [frage]))
+        eintragen_ergebnis(self.datei, self.anna, self.T, 48, 34)
+        self.assertFalse(self._holen(ja=[frage]).vollstaendig)  # das Ja galt einem anderen Wert
+        for _mal in range(3):
+            bericht = self._holen(ja=self._fragen())
+            self.assertEqual((bericht.vollstaendig, bericht.widersprueche, self._fragen(), self._punkte()), (True, [], [], (48, 34)))
+            self.assertEqual(bericht.bleibt, ["Nr. 1 Alpha, Ina – Trümmerfeld: hier 48/34, im Web 47/36 und 50/30"])
+        self._im_web("Alpha", 51, 30, kennung="k2")  # erst eine neue Eintragung zählt wieder
+        self._holen()
+        self.assertEqual(self._punkte(), (51, 30))
+
+    def test_widerspruch_bei_der_position_endet_im_web(self):
+        """Am PC gibt es dafür keine Eingabe: Der Bericht sagt es, und gleiche Angaben im Web beenden den Widerspruch."""
+        self._hochladen("k1")
+        self._hochladen("k2")
+        for kennung, position in (("k1", 5), ("k2", 7)):
+            setze_skizze(self.web[kennung], 1, self.T, position)
+        zeile, = self._holen().widersprueche
+        self.assertIn("Die Position lässt sich nur im Web ändern. Trag sie dort in den genannten Terminen gleich ein.", zeile)
+        self.assertEqual(self._fragen(), [])
+        setze_skizze(self.web["k1"], 1, self.T, 7)
+        for _mal in range(2):
+            self.assertTrue(self._holen().vollstaendig)
+            self.assertEqual(get_ergebnis(self.datei, self.anna)["position_truemmerfeld"], 7)
+        setze_skizze(self.web["k1"], 1, self.T, 3)
+        self._holen(kennungen=["k1"])
+        setze_skizze(self.web["k2"], 1, self.T, 4)
+        frage, = self._fragen()  # hier steht jetzt eine Position: Sie kann gelten
+        self.assertIn("nur im Web ändern", frage.hinweis)
+        self.assertTrue(self._holen(ja=[frage]).vollstaendig)
+        self.assertEqual(get_ergebnis(self.datei, self.anna)["position_truemmerfeld"], 3)
+
+    def test_widerspruch_der_wert_stand_schon_da(self):
+        """Erst aus dem einen Termin geholt, dann im anderen etwas Verschiedenes: Dass hier schon der eine Wert steht, ist noch
+        keine Entscheidung. Auch ein Status lässt sich so klären, dort zählt „nein“ als Antwort."""
+        self._verschieden()
+        self._holen(kennungen=["k1"])
+        self.assertFalse(self._holen().vollstaendig)
+        bericht = self._holen(ja=self._fragen())
+        self.assertEqual((bericht.vollstaendig, self._punkte(), self._fragen()), (True, (47, 36), []))
+        for kennung, grund in (("k1", "krankheit"), ("k2", "ungehorsam")):
+            setze_ergebnis_status(self.web[kennung], 1, False, True, abbruch_grund=grund)
+        frage, = self._fragen()
+        self.assertEqual((frage.was, self._holen().vollstaendig), ("Abbruch", False))
+        self.assertTrue(self._holen(ja=[frage]).vollstaendig)
+        self.assertEqual((get_ergebnis(self.datei, self.anna)["abbruch"], self._fragen(), self._holen().widersprueche), (0, [], []))
+
+    def test_eigen_ist_nur_was_aus_dieser_datei_kommt(self):
+        self._hochladen("k1")
+        self.web["fremd"] = self._db()
+        kopiere_termin_daten(self.datei, self.web["fremd"])
+        self._im_web("Alpha", 47, 36, kennung="fremd")
+        self._holen()
+        self.assertEqual((set(db.basis_lesen(self.datei)), db.eigene_termine(self.datei)), ({"k1", "fremd"}, {"k1"}))
+        self._hochladen("k2")
+        self.datei.execute("DELETE FROM web_basis WHERE termin = 'k2'")  # ohne Vergleichsbasis nicht nachweislich
+        self.assertEqual(db.eigene_termine(self.datei), {"k1"})
+        db.basis_vergessen(self.datei, "k1")
+        self.assertEqual((set(db.basis_lesen(self.datei)), db.eigene_termine(self.datei)), ({"fremd"}, set()))
+        self.assertEqual([z["termin"] for z in self.datei.execute("SELECT termin FROM web_eigen").fetchall()], ["k2"])
+
+    def test_eigen_bleibt_nicht_ueber_den_abgleich_hinaus(self):
+        """Ist der Abgleich entfernt, macht bloßes Holen den Termin nicht wieder zum eigenen."""
+        self._hochladen("k1")
+        web_beleg.beleg_eintragen(self.datei, "datenbank", "termin_1", "summe")
+        for tabelle in ("web_basis", "web_upload", "web_eigen", web_beleg.TABELLE):
+            self.datei.execute(f"DROP TABLE {tabelle}")
+        self._im_web("Alpha", 47, 36)
+        self._holen()
+        self.assertEqual((set(db.basis_lesen(self.datei)), db.eigene_termine(self.datei)), ({"k1"}, set()))
+
+    def test_veroeffentlichte_starter_gehoeren_zu_ihren_teilnehmern(self):
+        """Mit dem Löschen verschwindet auch der Eintrag, mit „Rückgängig“ kommt er zurück, aber nicht in einen neueren Stand."""
+        beta, k1, k2 = self._starter(2, "Beta"), ("d", "termin_1"), ("d", "termin_2")
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {})
+        web_beleg.starter_eintragen(self.datei, *k1, {self.anna: "a", beta: "b"})
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {k1: {"", "a", "b"}})
+        sicherung = db.teilnehmer_sichern(self.datei, beta)
+        db.delete_teilnehmer(self.datei, beta)
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {k1: {"", "a"}})
+        self.assertTrue(db.teilnehmer_wiederherstellen(self.datei, sicherung))
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {k1: {"", "a", "b"}})
+        db.delete_teilnehmer(self.datei, beta)
+        web_beleg.starter_eintragen(self.datei, *k2, {self.anna: "a"})
+        self.assertTrue(db.teilnehmer_wiederherstellen(self.datei, sicherung))
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {k2: {"", "a"}})  # beim zweiten Veröffentlichen war er nicht dabei
+        web_beleg.starter_eintragen(self.datei, *k1, {})
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {k1: {""}})
+        web_beleg.starter_leeren(self.datei)
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {})
+        self.datei.executescript(f"DROP TABLE {web_beleg.TABELLE_STARTER}; CREATE TABLE {web_beleg.TABELLE_STARTER} (x)")
+        self.assertEqual((web_beleg.starter_lesen(self.datei), web_beleg.starter_von(self.datei, self.anna)), ({}, []))
+        web_beleg.starter_eintragen(self.datei, *k1, {self.anna: "a"})
+        self.assertEqual(web_beleg.starter_lesen(self.datei), {k1: {"", "a"}})
+
+    def test_ohne_vergleich_nennt_wen_das_web_ueberschreibt(self):
+        beta = self._starter(2, "Beta")
+        for tid in (self.anna, beta):
+            eintragen_ergebnis(self.datei, tid, self.T, 40, 20)
+        self._hochladen()
+        self.datei.execute("DELETE FROM web_basis WHERE teilnehmer_id = ?", (beta,))
+        self.datei.commit()
+        for tid in (self.anna, beta):
+            eintragen_ergebnis(self.datei, tid, self.T, 41, 21)
+        self.assertEqual(db.ohne_vergleich(self.datei, [self._stand("k1")]), ["Nr. 2 Beta, Ina"])
+        self._holen()
+        self.assertEqual((self._punkte(), self._punkte(beta)), ((41, 21), (40, 20)))
+        self.assertEqual(db.ohne_vergleich(self.datei, [self._stand("k1")]), [])
+
+    def test_jede_aenderung_steht_nur_einmal_im_bericht(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        setze_notiz(self.web["k1"], 1, self.T, "neu")
+        eintragen_ergebnis(self.datei, self.anna, self.T, 45, 30)
+        bericht = self._holen()
+        self.assertEqual((bericht.ersetzt, bericht.neu_eingetragen, bericht.aktualisiert, bericht.zu_pruefen),
+                         ([], ["Nr. 1 Alpha, Ina – Notiz Trümmerfeld: „neu“"], 1, 1))
+        self.assertEqual(len(bericht.beide_geaendert), 1)
+
+    def test_abgebrochenes_veroeffentlichen_wird_wiedererkannt(self):
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen(bestaetigt=False)
+        self._im_web("Alpha", 47, 36)  # ein Richter war schneller
+        self.web["fremd"] = self._db()
+        add_teilnehmer(self.web["fremd"], NeuerTeilnehmer("Fremd", "Eva", "Asta", "DK", 1, startnummer=1))
+        setze_ergebnis_status(self.datei, self.anna, True, False)
+        self._zuordnen()
+        zeile, = db.basis_lesen(self.datei)["k1"].values()
+        self.assertEqual(zeile.werte["punkte:Trümmerfeld"], (40, 20))  # das Hochgeladene, nicht das Eingetragene
+        self.assertEqual((set(db.basis_lesen(self.datei)), db.uploads_lesen(self.datei)), ({"k1"}, []))
+        del self.web["fremd"]
+        self._holen()
+        self.assertEqual((self._punkte(), get_ergebnis(self.datei, self.anna)["disqualifiziert"]), ((47, 36), 1))
+
+    def test_nur_die_kennung_des_hochladens_belegt_den_eigenen_termin(self):
+        """Dieselben Teilnehmer genügen nicht: Ein anderer Rechner kann dieselbe Datei veröffentlicht haben. Ein älterer Server
+        nennt keine Kennung, dann gilt keiner als eigener."""
+        self._hochladen(bestaetigt=False)
+        upload, = db.uploads_lesen(self.datei)
+        for fremde in ("0" * 64, "", None):
+            self.upload_kennungen["k1"] = fremde
+            self._zuordnen()
+            self.assertEqual((db.basis_lesen(self.datei), db.eigene_termine(self.datei), db.uploads_lesen(self.datei)),
+                             ({}, set(), [upload]))
+        self.upload_kennungen["k1"] = upload.kennung
+        self._zuordnen()
+        self.assertEqual((db.eigene_termine(self.datei), db.uploads_lesen(self.datei)), ({"k1"}, []))
+
+    def test_vormerkung_in_frueherem_aufbau_zaehlt_nicht(self):
+        self.datei.executescript("CREATE TABLE web_upload (id INTEGER PRIMARY KEY, ersetzt INTEGER, vorhanden TEXT, stand TEXT);"
+                                 "INSERT INTO web_upload VALUES (1, 1, '[]', '[]')")
+        self.assertEqual(db.uploads_lesen(self.datei), [])
+        self.assertEqual([u.id for u in (db.upload_vormerken(self.datei, []), *db.uploads_lesen(self.datei))], [1, 1])
+
+    def test_zwei_abgebrochene_hochladen(self):
+        """Beide sind doch noch angekommen: Jeder Termin gehört zu dem Stand, der mit ihm hochgeladen wurde."""
+        self._hochladen("k1", bestaetigt=False)
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen("k2", bestaetigt=False)
+        self._zuordnen()
+        self.assertEqual({k: [z.werte["punkte:Trümmerfeld"] for z in zeilen.values()] for k, zeilen in db.basis_lesen(self.datei).items()},
+                         {"k1": [(None, None)], "k2": [(40, 20)]})
+
+    def test_nicht_unterscheidbare_starter_bekommen_keine_basis(self):
+        for _mal in range(2):
+            self._starter(None, "Doppelt")
+        self._hochladen()
+        self.assertEqual([z.teilnehmer_id for z in db.basis_lesen(self.datei)["k1"].values()], [self.anna])
+
+    def test_termin_gehoert_zu_seinem_hochladen(self):
+        """Vom ersten Versuch kam nichts an. Zählte er, hieße die Änderung danach „im Web geändert“ und käme am PC zurück."""
+        db.upload_vormerken(self.datei, db.hochgeladener_stand(self.datei))
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen(bestaetigt=False)
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)
+        bericht = self._holen()
+        self.assertEqual((self._punkte(), bericht.beide_geaendert, len(bericht.bleibt)), ((41, 21), [], 1))
+
+    def test_geloeschter_teilnehmer_hat_keine_basis_mehr(self):
+        beta = self._starter(2, "Beta")
+        self._hochladen()
+        self._im_web("Beta", 40, 20)
+        self._holen()
+        delete_teilnehmer(self.datei, beta)
+        self.assertEqual([z.teilnehmer_id for z in db.basis_lesen(self.datei)["k1"].values()], [self.anna])
+        bericht = self._holen()
+        self.assertFalse(bericht.vollstaendig)
+        self.assertIn("40/20", "\n".join(bericht.nicht_zugeordnet))
+
+    def _abgleich_text(self):
+        """Alles, was in den Tabellen für den Abgleich steht."""
+        return "".join(str(tuple(z)) for t in ("web_basis", "web_upload") for z in self.datei.execute(f"SELECT * FROM {t}").fetchall())
+
+    def test_loeschen_entfernt_den_teilnehmer_auch_aus_dem_abgleich(self):
+        beta = self._starter(2, "Beta")
+        eintragen_ergebnis(self.datei, beta, self.T, 40, 20)
+        self._hochladen("k1")
+        self._hochladen("k2", bestaetigt=False)
+        self.assertEqual(self._abgleich_text().count("Beta"), 3)  # Paar der Basis, Vormerkung
+        sicherung = db.teilnehmer_sichern(self.datei, beta)
+        delete_teilnehmer(self.datei, beta)
+        self.assertNotIn("Beta", self._abgleich_text())
+        self.assertIn("Alpha", self._abgleich_text())
+        # Der Termin wird trotzdem wiedererkannt; nur für diesen Teilnehmer fehlt der Vergleich.
+        self._zuordnen()
+        self.assertEqual({k: [z.teilnehmer_id for z in zeilen.values()] for k, zeilen in db.basis_lesen(self.datei).items()},
+                         {"k1": [self.anna], "k2": [self.anna]})
+        # „Rückgängig“: Er ist wieder da, das Holen ordnet ihn wieder zu und übernimmt, was der Richter inzwischen eingetragen hat.
+        self.assertTrue(db.teilnehmer_wiederherstellen(self.datei, sicherung))
+        self._im_web("Beta", 47, 36, kennung="k1")
+        self._im_web("Beta", 47, 36, kennung="k2")
+        self.assertEqual(db.ohne_vergleich(self.datei, [self._stand(k) for k in self.web]), ["Nr. 2 Beta, Ina"])
+        bericht = self._holen()
+        self.assertEqual((bericht.vollstaendig, self._punkte(beta), self._punkte()), (True, (47, 36), (None, None)))
+        self.assertEqual(len(db.basis_lesen(self.datei)["k1"]), 2)
+
+    def test_zurueckholen_nach_dem_loeschen_mit_einer_aelteren_version(self):
+        """Sie lässt die Zeilen im Abgleich stehen. Die können neuer sein als der zurückgeholte Stand und gelten nicht mehr."""
+        self._hochladen()
+        sicherung = db.teilnehmer_sichern(self.datei, self.anna)
+        self._im_web("Alpha", 47, 36)
+        self._holen()
+        with self.datei:
+            self.datei.execute("DELETE FROM ergebnisse WHERE teilnehmer_id = ?", (self.anna,))
+            self.datei.execute("DELETE FROM teilnehmer WHERE id = ?", (self.anna,))
+        self.assertTrue(db.teilnehmer_wiederherstellen(self.datei, sicherung))
+        self.assertEqual(self._punkte(), (None, None))
+        self._holen()
+        self.assertEqual(self._punkte(), (47, 36))
+
+    def test_loeschen_eines_von_zwei_gleichen_startern(self):
+        """Danach ist der andere in der Vormerkung eindeutig, im Web aber nicht: Er bekommt keine Basis."""
+        zwei = [self._starter(None, "Doppelt") for _mal in range(2)]
+        self._hochladen(bestaetigt=False)
+        delete_teilnehmer(self.datei, zwei[0])
+        self._zuordnen()
+        self.assertEqual([z.teilnehmer_id for z in db.basis_lesen(self.datei)["k1"].values()], [self.anna])
+
+    def test_gemerkter_bericht(self):
+        """Er steht mit den Werten in einer Transaktion in der Datei, je Teilnehmer; gelöschte und Beschädigtes fehlen."""
+        beta = self._starter(2, "Beta")
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)
+        self._im_web("Alpha", 47, 36)
+        self._im_web("Beta", 30, 10)
+        stand = self._stand("k1")
+        with patch("db_sync.bericht_merken", side_effect=sqlite3.OperationalError):  # ohne Bericht keine Übernahme
+            self.assertEqual(len(db.importiere_web_staende(self.datei, [stand], merken=True).fehler), 2)
+        self.assertEqual((self._punkte(), db.offener_bericht(self.datei)), ((41, 21), None))
+        bericht = db.importiere_web_staende(self.datei, [stand], merken=True)
+        gemerkt = db.offener_bericht(self.datei)
+        self.assertEqual((gemerkt.abschnitte(), gemerkt.aktualisiert), (bericht.abschnitte(), 2))
+        self.assertIn("hier 41/21, im Web 47/36", gemerkt.beide_geaendert[0])
+        self.assertEqual(db.importiere_web_staende(self.datei, [stand], merken=True).abschnitte(), [])  # nichts Neues dazu
+        self.assertEqual(db.offener_bericht(self.datei).abschnitte(), bericht.abschnitte())
+        delete_teilnehmer(self.datei, beta)
+        self.assertEqual(self.datei.execute("SELECT COUNT(*) FROM web_bericht").fetchone()[0], 1)
+        # Eine ältere Programmversion kennt die Tabelle nicht und lässt beim Löschen etwas stehen: Zu sehen ist es nie.
+        self.datei.execute("INSERT INTO web_bericht (teilnehmer_id, zeilen) VALUES (?, ?)", (beta, '{"ersetzt": ["Beta"]}'))
+        self.assertNotIn("Beta", str(db.offener_bericht(self.datei).abschnitte()))
+        for kaputt in ("{", "[1]", "null", '{"ersetzt": 5}', '{"unbekannt": ["x"]}', "[" * 100000):
+            with self.subTest(kaputt=kaputt[:20]):
+                self.datei.execute("INSERT INTO web_bericht (teilnehmer_id, zeilen) VALUES (?, ?)", (self.anna, kaputt))
+                self.assertEqual(db.offener_bericht(self.datei).aktualisiert, 1)
+        db.berichte_vergessen(self.datei)
+        self.assertIsNone(db.offener_bericht(self.datei))
+        self.datei.executescript("DROP TABLE web_bericht; CREATE TABLE web_bericht (x)")
+        self.assertIsNone(db.offener_bericht(self.datei))
+        db.berichte_vergessen(self.datei)
+
+    def test_disqualifikation_nur_bei_einem_teil_der_starts(self):
+        """Marco 26.12.2026: nach dem Holen nur ein Hinweis, nach der Regel der Disqualifikation (neue PO)."""
+        from shs_core import DQ_GRUND_HUNDEFUEHRER
+
+        def web(nummer, **status):
+            tid = next(t["id"] for t in list_teilnehmer(self.web["k1"]) if t["startnummer"] == nummer)
+            db.setze_ergebnis_status(self.web["k1"], tid, weitergeben=False, **{"disqualifiziert": False, "abbruch": False, **status})
+
+        chip = "999000000000001"
+        fl = {"art": "ED", "disziplin": "Flächensuche"}
+        with self.datei:
+            self.datei.execute("UPDATE teilnehmer SET chip_nr = ? WHERE id = ?", (chip, self.anna))
+        zweiter = self._starter(2, "Alpha", chip_nr=chip, **fl)
+        dritter = self._starter(3, "Alpha", chip_nr=chip, art="ED", disziplin="Trümmerfeld")
+        zweiter_hund = self._starter(4, "Alpha", rufname_hund="Bea", **fl)
+        fremder = self._starter(5, "Gamma", vorname="Jan", chip_nr=chip, **fl)
+        self._starter(6, "Beta", rufname_hund="Ulk")
+        self._hochladen()
+        self.assertEqual(self._holen().dq_teilweise, [])
+
+        web(1, disqualifiziert=True)  # ohne Grund: alle Starts des Hundes, auch mit anderem Hundeführer
+        bericht = db.importiere_web_staende(self.datei, [self._stand("k1")], merken=True)
+        self.assertEqual(len(bericht.dq_teilweise), 1)
+        zeile = bericht.dq_teilweise[0]
+        dq, frei = zeile.split(". Nicht disqualifiziert: ")
+        self.assertIn("Nr. 1 Ina Alpha mit Rex", dq)
+        self.assertTrue(dq.endswith("Grund: ohne Grund"))
+        self.assertEqual([n for n in range(1, 7) if f"Nr. {n} " in frei], [2, 3, 5])
+        self.assertTrue(bericht.vollstaendig)  # hält das Ersetzen nicht auf
+        self.assertEqual(bericht.zu_pruefen, 1)
+        self.assertIn(bericht.dq_teilweise, [zeilen for _titel, zeilen in bericht.abschnitte()])
+        self.assertFalse((get_ergebnis(self.datei, zweiter) or {}).get("disqualifiziert"))  # nichts geändert
+        # Der nachgeholte Bericht nennt, was jetzt gilt.
+        self.assertEqual(db.offener_bericht(self.datei).dq_teilweise, [zeile])
+        delete_teilnehmer(self.datei, fremder)
+        self.assertNotIn("Gamma", str(db.offener_bericht(self.datei).dq_teilweise))
+        db.setze_keine_teilnahme(self.datei, dritter, True)
+        self.assertNotIn("Nr. 3", str(db.offener_bericht(self.datei).dq_teilweise))
+        db.setze_ergebnis_status(self.datei, zweiter, disqualifiziert=True, abbruch=False, weitergeben=False)
+        self.assertEqual(db.offener_bericht(self.datei).dq_teilweise, [])
+        db.berichte_vergessen(self.datei)
+        self.assertIsNone(db.offener_bericht(self.datei))  # der Hinweis allein ist kein nachgeholter Bericht
+
+        # Unsportliches Verhalten: alle Starts derselben Person, auch der zweite Hund.
+        db.setze_ergebnis_status(self.datei, zweiter, disqualifiziert=True, abbruch=False, dq_grund=DQ_GRUND_HUNDEFUEHRER, weitergeben=False)
+        web(1, disqualifiziert=True, dq_grund=DQ_GRUND_HUNDEFUEHRER)
+        zeile, = self._holen().dq_teilweise
+        dq, frei = zeile.split(". Nicht disqualifiziert: ")
+        self.assertIn("Nr. 1 ", dq)
+        self.assertIn("Nr. 2 ", dq)
+        self.assertIn("Unsportliches Verhalten", dq)
+        self.assertEqual([n for n in range(1, 7) if f"Nr. {n} " in frei], [4])
+        self.assertFalse((get_ergebnis(self.datei, zweiter_hund) or {}).get("disqualifiziert"))
+        web(4, disqualifiziert=True, dq_grund=DQ_GRUND_HUNDEFUEHRER)
+        self.assertEqual(self._holen().dq_teilweise, [])  # einheitlich
+
+    def test_nachgeholter_bericht_mit_grenze_und_in_einer_zeile(self):
+        """Weit über jeder echten Prüfung wird gekürzt, aber nie ohne die Zahl der weiteren; lange Zeilen bleiben ganz."""
+        self._hochladen()  # legt die Tabellen an
+        lang = "Nr. 1 " + "x" * 3000
+        db.bericht_merken(self.datei, self.anna, {"ersetzt": [f"Zeile {n}" for n in range(4998)] + [lang], "bleibt": ["eins\nzwei\u202e\x00drei"]})
+        self.assertEqual(db.offener_bericht(self.datei).ersetzt[-1], lang)
+        for _mal in range(2):
+            db.bericht_merken(self.datei, self.anna, {"ersetzt": ["a", "b"]})
+        bericht = db.offener_bericht(self.datei)
+        self.assertEqual((len(bericht.ersetzt), bericht.ersetzt[-1]), (5001, "und 3 weitere"))
+        self.assertEqual(bericht.bleibt, ["eins zwei drei"])
+        # Auch der ganze Bericht hat eine Grenze. Das Wichtigste steht zuerst, der Rest wird gezählt, und die Werte bleiben unberührt.
+        vorher = self.datei.execute("SELECT * FROM ergebnisse").fetchall()
+        db.berichte_vergessen(self.datei)
+        db.bericht_merken(self.datei, self.anna, {"bleibt": ["kurz"] * 7, "ersetzt": ["y" * 5000] * 400, "widersprueche": ["wichtig"]})
+        bericht = db.offener_bericht(self.datei)
+        self.assertEqual((bericht.widersprueche, bericht.ersetzt[0], bericht.bleibt), (["wichtig"], "y" * 3999 + "…", ["und 7 weitere"]))
+        self.assertEqual((len(bericht.ersetzt), bericht.ersetzt[-1]), (250, "und 151 weitere"))
+        self.assertLessEqual(sum(len(z) for _t, zeilen in bericht.abschnitte() for z in zeilen), 1_000_100)
+        self.assertEqual([tuple(z) for z in self.datei.execute("SELECT * FROM ergebnisse")], [tuple(z) for z in vorher])
+        # Eine mehrzeilige Notiz steht verständlich in einer Zeile, in der Datei bleibt sie mehrzeilig.
+        tid = list_teilnehmer(self.web["k1"])[0]["id"]
+        setze_notiz(self.web["k1"], tid, self.T, "ruhig gesucht\nspät angezeigt")
+        self.assertIn("Notiz Trümmerfeld: „ruhig gesucht spät angezeigt“", self._holen().neu_eingetragen[0])
+        self.assertEqual(get_ergebnis(self.datei, self.anna)["notiz_truemmerfeld"], "ruhig gesucht\nspät angezeigt")
+
+    GLEICHER_ANFANG = "Hund arbeitet ruhig und systematisch, sucht die Trümmer in engen Bahnen ab und bleibt am Leinenende. "
+
+    def _notizen(self, hier, *im_web):
+        """Dieselbe Notiz „alt“ überall veröffentlicht, danach hier und in den Web-Terminen geändert (None: bleibt)."""
+        db.setze_notiz(self.datei, self.anna, self.T, "alt")
+        for nummer, notiz in enumerate(im_web, start=1):
+            self._hochladen(f"k{nummer}")
+            if notiz is not None:
+                db.setze_notiz(self.web[f"k{nummer}"], list_teilnehmer(self.web[f"k{nummer}"])[0]["id"], self.T, notiz)
+        self._zuordnen()
+        if hier is not None:
+            db.setze_notiz(self.datei, self.anna, self.T, hier)
+
+    def test_ersetzte_notiz_steht_ganz_im_bericht(self):
+        """Der Unterschied liegt hinter dem 80. Zeichen; bis zur Höchstlänge fehlt nichts."""
+        ende = "Abzug 5 Punkte."
+        hier = self.GLEICHER_ANFANG + "x" * (db.NOTIZ_MAX - len(self.GLEICHER_ANFANG) - len(ende)) + ende
+        dort = self.GLEICHER_ANFANG + "Kein Abzug."
+        self.assertEqual(len(hier), 500)
+        self._notizen(hier, dort)  # beide geändert
+        self.assertIn(f"hier „{hier}“, im Web „{dort}“", str(self._holen().abschnitte()))
+        # Nur im Web geändert, jetzt wieder lang; dann im Web gelöscht: Der alte Wert steht jedes Mal ganz da.
+        web = self.web["k1"]
+        db.setze_notiz(web, list_teilnehmer(web)[0]["id"], self.T, hier)
+        self.assertIn(f"„{dort}“ → „{hier}“", str(self._holen().ersetzt))
+        db.setze_notiz(web, list_teilnehmer(web)[0]["id"], self.T, None)
+        self.assertIn(f"„{hier}“ → gelöscht", str(self._holen().ersetzt))
+
+    def test_gemerkter_bericht_nennt_die_ganze_notiz(self):
+        hier, dort = (self.GLEICHER_ANFANG * 4 + ende for ende in ("Abzug.", "Kein Abzug."))
+        self._notizen(hier, dort)
+        db.importiere_web_staende(self.datei, [self._stand("k1")], merken=True)
+        text = str(db.offener_bericht(self.datei).abschnitte())
+        self.assertIn(hier, text)
+        self.assertIn(dort, text)
+
+    def test_widerspruch_und_abweichung_nennen_beide_notizen_ganz(self):
+        hier, eins, zwei = (self.GLEICHER_ANFANG + ende for ende in ("Hier.", "Erster Termin.", "Zweiter Termin."))
+        self._notizen(hier, eins, zwei)
+        frage, = self._fragen()
+        abweichungen = [a for teil in db.abweichungen_zum_web(self.datei, [self._stand("k1")]) for a in teil]
+        for text in (frage.text, str(self._holen().widersprueche)):
+            for notiz in (hier, eins, zwei):
+                self.assertIn(f"„{notiz}“", text)
+        for text in (*(a.text for a in abweichungen), *db.abweichungen_text(self.datei, abweichungen)):
+            self.assertIn(f"im Web „{eins}“ (k1), hier „{hier}“", text)
+
+    def test_nur_andere_zeilenumbrueche_werden_benannt(self):
+        """In einer Zeile sehen beide gleich aus: Dann steht dabei, was anders ist, und nur dann."""
+        self._notizen("Regen\nstark", "Regen stark", "Regen  stark")
+        grund = "(anders sind nur Zeilenumbrüche, Leerzeichen oder unsichtbare Zeichen)"
+        abweichungen = [a for teil in db.abweichungen_zum_web(self.datei, [self._stand("k1")]) for a in teil]
+        for text in (self._fragen()[0].text, *(a.text for a in abweichungen), *db.abweichungen_text(self.datei, abweichungen),
+                     *self._holen().widersprueche):
+            self.assertEqual(text.count(grund), 1, text)
+            self.assertNotIn("\n", text)
+        aenderung, = db._aenderungen({"notiz_truemmerfeld": "Regen stark"}, {"stufe": 1}, {"notiz_truemmerfeld": "Regen\nstark"})[0]
+        self.assertEqual(str(aenderung), f"Notiz Trümmerfeld: „Regen stark“ → „Regen stark“ {grund}")
+        aenderung, = db._aenderungen({"notiz_truemmerfeld": "Regen"}, {"stufe": 1}, {"notiz_truemmerfeld": "Sonne"})[0]
+        self.assertEqual(str(aenderung), "Notiz Trümmerfeld: „Sonne“ → „Regen“")
+
+    def test_leer_aussehende_zeichen_zaehlen_als_leerzeichen(self):
+        for zeichen in "\u115f\u1160\u2800\u3164\uffa0":
+            self.assertEqual(db._einzeilig(f"Regen{zeichen * 150}stark{zeichen}"), "Regen stark")
+            aenderung, = db._aenderungen({"notiz_truemmerfeld": "Regen stark"}, {"stufe": 1},
+                                         {"notiz_truemmerfeld": f"Regen{zeichen}stark"})[0]
+            self.assertIn("unsichtbare Zeichen)", str(aenderung))
+        for zeichen in "\u034f\u17b4\u180b\ufe0f\U00016fe4\U000e0100":
+            aenderung, = db._aenderungen({"notiz_truemmerfeld": "Regen stark"}, {"stufe": 1},
+                                         {"notiz_truemmerfeld": f"Regen{zeichen} stark"})[0]
+            self.assertIn("unsichtbare Zeichen)", str(aenderung), ascii(zeichen))
+        self.assertEqual(db._einzeilig("Žofie Müller 김"), "Žofie Müller 김")
+
+    def test_blosse_erwaehnung_einer_notiz_bleibt_kurz(self):
+        lang = self.GLEICHER_ANFANG * 3
+        db.setze_notiz(self.datei, self.anna, self.T, None)
+        self._hochladen()
+        db.setze_notiz(self.web["k1"], list_teilnehmer(self.web["k1"])[0]["id"], self.T, lang)
+        neu, = self._holen().neu_eingetragen
+        self.assertTrue(neu.endswith("…“") and len(neu) < 150, neu)
+
+    def test_nicht_zugeordnete_notiz_steht_ganz_da(self):
+        """Sie gibt es nur im Web, und der Nutzer trägt sie von Hand nach."""
+        self._hochladen()
+        web, lang = self.web["k1"], self.GLEICHER_ANFANG * 4 + "Ende."
+        db.setze_notiz(web, list_teilnehmer(web)[0]["id"], self.T, lang)
+        delete_teilnehmer(self.datei, self.anna)
+        self.assertIn(lang, str(db.nur_im_web(self.datei, [self._stand("k1")])))
+        self.assertIn(lang, str(self._holen().nicht_zugeordnet))
+
+    def test_lange_namen_unterscheiden_sich_sichtbar(self):
+        lang = "Muster" * 20
+        b = db.Berichtigung("Nachname", (1, lang + "mann", "Ina", "Rex", "DK", 1, None), (1, lang + "frau", "Ina", "Rex", "DK", 1, None), 1, (), ())
+        self.assertEqual(b.abweichung, f"Im Web Nachname „{lang}mann“, hier „{lang}frau“")
+        eins, zwei = ({"nachname": lang + ende, "vorname": "Ina", "rufname_hund": "Rex", "art": "DK", "stufe": 1, "disziplin": None}
+                      for ende in ("mann", "frau"))
+        dort, hier = db._gegenueber(eins, zwei, db._teilnehmer_kurztext)
+        self.assertTrue(lang + "mann" in dort and lang + "frau" in hier)
+        self.assertEqual(db._gegenueber("A" * 200, "B" * 200), ("A" * 79 + "…", "B" * 79 + "…"))  # verschieden: kurz genügt
+        web = db.WebStand((), None)
+        name = db._anzeige_name({**zwei, "id": 1, "startnummer": 1}, [db._Beitrag(web, {**eins, "startnummer": 1}, {}, None, None)])
+        self.assertEqual(name, f"Nr. 1 {lang}frau, Ina (im Web: {lang}mann, Ina)")
+
+    def test_abweichungen_nennen_jede_art_von_wert_mit_dem_jetzigen_stand(self):
+        """Der Wert der Datei wird erst für die Meldung gelesen, bei jeder Art von Eintrag."""
+        eintragen_ergebnis(self.datei, self.anna, self.T, None, None)
+        self._hochladen()
+        tid = self._im_web("Alpha", 30, 10)
+        dq, dq_2 = list(db.DQ_GRUENDE)[:2]
+        ab, ab_2 = list(db.ALLE_ABBRUCH_CODES)[:2]
+        je_art = {"punkte": ((30, 10), (40, 20)), "dq": ((True, dq), (True, dq_2)), "abbruch": ((True, ab), (True, ab_2)),
+                  "notiz": (("Regen",), ("Sonne",)), "skizze": ((5, 1), (6, 2))}
+
+        def setzen(conn, nummer, gruppe, wert):
+            spalten = db._spalten_zum_wert(gruppe, wert)
+            conn.execute(f"UPDATE ergebnisse SET {', '.join(f'{s} = ?' for s in spalten)} WHERE teilnehmer_id = ?",
+                         (*spalten.values(), nummer))
+            conn.commit()
+
+        werte = {g: je_art[g.partition(":")[0]] for g in db.WERT_GRUPPEN}
+        for gruppe, (im_web, _hier) in werte.items():
+            setzen(self.web["k1"], tid, gruppe, im_web)
+        offen, _ = db.abweichungen_zum_web(self.datei, [self._stand("k1")])
+        self.assertEqual({a.gruppe for a in offen}, set(db.WERT_GRUPPEN))
+        self.assertEqual(db.abweichungen_text(self.datei, offen), [a.text for a in offen])  # nichts geändert: dieselben Zeilen
+        for gruppe, (_im_web, hier) in werte.items():
+            setzen(self.datei, self.anna, gruppe, hier)
+        jetzt, _ = db.abweichungen_zum_web(self.datei, [self._stand("k1")])
+        self.assertEqual(db.abweichungen_text(self.datei, offen), [a.text for a in jetzt])
+        self.assertEqual(len(jetzt), len(offen))
+        self.assertNotIn("hier nichts", str(jetzt))
+        for gruppe, (im_web, _hier) in werte.items():
+            setzen(self.datei, self.anna, gruppe, im_web)
+        self.assertEqual(db.abweichungen_text(self.datei, offen), [])
+        self.datei.execute("DELETE FROM ergebnisse")
+        self.assertEqual(len(db.abweichungen_text(self.datei, offen)), len(offen))
+
+    def test_rueckgaengig_bringt_den_ungesehenen_bericht_zurueck(self):
+        """Der ersetzte Wert steht nur dort: Löschen und „Rückgängig“ dürfen ihn nicht verlieren."""
+        beta = self._starter(2, "Beta")
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)
+        self._im_web("Alpha", 47, 36)
+        self._im_web("Beta", 30, 10)
+        db.importiere_web_staende(self.datei, [self._stand("k1")], merken=True)
+        vorher = db.offener_bericht(self.datei)
+        sicherung = db.teilnehmer_sichern(self.datei, self.anna)
+        delete_teilnehmer(self.datei, self.anna)
+        self.assertNotIn("Alpha", str(db.offener_bericht(self.datei).abschnitte()))
+        self.assertTrue(db.teilnehmer_wiederherstellen(self.datei, sicherung))
+        nachher = db.offener_bericht(self.datei)
+        self.assertEqual((nachher.beide_geaendert, sorted(nachher.neu_eingetragen), nachher.aktualisiert),
+                         (vorher.beide_geaendert, sorted(vorher.neu_eingetragen), 2))
+        self.assertFalse(db.teilnehmer_wiederherstellen(self.datei, sicherung))  # gibt es schon: nichts doppelt
+        self.assertEqual(db.offener_bericht(self.datei).aktualisiert, 2)
+        # War er inzwischen zu sehen, ist er nicht mehr gemerkt und kommt auch nicht zurück.
+        db.berichte_vergessen(self.datei)
+        sicherung = db.teilnehmer_sichern(self.datei, beta)
+        delete_teilnehmer(self.datei, beta)
+        db.teilnehmer_wiederherstellen(self.datei, sicherung)
+        self.assertIsNone(db.offener_bericht(self.datei))
+        # Eine Datei ohne diese Tabelle (oder mit einer fremden) nimmt den Teilnehmer trotzdem auf.
+        for sql in ("DROP TABLE web_bericht", "CREATE TABLE web_bericht (x)"):
+            self.datei.execute(sql)
+            delete_teilnehmer(self.datei, beta)
+            self.assertTrue(db.teilnehmer_wiederherstellen(self.datei, {**sicherung, "web_berichte": ['{"ersetzt": ["x"]}']}))
+
+    def test_nachgeholter_bericht_auch_bei_unlesbarem_namen(self):
+        self._hochladen()
+        db.bericht_merken(self.datei, self.anna, {"ersetzt": ["Zeile"]})
+        self.datei.execute("UPDATE teilnehmer SET nachname = CAST(x'eda080' AS TEXT)")
+        self.assertEqual((db.offener_bericht(self.datei).ersetzt, db.offener_bericht(self.datei).dq_teilweise), (["Zeile"], []))
+
+    def test_kein_hinweis_bei_abbruch_und_vor_der_neuen_po(self):
+        for datum, status, erwartet in (("2027-01-01", {"disqualifiziert": True}, 1), ("2026-12-31", {"disqualifiziert": True}, 0),
+                                        ("2027-01-01", {"abbruch": True}, 0)):
+            with self.subTest(datum=datum, status=status):
+                self.setUp()
+                set_veranstaltung(self.datei, verein="Testverein", datum=datum)
+                self._starter(2, "Alpha", art="ED", disziplin="Flächensuche")
+                self._hochladen()
+                db.setze_ergebnis_status(self.web["k1"], list_teilnehmer(self.web["k1"])[0]["id"], weitergeben=False,
+                                         **{"disqualifiziert": False, "abbruch": False, **status})
+                bericht = self._holen()
+                self.assertEqual((len(bericht.dq_teilweise), bericht.aktualisiert), (erwartet, 1))
+
+    def test_andere_wege_merken_keinen_bericht(self):
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        self._holen()
+        self.assertIsNone(db.offener_bericht(self.datei))
+
+    def test_eigene_termine_beachten(self):
+        self._hochladen()
+        self._hochladen("k2")
+        self.assertEqual(db.eigene_beachten(self.datei, "s", {"k1": "Eins", "k2": "Zwei", "fremd": "X"}), {})
+        self.assertEqual(db.eigene_beachten(self.datei, "anderer Server", {}), {})
+        self.assertEqual(db.eigene_beachten(self.datei, "s", {"k2": "Zwei"}), {"k1": "Eins"})
+        self.assertEqual(db.eigene_beachten(self.datei, "s", {"k2": "Zwei"}), {"k1": "Eins"})  # bis es gesagt ist
+        db.eigene_nicht_beachten(self.datei, ["k1"])
+        self.assertEqual(db.eigene_beachten(self.datei, "s", {"k2": "Zwei"}), {})
+        self.assertEqual(db.eigene_termine(self.datei), {"k1", "k2"})
+
+    def test_loeschen_geht_auch_mit_beschaedigtem_abgleich(self):
+        for stand in ("{", "[1]", "null", "[[]]"):
+            with self.subTest(stand=stand):
+                self.setUp()
+                self._hochladen(bestaetigt=False)
+                self.datei.execute("UPDATE web_upload SET stand = ?", (stand,))
+                delete_teilnehmer(self.datei, self.anna)
+                self.assertEqual((list_teilnehmer(self.datei), self._abgleich_text()), ([], ""))
+        self.setUp()
+        self.datei.executescript("CREATE TABLE web_basis (x); CREATE TABLE web_upload (y)")
+        delete_teilnehmer(self.datei, self.anna)
+        self.assertEqual(list_teilnehmer(self.datei), [])
+
+    def test_loeschen_und_rueckgaengig_gehen_auch_mit_unlesbaren_vermerken(self):
+        for tabelle in (web_beleg.TABELLE, web_beleg.TABELLE_STARTER):
+            with self.subTest(tabelle=tabelle):
+                self.setUp()
+                web_beleg.beleg_eintragen(self.datei, "77", "termin_1", "aa")
+                web_beleg.starter_eintragen(self.datei, "77", "termin_1", {self.anna: "a"})
+                self.datei.execute(f"UPDATE {tabelle} SET summe = CAST(x'ff' AS TEXT)")
+                self.datei.commit()
+                gesichert = db.teilnehmer_sichern(self.datei, self.anna)
+                self.assertNotIn("web_belege" if tabelle == web_beleg.TABELLE else "web_starter", gesichert)
+                delete_teilnehmer(self.datei, self.anna)
+                self.assertEqual(list_teilnehmer(self.datei), [])
+                self.assertTrue(db.teilnehmer_wiederherstellen(self.datei, gesichert))
+                self.assertEqual([t["id"] for t in list_teilnehmer(self.datei)], [self.anna])
+        # Was unlesbar war, belegt danach nichts mehr.
+        for was in (lambda: web_beleg.belege_behalten(self.datei, {("77", "termin_1"): "aa"}), lambda: db.delete_teilnehmer(self.datei, self.anna)):
+            self.setUp()
+            eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+            web_beleg.beleg_eintragen(self.datei, "77", "termin_1", "aa")
+            self.datei.execute(f"UPDATE {web_beleg.TABELLE} SET summe = CAST(x'ff' AS TEXT)")
+            was()
+            self.assertEqual(self.datei.execute(f"SELECT COUNT(*) FROM {web_beleg.TABELLE}").fetchone()[0], 0)
+
+    def test_rueckgaengig_geht_auch_wenn_die_belege_waehrend_der_arbeit_beschaedigt_werden(self):
+        """Tabelle oder Index beschädigt: Der gelöschte Teilnehmer kommt trotzdem zurück, und kein Beleg gilt mehr."""
+        for beschaedigt in (web_beleg.TABELLE, f"sqlite_autoindex_{web_beleg.TABELLE}_1"):
+            with self.subTest(beschaedigt=beschaedigt), tempfile.TemporaryDirectory() as ordner:
+                pfad = os.path.join(ordner, "t.sqlite")
+                with closing(init_db(pfad)) as conn:
+                    anna = add_teilnehmer(conn, NeuerTeilnehmer(
+                        nachname="Alpha", vorname="Anna", rufname_hund="Rex", art="DK", stufe=1, startnummer=1))
+                    web_beleg.beleg_eintragen(conn, "77", "termin_1", "aa")
+                    seite = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = ?", (beschaedigt,)).fetchone()[0]
+                    groesse = conn.execute("PRAGMA page_size").fetchone()[0]
+                with open(pfad, "r+b") as datei:
+                    datei.seek((seite - 1) * groesse)
+                    datei.write(b"\xff" * 200)
+                with closing(sqlite3.connect(pfad)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    conn.execute("PRAGMA foreign_keys = ON")
+                    web_beleg.starter_eintragen(conn, "77", "termin_1", {anna: "a"})  # sein Eintrag wird mit gelöscht: Schreiben vorweg
+                    gesichert = db.teilnehmer_sichern(conn, anna)
+                    delete_teilnehmer(conn, anna)
+                    gesichert.pop("web_belege", None)  # wie nach einem Stand ohne Belege: Alle müssen weg
+                    self.assertTrue(db.teilnehmer_wiederherstellen(conn, gesichert))
+                with closing(sqlite3.connect(pfad)) as conn:
+                    self.assertEqual(conn.execute("SELECT id, nachname FROM teilnehmer").fetchall(), [(anna, "Alpha")])
+                    self.assertEqual([s for s in web_beleg.belege_lesen(conn).values() if s], [])
+
+    def test_beschaedigte_vermerke_halten_nichts_auf(self):
+        """Prüfung 11, F4: Eine der Tabellen zum Web (oder ihr Index) ist beschädigt, schon vor dem Löschen oder erst danach: Löschen,
+        „Rückgängig“ und das Zurückholen eines Werts gehen und stehen in der Datei; sonst ändert sich nichts."""
+        tabellen = (web_beleg.TABELLE, web_beleg.TABELLE_STARTER, "web_basis", "web_bericht", "web_bericht_letzter", "web_upload")
+        for name in [*tabellen, *(f"sqlite_autoindex_{t}_1" for t in tabellen)]:
+            for wann in ("vorher", "dazwischen"):
+                with self.subTest(name=name, wann=wann), tempfile.TemporaryDirectory() as ordner:
+                    pfad = os.path.join(ordner, "t.sqlite")
+
+                    def oeffnen():
+                        conn = sqlite3.connect(pfad)
+                        conn.row_factory = sqlite3.Row
+                        conn.execute("PRAGMA foreign_keys = ON")
+                        return closing(conn)
+
+                    def beschaedigen():
+                        with oeffnen() as conn:
+                            seite = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+                            groesse = conn.execute("PRAGMA page_size").fetchone()[0]
+                        if seite is None:
+                            return False
+                        with open(pfad, "r+b") as datei:
+                            datei.seek((seite[0] - 1) * groesse)
+                            datei.write(b"\xff" * 200)
+                        return True
+
+                    self.setUp()  # mit Vergleichsbasis, wie nach dem Hochladen
+                    beta = self._starter(2, "Beta")
+                    self._hochladen()
+                    db.eintragen_ergebnis(self.datei, self.anna, self.T, 10, 10)
+                    web_beleg.beleg_eintragen(self.datei, "77", "termin_1", "aa")
+                    web_beleg.starter_eintragen(self.datei, "77", "termin_1", {self.anna: "a", beta: "b"})
+                    with closing(sqlite3.connect(pfad)) as ziel:
+                        self.datei.backup(ziel)
+                    kopie = sqlite3.connect(":memory:")
+                    kopie.row_factory = sqlite3.Row
+                    self.addCleanup(kopie.close)
+                    self.datei.backup(kopie)
+                    with oeffnen() as conn:
+                        db.eintragen_ergebnis(conn, self.anna, self.T, 30, 20)
+                    if wann == "vorher" and not beschaedigen():
+                        continue  # diese Tabelle hat keinen Index oder gibt es hier nicht
+                    with oeffnen() as conn:
+                        self.assertEqual(db.ergebnis_werte_wiederherstellen(conn, kopie, [(self.anna, self.T), (self.anna, "dq_grund")]), 2)  # auch ein leerer
+                        belegt = [s for s in web_beleg.belege_lesen(conn).values() if s]
+                        self.assertEqual(belegt, [] if (name, wann) == (web_beleg.TABELLE, "vorher") else ["aa"])  # auch die Kopie belegt ihn
+                        self.assertEqual(web_beleg.aus_kopie_lesen(conn), None if wann == "vorher" and web_beleg.TABELLE in name
+                                         else frozenset({self.anna}))  # None: dann lieber fragen
+                        gesichert = db.teilnehmer_sichern(conn, self.anna)
+                        delete_teilnehmer(conn, self.anna)
+                    with oeffnen() as conn:
+                        self.assertEqual([t["id"] for t in list_teilnehmer(conn)], [beta])
+                    if wann == "dazwischen" and not beschaedigen():
+                        continue
+                    with oeffnen() as conn:
+                        self.assertTrue(db.teilnehmer_wiederherstellen(conn, gesichert))
+                    with oeffnen() as conn:
+                        self.assertEqual([t["id"] for t in list_teilnehmer(conn)], [self.anna, beta])
+                        self.assertEqual(db.get_ergebnis(conn, self.anna)["suche_truemmerfeld"], 10)
+
+    def test_beleg_bleibt_nicht_still_stehen_wenn_die_datei_nur_gesperrt_ist(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = os.path.join(ordner, "t.sqlite")
+            with closing(sqlite3.connect(pfad)) as conn, closing(sqlite3.connect(pfad, timeout=0)) as zweite:
+                web_beleg.beleg_eintragen(conn, "77", "termin_1", "aa")
+                conn.execute("BEGIN IMMEDIATE")
+                with self.assertRaises(sqlite3.OperationalError):
+                    web_beleg.belege_behalten(zweite, {})
+                conn.rollback()
+                self.assertEqual(web_beleg.belege_lesen(zweite), {("77", "termin_1"): "aa"})
+
+    def test_was_nur_im_web_steht_wird_ohne_blick_auf_die_basis_genannt(self):
+        beta = self._starter(2, "Beta")
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+
+        def nur_im_web():
+            return db.nur_im_web(self.datei, [self._stand("k1")])
+
+        self.assertEqual(nur_im_web(), [])
+        self._im_web("Beta", 47, 36)
+        self.assertEqual(nur_im_web(), ["Nr. 2 Beta, Ina – Trümmerfeld: im Web 47/36 (k1), hier nichts"])
+        self._holen()
+        self.assertEqual(nur_im_web(), [])
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 21)  # am PC berichtigt
+        setze_ergebnis_status(self.datei, self.anna, True, False)  # im Web leer: dort ginge nichts verloren
+        eintragen_ergebnis(self.datei, beta, self.T, None, None)
+        self.assertEqual(self._holen().vollstaendig, True)
+        self.assertEqual(nur_im_web(), ["Nr. 1 Alpha, Ina – Trümmerfeld: im Web 40/20 (k1), hier 41/21",
+                                        "Nr. 2 Beta, Ina – Trümmerfeld: im Web 47/36 (k1), hier nichts"])
+        delete_teilnehmer(self.datei, beta)
+        self.assertEqual(len(nur_im_web()), 2)
+        self.assertIn("Trümmerfeld 47/36", nur_im_web()[1])
+
+    NUR_HIER = ("Steht nur in deiner Datei und bleibt. Was vorher im Web stand, weiß das Programm nicht: Vielleicht hat ein "
+                "Richter es dort entfernt. Dann lösch es hier selbst:")
+
+    def _alles_nur_hier(self):
+        setze_ergebnis_status(self.datei, self.anna, True, True, abbruch_grund="krankheit")
+        db.setze_notiz(self.datei, self.anna, self.T, "nur hier")
+        db.setze_skizze(self.datei, self.anna, self.T, 5, None)
+        return db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))
+
+    def test_ohne_basis_bleibt_was_nur_hier_steht(self):
+        """Ob ein Richter es im Web entfernt hat, weiß das Programm nicht: Es bleibt, und der Bericht nennt es. Danach gibt es eine
+        Basis, die das Behaltene nicht für den Stand im Web hält."""
+        for termine in (1, 2):
+            with self.subTest(termine=termine):
+                self.setUp()
+                for n in range(termine):
+                    self._hochladen(f"k{n + 1}")
+                stand = self._alles_nur_hier()
+                eintragen_ergebnis(self.web["k1"], next(t["id"] for t in list_teilnehmer(self.web["k1"])), self.T, 47, 36)
+                self.datei.execute("DROP TABLE web_basis")
+                self.assertEqual(self._fragen(), [])
+                bericht = self._holen()
+                erwartet = {**stand, f"punkte:{self.T}": (47, 36)}
+                self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna)), erwartet)
+                self.assertEqual(dict(bericht.abschnitte())[self.NUR_HIER], [
+                    "Nr. 1 Alpha, Ina – Disqualifikation: ja", "Nr. 1 Alpha, Ina – Abbruch: ja (Krankheit)",
+                    "Nr. 1 Alpha, Ina – Notiz Trümmerfeld: „nur hier“",
+                    "Nr. 1 Alpha, Ina – Skizze Trümmerfeld: " + db._wert_text(f"skizze:{self.T}", stand[f"skizze:{self.T}"])
+                    + ". Die Position lässt sich nur im Web löschen: neu veröffentlichen, dort löschen, noch einmal holen"])
+                self.assertEqual((bericht.vollstaendig, bericht.zu_pruefen, bericht.bleibt), (True, 4, []))
+                for kennung in self.web:
+                    self.assertFalse(db.neues_im_web(db.basis_lesen(self.datei)[kennung], [e for _t, e in self._stand(kennung).paare]))
+                self.assertEqual(db.nur_im_web(self.datei, [self._stand(k) for k in self.web]), [])
+                zweiter = self._holen()  # jetzt mit Basis: deine Änderung
+                self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna)), erwartet)
+                self.assertEqual((zweiter.aktualisiert, zweiter.nur_hier, len(zweiter.bleibt), zweiter.vollstaendig), (0, [], 4, True))
+                # Neu veröffentlicht steht es auch im Web; dort gelöscht, verschwindet es beim nächsten Holen auch hier.
+                self._hochladen("neu")
+                self.web = {"neu": self.web["neu"]}
+                self.assertEqual(self._holen().abschnitte(), [])
+                self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna)), erwartet)
+                web = self.web["neu"]
+                im_web = next(t["id"] for t in list_teilnehmer(web))
+                setze_ergebnis_status(web, im_web, False, False)
+                db.setze_notiz(web, im_web, self.T, None)
+                db.setze_skizze(web, im_web, self.T, None, None)
+                self._holen()
+                self.assertEqual({g for g, w in db.werte_je_gruppe(get_ergebnis(self.datei, self.anna)).items() if not db.ist_leer(w)},
+                                 {f"punkte:{self.T}"})
+
+    def test_basis_ohne_einen_wert(self):
+        """War ein Wert beim letzten Holen offen, fehlt er in der Basis: dieselbe Regel nur für ihn."""
+        self._hochladen()
+        stand = self._alles_nur_hier()
+        werte = json.loads(self.datei.execute("SELECT werte FROM web_basis").fetchone()[0])
+        for gruppe in ("dq", "abbruch", f"notiz:{self.T}", f"skizze:{self.T}"):
+            del werte[gruppe]
+        self.datei.execute("UPDATE web_basis SET werte = ?", (json.dumps(werte),))
+        self.datei.commit()
+        self.assertEqual(len(self._holen().nur_hier), 4)
+        self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna)), stand)
+
+    def test_ohne_basis_status_hier_und_im_web(self):
+        """(Disqualifikation, Abbruch) mit Gründen: hier, im Web, danach, dazu wie viele Angaben der Bericht als „nur hier“ nennt.
+        Beides nebeneinander ist zulässig (Marco 21.09.2026), deshalb bleibt jede Angabe, die nur hier steht."""
+        dq = lambda grund=None: ((True, grund), (False, None))  # noqa: E731
+        ab = lambda grund: ((False, None), (True, grund))  # noqa: E731
+        beide = ((True, None), (True, "krankheit"))
+        nichts = ((False, None), (False, None))
+        for hier, web, danach, genannt in (
+                (dq("fehlverhalten_hf"), nichts, dq("fehlverhalten_hf"), 1),
+                (ab("krankheit"), nichts, ab("krankheit"), 1),
+                (beide, nichts, beide, 2),
+                (dq(), ab("krankheit"), beide, 1),
+                (ab("krankheit"), dq(), beide, 1),
+                (beide, ab("krankheit"), beide, 1),
+                (beide, dq(), beide, 1),
+                (beide, ab("ungehorsam"), (beide[0], (True, "ungehorsam")), 1),
+                (dq("fehlverhalten_hf"), dq(), dq("fehlverhalten_hf"), 1),
+                (ab("krankheit"), ab(None), ab("krankheit"), 1),
+                (beide, ab(None), beide, 2),
+                (nichts, beide, beide, 0),
+                (ab("krankheit"), ab("ungehorsam"), ab("ungehorsam"), 0),
+                (ab("fehlverhalten"), ab("ungehorsam"), ab("ungehorsam"), 0),  # Gründe der neuen PO haben eine eigene Spalte
+                (ab("ungehorsam"), ab("fehlverhalten"), ab("fehlverhalten"), 0),
+                (ab("fehlverhalten"), ab(None), ab("fehlverhalten"), 1),
+                (dq(), dq("fehlverhalten_hf"), dq("fehlverhalten_hf"), 0)):
+            for termine in (1, 2):
+                with self.subTest(hier=hier, web=web, termine=termine):
+                    self.setUp()
+                    for n in range(termine):
+                        self._hochladen(f"k{n + 1}")
+                    setze_ergebnis_status(self.datei, self.anna, hier[0][0], hier[1][0], abbruch_grund=hier[1][1], dq_grund=hier[0][1])
+                    for conn in self.web.values():
+                        setze_ergebnis_status(conn, list_teilnehmer(conn)[0]["id"], web[0][0], web[1][0], abbruch_grund=web[1][1],
+                                              dq_grund=web[0][1])
+                    self.datei.execute("DROP TABLE web_basis")
+                    bericht = self._holen()
+                    werte = db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))
+                    self.assertEqual(((werte["dq"], werte["abbruch"]), len(bericht.nur_hier)), (danach, genannt))
+                    e = get_ergebnis(self.datei, self.anna)
+                    self.assertIn(None, (e["abbruch_grund"], e["abbruch_grund_neu"]))
+                    self.assertEqual(db.nur_im_web(self.datei, [self._stand(k) for k in self.web]), [])
+                    self.assertEqual(bericht.vollstaendig, True)
+                    if hier != danach and not db.ist_leer(hier[0] + hier[1]):
+                        self.assertEqual(len(bericht.ersetzt), 1)
+                    self.assertEqual(self._holen().vollstaendig, True)
+                    werte = db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))
+                    self.assertEqual((werte["dq"], werte["abbruch"]), danach)
+
+    def test_ohne_basis_kammer_nur_hier(self):
+        """(Behältnis, Kammer) hier, im Web, danach. Eine Kammer gehört zu ihrem Behältnis und wandert nicht zu einem anderen."""
+        b = "Behältnisstrecke"
+        for hier, web, danach, genannt, ersetzt in (
+                ((2, 1), (2, None), (2, 1), ["Skizze Behältnisstrecke: Behältnis 2, Kammer 1 (im Web: Behältnis 2)"], []),
+                ((2, None), (2, 1), (2, 1), [], ["Skizze Behältnisstrecke: Behältnis 2 → Behältnis 2, Kammer 1"]),
+                ((2, 1), (3, None), (3, None), [], ["Skizze Behältnisstrecke: Behältnis 2, Kammer 1 → Behältnis 3"]),
+                ((2, 1), (2, 3), (2, 3), [], ["Skizze Behältnisstrecke: Behältnis 2, Kammer 1 → Behältnis 2, Kammer 3"])):
+            for termine in (1, 2):
+                with self.subTest(hier=hier, web=web, termine=termine):
+                    self.setUp()
+                    for n in range(termine):
+                        self._hochladen(f"k{n + 1}")
+                    db.setze_skizze(self.datei, self.anna, b, *hier)
+                    for conn in self.web.values():
+                        db.setze_skizze(conn, list_teilnehmer(conn)[0]["id"], b, *web)
+                    self.datei.execute("DROP TABLE web_basis")
+                    bericht = self._holen()
+                    self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))[f"skizze:{b}"], danach)
+                    self.assertEqual([z.partition(" – ")[2].partition(". ")[0] for z in bericht.nur_hier], genannt)
+                    self.assertEqual([z.partition(" – ")[2] for z in bericht.ersetzt], ersetzt)
+                    self.assertEqual(db.nur_im_web(self.datei, [self._stand(k) for k in self.web]), [])
+                    self._holen()
+                    self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))[f"skizze:{b}"], danach)
+
+    def test_mit_basis_verschwindet_ein_im_web_entfernter_teil(self):
+        """Ist der letzte Abgleich bekannt, gilt weiter, was seither geändert wurde, auch für einen Grund oder eine Kammer."""
+        b = "Behältnisstrecke"
+        setze_ergebnis_status(self.datei, self.anna, True, True, abbruch_grund="krankheit", dq_grund="fehlverhalten_hf")
+        db.setze_skizze(self.datei, self.anna, b, 2, 1)
+        self._hochladen()
+        web = self.web["k1"]
+        im_web = list_teilnehmer(web)[0]["id"]
+        setze_ergebnis_status(web, im_web, True, True)
+        db.setze_skizze(web, im_web, b, 2, None)
+        self.assertEqual(self._holen().nur_hier, [])
+        werte = db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))
+        self.assertEqual((werte["dq"], werte["abbruch"], werte[f"skizze:{b}"]), ((True, None), (True, None), (2, None)))
+
+    def test_ohne_basis_aeltere_web_version_ohne_die_neuen_spalten(self):
+        """Den Grund kann dort niemand entfernt haben: Er bleibt, und der Bericht behauptet nichts."""
+        self._hochladen()
+        setze_ergebnis_status(self.datei, self.anna, True, True, abbruch_grund="fehlverhalten", dq_grund="fehlverhalten_hf")
+        db.setze_skizze(self.datei, self.anna, "Behältnisstrecke", 2, 1)
+        vorher = db.werte_je_gruppe(get_ergebnis(self.datei, self.anna))
+        self.datei.execute("DROP TABLE web_basis")
+        (t, e), = self._stand("k1").paare
+        e = {**{s: w for s, w in e.items() if s not in ("abbruch_grund_neu", "dq_grund", "kammer_behaeltnis")},
+             "disqualifiziert": 1, "abbruch": 1, "position_behaeltnis": 2}
+        bericht = importiere_ergebnisse_aus_liste(self.datei, [dict(t, ergebnis=e)])
+        self.assertEqual(db.werte_je_gruppe(get_ergebnis(self.datei, self.anna)), vorher)
+        self.assertEqual((bericht.nur_hier, bericht.aktualisiert), ([], 0))
+
+    def test_ohne_basis_disqualifikation_hier_punkte_im_web(self):
+        self._hochladen()
+        setze_ergebnis_status(self.datei, self.anna, True, False)
+        self._im_web("Alpha", 47, 36)
+        self.datei.execute("DROP TABLE web_basis")
+        bericht = self._holen()
+        self.assertEqual((self._punkte(), get_ergebnis(self.datei, self.anna)["disqualifiziert"]), ((47, 36), 1))
+        self.assertEqual((len(bericht.neu_eingetragen), len(bericht.nur_hier)), (1, 1))
+
+    def test_ohne_basis_gleicher_hund_nur_teilweise_im_web(self):
+        """Neue PO: hier gilt die Disqualifikation für beide Starts des Hundes, im Web steht sie nur bei einem."""
+        set_veranstaltung(self.datei, verein="V", datum="2027-05-08")
+        zweiter = self._starter(2, "Alpha", art="ED", stufe=1, disziplin="Flächensuche")
+        self._hochladen()
+        setze_ergebnis_status(self.datei, self.anna, True, False)
+        self.assertEqual(get_ergebnis(self.datei, zweiter)["disqualifiziert"], 1)
+        web = self.web["k1"]
+        setze_ergebnis_status(web, list_teilnehmer(web)[0]["id"], True, False, weitergeben=False)
+        self.datei.execute("DROP TABLE web_basis")
+        bericht = self._holen()
+        self.assertEqual([get_ergebnis(self.datei, t)["disqualifiziert"] for t in (self.anna, zweiter)], [1, 1])
+        self.assertEqual(bericht.nur_hier, ["Nr. 2 Alpha, Ina – Disqualifikation: ja"])
+
+    def test_neues_im_web(self):
+        self._starter(2, "Beta")
+        self._hochladen()
+
+        def neues():
+            return db.neues_im_web(db.basis_lesen(self.datei).get("k1"), [e for _t, e in self._stand("k1").paare])
+
+        self.assertFalse(neues())
+        self._im_web("Beta", 47, 36)
+        self.assertTrue(neues())
+        self._holen()
+        self.assertFalse(neues())
+        self._im_web("Beta", None, None)  # auch Gelöschtes ist neu
+        self.assertTrue(neues())
+        ergebnisse = [e for _t, e in self._stand("k1").paare]
+        self.assertFalse(db.neues_im_web(None, ergebnisse))  # ohne Vergleich zählt nur, was eingetragen ist
+        self._im_web("Beta", 0, 0)
+        self.assertTrue(db.neues_im_web(None, [e for _t, e in self._stand("k1").paare]))
+        self.assertTrue(db.neues_im_web(None, ["x"]))  # im Zweifel ja
+
+    def test_unterschied_zwischen_zwei_terminen_ist_kein_fehlender_wert(self):
+        self._hochladen()
+        self._hochladen("k2")
+        self._im_web("Alpha", 40, 20)
+        self._im_web("Alpha", 47, 36, kennung="k2")
+        eintragen_ergebnis(self.datei, self.anna, self.T, 47, 36)
+        eins, zwei = self._stand("k1"), self._stand("k2")
+        zeile = "Nr. 1 Alpha, Ina – Trümmerfeld: im Web 40/20 (k1), hier 47/36"
+        self.assertEqual(db.unterschiede_zum_web(self.datei, [eins, zwei]), ([], [zeile]))
+        self.assertEqual(db.unterschiede_zum_web(self.datei, [eins], [zwei]), ([], [zeile]))
+        self.assertEqual(db.unterschiede_zum_web(self.datei, [eins]), ([zeile], []))
+        self.assertEqual(db.unterschiede_zum_web(self.datei, [zwei], [eins]), ([], []))
+        eintragen_ergebnis(self.datei, self.anna, self.T, 48, 37)
+        self.assertEqual([len(z) for z in db.unterschiede_zum_web(self.datei, [eins, zwei])], [2, 0])
+
+    def test_nur_neue_startnummern_sind_kein_fehlender_wert(self):
+        self._hochladen()
+        self._im_web("Alpha", 40, 20)
+        self._holen()
+        self.datei.execute("UPDATE teilnehmer SET startnummer = 11")
+        self.assertEqual(db.nur_im_web(self.datei, [self._stand("k1")]), [])
+        eintragen_ergebnis(self.datei, self.anna, self.T, 41, 20)
+        self.assertEqual(len(db.nur_im_web(self.datei, [self._stand("k1")])), 1)
+
+    def test_teilnehmer_vergleichen(self):
+        """Wer aus einem Web-Termin nicht in der Datei steht; eine neue Startnummer oder „keine Teilnahme“ macht niemanden fremd."""
+        beta = self._starter(2, "Beta")
+        self._hochladen()
+        stand = self._stand("k1")
+        self.assertEqual(db.teilnehmer_vergleichen(self.datei, stand), (2, []))
+        self.datei.execute("UPDATE teilnehmer SET startnummer = startnummer + 10, keine_teilnahme = 1")
+        self.assertEqual(db.teilnehmer_vergleichen(self.datei, stand), (2, []))
+        self.datei.execute("UPDATE teilnehmer SET startnummer = startnummer - 10, keine_teilnahme = 0")
+        delete_teilnehmer(self.datei, beta)
+        self._starter(2, "Gamma")
+        passende, fremd = db.teilnehmer_vergleichen(self.datei, stand)
+        self.assertEqual((passende, len(fremd)), (1, 1))
+        self.assertIn("Beta", fremd[0])
+        kaputt = db.web_stand([dict(t, ergebnis=dict(e), **({"stufe": "1"} if t["nachname"] == "Alpha" else {})) for t, e in stand.paare], "k1")
+        self.assertEqual(db.teilnehmer_vergleichen(self.datei, kaputt)[1][-1], "Alpha, Ina")
+
+    def test_teilnehmer_vergleichen_nach_bestaetigtem_start(self):
+        """Nur der Nachname ist anders, und der Nutzer sagt „derselbe Start“: Die Werte kommen an, gleich heißt er deshalb nicht."""
+        self._starter(2, "Beta")
+        self._hochladen()
+        self.datei.execute("UPDATE teilnehmer SET nachname = 'Alfa' WHERE nachname = 'Alpha'")
+        self._im_web("Alpha", 40, 20)
+        stand = self._stand("k1")
+        db.importiere_web_staende(self.datei, [stand], db.offene_fragen(self.datei, [stand]))
+        self.assertEqual(self._punkte(), (40, 20))
+        passende, fremd = db.teilnehmer_vergleichen(self.datei, stand)
+        self.assertEqual((passende, len(fremd)), (1, 1))
+        self.assertIn("Alpha", fremd[0])
+
+    def test_unbrauchbare_angaben_aus_dem_netz(self):
+        """Ein Eintrag, mit dem sich nicht rechnen lässt, wird genannt und sonst übergangen; alles andere kommt an."""
+        beta = self._starter(2, "Beta")
+        self._hochladen(bestaetigt=False)
+        self._im_web("Alpha", 47, 36)
+        self._im_web("Beta", 48, 37)
+        upload, = db.uploads_lesen(self.datei)
+        for feld, wert in (("teilnehmer_id", 2 ** 70), ("teilnehmer_id", "1"), ("teilnehmer_id", [1]), ("teilnehmer_id", True),
+                           ("suche_truemmerfeld", 2 ** 63), ("notiz_truemmerfeld", ["x"]), ("position_truemmerfeld", {"a": 1}),
+                           ("art", ["DK"]), ("stufe", [1]), ("stufe", 2 ** 64), ("stufe", "1"), ("disziplin", {}), ("startnummer", 2 ** 64)):
+            with self.subTest(feld=feld, wert=str(wert)[:20]):
+                liste = [dict(t, ergebnis=dict(e)) for t, e in self._stand("k1").paare]
+                (liste[1] if feld in liste[1] else liste[1]["ergebnis"])[feld] = wert
+                stand = db.web_stand(liste, "k1", "k1")
+                self.assertEqual((len(stand.paare), stand.ungueltig), (1, ("Beta, Ina",)))
+                self.assertFalse(db.basis_nach_upload(self.datei, upload, stand, upload.kennung))
+                ziel = self._kopie()
+                self.assertEqual((db.offene_fragen(ziel, [stand]), db.ohne_vergleich(ziel, [stand])), ([], []))
+                bericht = db.importiere_web_staende(ziel, [stand])
+                self.assertEqual((bericht.fehler, bericht.vollstaendig), (["Beta, Ina"], False))
+                self.assertEqual([get_ergebnis(ziel, i)["suche_truemmerfeld"] for i in (self.anna, beta)], [47, None])
+
+    def test_basis_eines_anderen_teilnehmers_zaehlt_nicht(self):
+        """Die Angaben zweier Starts wurden in der Datei getauscht: Der Web-Start gehört jetzt zum anderen. Dessen leere Felder
+        sind keine Änderung am PC."""
+        beta = self._starter(2, "Beta")
+        self._hochladen()
+        self._im_web("Alpha", 40, 20)
+        self._holen()
+        for tid, nachname, nummer in ((self.anna, "Zwischen", 9), (beta, "Alpha", 1), (self.anna, "Beta", 2)):
+            self.datei.execute("UPDATE teilnehmer SET nachname = ?, startnummer = ? WHERE id = ?", (nachname, nummer, tid))
+        self.datei.commit()
+        self._holen()
+        self.assertEqual(self._punkte(beta), (40, 20))
+
+    def test_unberuehrt_nur_ohne_jede_aenderung(self):
+        self._hochladen()
+        ergebnisse = [e for _t, e in self._stand("k1").paare]
+        zeilen = db.basis_lesen(self.datei)["k1"]
+        self.assertTrue(db.basis_unberuehrt(zeilen, ergebnisse))
+        for falsch in ({}, None):
+            self.assertFalse(db.basis_unberuehrt(falsch, ergebnisse))
+        for liste in ([], [None], [{}], [{**ergebnisse[0], "teilnehmer_id": 99}], [{**ergebnisse[0], "disqualifiziert": 1, "dq_grund": []}],
+                      [{**ergebnisse[0], "position_truemmerfeld": 3}], ["x"]):
+            self.assertFalse(db.basis_unberuehrt(zeilen, liste), liste)
+
+    def test_kaputte_basis_zaehlt_als_keine(self):
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        for spalte, wert in (("werte", "{"), ("werte", "[]"), ("werte", "1"), ("werte", '{"punkte:Trümmerfeld": 5}'), ("paar", "{x"),
+                             ("werte", '{"punkte:Trümmerfeld": [{"a": 1}, 2]}'), ("werte", "[" * 100000), ("teilnehmer_id", "x")):
+            with self.subTest(spalte=spalte, wert=wert[:20]):
+                self.setUp()
+                self._hochladen()
+                self._im_web("Alpha", 47, 36)
+                self.datei.execute(f"UPDATE web_basis SET {spalte} = ?", (wert,))
+                self.assertEqual((self._holen().fehler, self._punkte()), ([], (47, 36)))
+        self.setUp()
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        self.datei.executescript("DROP TABLE web_basis; CREATE TABLE web_basis (x); DROP TABLE web_upload; CREATE TABLE web_upload (y)")
+        self.assertEqual((self._holen().fehler, self._punkte()), ([], (47, 36)))
+        for stand in ("{", "[1]", '[[1, [{"a": 1}], {}]]', "null"):
+            self.datei.executescript("DROP TABLE web_upload")
+            db.upload_vormerken(self.datei, [])
+            self.datei.execute("UPDATE web_upload SET stand = ?", (stand,))
+            self.assertEqual(db.uploads_lesen(self.datei), [])
+
+    def test_datei_bleibt_fuer_aeltere_versionen_lesbar(self):
+        """Ältere Versionen lehnen unbekannte Fremdschlüssel ab, übergehen aber unbekannte Tabellen. Der Fingerabdruck der
+        bekannten Fremdschlüssel steht hier fest, damit eine neue Tabelle mit einem auffällt."""
+        self._hochladen()
+        self._holen()
+        db.pruefe_termin_aufbau(self.datei)
+        self.assertEqual({(z[0], z[2]) for z in db._fremdschluessel(self.datei)}, {
+            ("ergebnisse", "teilnehmer"), ("zeitplan_eintrag", "zeitplan_richter")})
+        self.assertNotIn("web_basis", db._soll_spalten())  # nicht im Schema, sonst stünde sie auch in jedem Web-Termin
+
+    def test_aeltere_version_holt_dazwischen(self):
+        """Sie kennt die Basis nicht und lässt sie stehen; die ist dann älter als die Werte, nie neuer."""
+        self._hochladen()
+        self._im_web("Alpha", 40, 20)
+        importiere_ergebnisse_aus_liste(self.datei, [dict(t, ergebnis=e) for t, e in self._stand("k1").paare])  # ohne Kennung
+        self.assertEqual(self._punkte(), (40, 20))
+        self.assertEqual(self._holen().abschnitte(), [])
+        self._im_web("Alpha", 47, 36)
+        self._holen()
+        self.assertEqual(self._punkte(), (47, 36))
+
+    def test_kopie_zum_hochladen_enthaelt_nur_was_der_server_uebernimmt(self):
+        """Der Web-Termin wird daraus genau derselbe wie aus der Datei selbst, und die Datei bleibt, wie sie ist."""
+        set_veranstaltung(self.datei, verein="Musterverein", datum="2027-05-08", ort="Musterstadt", meldestelle="Meldestelle 1")
+        voll = dict.fromkeys(("verein", "zwingername", "strasse", "hausnummer", "plz", "ort", "email", "telefon", "rasse", "chip_nr",
+                              "mitgliedsnummer", "halter_vorname", "halter_nachname", "halter_ort", "halter_lu_nr", "verband"), "Angabe 1")
+        beta = self._starter(7, "Beta", **voll, bezahlt=True, schulterhoehe_cm=44, geburtsdatum="2001-02-03", geschlecht="Hündin")
+        eintragen_ergebnis(self.datei, beta, self.T, 40, 20)
+        setze_ergebnis_status(self.datei, beta, True, True, abbruch_grund="krankheit", dq_grund="fehlverhalten_hf")
+        setze_notiz(self.datei, beta, self.T, "Notiz 1")
+        setze_skizze(self.datei, beta, self.T, 5)
+        db.setze_keine_teilnahme(self.datei, self._starter(3, "Gamma"), True)
+        self._hochladen()
+        web_beleg.beleg_eintragen(self.datei, "datenbank", "termin_1", "Belegsumme")
+        web_beleg.starter_eintragen(self.datei, "datenbank", "termin_1", {beta: "Startersumme"})
+
+        def inhalt(conn):
+            return {t: [tuple(z) for z in conn.execute(f"SELECT * FROM {t}").fetchall()]
+                    for t in sorted(z[0] for z in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall())}
+
+        vorher, stand = inhalt(self.datei), db.hochgeladener_stand(self.datei)
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = os.path.join(ordner, "termin.sqlite")
+            self.assertEqual(db.kopie_zum_hochladen(self.datei, pfad), stand)
+            self.assertEqual(os.listdir(ordner), ["termin.sqlite"])
+            with contextlib.closing(init_db(pfad)) as kopie:
+                aus_der_kopie, aus_der_datei = self._db(), self._db()
+                kopiere_termin_daten(kopie, aus_der_kopie)
+                self.assertFalse(set(inhalt(kopie)) & {"web_basis", "web_upload", "web_eigen", "web_bericht", web_beleg.TABELLE, web_beleg.TABELLE_STARTER})
+        kopiere_termin_daten(self.datei, aus_der_datei)
+        self.assertEqual(inhalt(aus_der_kopie), inhalt(aus_der_datei))
+        self.assertEqual([t["nachname"] for t in list_teilnehmer(aus_der_kopie)], ["Alpha", "Beta"])
+        self.assertEqual(inhalt(self.datei), vorher)
+
+    def test_kennung_unabhaengig_von_der_zeitzone(self):
+        zeit = datetime.datetime(2026, 12, 25, 10, 0, tzinfo=datetime.timezone.utc)
+        def kennung(schema, wann):
+            return db.termin_kennung(db.TerminInfoPostgres(1, schema, None, None, None, 0, wann))
+        self.assertEqual(kennung("termin_1", zeit),
+                         kennung("termin_1", zeit.astimezone(datetime.timezone(datetime.timedelta(hours=2)))))
+        self.assertEqual(len({kennung("termin_1", zeit), kennung("termin_2", zeit),
+                              kennung("termin_1", zeit + datetime.timedelta(microseconds=1))}), 3)
+
+    def test_bericht_nennt_den_namen_der_datei(self):
+        for nummer, felder in enumerate(({"vorname": "Ina"}, {"vorname": "INA "}, {"vorname": "Eva"}), start=1):
+            with self.subTest(**felder):
+                self.setUp()
+                self._hochladen()
+                self._im_web("Alpha", 47, 36)
+                self.datei.execute("UPDATE teilnehmer SET vorname = ?", (felder["vorname"],))
+                self.datei.commit()
+                zusatz = " (im Web: Alpha, Ina)" if nummer == 3 else ""
+                self.assertEqual(self._holen().neu_eingetragen,
+                                 [f"Nr. 1 Alpha, {felder['vorname'].strip()}{zusatz} – Trümmerfeld: 47/36"])
+
+    def test_keine_teilnahme_mit_eintrag_wird_genannt(self):
+        self._hochladen()
+        self._im_web("Alpha", 47, 36)
+        self.datei.execute("UPDATE teilnehmer SET keine_teilnahme = 1")
+        self.datei.commit()
+        bericht = self._holen()
+        self.assertEqual((self._punkte(), bericht.keine_teilnahme), ((47, 36), ["Nr. 1 Alpha, Ina: Trümmerfeld 47/36"]))
+        self.assertEqual((bericht.neu_eingetragen, bericht.zu_pruefen), ([], 1))
+
+    def test_neu_vergebene_nummern_ohne_neues_im_web(self):
+        """Schon am PC eingetragene, nur mit hochgeladene Punkte sind nichts, was verloren gehen könnte."""
+        eintragen_ergebnis(self.datei, self.anna, self.T, 40, 20)
+        self._hochladen()
+        self.datei.execute("UPDATE teilnehmer SET startnummer = 11")
+        self.datei.commit()
+        bericht = self._holen()
+        self.assertEqual((bericht.nicht_zugeordnet, len(bericht.nicht_zugeordnet_leer), bericht.passende), ([], 1, 1))
+        self._im_web("Alpha", 47, 36)
+        self.assertEqual(len(self._holen().nicht_zugeordnet), 1)
+
+    def test_zufall_nie_verschwindet_ein_wert_ohne_meldung(self):
+        """PC und Web ändern und löschen, holen, veröffentlichen, ersetzen, abbrechen, alte Kopien einspielen, in beliebiger
+        Reihenfolge. Nach jedem Holen gilt je Wert: Was in der Datei ersetzt wurde, steht mit altem Wert im Bericht oder war eine
+        bestätigte Frage. Was im Web anders steht als in der Datei, steht im Bericht. Zwei Termine in umgekehrter Reihenfolge
+        ergeben dasselbe."""
+        import random
+
+        gruppen = ("punkte:Trümmerfeld", "dq", "abbruch", "notiz:Trümmerfeld", "skizze:Trümmerfeld", "skizze:Behältnisstrecke")
+        gezaehlt = Counter()
+
+        def aendern(conn, zufall, nachnamen):
+            nachname = zufall.choice([*nachnamen, "Alpha", "Alpha"])
+            tid = next(t["id"] for t in list_teilnehmer(conn) if t["nachname"] == nachname)
+            gruppe = zufall.choice([*gruppen, gruppen[0], gruppen[0]])
+            if gruppe.startswith("punkte"):
+                eintragen_ergebnis(conn, tid, self.T, *zufall.choice([(None, None), (zufall.randint(0, 60), zufall.randint(0, 40))]))
+            elif gruppe in ("dq", "abbruch"):
+                e = get_ergebnis(conn, tid)
+                wert = {"dq": bool(e["disqualifiziert"]), "abbruch": bool(e["abbruch"])}
+                wert[gruppe] = not wert[gruppe]
+                setze_ergebnis_status(conn, tid, wert["dq"], wert["abbruch"], weitergeben=False,
+                                      abbruch_grund=zufall.choice([None, "krankheit", "ungehorsam", "fehlverhalten"]) if wert["abbruch"] else None,
+                                      dq_grund=zufall.choice([None, "fehlverhalten_hf"]) if wert["dq"] else None)
+            elif gruppe.startswith("notiz"):
+                setze_notiz(conn, tid, self.T, zufall.choice([None, f"Text {zufall.randint(1, 99)}"]))
+            elif gruppe == "skizze:Trümmerfeld":
+                setze_skizze(conn, tid, self.T, zufall.choice([None, *range(1, 10)]))
+            else:
+                setze_skizze(conn, tid, "Behältnisstrecke", *zufall.choice([(None, None), (2, None), (2, 1), (2, 3), (3, None)]))
+
+        def werte(conn):
+            return {t["nachname"]: db.werte_je_gruppe(get_ergebnis(conn, t["id"])) for t in list_teilnehmer(conn)}
+
+        ab = int(os.environ.get("SHS_ZUFALL_AB", 0))
+        for lauf in range(ab, ab + int(os.environ.get("SHS_ZUFALL_LAEUFE", 100))):
+            zufall = random.Random(lauf)
+            self.lauf = lauf
+            self.setUp()
+            self._starter(2, "Beta")
+            self._starter(None, "Gamma")
+            namen = ["Alpha", "Beta", "Gamma"]
+            kopien, zaehler = [], 0
+            self.gesehen = {}  # was von jedem Web-Termin schon in der Datei angekommen ist oder gemeldet wurde; gehört zur Datei
+            for schritt in range(40):
+                was = zufall.choice(["pc"] * 4 + ["web"] * 6 + ["holen"] * 4 + ["hochladen", "ersetzen", "weg", "kopie", "alte_kopie", "vergessen"])
+                gezaehlt[was] += 1
+                if was == "pc":
+                    aendern(self.datei, zufall, namen)
+                elif was == "web" and self.web:
+                    aendern(self.web[zufall.choice(list(self.web))], zufall, namen)
+                elif was == "kopie":
+                    kopien.append((self._kopie(), dict(self.gesehen)))
+                elif was == "alte_kopie" and kopien:
+                    kopie, self.gesehen = zufall.choice(kopien)
+                    self.datei, self.gesehen = self._kopie(kopie), dict(self.gesehen)
+                elif was == "vergessen" and self.web:  # der frühere Abgleich fehlt, z. B. auf einem anderen Rechner
+                    kennung = zufall.choice(list(self.web))
+                    self._zuordnen()
+                    db.basis_vergessen(self.datei, kennung)
+                    self.gesehen.pop(kennung, None)
+                    if zufall.random() < 0.5:  # derselbe Status, der Grund steht nur hier: sonst käme das zu selten vor
+                        for conn, grund in ((self.datei, "krankheit"), (self.web[kennung], None)):
+                            tid = next(t["id"] for t in list_teilnehmer(conn) if t["nachname"] == "Alpha")
+                            setze_ergebnis_status(conn, tid, False, True, weitergeben=False, abbruch_grund=grund)
+                elif was in ("hochladen", "ersetzen") and len(self.web) < 3:
+                    zaehler += 1
+                    alt = list(self.web)
+                    if was == "ersetzen" and not self._pruefend_holen(zufall, werte, gezaehlt).vollstaendig:
+                        continue
+                    self._hochladen(f"k{zaehler}", bestaetigt=zufall.random() < 0.6)
+                    self.gesehen[f"k{zaehler}"] = werte(self.datei)
+                    if was == "ersetzen":  # der Server löscht nur einen Stand, der gerade geholt wurde, jeden einzeln
+                        for kennung in alt:
+                            if zufall.random() < 0.7:
+                                del self.web[kennung]
+                elif was == "weg" and len(self.web) > 1:
+                    if self._pruefend_holen(zufall, werte, gezaehlt).vollstaendig:
+                        del self.web[zufall.choice(list(self.web))]
+                elif was == "holen" and self.web:
+                    self._pruefend_holen(zufall, werte, gezaehlt)
+        for art in ("holen", "ersetzen", "alte_kopie", "beide_geaendert", "bleibt", "widersprueche", "im_web_geloescht", "ja",
+                    "ja_widerspruch", "nur_hier", "teil_nur_hier", "nichts_neues"):  # jede Art kommt wirklich vor
+            self.assertGreater(gezaehlt[art], 5, art)
+        self.assertGreater(gezaehlt["entfernt"], 0)
+
+    @staticmethod
+    def _nur_teilweise(gruppe, hier, dort):
+        """Steht hier ein Grund oder eine Kammer, die im Web zum selben Eintrag fehlt?"""
+        return len(hier) > 1 and hier[0] == dort[0] and hier[1] is not None and dort[1] is None
+
+    def _pruefend_holen(self, zufall, werte, gezaehlt):
+        self._zuordnen()
+        namen = {t["id"]: t["nachname"] for t in list_teilnehmer(self.datei)}
+        for kennung, zeilen in db.basis_lesen(self.datei).items():
+            # Eine alte Kopie kann einen Termin über ihre offene Vormerkung wiedererkennen.
+            self.gesehen.setdefault(kennung, {namen[z.teilnehmer_id]: z.werte for z in zeilen.values()})
+        vorher = werte(self.datei)
+        basis = db.basis_lesen(self.datei)
+        fragen = self._fragen()
+        ja = [f for f in fragen if zufall.random() < 0.5]
+        nein = [f for f in fragen if f not in ja]
+        andersherum, original = self._kopie(), self.datei
+        db.berichte_vergessen(self.datei)
+        staende = [self._stand(k) for k in self.web]
+        vorschau, ohne_antwort = db.holen_vorschau(self.datei, staende), self._kopie()
+        bericht = db.importiere_web_staende(self.datei, staende, ja, nein, merken=True)
+        # Die Vorschau rechnet wie das Holen: „Nichts Neues“ nur, wenn sich wirklich nichts ändert und nichts offen ist.
+        db.importiere_web_staende(ohne_antwort, staende)
+        geaendert = {n for n, w in werte(ohne_antwort).items() if w != vorher[n]}
+        gefragt = {f.ziel_id for f in fragen}
+        entfernt = {t for t, n in namen.items() if any(n in z and "steht inzwischen" in z for z in bericht.im_web_geloescht)}
+        self.assertEqual(vorschau.neu, len(gefragt | entfernt | {t for t, n in namen.items() if n in geaendert}))
+        self.assertEqual(vorschau.entfernt, len(entfernt))
+        gezaehlt["entfernt"] += len(entfernt)
+        self.assertGreaterEqual(vorschau.ersetzt + vorschau.fragen, bool(bericht.ersetzt))
+        if vorschau.nichts_neues:
+            gezaehlt["nichts_neues"] += 1
+            self.assertEqual((vorher, bericht.vollstaendig, bericht.widersprueche, bericht.nicht_zugeordnet, bericht.fehler, fragen),
+                             (werte(self.datei), True, [], [], [], []))
+            self.assertEqual(bericht.neu_geloescht, 0)
+        if vorher != werte(self.datei):  # was nach einem Programmende zu sehen wäre, je Teilnehmer mit einer Änderung
+            gemerkt = db.offener_bericht(self.datei)
+            self.assertEqual(gemerkt.aktualisiert, bericht.aktualisiert)
+            for feld in ("ersetzt", "neu_eingetragen", "beide_geaendert"):
+                self.assertEqual(getattr(gemerkt, feld), getattr(bericht, feld), feld)
+            for name, stand in werte(self.datei).items():
+                if stand != vorher[name]:
+                    for feld in ("nur_hier", "widersprueche", "im_web_geloescht", "bleibt", "im_web_leer"):
+                        eigene = [z for z in getattr(bericht, feld) if name in z]
+                        self.assertEqual([z for z in getattr(gemerkt, feld) if name in z], eigene, feld)
+        self.datei = andersherum
+        zweiter = self._holen(ja, nein, list(self.web)[::-1])
+        self.assertEqual((werte(self.datei), db.basis_lesen(self.datei)), (werte(original), db.basis_lesen(original)))
+        self.assertEqual((zweiter.vollstaendig, sorted(zweiter.bleibt)), (bericht.vollstaendig, sorted(bericht.bleibt)))
+        self.datei = original
+        nur_dort = "\n".join(db.nur_im_web(self.datei, [self._stand(k) for k in self.web]))
+        for kennung, web in self.web.items():
+            for name, stand in werte(web).items():
+                for gruppe, wert in stand.items():
+                    hier = werte(self.datei)[name][gruppe]
+                    if not db.ist_leer(wert) and wert != hier and any(w not in (None, h) for w, h in zip(wert, hier)):
+                        self.assertRegex(nur_dort, rf"(?m)^.*{name}.*{db._gruppe_text(gruppe)}.*\({kennung}\)")
+        for kennung in self.web:  # Neues gibt es genau dort, wo etwas anders ist als beim letzten Abgleich
+            paare, zeilen = self._stand(kennung).paare, db.basis_lesen(self.datei).get(kennung, {})
+            anders = {t["nachname"] for t, e in paare for gruppe, wert in db.werte_je_gruppe(e).items()
+                      if wert != getattr(zeilen.get(db.web_id(e)), "werte", {}).get(gruppe, (None,) if len(wert) == 1 else (
+                          (False, None) if gruppe in ("dq", "abbruch") else (None,) * len(wert)))}
+            self.assertEqual(db.neues_im_web(zeilen, [e for _t, e in paare]), bool(anders), (kennung, anders))
+            if bericht.vollstaendig and not nein:
+                self.assertEqual(anders, set())
+        self.assertGreaterEqual(bericht.aktualisiert, len(bericht.ersetzt) + len(bericht.neu_eingetragen))
+        self.assertEqual(bericht.aktualisiert, sum(vorher[n] != w for n, w in werte(self.datei).items()))
+        gezaehlt["ja"] += len(ja)
+        gezaehlt["ja_widerspruch"] += (geklaert := sum(isinstance(f, db.Widerspruch) for f in ja))
+        if geklaert:  # damit ist er wirklich zu Ende: ohne Änderung nie wieder genannt oder gefragt
+            danach = self._kopie()
+            wieder = db.importiere_web_staende(danach, [self._stand(k) for k in self.web])
+            offen = {(f.ziel_id, f.gruppe) for f in db.offene_fragen(danach, [self._stand(k) for k in self.web])
+                     if isinstance(f, db.Widerspruch)}
+            self.assertFalse(offen & {(f.ziel_id, f.gruppe) for f in ja if isinstance(f, db.Widerspruch)})
+            self.assertEqual(len(wieder.widersprueche), len(bericht.widersprueche))
+        for art in ("beide_geaendert", "bleibt", "widersprueche", "im_web_geloescht"):
+            gezaehlt[art] += len(getattr(bericht, art))
+        zeilen = [z for _titel, abschnitt in bericht.abschnitte() for z in abschnitt]
+        nachher = werte(self.datei)
+        im_web = {k: werte(web) for k, web in self.web.items()}
+        for name, stand in vorher.items():  # Ohne Abgleich verschwindet nichts, was nur hier steht, und der Bericht nennt es.
+            zeilen_zum_start = [{namen[z.teilnehmer_id]: z for z in basis.get(k, {}).values()}.get(name) for k in im_web]
+            for gruppe, alt in stand.items():
+                dort = {w[name][gruppe] for w in im_web.values() if not db.ist_leer(w[name][gruppe])}
+                if not im_web or db.ist_leer(alt) or len(dort) > 1 or any(z is not None and gruppe in z.werte for z in zeilen_zum_start):
+                    continue
+                if dort and (gruppe.startswith("punkte") or not self._nur_teilweise(gruppe, alt, *dort)):
+                    continue
+                liste = bericht.im_web_leer if gruppe.startswith("punkte") else bericht.nur_hier
+                self.assertTrue(any(name in z and db._gruppe_text(gruppe) in z for z in liste), (self.lauf, name, gruppe, zeilen))
+                for vorher_da, jetzt in zip(alt, nachher[name][gruppe]):
+                    self.assertTrue(vorher_da in (None, False, jetzt) or (dort and vorher_da not in (None, False) and jetzt in next(iter(dort))),
+                                    (self.lauf, name, gruppe, alt, dort, nachher[name]))
+                gezaehlt["teil_nur_hier" if dort else "nur_hier"] += 1
+        for name, stand in nachher.items():
+            for gruppe, wert in stand.items():
+                was = db._gruppe_text(gruppe)
+                status = gruppe in ("dq", "abbruch")
+                alt = vorher[name][gruppe]
+                hier = [z for z in zeilen if name in z and (was in z or status)]
+                if alt != wert and not db.ist_leer(alt):
+                    text = db._punkte_text(*alt) if gruppe.startswith("punkte") else (
+                        ("→" if any("→" in z for z in hier) else "im Web") if status else
+                        db._wert_text(gruppe, alt))
+                    self.assertTrue(any(text in z for z in hier), (self.lauf, name, gruppe, alt, wert, zeilen))
+                    if db.ist_leer(wert) and gruppe.startswith("punkte"):
+                        self.assertTrue(any(isinstance(f, db.Loeschung) and f.punkte == alt for f in ja), (name, alt))
+                for kennung, web in im_web.items():
+                    dort = web[name][gruppe]
+                    bekannt = self.gesehen.get(kennung, {}).get(name, {}).get(gruppe)
+                    # Der Wert hier stammt aus einem anderen Termin, vielleicht ergänzt um eine Angabe, die nur hier steht: Über einen
+                    # schon bekannten, seither unveränderten Wert sagt der Bericht dann nichts (vor dem Löschen: nur_im_web).
+                    im_anderen = any(w[name][gruppe] == wert or self._nur_teilweise(gruppe, wert, w[name][gruppe])
+                                     for w in im_web.values())
+                    if dort == bekannt and any("im Web gelöscht" in z for z in hier):
+                        continue  # im anderen Termin gelöscht: nur danach wird gefragt, das hier war schon gemeldet
+                    if dort != wert and (dort != bekannt or not im_anderen) and not (
+                            db.ist_leer(dort) and (im_anderen or bekannt in (None, dort))):  # leer und nicht neu sagt nichts
+                        texte = ("gelöscht", "leer", "nichts", "keine", "nein", "→") if db.ist_leer(dort) else (db._wert_text(gruppe, dort),)
+                        self.assertTrue(any(text in z for z in hier for text in texte), (self.lauf, name, gruppe, dort, wert, zeilen))
+        self.gesehen.update(im_web)
+        return bericht
+
+
 class TestErgebnisseAusListe(unittest.TestCase):
     """importiere_ergebnisse_aus_liste (Ergebnisse vom Web-Server, 18.11.2026): dieselbe Kernlogik wie
     importiere_ergebnisse_nach_startnummer, aber mit einer Teilnehmerliste (JSON) statt einer
@@ -5613,10 +9304,14 @@ class TestErgebnisseAusListe(unittest.TestCase):
         self.assertEqual(bericht.status_geaendert, ["Nr. 1 Muster, Anna: ohne Status → disqualifiziert"])
 
     def test_status_aus_dem_web_wird_in_der_datei_zurueckgenommen(self):
-        _, ziel_id = self._paar()  # im Web kein Status
-        setze_ergebnis_status(self.ziel, ziel_id, True, True, abbruch_grund="krankheit")
+        quelle_id, ziel_id = self._paar(dq=True, abbruch=True, grund="krankheit")
+        importiere_ergebnisse_aus_liste(self.ziel, self._web_liste(), kennung="k")
+        self.assertEqual(self._status(ziel_id), (True, True, "krankheit"))
+        setze_ergebnis_status(self.quelle, quelle_id, False, False)
+        ohne_kennung = importiere_ergebnisse_aus_liste(self.ziel, self._web_liste())  # ohne Abgleich bleibt es
+        self.assertEqual((self._status(ziel_id), len(ohne_kennung.nur_hier)), ((True, True, "krankheit"), 2))
 
-        bericht = importiere_ergebnisse_aus_liste(self.ziel, self._web_liste())
+        bericht = importiere_ergebnisse_aus_liste(self.ziel, self._web_liste(), kennung="k")
 
         self.assertEqual(self._status(ziel_id), (False, False, None))
         self.assertEqual(len(bericht.status_geaendert), 1)
@@ -5743,15 +9438,32 @@ class TestErgebnisseAusListe(unittest.TestCase):
         setze_notiz(self.ziel, ziel_id, "Trümmerfeld", "alte Notiz der Datei")
         setze_notiz(self.ziel, ziel_id, "Flächensuche", "bleibt gleich")
         eintrag = dict(self._web_liste()[0])
-        eintrag["ergebnis"] = dict(eintrag["ergebnis"], notiz_truemmerfeld=None, notiz_flaechensuche="  bleibt gleich ")
+        eintrag["ergebnis"] = dict(eintrag["ergebnis"], notiz_truemmerfeld="alte Notiz der Datei", notiz_flaechensuche="  bleibt gleich ")
+        self.assertEqual(importiere_ergebnisse_aus_liste(self.ziel, [eintrag], kennung="k").aktualisiert, 0)
+        for leer in (None, "", "  "):  # ohne Abgleich bleibt sie
+            eintrag["ergebnis"]["notiz_truemmerfeld"] = leer
+            self.assertEqual(len(importiere_ergebnisse_aus_liste(self.ziel, [eintrag]).nur_hier), 1)
+            self.assertEqual(self._notiz(ziel_id), "alte Notiz der Datei")
 
-        bericht = importiere_ergebnisse_aus_liste(self.ziel, [eintrag])
+        bericht = importiere_ergebnisse_aus_liste(self.ziel, [eintrag], kennung="k")
 
         self.assertIsNone(self._notiz(ziel_id))  # im Web leer = gelöscht
         self.assertEqual(self._notiz(ziel_id, "Flächensuche"), "bleibt gleich")
         self.assertEqual(bericht.aktualisiert, 1)
-        again = importiere_ergebnisse_aus_liste(self.ziel, [eintrag])
+        again = importiere_ergebnisse_aus_liste(self.ziel, [eintrag], kennung="k")
         self.assertEqual(again.aktualisiert, 0)
+
+    def test_aeltere_web_version_loescht_nichts(self):
+        """Sie kennt die Gründe der neuen PO und die Notizen nicht und hat für die Positionen nur die erste Spalte."""
+        _quelle_id, ziel_id = self._paar()
+        setze_notiz(self.ziel, ziel_id, "Trümmerfeld", "Davon weiß sie nichts")
+        for dq, abbruch in ((True, False), (False, True), (True, True)):
+            setze_ergebnis_status(self.ziel, ziel_id, dq, abbruch, dq_grund="fehlverhalten_hf" if dq else None,
+                                  abbruch_grund="ungehorsam" if abbruch else None)
+            vorher = get_ergebnis(self.ziel, ziel_id)
+            eintrag = dict(self._web_liste()[0], ergebnis={"disqualifiziert": 0, "abbruch": 0, "abbruch_grund": None})
+            bericht = importiere_ergebnisse_aus_liste(self.ziel, [eintrag])
+            self.assertEqual((get_ergebnis(self.ziel, ziel_id), len(bericht.nur_hier)), (vorher, dq + abbruch))
 
     def test_fehlende_notizschluessel_lassen_die_notiz_der_datei(self):
         _quelle_id, ziel_id = self._paar()
@@ -5965,9 +9677,9 @@ class TestErgebnisseAusListe(unittest.TestCase):
         )
         for nr, (name, (nachname_k, hund_k, chip_k), (nachname_z, hund_z, chip_z), erwartet) in enumerate(faelle, 1):
             with self.subTest(name):
-                quelle_id = self._teilnehmer(self.quelle, startnummer=nr, nachname=nachname_k, rufname_hund=hund_k,
+                quelle_id = self._teilnehmer(self.quelle, startnummer=nr, nachname=nachname_k, vorname=f"V{nr}", rufname_hund=hund_k,
                                              chip_nr=chip_k)
-                ziel_id = self._teilnehmer(self.ziel, startnummer=nr, nachname=nachname_z, rufname_hund=hund_z,
+                ziel_id = self._teilnehmer(self.ziel, startnummer=nr, nachname=nachname_z, vorname=f"V{nr}", rufname_hund=hund_z,
                                            chip_nr=chip_z)
                 self.assertEqual(quelle_id, ziel_id)
                 eintragen_ergebnis(self.quelle, quelle_id, "Trümmerfeld", 40, 20)
@@ -6028,7 +9740,7 @@ class TestExportiereTerminNachPostgresFehlerpfad(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 exportiere_termin_nach_postgres(sqlite_conn, postgres_conn)
 
-        mock_erstelle.assert_called_once_with(postgres_conn)
+        mock_erstelle.assert_called_once_with(postgres_conn, None)
         mock_kopiere.assert_called_once_with(sqlite_conn, postgres_conn)
         # Der angefangene Termin wurde vollständig entfernt statt für die Web-Oberfläche
         # sichtbar zu bleiben.
@@ -6268,6 +9980,20 @@ class TestPruefungsangebote(unittest.TestCase):
 
 @unittest.skipIf(_PdfReader is None or _pdf_canvas is None,
                  "pypdf/reportlab nicht installiert - Anmeldeformular-Import wird übersprungen")
+class TestChipZiffern(unittest.TestCase):
+    def test_nur_ziffern_mit_falscher_laenge(self):
+        """Marco 24.12.2026 (Frage 71)."""
+        from db import chip_ziffern_falsch
+
+        for chip, erwartet in (
+            ("27609810000001", 14), ("276 098 100 000 01", 14), ("276-098.100/0000101", 16), ("12345", 5), ("998877", 6),
+            ("276098100000010", 0), ("276 098 100 000 010", 0), ("Täto 12345", 0), ("AB12345", 0), ("Chip 12345", 0),
+            ("", 0), (None, 0), ("0", 0), ("000000", 0), ("folgt", 0), ("-", 0), ("2,76098E+14", 0),
+        ):
+            with self.subTest(chip=chip):
+                self.assertEqual(chip_ziffern_falsch(chip), erwartet)
+
+
 class TestAnmeldeformularImport(unittest.TestCase):
     """Nutzerwunsch 28.09.2026: ausgefüllte Anmeldeformular-PDFs als Teilnehmer einlesen
     (db_import.importiere_anmeldeformular_pdf). Die Test-PDFs werden hier bewusst selbst mit
@@ -6554,8 +10280,56 @@ class TestAnmeldeformularImport(unittest.TestCase):
     def test_keine_pruefung_angekreuzt(self):
         pfad = self._pdf("leer.pdf", haken=(ANMELDEFORMULAR_HUENDIN,))
         ergebnis = importiere_anmeldeformular_pdf(self.conn, [pfad])
-        self.assertEqual(ergebnis.importiert, 0)
-        self.assertEqual(ergebnis.fehler, ["leer.pdf: keine Prüfung angekreuzt"])
+        self.assertEqual((ergebnis.importiert, ergebnis.fehler), (0, []))
+        (offen,) = ergebnis.ohne_pruefung
+        self.assertEqual((offen.datei, offen.teilnehmer.nachname, offen.teilnehmer.geschlecht),
+                         ("leer.pdf", self.STANDARD_TEXTE["nachname"], "Hündin"))
+        # ohne Angebot im Termin gibt es nichts zu wählen
+        set_veranstaltung(self.conn, verein="HSV Musterstadt", datum="2026-11-14", angebotene_pruefungen="")
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [pfad])
+        self.assertEqual((ergebnis.fehler, ergebnis.ohne_pruefung), (["leer.pdf: keine Prüfung angekreuzt"], []))
+
+    def test_ohne_pruefung_liest_alles_wie_der_import(self):
+        """Marco 24.12.2026 (Frage 70): dieselbe Bereinigung und dieselben Grenzen, auch bei den Gegenständen."""
+        texte = dict(self.STANDARD_TEXTE, schulterhoehe_cm="45 cm", halter_nachname="Halterin",
+                     **{anmeldeformular_gegenstand_feld(2, 1): " Socke ", anmeldeformular_gegenstand_feld(2, 2): "Ball"})
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [self._pdf(
+            "o.pdf", texte, haken=(ANMELDEFORMULAR_KENNZEICHNUNG_TAETO,))])
+        (offen,) = ergebnis.ohne_pruefung
+        self.assertEqual((offen.teilnehmer.schulterhoehe_cm, offen.teilnehmer.halter_nachname, offen.gegenstaende),
+                         (45, "Halterin", {2: ["Socke", "Ball"]}))
+        self.assertTrue(offen.teilnehmer.chip_nr.startswith("Täto "))
+        for feld, wert, grund in (("rufname_hund", "", "Rufname des Hundes fehlt"),
+                                  ("wurftag", "31.02.2020", "Wurftag"),
+                                  (anmeldeformular_gegenstand_feld(3, 2), "x" * 400, "zu lang")):
+            with self.subTest(feld=feld):
+                ergebnis = importiere_anmeldeformular_pdf(
+                    self.conn, [self._pdf("p.pdf", dict(self.STANDARD_TEXTE, **{feld: wert}))])
+                self.assertEqual(ergebnis.ohne_pruefung, [])
+                self.assertTrue(ergebnis.fehler[0].startswith("p.pdf: keine Prüfung angekreuzt; außerdem: "))
+                self.assertIn(grund, ergebnis.fehler[0])
+
+    def test_ohne_pruefung_schon_gemeldet_wird_uebersprungen(self):
+        mit = self._pdf("mit.pdf", haken=(ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "DK1",))
+        ohne, nochmal = self._pdf("ohne.pdf"), self._pdf("nochmal.pdf")
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [ohne, nochmal])
+        self.assertEqual([a.datei for a in ergebnis.ohne_pruefung], ["ohne.pdf"])
+        self.assertIn("nochmal.pdf", ergebnis.uebersprungen[0])
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [ohne, mit])  # Reihenfolge egal
+        self.assertEqual((ergebnis.importiert, ergebnis.ohne_pruefung), (1, []))
+        self.assertIn("ist bereits gemeldet (DK LK 1), im Formular ist keine Prüfung angekreuzt", ergebnis.uebersprungen[0])
+        self.assertNotIn("zweite Disziplin", ergebnis.uebersprungen[0])  # nach einem Dreikampf keine weitere
+
+    def test_ohne_pruefung_nach_einzeldisziplin_nennt_die_zweite_disziplin(self):
+        ohne = self._pdf("ohne.pdf")
+        importiere_anmeldeformular_pdf(self.conn, [self._pdf("ed.pdf", haken=(
+            ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "ED1-Trümmerfeld",))])
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [ohne])
+        self.assertEqual((ergebnis.importiert, ergebnis.ohne_pruefung), (0, []))
+        self.assertTrue(ergebnis.uebersprungen[0].endswith(
+            "ist bereits gemeldet (Trümmer LK 1), im Formular ist keine Prüfung angekreuzt. Ist eine zweite Disziplin "
+            "gemeint, bitte von Hand anlegen"), ergebnis.uebersprungen[0])
+        self.assertEqual(len(list_teilnehmer(self.conn)), 1)
 
     def test_mehrere_pruefungen_angekreuzt(self):
         pfad = self._pdf("zwei.pdf", haken=(
@@ -6578,12 +10352,12 @@ class TestAnmeldeformularImport(unittest.TestCase):
             "a.pdf: Fläche LK 3 wird in diesem Termin nicht angeboten - Formular eines anderen "
             "Termins? Bitte mit dem Teilnehmer klären.": "angebotene Prüfung vereinbaren",
             "a.pdf: Hündin und Rüde sind beide angekreuzt": "Geschlecht des Hundes erfragen",
-            "a.pdf: die PDF ist kein SHS-Anmeldeformular (keine passenden Formularfelder)": "Reiter „Ausdrucke/Export“",
+            "a.pdf: die PDF ist kein SHS-Anmeldeformular (keine passenden Formularfelder)": "Ansicht „Ausdrucke“",
             "a.pdf: Datei ist keine lesbare PDF-Datei (x)": "erneut schicken",
             "Zeile 4 (Max Muster): Art „EDX“ ist ungültig – bitte ED oder DK eintragen": "korrigieren",
             "Zeile 5: Nachname/Vorname/Rufname des Hundes fehlt": "fehlende Angabe erfragen",
             "a.pdf: unbekannte Prüfung 'XY' angekreuzt": "Formular eines anderen Termins",
-            "a.pdf: die PDF enthält keine Formularfelder (kein ausfüllbares Anmeldeformular)": "Reiter „Ausdrucke/Export“",
+            "a.pdf: die PDF enthält keine Formularfelder (kein ausfüllbares Anmeldeformular)": "Ansicht „Ausdrucke“",
             "a.pdf: Datei konnte nicht gelesen werden (gesperrt)": "eigenen Ordner speichern",
             "a.pdf: in diesem Termin sind noch keine angebotenen Prüfungen hinterlegt": "Veranstaltungsdaten",
             "Zeile 6 (Max Muster): Geburtsdatum: „31.02.2020“ ist kein gültiges Datum – diesen Tag "
@@ -6798,6 +10572,9 @@ class TestTerminverwaltungPostgres(unittest.TestCase):
         # nicht im search_path steht (in der echten CI gefunden, siehe
         # Fortschritt.md).
         self.conn.execute("DELETE FROM public.termin_registry")
+        # test_am_selben_datum_… springt in der Sequenz vor; ohne Neustart liefe sie auf einer dauerhaft
+        # genutzten Testdatenbank irgendwann über INTEGER hinaus.
+        self.conn.execute("ALTER SEQUENCE IF EXISTS public.termin_registry_id_seq RESTART")
         self.conn.commit()
 
     def test_verbindungsaufbau_wartet_nicht_auf_offene_fremde_transaktion(self):
@@ -6863,6 +10640,18 @@ class TestTerminverwaltungPostgres(unittest.TestCase):
         self.assertEqual(termine[1].verein, "Verein A")
         self.assertEqual(termine[1].anzahl_teilnehmer, 1)
 
+    def test_am_selben_datum_steht_der_zuletzt_hochgeladene_zuerst(self):
+        # Nach dem Namen sortiert stünde termin_9 vor termin_10 (bzw. termin_99 vor termin_100).
+        erster = erstelle_termin_postgres(self.conn)
+        self.conn.execute("SELECT setval('termin_registry_id_seq', ?)", (10 ** len(str(erster.id + 1)) - 2,)).fetchall()
+        alt, neu = erstelle_termin_postgres(self.conn), erstelle_termin_postgres(self.conn)
+        self.assertGreater(len(neu.schema_name), len(alt.schema_name))
+        for termin in (alt, neu):
+            oeffne_termin_postgres(self.conn, termin.schema_name)
+            set_veranstaltung(self.conn, verein="Verein A", datum="2026-10-01")
+        namen = [t.schema_name for t in liste_termine_postgres(self.conn)]
+        self.assertEqual(namen[:2], [neu.schema_name, alt.schema_name])
+
     def test_loeschen_entfernt_nur_den_einen_termin(self):
         a = erstelle_termin_postgres(self.conn)
         oeffne_termin_postgres(self.conn, a.schema_name)
@@ -6883,6 +10672,73 @@ class TestTerminverwaltungPostgres(unittest.TestCase):
         }
         self.assertNotIn(a.schema_name, vorhandene_schemas)
 
+    def test_gleichzeitiges_loeschen_desselben_termins(self):
+        """Zwei Verbindungen löschen denselben Termin: genau eine meldet „gelöscht“, die andere „war schon weg“."""
+        import threading
+
+        termin = erstelle_termin_postgres(self.conn)
+        self.conn.commit()
+        start, ergebnisse = threading.Barrier(2), []
+
+        def loeschen(conn) -> None:
+            start.wait(timeout=5)
+            try:
+                ergebnisse.append(loesche_termin_postgres(conn, termin.schema_name))
+            except Exception as fehler:  # noqa: BLE001 - im Thread merken, unten vergleichen
+                ergebnisse.append(repr(fehler))
+            finally:
+                conn.close()
+
+        threads = [threading.Thread(target=loeschen, args=(verbinde_postgres_server(_POSTGRES_TEST_DSN),)) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertEqual(sorted(ergebnisse, key=str), [False, True])
+        self.assertEqual(liste_termine_postgres(self.conn), [])
+
+    def test_nicht_lesbarer_termin_nimmt_die_uebrigen_nicht_mit(self):
+        """Fehlt einem Termin eine Tabelle, steht er als nicht lesbar in der Liste und lässt sich löschen."""
+        for tabelle in ("ergebnisse", "teilnehmer", "veranstaltung"):
+            with self.subTest(tabelle):
+                kaputt, gut = erstelle_termin_postgres(self.conn), erstelle_termin_postgres(self.conn)
+                self.conn.execute(f"DROP TABLE {kaputt.schema_name}.{tabelle} CASCADE")
+                self.conn.commit()
+                with self.assertLogs(level="ERROR"):
+                    termine = {t.schema_name: t.lesbar for t in liste_termine_postgres(self.conn)}
+                self.assertEqual(termine, {kaputt.schema_name: False, gut.schema_name: True})
+                self.conn.rollback()
+                self.assertTrue(loesche_termin_postgres(self.conn, kaputt.schema_name))
+                self.assertEqual([t.schema_name for t in liste_termine_postgres(self.conn)], [gut.schema_name])
+                loesche_termin_postgres(self.conn, gut.schema_name)
+
+    def test_terminliste_waehrend_ein_termin_geloescht_wird(self):
+        """Die Liste liest einen Termin, den eine andere Verbindung gerade löscht: Er fehlt dann, kein Fehler."""
+        import threading
+
+        weg, bleibt = erstelle_termin_postgres(self.conn), erstelle_termin_postgres(self.conn)
+        self.conn.commit()
+        andere = verbinde_postgres_server(_POSTGRES_TEST_DSN)
+        ergebnisse = []
+        try:
+            andere.execute("DELETE FROM public.termin_registry WHERE schema_name = ?", (weg.schema_name,))
+            andere.execute(f"DROP SCHEMA {weg.schema_name} CASCADE")
+
+            def lesen() -> None:
+                try:
+                    ergebnisse.append([t.schema_name for t in liste_termine_postgres(self.conn)])
+                except Exception as fehler:  # noqa: BLE001
+                    ergebnisse.append(repr(fehler))
+
+            thread = threading.Thread(target=lesen)
+            thread.start()
+            thread.join(timeout=1)  # wartet auf die Sperre der löschenden Verbindung
+            andere.commit()
+            thread.join(timeout=10)
+        finally:
+            andere.close()
+        self.assertEqual(ergebnisse, [[bleibt.schema_name]])
+
     def test_ungueltiger_schema_name_wird_abgelehnt(self):
         # Schützt davor, dass ein Schema-Name jemals ungeprüft in SET search_path/
         # CREATE/DROP SCHEMA landet (siehe _pruefe_schema_name in db.py).
@@ -6892,6 +10748,70 @@ class TestTerminverwaltungPostgres(unittest.TestCase):
             loesche_termin_postgres(self.conn, "termin_1; DROP SCHEMA public CASCADE; --")
         with self.assertRaises(ValueError):
             oeffne_termin_postgres(self.conn, "nicht_erlaubt")
+
+
+class TestContainerAbfragenPostgres(unittest.TestCase):
+    """Die beiden Abfragen der Container-Verwaltung mit dem echten psql: Ob sie samt Schlusszeilen stimmen, zeigt nur eine echte Datenbank."""
+
+    def setUp(self):
+        if not _POSTGRES_TEST_DSN or psycopg2 is None:
+            self.skipTest("SHS_TEST_POSTGRES_DSN nicht gesetzt oder psycopg2 fehlt (läuft in der CI)")
+        if shutil.which("psql") is None:
+            if os.environ.get("GITHUB_ACTIONS"):
+                self.fail("psql fehlt in der CI, die Abfragen der Container-Verwaltung blieben ungeprüft")
+            self.skipTest("psql nicht im PATH")
+        self.conn = verbinde_postgres_server(_POSTGRES_TEST_DSN)
+        self.addCleanup(self.conn.close)
+        TestTerminverwaltungPostgres._registry_leeren(self)
+        self.addCleanup(TestTerminverwaltungPostgres._registry_leeren, self)
+        self.verwaltung = container_verwaltung.Verwaltung.__new__(container_verwaltung.Verwaltung)
+        self.verwaltung.podman = SimpleNamespace(lauf=self._lauf)
+
+    def _lauf(self, *args, eingabe, **_k):
+        """Wie im Container, nur ohne „podman exec -i <id>“ und mit der Testdatenbank statt „-U shs -d shs“."""
+        self.assertEqual((args[:4], args[-4::2]), (("exec", "-i", "cid", "psql"), ("-U", "-d")))
+        r = subprocess.run([*args[3:-4], "-d", _POSTGRES_TEST_DSN], input=eingabe, capture_output=True, timeout=30,
+                           env={**os.environ, "PGCLIENTENCODING": "UTF8"})
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        self.zeilen = [json.loads(z) for z in r.stdout.decode("utf-8").split("\n") if z.startswith("{")]
+        return SimpleNamespace(text=r.stdout.decode("utf-8"))
+
+    def _lesen(self):
+        self.conn.commit()
+        stand, eintragungen = self.verwaltung._datenbank_lesen("cid"), self.verwaltung._eintragungen_lesen("cid")
+        self.assertIs(container_verwaltung.passende_eintragungen(stand, eintragungen), eintragungen)
+        self.assertEqual(self.zeilen[-1], {"ende": len(eintragungen)})
+        return stand[1], eintragungen
+
+    def test_mit_schlusszeilen(self):
+        self.assertEqual(self._lesen(), ([], {}))
+        namen = []
+        for verein in ("Prüf 'Verein'\n%1$I", "Ohne Starter", "Ältere Web-Version"):
+            namen.append(erstelle_termin_postgres(self.conn).schema_name)
+            oeffne_termin_postgres(self.conn, namen[-1])
+            set_veranstaltung(self.conn, verein=verein, datum="2026-11-14")
+            if verein != "Ohne Starter":
+                erster, _zweiter = [add_teilnehmer(self.conn, NeuerTeilnehmer(
+                    nachname=n, vorname="Ina", rufname_hund="Rex", art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=nr))
+                    for nr, n in enumerate(("Müster", "Zweit"), 1)]
+                eintragen_ergebnis(self.conn, erster, "Trümmerfeld", 40, 20)
+        self.conn.execute(f"DROP TABLE IF EXISTS {namen[2]}.web_aenderungen")
+        termine, eintragungen = self._lesen()
+        self.assertEqual([(t.schema, t.ergebnisse, t.web_aenderungen < 0) for t in termine],
+                         [(namen[0], 1, False), (namen[1], 0, False), (namen[2], 1, True)])
+        self.assertEqual((list(eintragungen), eintragungen[namen[1]]), (namen, []))
+        for schema in (namen[0], namen[2]):
+            self.assertEqual((eintragungen[schema][0].nachname, eintragungen[schema][0].ergebnis["suche_truemmerfeld"]), ("Müster", 40))
+        self.assertEqual({z["schema"]: z["anzahl"] for z in self.zeilen if "anzahl" in z}, {s: len(e) for s, e in eintragungen.items()})
+
+    def test_noch_ohne_termin_tabelle(self):
+        self.conn.execute("ALTER TABLE public.termin_registry RENAME TO termin_registry_weg")
+        try:
+            self.assertEqual(self._lesen(), ([], {}))
+        finally:
+            self.conn.rollback()
+            self.conn.execute("ALTER TABLE public.termin_registry_weg RENAME TO termin_registry")
+            self.conn.commit()
 
 
 class TestBenutzerkontenPostgres(unittest.TestCase):
@@ -6998,6 +10918,24 @@ class TestBenutzerkontenPostgres(unittest.TestCase):
         benutzer_anlegen(self.conn, "helfer", "helferpasswort")
         benutzer_loeschen(self.conn, "helfer")
         self.assertIsNone(pruefe_login(self.conn, "helfer", "helferpasswort"))
+
+    def test_admin_passwort_setzen_nur_fuer_vorhandene_administratoren(self):
+        admin_einrichten(self.conn, "chef", "sicheres_passwort")
+        benutzer_anlegen(self.conn, "zweiter", "zweites_passwort", ist_admin=True)
+        benutzer_anlegen(self.conn, "helfer", "helferpasswort")
+        vorher = benutzer_stand(self.conn, "chef")["kennung"]
+        self.assertTrue(admin_passwort_setzen(self.conn, "chef", "neues_passwort"))
+        self.assertIsNone(pruefe_login(self.conn, "chef", "sicheres_passwort"))
+        self.assertTrue(pruefe_login(self.conn, "chef", "neues_passwort")["ist_admin"])
+        self.assertNotEqual(benutzer_stand(self.conn, "chef")["kennung"], vorher)
+        for name in ("helfer", "gibtsnicht", "chef' OR '1'='1", ""):
+            self.assertFalse(admin_passwort_setzen(self.conn, name, "neues_passwort"), name)
+        with self.assertRaises(ValueError):
+            admin_passwort_setzen(self.conn, "chef", "zu_kurz")
+        self.assertEqual({b["benutzername"]: b["ist_admin"] for b in liste_benutzer(self.conn)},
+                         {"chef": True, "zweiter": True, "helfer": False})
+        for name, passwort in (("zweiter", "zweites_passwort"), ("helfer", "helferpasswort"), ("chef", "neues_passwort")):
+            self.assertIsNotNone(pruefe_login(self.conn, name, passwort), name)
 
     def test_letzter_admin_kann_nicht_geloescht_werden(self):
         admin_einrichten(self.conn, "chef", "sicheres_passwort")
@@ -7150,6 +11088,136 @@ class TestTerminSyncPostgres(unittest.TestCase):
         self.assertEqual(ergebnis["suche_truemmerfeld"], 48)
         self.assertEqual(ergebnis["anzeige_truemmerfeld"], 28)
 
+    def test_kennung_des_hochladens_steht_beim_termin(self):
+        add_teilnehmer(self.sqlite_conn, NeuerTeilnehmer("A", "Anna", "Rex", "DK", 1, startnummer=1))
+        mit = exportiere_termin_nach_postgres(self.sqlite_conn, self.conn, "0a" * 32)
+        ohne = exportiere_termin_nach_postgres(self.sqlite_conn, self.conn)
+        self.assertEqual([mit.upload_kennung, ohne.upload_kennung], ["0a" * 32, None])
+        self.assertEqual({t.schema_name: t.upload_kennung for t in liste_termine_postgres(self.conn)},
+                         {mit.schema_name: "0a" * 32, ohne.schema_name: None})
+
+    def test_registry_einer_aelteren_version_bekommt_die_spalte(self):
+        termin = exportiere_termin_nach_postgres(self.sqlite_conn, self.conn)
+        self.conn.execute("ALTER TABLE public.termin_registry DROP COLUMN upload_kennung")
+        self.conn.commit()
+        with closing(verbinde_postgres_server(_POSTGRES_TEST_DSN)) as neu:
+            self.assertEqual([(t.schema_name, t.upload_kennung) for t in liste_termine_postgres(neu)], [(termin.schema_name, None)])
+
+    def test_letzte_aenderung_zaehlt_nach_dem_veroeffentlichen(self):
+        """Wie sync_termin.py: Der hochgeladene Stand wird zur Basis, mit den Datentypen von PostgreSQL."""
+        ids = [add_teilnehmer(self.sqlite_conn, NeuerTeilnehmer(
+            nachname=n, vorname="Anna", rufname_hund="Rex", art="DK", stufe=1, startnummer=i)) for i, n in enumerate("AB", start=1)]
+        eintragen_ergebnis(self.sqlite_conn, ids[0], "Trümmerfeld", 40, 20)
+        setze_notiz(self.sqlite_conn, ids[0], "Trümmerfeld", "vorher")
+        termin = exportiere_termin_nach_postgres(self.sqlite_conn, self.conn)
+        db.basis_nach_export(self.sqlite_conn, self.conn, termin)
+        kennung = db.termin_kennung(termin)
+        self.assertEqual({k: len(z) for k, z in db.basis_lesen(self.sqlite_conn).items()}, {kennung: 2})
+        self.assertEqual(db.uploads_lesen(self.sqlite_conn), [])
+        bericht = importiere_ergebnisse_aus_postgres(self.conn, termin.schema_name, self.sqlite_conn)
+        self.assertEqual((bericht.abschnitte(), bericht.unveraendert), ([], 2))
+        self.assertTrue(db.basis_unberuehrt(db.basis_lesen(self.sqlite_conn)[kennung], ergebnisse_je_teilnehmer(self.conn).values()))
+        setze_ergebnis_status(self.sqlite_conn, ids[0], True, False)
+        setze_notiz(self.sqlite_conn, ids[0], "Trümmerfeld", "vom PC")
+        web_ids = {t["nachname"]: t["id"] for t in list_teilnehmer(self.conn)}
+        eintragen_ergebnis(self.conn, web_ids["A"], "Trümmerfeld", 47, 36)
+        setze_ergebnis_status(self.conn, web_ids["B"], False, True)
+        bericht = importiere_ergebnisse_aus_postgres(self.conn, termin.schema_name, self.sqlite_conn)
+        a, b = (get_ergebnis(self.sqlite_conn, i) for i in ids)
+        self.assertEqual((a["suche_truemmerfeld"], a["disqualifiziert"], a["notiz_truemmerfeld"], b["abbruch"]), (47, 1, "vom PC", 1))
+        self.assertEqual((len(bericht.bleibt), bericht.beide_geaendert), (2, []))
+
+    def test_geprueftes_loeschen_mit_richter_dazwischen(self):
+        """Zweite Verbindung als Richter: gespeichert vor der Prüfung, mitten im Speichern, danach nichts mehr."""
+        add_teilnehmer(self.sqlite_conn, NeuerTeilnehmer(
+            nachname="Muster", vorname="Anna", rufname_hund="Rex", art="DK", stufe=1, startnummer=1))
+        schema = exportiere_termin_nach_postgres(self.sqlite_conn, self.conn).schema_name
+        bleibt = exportiere_termin_nach_postgres(self.sqlite_conn, self.conn).schema_name
+        richter = verbinde_postgres_server(_POSTGRES_TEST_DSN)
+        self.addCleanup(richter.close)
+        oeffne_termin_postgres(richter, schema)
+        tid = list_teilnehmer(richter)[0]["id"]
+        richter.commit()
+
+        def stand(conn):
+            return repr(sorted((k, sorted(v.items(), key=str)) for k, v in ergebnisse_je_teilnehmer(conn).items()))
+
+        oeffne_termin_postgres(self.conn, schema)
+        self.conn.commit()
+        lesestand_festhalten(self.conn)
+        geholt = stand(self.conn)
+        eintragen_ergebnis(richter, tid, "Trümmerfeld", 40, 20)
+        self.assertEqual(stand(self.conn), geholt)  # der festgehaltene Stand ändert sich beim Lesen nicht
+        self.assertEqual(loesche_termin_wenn_unveraendert(self.conn, schema, geholt, stand), "geaendert")
+        oeffne_termin_postgres(self.conn, schema)
+        self.conn.commit()
+        geholt = stand(self.conn)
+        eintragen_ergebnis(richter, tid, "Trümmerfeld", 47, 36, commit=False)
+        self.assertEqual(loesche_termin_wenn_unveraendert(self.conn, schema, geholt, stand), "belegt")
+        richter.commit()  # der Richter kommt durch
+        self.assertEqual(get_ergebnis(richter, tid)["suche_truemmerfeld"], 47)
+        richter.commit()
+        self.assertEqual(loesche_termin_wenn_unveraendert(self.conn, schema, geholt, stand), "geaendert")
+        oeffne_termin_postgres(self.conn, schema)
+        self.conn.commit()
+        geholt = stand(self.conn)
+        self.assertEqual(loesche_termin_wenn_unveraendert(self.conn, schema, geholt, stand), "geloescht")
+        self.assertEqual([t.schema_name for t in liste_termine_postgres(self.conn)], [bleibt])
+        self.assertEqual(loesche_termin_wenn_unveraendert(self.conn, schema, geholt, stand), "weg")
+
+
+class TestGeprueftesLoeschen(unittest.TestCase):
+    """loesche_termin_wenn_unveraendert ohne PostgreSQL: Reihenfolge der Anweisungen, kein commit() zwischen Sperre und
+    Löschen, bei jedem Fehler rollback()."""
+
+    class _Verbindung:
+        def __init__(self, fehler_bei=None, code=None, registriert=True):
+            self.ablauf, self.fehler_bei, self.code, self.registriert = [], fehler_bei, code, registriert
+
+        def execute(self, sql, params=()):
+            self.ablauf.append(sql)
+            if self.fehler_bei and self.fehler_bei in sql:
+                fehler = RuntimeError("Datenbankfehler")
+                fehler.pgcode = self.code
+                raise fehler
+            zeilen = [{"schema_name": "termin_3"}] if self.registriert and "termin_registry" in sql else []
+            return type("Cursor", (), {"fetchall": lambda _s: zeilen, "fetchone": lambda _s: zeilen[0] if zeilen else None})()
+
+        def commit(self):
+            self.ablauf.append("COMMIT")
+
+        def rollback(self):
+            self.ablauf.append("ROLLBACK")
+
+    def _loeschen(self, conn, stand="a"):
+        return loesche_termin_wenn_unveraendert(conn, "termin_3", "a", lambda c: c.ablauf.append("PRÜFEN") or stand)
+
+    def test_eine_transaktion(self):
+        conn = self._Verbindung()
+        self.assertEqual(self._loeschen(conn), "geloescht")
+        ablauf = conn.ablauf
+        stellen = [next(i for i, z in enumerate(ablauf) if teil in z.replace("READ COMMITTED", "")) for teil in (
+            "ROLLBACK", "FOR UPDATE", "ACCESS EXCLUSIVE", "PRÜFEN", "DELETE FROM termin_registry", "DROP SCHEMA", "COMMIT")]
+        self.assertEqual(stellen, sorted(stellen))
+        self.assertEqual((ablauf.count("COMMIT"), ablauf.count("ROLLBACK"), ablauf[-1]), (1, 1, "COMMIT"))
+        self.assertEqual(ablauf[:2], ["ROLLBACK", "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"])  # nur zu Beginn erlaubt
+
+    def test_nichts_geloescht(self):
+        for conn, stand, erwartet in (
+                (self._Verbindung(), "b", "geaendert"), (self._Verbindung(registriert=False), "a", "weg"),
+                (self._Verbindung("LOCK TABLE", "55P03"), "a", "belegt"), (self._Verbindung("DROP SCHEMA", "40P01"), "a", "belegt"),
+                (self._Verbindung("DROP SCHEMA", "XX000"), "a", RuntimeError)):
+            with self.subTest(erwartet=erwartet, bei=conn.fehler_bei):
+                if erwartet is RuntimeError:
+                    self.assertRaises(RuntimeError, self._loeschen, conn, stand)
+                else:
+                    self.assertEqual(self._loeschen(conn, stand), erwartet)
+                self.assertNotIn("COMMIT", conn.ablauf)
+                self.assertEqual(conn.ablauf[-1], "ROLLBACK")
+
+    def test_nur_termin_schemas(self):
+        self.assertRaises(ValueError, loesche_termin_wenn_unveraendert, self._Verbindung(), "public", "a", lambda c: "a")
+
 
 class TestDemoDaten(unittest.TestCase):
     """Die erfundenen Daten der Demoprüfung (demo_daten.py) müssen zur Datenschicht passen
@@ -7231,7 +11299,7 @@ class TestDemoDaten(unittest.TestCase):
         noten = {name: je_id[tid].wertnote.abkuerzung for name, tid in self.ids.items()}
         self.assertEqual(noten, {
             "Albers": "V", "Brandt": "V", "Claasen": "G", "Dietrich": "SG", "Ehlers": "nB",
-            "Fischer": "DISQ", "Gerdes": "SG", "Hansen": "G", "Iversen Trümmerfeld": "DISQ",
+            "Fischer": "DISQ", "Fischer Fiete": "DISQ", "Gerdes": "SG", "Hansen": "G", "Iversen Trümmerfeld": "DISQ",
             "Iversen Flächensuche": "DISQ", "Jansen": "SG", "Kramer": "SG", "Lorenz": "ABBR",
         })
         platz = {name: je_id[tid].platzierung for name, tid in self.ids.items()}

@@ -50,19 +50,27 @@ Anfragen in die Quere kommt.
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import os
+import re
 import secrets
 import sqlite3
 import tempfile
 import time
 import threading
 from datetime import date, datetime, timedelta, timezone
+from contextlib import suppress
 from functools import wraps
+from collections.abc import Collection
+from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from flask import Blueprint, Flask, abort, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from markupsafe import Markup
+from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
@@ -151,12 +159,16 @@ def _csrf_pruefen():
         # Muss VOR dem ersten Zugriff auf request.form stehen (der Zugriff darunter parst).
         request.max_form_parts = _TABELLE_MAX_FORMULARFELDER
         request.max_form_memory_size = _TABELLE_MAX_FORMULARBYTES
+    if not session.get("benutzername") and (request.content_length or 0) > _EINGABEN_MAX_BYTES:
+        g.formular_veraltet = True
+        abort(403)
     erwartet = session.get("csrf_token")
     erhalten = request.form.get("csrf_token", "")
     # Auf Bytes vergleichen (Codeprüfung 22.09.): compare_digest wirft bei str mit
     # Nicht-ASCII-Zeichen einen TypeError - ein manipuliertes Token hätte sonst einen 500
     # statt eines sauberen 403 ausgelöst.
     if not erwartet or not secrets.compare_digest(erwartet.encode("utf-8"), erhalten.encode("utf-8")):
+        g.formular_veraltet = True  # nur für den Text der Fehlerseite (_fehlerseite)
         abort(403)
 
 
@@ -418,6 +430,153 @@ def _admin_erforderlich(view):
     return wrapper
 
 
+# --- Formulare zu einem Termin --------------------------------------------------------------------
+#
+# Eine neue Ansicht mit _termin_erforderlich und eigenem Formular braucht darin das versteckte Feld
+# `termin` (_termin_kontext), sonst nimmt _termin_erforderlich das Formular nicht an.
+
+_TERMIN_FELD = "termin"
+_TERMIN_WECHSELN = "termin_wechseln"
+_NICHT_GEOEFFNET = "termin_nicht_geoeffnet"  # Sitzung: Termin, dessen Öffnen eben gescheitert ist
+_TERMIN_GEWECHSELT_TEXT = (
+    "Der Termin wurde gewechselt. Es ist noch nichts gespeichert: Bitte prüfe deine Eingaben und speichere sie.")
+# Neutral: Auf einer offen gebliebenen Seite kann sich auch jemand anderes anmelden.
+_EINGABEN_ZURUECK_TEXT = (
+    "Die Eingaben von vor der Anmeldung stehen wieder da. Es ist noch nichts gespeichert: Bitte prüfe sie und speichere sie.")
+
+
+def _termin_setzen(schema_name: str | None) -> None:
+    """Wählt einen Termin (None: keinen). Bei einem anderen als bisher gilt die Disziplinwahl nicht weiter."""
+    if session.get("schema_name") != schema_name:
+        session.pop(_WAHL_SCHLUESSEL, None)
+    if schema_name is None:
+        session.pop("schema_name", None)
+    else:
+        session["schema_name"] = schema_name
+
+
+@app.context_processor
+def _termin_kontext():
+    return {"termin_feld": session.get("schema_name") or ""}
+
+
+def _termin_abweichung(conn):
+    """Hinweisseite zu einem nicht angenommenen Formular: Gibt es seinen Termin
+    noch, zeigt ein Knopf die Eingaben dort wieder an."""
+    termine = {t.schema_name: t for t in db.liste_termine_postgres(conn) if t.lesbar}
+    return render_template(
+        "termin_abweichung.html",
+        formular_termin=termine.get(request.form.get(_TERMIN_FELD, "")),
+        gewaehlter_termin=termine.get(session.get("schema_name") or ""),
+        ziel_url=request.script_root + request.full_path, felder=_felder_weiterreichen(request.form),
+    ), 409
+
+
+def _felder_weiterreichen(form) -> list[tuple[str, str]]:
+    """Die Eingaben eines Formulars für versteckte Felder - ohne Token und ohne die Felder der
+    Bestätigungsseiten, die nur für eine Anfrage gelten."""
+    return [(name, wert) for name, wert in form.items(multi=True)
+            if name not in ("csrf_token", _TERMIN_WECHSELN, _DQ_BESTAETIGT, _DQ_KENNUNG, _DQ_ABBRECHEN)
+            and not name.startswith((_DQ_UMFANG, _DQ_ENDE))]
+
+
+def _nur_anzeigen_text() -> str | None:
+    """Hinweistext, wenn das Formular nur mit seinen Eingaben wieder angezeigt und nichts gespeichert werden soll
+    („Abbrechen“ auf der Bestätigungsseite, Rückkehr zum Termin des Formulars, g.dq_nur_anzeigen), sonst None."""
+    if _TERMIN_WECHSELN in request.form:
+        return _EINGABEN_ZURUECK_TEXT if request.form[_TERMIN_WECHSELN] == "anmeldung" else _TERMIN_GEWECHSELT_TEXT
+    if _DQ_ABBRECHEN in request.form:
+        return _DQ_ABGEBROCHEN_TEXT
+    return g.get("dq_nur_anzeigen")
+
+
+class _SeiteVerbraucht(Exception):
+    """Die Bestätigungsseite gilt nicht mehr; es ist nichts gespeichert (siehe _bestaetigung_ausfuehren)."""
+
+
+class _EineTransaktion:
+    """Verbindung für das Absenden einer Bestätigungsseite: commit() der Datenfunktionen wirkt erst mit
+    abschliessen(). `geschrieben` sagt, ob seit dem letzten Zurücknehmen etwas geschrieben wurde."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.geschrieben = self.zurueckgenommen = False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def execute(self, sql, params=()):
+        if not sql.lstrip().upper().startswith("SELECT"):
+            self.geschrieben = True
+        return self._conn.execute(sql, params)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        self._conn.rollback()
+        self.geschrieben, self.zurueckgenommen = False, True
+
+    def ergebnisse_sperren(self):
+        """db.ergebnisse_sperren für die umhüllte Verbindung: Die Hülle selbst erkennt es nicht als PostgreSQL."""
+        db.ergebnisse_sperren(self._conn)
+
+    def beanspruchen(self) -> bool:
+        """Verbraucht die Kennung des Formulars; mit allem Weiteren gespeichert oder zurückgenommen."""
+        self.zurueckgenommen = False
+        return _dq_kennung_verbrauchen(self._conn)
+
+    def abschliessen(self):
+        if self.zurueckgenommen:
+            raise RuntimeError("Speichern unvollständig: Eine Datenfunktion hat die Transaktion zurückgenommen.")
+        self._conn.commit()
+
+
+def _ist_bestaetigungsseite() -> bool:
+    form = request.form
+    return request.method == "POST" and _TERMIN_WECHSELN not in form and (
+        _DQ_KENNUNG in form or _DQ_BESTAETIGT in form)
+
+
+def _bestaetigung_ausfuehren(conn, ansicht):
+    """Führt `ansicht(conn)` für eine abgeschickte Bestätigungsseite aus: einmal in einer
+    Transaktion mit dem Verbrauch ihrer Kennung. Gilt sie nicht (mehr), wird nichts gespeichert: Wäre auch nichts
+    zu ändern, antwortet die Ansicht wie sonst; sonst fragt sie neu oder zeigt die Eingaben mit einem Hinweis."""
+    sitzung = dict(session)
+
+    def zuruecknehmen():
+        transaktion.rollback()
+        session.clear()
+        session.update(sitzung)
+
+    transaktion = _EineTransaktion(conn)
+    try:
+        if transaktion.beanspruchen():
+            g.dq_seite_gilt = True
+            try:
+                antwort = app.make_response(ansicht(transaktion))
+                transaktion.abschliessen()
+                return antwort
+            except _SeiteVerbraucht:
+                zuruecknehmen()
+                db.oeffne_termin_postgres(conn, session["schema_name"])
+        g.dq_seite_gilt = False
+        antwort = app.make_response(ansicht(transaktion))
+        if _DQ_ABBRECHEN in request.form or g.get("dq_gefragt") or (
+                antwort.status_code == 302 and not transaktion.geschrieben):
+            conn.rollback()
+            return antwort
+        zuruecknehmen()
+        db.oeffne_termin_postgres(conn, session["schema_name"])
+        g.dq_nur_anzeigen = _DQ_ERNEUT_TEXT
+        antwort = app.make_response(ansicht(transaktion))
+        conn.rollback()
+        return antwort
+    except BaseException:
+        zuruecknehmen()
+        raise
+
+
 def _termin_erforderlich(view):
     """Decorator für alle Ansichten, die zusätzlich zum Login (siehe _login_erforderlich)
     einen ausgewählten Termin voraussetzen (siehe termin_waehlen() unten) - wechselt die
@@ -430,23 +589,51 @@ def _termin_erforderlich(view):
     db.oeffne_termin_postgres() (Schema existiert nicht mehr) bisher mit einer
     unbehandelten Exception (rohe 500-Fehlerseite) statt einer sauberen Weiterleitung -
     deshalb jetzt in try/except, das die veraltete Session-Auswahl entfernt und zur
-    Terminauswahl zurückschickt."""
+    Terminauswahl zurückschickt (ein abgeschicktes Formular bekommt stattdessen die Meldung,
+    dass nichts gespeichert wurde)."""
     @wraps(view)
     def wrapper(*args, **kwargs):
         ok, antwort = _aktueller_benutzer_oder_redirect()
         if not ok:
             return antwort
         schema_name = session.get("schema_name")
-        if not schema_name:
-            return redirect(url_for("termin_waehlen"))
         conn = _postgres_verbindung()
+        if request.method == "POST":
+            formular_termin = request.form.get(_TERMIN_FELD, "")
+            if formular_termin != schema_name and _TERMIN_WECHSELN in request.form and formular_termin in {
+                    t.schema_name for t in db.liste_termine_postgres(conn) if t.lesbar}:
+                # Bewusst gewählt (Knopf auf der Hinweisseite); die Ansicht zeigt nur an (_nur_anzeigen_text).
+                schema_name = formular_termin
+                _termin_setzen(schema_name)
+            if not schema_name or formular_termin != schema_name:
+                return _termin_abweichung(conn)
+        elif not schema_name:
+            return redirect(url_for("termin_waehlen"))
         try:
             db.oeffne_termin_postgres(conn, schema_name)
         except Exception:
-            session.pop("schema_name", None)
+            app.logger.exception("Termin %s lässt sich nicht öffnen", schema_name)
+            _termin_setzen(None)
+            session[_NICHT_GEOEFFNET] = schema_name  # sonst schickte termin_waehlen gleich wieder hierher
+            if request.method == "POST":
+                conn.rollback()
+                return _termin_abweichung(conn)
             return redirect(url_for("termin_waehlen"))
-        return view(conn, *args, **kwargs)
+        try:
+            if _ist_bestaetigungsseite():
+                return _bestaetigung_ausfuehren(conn, lambda c: view(c, *args, **kwargs))
+            return view(conn, *args, **kwargs)
+        except _DqAbweichung:
+            # Andere haben bei jedem Versuch dazwischen gespeichert (_dq_speichern): das Formular mit den
+            # Eingaben und einem Hinweis zeigen, gespeichert ist nichts.
+            conn.rollback()
+            db.oeffne_termin_postgres(conn, schema_name)
+            g.dq_nur_anzeigen = _DQ_GLEICHZEITIG_TEXT
+            return view(conn, *args, **kwargs)
     return wrapper
+
+
+_BENUTZERNAME_ANZEIGE_MAX = 80  # so viel des getippten Namens steht nach einem Fehler wieder im Feld
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -489,7 +676,8 @@ def login():
                     session["konto_kennung"] = konto["kennung"] if konto else None
                     return redirect(url_for("termin_waehlen"))
                 return redirect(url_for("login"))
-        return render_template("ersteinrichtung.html", fehler=fehler, code_nicht_konfiguriert=False)
+        return render_template("ersteinrichtung.html", fehler=fehler, code_nicht_konfiguriert=False,
+                               benutzername=request.form.get("benutzername", "")[:_BENUTZERNAME_ANZEIGE_MAX])
 
     # UX-Test Web 19.11.2026 (A2): Wer schon angemeldet ist, bekommt auf „/“ nicht wieder das
     # Anmeldeformular, sondern landet dort, wohin auch die Anmeldung führt (mit gewähltem Termin
@@ -503,17 +691,26 @@ def login():
     if request.method == "POST":
         benutzername = request.form.get("benutzername", "")
         passwort = request.form.get("passwort", "")
+        eingaben = _eingaben_auspacken(request.form.get(_EINGABEN_FELD, ""))
         konto = db.pruefe_login(conn, benutzername, passwort)
         if konto:
             session.clear()
             session["benutzername"] = konto["benutzername"]
             session["ist_admin"] = konto["ist_admin"]
             session["konto_kennung"] = konto["kennung"]
+            if eingaben is not None:
+                return _eingaben_zurueck(conn, eingaben, _tabellen_filter(request.form, _FILTER_FELD))
             return redirect(url_for("termin_waehlen"))
         fehler = "Benutzername oder Passwort falsch. Bitte erneut versuchen."
+        # Der eben getippte Name bleibt stehen, egal ob es ihn gibt; die Meldung ist in beiden Fällen dieselbe.
+        if eingaben is not None:
+            return _anmeldeseite_mit_eingaben(
+                request.form[_EINGABEN_FELD], _eingaben_ausgepackt(eingaben).werte,
+                _tabellen_filter(request.form, _FILTER_FELD), fehler, benutzername[:_BENUTZERNAME_ANZEIGE_MAX])
     # UX-Test Web 12/2026 (W23): Bestätigung nach dem Abmelden (?abgemeldet=1, fester Text).
     abgemeldet = request.method == "GET" and request.args.get("abgemeldet") == "1"
-    return render_template("login.html", fehler=fehler, abgemeldet=abgemeldet)
+    return render_template("login.html", fehler=fehler, abgemeldet=abgemeldet,
+                           benutzername=request.form.get("benutzername", "")[:_BENUTZERNAME_ANZEIGE_MAX])
 
 
 # S-6: Abmelden nur per POST (mit CSRF-Token, siehe _csrf_pruefen) - per GET hätte eine
@@ -568,8 +765,8 @@ def _pruefe_benutzername_und_passwort(
     login()/admin_benutzer_anlegen() unten). Liefert einen Fehlertext oder None."""
     if not benutzername:
         return "Bitte einen Benutzernamen eingeben."
-    if len(passwort) < 8:
-        return "Das Passwort muss mindestens 8 Zeichen lang sein."
+    if len(passwort) < db.PASSWORT_MINDESTLAENGE:
+        return f"Das Passwort muss mindestens {db.PASSWORT_MINDESTLAENGE} Zeichen lang sein."
     if passwort_wiederholung is not None and passwort != passwort_wiederholung:
         return "Die beiden Passwörter stimmen nicht überein."
     return None
@@ -582,28 +779,31 @@ def termin_waehlen():
     (siehe Modul-Docstring oben - Konten sind global, ein Termin-Schema entsteht dagegen
     weiterhin über sync_termin.py export). Bei genau einem offenen Termin wird die Auswahl
     automatisch übersprungen (bequem am Prüfungstag, wenn ohnehin nur eine Prüfung
-    läuft)."""
+    läuft) - außer er ließ sich eben nicht öffnen: Dann steht er mit einer Meldung in der Auswahl."""
     conn = _postgres_verbindung()
     # liste_termine_postgres() setzt den search_path selbst zuerst auf "public" zurück
     # (siehe dortiger Kommentar in db.py) - unabhängig davon, ob diese Verbindung vorher
     # schon per oeffne_termin_postgres() auf ein Termin-Schema gewechselt hatte.
-    termine = db.liste_termine_postgres(conn)
+    termine = [t for t in db.liste_termine_postgres(conn) if t.lesbar]
+
+    schema_nicht_geoeffnet = session.pop(_NICHT_GEOEFFNET, None)
 
     if request.method == "POST":
         schema_name = request.form.get("schema_name", "")
         if schema_name not in {t.schema_name for t in termine}:
             abort(400)
-        session["schema_name"] = schema_name
+        _termin_setzen(schema_name)
         return redirect(url_for("teilnehmerliste"))
 
-    if len(termine) == 1:
+    nicht_geoeffnet = next((t for t in termine if t.schema_name == schema_nicht_geoeffnet), None)
+    if len(termine) == 1 and nicht_geoeffnet is None:
         # W25 (UX-Test Web 12/2026): kam der Aufruf über „Termin wechseln“ (schon dieser Termin gewählt),
         # sagt die Liste, warum es keine Auswahl gibt; nach der Anmeldung nicht.
         schon_gewaehlt = session.get("schema_name") == termine[0].schema_name
-        session["schema_name"] = termine[0].schema_name
+        _termin_setzen(termine[0].schema_name)
         return redirect(url_for("teilnehmerliste", **({"termin": "einzig"} if schon_gewaehlt else {})))
 
-    return render_template("termin_waehlen.html", termine=termine)
+    return render_template("termin_waehlen.html", termine=termine, nicht_geoeffnet=nicht_geoeffnet)
 
 
 @app.route("/admin/benutzer", methods=["GET", "POST"])
@@ -647,24 +847,91 @@ def admin_benutzer():
     gespeichert = {b["benutzername"].lower(): b["benutzername"] for b in benutzer}
     if angelegt and angelegt.lower() in gespeichert:
         meldung = f"Benutzer „{gespeichert[angelegt.lower()]}“ wurde angelegt."
-    return render_template("admin_benutzer.html", benutzer=benutzer, fehler=fehler, meldung=meldung)
+    if request.method == "GET":
+        text, ist_fehler = _loeschmeldung_holen(_LOESCHMELDUNG_BENUTZER)
+        if ist_fehler:
+            fehler = text
+        else:
+            meldung = text or meldung
+    return render_template("admin_benutzer.html", benutzer=benutzer, fehler=fehler, meldung=meldung,
+                           benutzername=request.form.get("benutzername", "")[:_BENUTZERNAME_ANZEIGE_MAX],
+                           rolle=request.form.get("rolle", ""), nochmal=request.method == "POST")
 
 
-@app.route("/admin/benutzer/<benutzername>/loeschen", methods=["POST"])
+# --- Löschen von Terminen und Benutzern nur nach Bestätigung (UX-Test Web 25.12.2026) ----------------------
+#
+# Vorher löschte schon der erste Tipp. Jetzt zeigt ein POST ohne das Feld `bestaetigt` nur die Bestätigungsseite
+# (templates/loeschen_bestaetigen.html, ohne JavaScript); erst deren Knopf „Endgültig löschen“ schickt es mit. Beide
+# Schritte laufen über dieselbe Route und damit durch dieselben Prüfungen (Administrator, CSRF-Token, bekannter Termin).
+# Die Rückfrage gilt nur für das, was sie zeigt: Das Feld `stand` trägt dessen Prüfwert mit; passt er beim Bestätigen
+# nicht mehr (oder fehlt er), wird neu gefragt statt gelöscht.
+
+_LOESCHEN_BESTAETIGT = "bestaetigt"
+_LOESCHEN_STAND = "stand"
+#: Rückmeldung je Seite: Eine Meldung zu einem Konto darf nicht auf „Termine verwalten“ erscheinen und umgekehrt.
+_LOESCHMELDUNG_TERMIN = "loeschmeldung_termin"
+_LOESCHMELDUNG_BENUTZER = "loeschmeldung_benutzer"
+
+
+def _loeschen_bestaetigt() -> bool:
+    return request.form.get(_LOESCHEN_BESTAETIGT) == "1"
+
+
+def _loeschen_pruefwert(*angaben) -> str:
+    """Prüfwert der Angaben, auf die sich eine Rückfrage bezieht (Feld `stand`)."""
+    return hashlib.sha256(json.dumps(angaben, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _loeschmeldung_merken(schluessel: str, text: str, fehler: bool = False) -> None:
+    """Merkt die Rückmeldung für die nächste Seite in der Sitzung: Der gelöschte Eintrag steht nicht mehr in der
+    Datenbank, und Text aus der Adresse zeigt die Seite nie an."""
+    session[schluessel] = [text, fehler]
+
+
+def _loeschmeldung_holen(schluessel: str) -> tuple[str | None, bool]:
+    """(Text, Fehler?) der gemerkten Rückmeldung, einmalig."""
+    text, fehler = session.pop(schluessel, None) or (None, False)
+    return text, fehler
+
+
+def _gekuerzt(text: str, hoechstens: int) -> str:
+    """Für Rückmeldungen in der Sitzung: Ihr Cookie darf nicht zu groß werden, sonst verwirft ihn der Browser."""
+    return text if len(text) <= hoechstens else text[:hoechstens - 1] + "…"
+
+
+@app.route("/admin/benutzer/loeschen", methods=["POST"])
 @_admin_erforderlich
-def admin_benutzer_loeschen(benutzername):
+def admin_benutzer_loeschen():
     conn = _postgres_verbindung()
-    try:
-        db.benutzer_loeschen(conn, benutzername)
-    except ValueError:
-        # Letzter verbleibender Administrator (siehe db.benutzer_loeschen) - ohne eigene
-        # Fehleranzeige an dieser Stelle (kein Formular, nur ein Löschen-Knopf in
-        # admin_benutzer.html): einfach zur Liste zurück, dort bleibt das Konto dann
-        # sichtbar unverändert stehen.
-        pass
+    benutzername = request.form.get("benutzername", "")
+    benutzer = {b["benutzername"]: b for b in db.liste_benutzer(conn)}
+    konto = benutzer.get(benutzername)
+    if konto is None:  # inzwischen von jemand anderem gelöscht
+        _loeschmeldung_merken(_LOESCHMELDUNG_BENUTZER, "Dieses Konto gibt es nicht mehr.")
+        return redirect(url_for("admin_benutzer"))
+    name = _gekuerzt(benutzername, 80)
+    letzter_admin = konto["ist_admin"] and sum(1 for b in benutzer.values() if b["ist_admin"]) == 1
+    if not letzter_admin:
+        stand = _loeschen_pruefwert(benutzername, konto["erstellt_am"], bool(konto["ist_admin"]))
+        if not _loeschen_bestaetigt() or request.form.get(_LOESCHEN_STAND) != stand:
+            return render_template("loeschen_bestaetigen.html", benutzer=konto, pruefwert=stand,
+                                   geaendert=_loeschen_bestaetigt(),
+                                   eigenes_konto=benutzername == session.get("benutzername"))
+        try:
+            db.benutzer_loeschen(conn, benutzername)
+        except ValueError:  # verbindliche Prüfung: gerade eben der letzte Administrator geworden
+            letzter_admin = True
+    if letzter_admin:
+        _loeschmeldung_merken(
+            _LOESCHMELDUNG_BENUTZER,
+            f"Benutzer „{name}“ wurde nicht gelöscht: Das ist der letzte Administrator. Ohne Administrator "
+            "könnte niemand mehr Termine und Benutzer verwalten. Bitte zuerst einen weiteren Administrator anlegen.",
+            fehler=True)
+        return redirect(url_for("admin_benutzer"))
     if benutzername == session.get("benutzername"):
         session.clear()
         return redirect(url_for("login"))
+    _loeschmeldung_merken(_LOESCHMELDUNG_BENUTZER, f"Benutzer „{name}“ wurde gelöscht.")
     return redirect(url_for("admin_benutzer"))
 
 
@@ -753,7 +1020,22 @@ def _hochgeladene_termin_datei_speichern(datei) -> str:
 @_admin_erforderlich
 def admin_termine():
     conn = _postgres_verbindung()
-    return render_template("admin_termine.html", termine=db.liste_termine_postgres(conn))
+    text, ist_fehler = _loeschmeldung_holen(_LOESCHMELDUNG_TERMIN)
+    return render_template("admin_termine.html", termine=db.liste_termine_postgres(conn),
+                           geloescht_meldung=None if ist_fehler else text, fehler=text if ist_fehler else None)
+
+
+def _termin_datei_oeffnen(pfad: str) -> tuple[sqlite3.Connection, dict | None]:
+    """(Verbindung, Veranstaltung) einer hochgeladenen Termin-Datei. sqlite3.Error, wenn es keine ist: auch bei einer
+    fremden Datenbank mit gleichnamigen Tabellen, denen die Schlüsselspalten fehlen."""
+    sqlite_conn = db.init_db(pfad)
+    try:
+        sqlite_conn.execute("SELECT id FROM teilnehmer LIMIT 1").fetchall()
+        sqlite_conn.execute("SELECT teilnehmer_id FROM ergebnisse LIMIT 1").fetchall()
+        return sqlite_conn, db.get_veranstaltung(sqlite_conn)
+    except BaseException:
+        sqlite_conn.close()
+        raise
 
 
 def _ungueltige_termin_datei_fehler(conn, termine=None):
@@ -783,9 +1065,8 @@ def _dublette_hinweis_pruefen(conn, veranstaltung: dict | None) -> str | None:
     for bestehender in db.liste_termine_postgres(conn):
         if bestehender.verein == veranstaltung["verein"] and bestehender.datum == veranstaltung["datum"]:
             return (
-                f"Hinweis: Es gibt bereits einen veröffentlichten Termin für "
-                f"„{veranstaltung['verein']}“ am {db.datum_anzeige(veranstaltung['datum'])} "
-                f"(Schema {bestehender.schema_name}) - bei Bedarf den alten selbst löschen."
+                f"Für „{veranstaltung['verein']}“ am {db.datum_anzeige(veranstaltung['datum'])} steht jetzt ein weiterer "
+                "Termin im Web. Die Richter sehen beide. Sag ihnen, in welchem sie eintragen sollen."
             )
     return None
 
@@ -807,11 +1088,11 @@ def admin_termin_veroeffentlichen():
     temp_pfad = _hochgeladene_termin_datei_speichern(datei)
     try:
         try:
-            sqlite_conn = db.init_db(temp_pfad)
+            sqlite_conn, veranstaltung = _termin_datei_oeffnen(temp_pfad)
         except sqlite3.Error:
             return _ungueltige_termin_datei_fehler(conn)
         try:
-            dublette_hinweis = _dublette_hinweis_pruefen(conn, db.get_veranstaltung(sqlite_conn))
+            dublette_hinweis = _dublette_hinweis_pruefen(conn, veranstaltung)
             termin = db.exportiere_termin_nach_postgres(sqlite_conn, conn)
         finally:
             sqlite_conn.close()
@@ -839,20 +1120,24 @@ def admin_termin_zurueckholen(schema_name):
     elif not datei.filename.lower().endswith(".sqlite"):
         fehler = "Das ist keine .sqlite-Termin-Datei."
 
+    web_termin = next(t for t in termine if t.schema_name == schema_name)
+    if not web_termin.lesbar:
+        fehler = "Dieser Termin ist nicht lesbar. Ergebnisse lassen sich nicht zurückholen."
     if fehler:
         return render_template("admin_termine.html", termine=termine, fehler=fehler)
 
     temp_pfad = _hochgeladene_termin_datei_speichern(datei)
     try:
-        sqlite_conn = db.init_db(temp_pfad)
-    except sqlite3.Error:
-        # Wie beim Veröffentlichen (siehe _ungueltige_termin_datei_fehler oben) wird die
-        # temporäre Datei bei einer ungültigen/beschädigten Upload-Datei sofort gelöscht -
-        # es gibt hier ja keinen nachfolgenden Download-Klick, der sie noch bräuchte.
-        os.remove(temp_pfad)
-        return _ungueltige_termin_datei_fehler(conn, termine=termine)
-    try:
         try:
+            sqlite_conn, datei_termin = _termin_datei_oeffnen(temp_pfad)
+        except sqlite3.Error:
+            # Wie beim Veröffentlichen (siehe _ungueltige_termin_datei_fehler oben) wird die
+            # temporäre Datei bei einer ungültigen/beschädigten Upload-Datei sofort gelöscht -
+            # es gibt hier ja keinen nachfolgenden Download-Klick, der sie noch bräuchte.
+            os.remove(temp_pfad)
+            return _ungueltige_termin_datei_fehler(conn, termine=termine)
+        try:
+            abweichung = _datei_abweichung_text(datei_termin, web_termin)
             bericht = db.importiere_ergebnisse_aus_postgres(conn, schema_name, sqlite_conn)
         finally:
             sqlite_conn.close()
@@ -860,7 +1145,8 @@ def admin_termin_zurueckholen(schema_name):
         # Anders als beim Veröffentlichen (siehe oben) wird die temporäre Datei hier NUR
         # bei einem Fehler sofort gelöscht - im Erfolgsfall bleibt sie für den
         # nachfolgenden Download-Klick bestehen (siehe unten).
-        os.remove(temp_pfad)
+        with suppress(FileNotFoundError):
+            os.remove(temp_pfad)
         raise
 
     # Die soeben aktualisierte Datei wird NICHT sofort mitgeschickt (die Antwort zeigt
@@ -873,7 +1159,19 @@ def admin_termin_zurueckholen(schema_name):
     return render_template(
         "admin_termine.html", termine=db.liste_termine_postgres(conn),
         zurueckgeholt_bericht=bericht, zurueckgeholt_token=token, zurueckgeholt_name=download_name,
+        zurueckgeholt_abweichung=abweichung,
     )
+
+
+def _datei_abweichung_text(datei_termin: dict | None, web_termin) -> str | None:
+    """Hinweis, wenn Verein oder Prüfungsdatum der hochgeladenen Datei nicht zum Web-Termin passen (vermutlich die
+    falsche Datei). Kein Vergleich, wo eine Seite nichts oder keinen Text eingetragen hat; gesperrt wird nichts."""
+    verein, datum = (wert if isinstance(wert, str) else None
+                     for wert in ((datei_termin or {}).get("verein"), (datei_termin or {}).get("datum")))
+    paare = [("Verein", verein, web_termin.verein), ("Datum", db.datum_anzeige(datum), db.datum_anzeige(web_termin.datum))]
+    teile = [f"{was} in der Datei „{datei}“, im Web „{web}“" for was, datei, web in paare
+             if datei and web and str(datei).strip().casefold() != str(web).strip().casefold()]
+    return f"Datei und Web-Termin passen nicht zusammen: {'; '.join(teile)}. Ist es die richtige Datei?" if teile else None
 
 
 @app.route("/admin/termine/download/<token>")
@@ -889,6 +1187,24 @@ def admin_termin_download(token):
     return send_file(io.BytesIO(daten), as_attachment=True, download_name=download_name)
 
 
+def _termin_stand_zum_loeschen(conn, termin) -> tuple[dict | None, str]:
+    """(Zählstand, Prüfwert) für die Rückfrage vor dem Löschen. Der Prüfwert umfasst alle Ergebniszeilen: Auch eine
+    einzelne neue Disziplin, die den Zählstand nicht ändert, lässt neu fragen. Lässt sich der Termin nicht auswerten,
+    bleibt er löschbar: Zählstand None, der Prüfwert steht dann nur für den Termin selbst."""
+    if not termin.lesbar:
+        return None, _loeschen_pruefwert(termin.schema_name, termin.erstellt_am, None)
+    try:
+        db.oeffne_termin_postgres(conn, termin.schema_name)
+        zeilen = _listen_zeilen(conn)
+        inhalt = [[z["teilnehmer"]["id"] for z in zeilen], sorted(db.ergebnisse_je_teilnehmer(conn).items())]
+        stand = _zaehlstand(zeilen)
+    except Exception:
+        app.logger.exception("Termin lässt sich vor dem Löschen nicht auswerten")
+        conn.rollback()
+        stand = inhalt = None
+    return stand, _loeschen_pruefwert(termin.schema_name, termin.erstellt_am, inhalt)
+
+
 @app.route("/admin/termine/<schema_name>/loeschen", methods=["POST"])
 @_admin_erforderlich
 def admin_termin_loeschen(schema_name):
@@ -897,14 +1213,33 @@ def admin_termin_loeschen(schema_name):
     # tatsächlich als Termin registriert sind - sonst reichte der Schema-Name aus der URL
     # (allein durch db._pruefe_schema_name auf das Namensmuster geprüft) ungefiltert bis
     # zum "DROP SCHEMA ... CASCADE" durch.
-    if schema_name not in {t.schema_name for t in db.liste_termine_postgres(conn)}:
-        abort(400)
-    db.loesche_termin_postgres(conn, schema_name)
+    try:
+        termin = next((t for t in db.liste_termine_postgres(conn) if t.schema_name == schema_name), None)
+    except Exception:  # ein Termin stört die ganze Liste: Löschen muss trotzdem gehen
+        app.logger.exception("Terminliste nicht lesbar, Löschen nach dem Registry-Eintrag")
+        conn.rollback()
+        termin = db.termin_aus_registry(conn, schema_name)
+    if termin is None:
+        if not re.fullmatch(r"termin_[0-9]+", schema_name):
+            abort(400)
+        _loeschmeldung_merken(_LOESCHMELDUNG_TERMIN, "Der Termin wurde schon gelöscht.")
+    else:
+        stand, pruefwert = _termin_stand_zum_loeschen(conn, termin)
+        if not _loeschen_bestaetigt() or request.form.get(_LOESCHEN_STAND) != pruefwert:
+            return render_template("loeschen_bestaetigen.html", termin=termin, stand=stand, pruefwert=pruefwert,
+                                   geaendert=_loeschen_bestaetigt())
+        conn.rollback()  # Lesesperren freigeben, siehe db.loesche_termin_postgres
+        geloescht = db.loesche_termin_postgres(conn, schema_name)
+        ohne_verein = "(ohne Vereinsnamen)" if termin.lesbar else schema_name
+        name = ", ".join(teil for teil in (_gekuerzt(termin.verein or ohne_verein, 80), _gekuerzt(termin.ort or "", 40),
+                                           _gekuerzt(db.datum_anzeige(termin.datum) or "", 40)) if teil)
+        _loeschmeldung_merken(_LOESCHMELDUNG_TERMIN,
+                              f"Der Termin „{name}“ wurde {'' if geloescht else 'schon '}gelöscht.")
     # Falls der Administrator gerade selbst mit diesem (jetzt gelöschten) Termin arbeitet,
     # die Auswahl zurücksetzen - sonst würde der nächste Aufruf einer
     # "_termin_erforderlich"-Ansicht auf ein nicht mehr existierendes Schema treffen.
     if session.get("schema_name") == schema_name:
-        session.pop("schema_name", None)
+        _termin_setzen(None)
     return redirect(url_for("admin_termine"))
 
 
@@ -918,60 +1253,167 @@ def _name_passt_zur_suche(teilnehmer: dict, suche: str) -> bool:
     return all(w in text for w in woerter)
 
 
-@app.route("/teilnehmer")
-@_termin_erforderlich
-def teilnehmerliste(conn):
-    veranstaltung = db.get_veranstaltung(conn)
+def _listen_zeilen(conn) -> list[dict]:
+    """Alle Starts des Termins mit Prüfung, Status und Disziplinen, wie sie die Teilnehmerliste zeigt; Reihenfolge wie
+    in der Tabelle (nach Start-Nr., ohne Nummer am Ende)."""
     # "keine Teilnahme"-Teilnehmer (Nutzerwunsch 02.10.2026) werden schon beim
-    # Veröffentlichen nicht übertragen - der Filter hier ist nur die Absicherung dafür.
-    alle_teilnehmer = db.list_teilnehmer(conn, nur_teilnehmende=True)
+    # Veröffentlichen nicht übertragen - der Filter dort ist nur die Absicherung dafür.
+    alle_teilnehmer = _tabellen_teilnehmer(conn, {"lk": "", "nr": "", "q": ""})
     ergebnis_je_id = db.ergebnisse_je_teilnehmer(conn)
     # W20 (UX-Test Web 12/2026): Teilbewertung nach einem Abbruch aus der Auswertung (eine Regel, wie der
     # Bogen), einmal je Aufruf berechnet - nur die Punkte, keine Plätze.
     teilbewertung_je_id = {int(e.id): e.wertnote.punkte for e in db.berechne_auswertung(conn)[0]
                            if e.wertnote.teilbewertung}
-    zeilen = [
+    return [
         {
             "teilnehmer": t,
             "label": db.leistungsklasse_label(t),
             "status": _listen_status(t, ergebnis_je_id.get(t["id"]) or {}, teilbewertung_je_id.get(t["id"])),
+            "ergebnis": ergebnis_je_id.get(t["id"]) or {},  # für den Status in den gewählten Disziplinen
             # UX-Test Web 19.11.2026 (A1): Links zum Online-Bewertungsbogen je Disziplin.
             "disziplinen": _disziplinen_von(t),
         }
         for t in alle_teilnehmer
     ]
-    # W19: Zählstand über alle Teilnehmer (nicht nur die gefundenen). „offen“ heißt: noch nicht fertig
-    # (Status offen oder teilweise); Disqualifiziert und Abbruch zählen weder als bewertet noch als offen.
-    bewertet = sum(1 for z in zeilen if z["status"]["art"] == "fertig")
-    offen = sum(1 for z in zeilen if z["status"]["art"] in _LISTE_OFFEN)
+
+
+def _zaehlstand(zeilen: list[dict]) -> dict:
+    """W19: Zählstand über die `zeilen` von _listen_zeilen (mit Disziplinwahl: _zeilen_der_wahl). „offen“ heißt: noch nicht fertig (Status offen
+    oder teilweise), „angefangen“ davon die teilweisen. Abbruch und Disqualifikation zählen seit 25.12.2026 eigens,
+    damit die Summe aufgeht."""
+    arten = [z["status"]["art"] for z in zeilen]
+    return {"gesamt": len(arten), "bewertet": arten.count("fertig"), "offen": sum(1 for a in arten if a in _LISTE_OFFEN),
+            "angefangen": arten.count("teilweise"), "abbruch": arten.count("abbruch"), "dq": arten.count("dq")}
+
+
+# --- Disziplinwahl der Richter (Marco 29.12.2026) ------------------------------------------------------
+#
+# In der Teilnehmerliste tippt der Richter an, was er richtet. Liste, Zählstand, „Nur offene“ und der Link zum nächsten
+# offenen Start richten sich danach. Die Wahl steht in der Sitzung und gilt für ihren Termin, bis zum Abmelden oder
+# Terminwechsel (_termin_setzen). Sie ändert nur die Anzeige: keine Rechte, kein Schreibweg, nicht die Ergebnistabelle.
+
+_WAHL_SCHLUESSEL = "disziplinwahl"
+
+
+def _disziplinwahl(zeilen: list[dict]) -> tuple[list[str], list[str]]:
+    """(angebotene, gewählte) Disziplinen zu allen Starts des Termins (`zeilen` von _listen_zeilen). Gewählt ist nichts,
+    wenn die Wahl nichts einschränkt: keine, oder alle angebotenen (dazu zählt auch ein Termin mit nur einer Disziplin)."""
+    angebot = [d for d in db.ALLE_DISZIPLINEN if any(d in z["disziplinen"] for z in zeilen)]
+    gemerkt = session.get(_WAHL_SCHLUESSEL)
+    if not isinstance(gemerkt, dict) or gemerkt.get("termin") != session.get("schema_name"):
+        return angebot, []
+    disziplinen = gemerkt.get("disziplinen")
+    gewaehlt = [d for d in angebot if isinstance(disziplinen, list) and d in disziplinen]
+    return angebot, gewaehlt if len(gewaehlt) < len(angebot) else []
+
+
+def _zeilen_der_wahl(zeilen: list[dict], gewaehlt: Collection[str]) -> list[dict]:
+    """Die Starts mit mindestens einer gewählten Disziplin, mit dem Status nur in den gewählten: Ein Dreikampf mit
+    fertigem Trümmerfeld ist für den Richter im Trümmerfeld fertig. Ohne Wahl unverändert alle."""
+    if not gewaehlt:
+        return zeilen
+    auswahl = []
+    for z in zeilen:
+        disziplinen = [d for d in z["disziplinen"] if d in gewaehlt]
+        if disziplinen and disziplinen != z["disziplinen"] and z["status"]["art"] not in ("dq", "abbruch"):
+            z = {**z, "status": _listen_status(z["teilnehmer"], z["ergebnis"], disziplinen=disziplinen)}
+        if disziplinen:
+            auswahl.append(z)
+    return auswahl
+
+
+@app.route("/disziplinwahl", methods=["POST"])
+@_login_erforderlich
+def disziplin_waehlen():
+    """Merkt die Disziplinwahl (Feld `disziplinen`: die ganze neue Wahl mit Komma getrennt, leer = alle zeigen) und führt
+    zurück zur Liste mit derselben Suche. Unbekannte Werte zählen nicht; bleibt nichts übrig, ändert sich nichts. Ohne
+    _termin_erforderlich, weil es keine Eingaben zu retten gibt: Die Seite eines anderen Termins ändert nichts."""
+    if request.form.get(_TERMIN_FELD, "") != (session.get("schema_name") or ""):
+        return redirect(url_for("teilnehmerliste", termin="gewechselt"))
+    roh = request.form.get("disziplinen")
+    genannt = (roh or "").split(",")
+    gewaehlt = [d for d in db.ALLE_DISZIPLINEN if d in genannt]
+    if gewaehlt:
+        session[_WAHL_SCHLUESSEL] = {"termin": session.get("schema_name"), "disziplinen": gewaehlt}
+    elif roh == "":
+        session.pop(_WAHL_SCHLUESSEL, None)
+    return redirect(url_for("teilnehmerliste", q=_listen_suche(request.form) or None,
+                            offen=1 if request.form.get("offen") == "1" else None))
+
+
+def _naechster_offener(zeilen: list[dict], nach_id: int | None, gewaehlt: Collection[str] = ()) -> dict | None:
+    """Nächster offener Start in der Reihenfolge von `zeilen` (_listen_zeilen), gesucht ab dem Start `nach_id` und
+    nach dem letzten wieder von vorn, zuletzt dieser selbst; None, wenn keiner offen ist. Mit Disziplinwahl
+    (`gewaehlt`) nur Starts, in denen eine gewählte Disziplin fehlt; `nach_id` muss selbst nicht dazugehören."""
+    offen = {z["teilnehmer"]["id"] for z in _zeilen_der_wahl(zeilen, gewaehlt) if z["status"]["art"] in _LISTE_OFFEN}
+    reihe = [z["teilnehmer"] for z in zeilen]
+    position = next((i for i, t in enumerate(reihe) if t["id"] == nach_id), -1)
+    return next((t for t in reihe[position + 1:] + reihe[:position + 1] if t["id"] in offen), None)
+
+
+@app.route("/teilnehmer")
+@_termin_erforderlich
+def teilnehmerliste(conn):
+    veranstaltung = db.get_veranstaltung(conn)
+    alle_zeilen = _listen_zeilen(conn)
+    angebot, gewaehlt = _disziplinwahl(alle_zeilen)
+    zeilen = _zeilen_der_wahl(alle_zeilen, gewaehlt)
+    stand = _zaehlstand(zeilen)
+    gespeichert = request.args.get("gespeichert", "")
+    naechster = _naechster_offener(
+        alle_zeilen, int(gespeichert) if gespeichert.isascii() and gespeichert.isdigit() and len(gespeichert) <= 9 else None,
+        gewaehlt)
     meldung = _meldung_nach_einzelseite(conn)
     if meldung:
         meldung += _letzter_start_hinweis()
     meldung = _mit_auch_dq_hinweis(conn, meldung)
-    # Marco 10.11.2026 (UI-Abgleich, wie im Desktop-Programm): Suche nach Name oder Hund. Ohne
-    # JavaScript (die Sicherheitsrichtlinie erlaubt keine Skripte), deshalb als GET-Formular:
-    # jedes Wort muss in Nachname, Vorname oder Hund vorkommen (Groß-/Kleinschreibung egal).
-    # W18 (UX-Test Web 12/2026): eine reine Zahl sucht die Start-Nr. (der Prüfungsleiter ruft Nummern).
-    suche = (request.args.get("q") or "").strip()[:80]
-    if suche.isascii() and suche.isdigit():
-        zeilen = [z for z in zeilen if z["teilnehmer"]["startnummer"] == int(suche)]
-    elif suche:
-        zeilen = [z for z in zeilen if _name_passt_zur_suche(z["teilnehmer"], suche)]
+    suche = _listen_suche(request.args)
+    zeilen = _zeilen_zur_suche(zeilen, suche)
     nur_offene = request.args.get("offen") == "1"  # W19: Filter „nur offene“
     if nur_offene:
         zeilen = [z for z in zeilen if z["status"]["art"] in _LISTE_OFFEN]
+    # Treffer, die nur wegen der Disziplinwahl nicht dastehen (mit demselben Filter „Nur offene“).
+    verdeckt = 0
+    if suche and gewaehlt:
+        treffer = [z for z in _zeilen_zur_suche(alle_zeilen, suche)
+                   if not nur_offene or z["status"]["art"] in _LISTE_OFFEN]
+        verdeckt = len({z["teilnehmer"]["id"] for z in treffer} - {z["teilnehmer"]["id"] for z in zeilen})
     # W25: „Termin wechseln“ bei nur einem Termin (termin_waehlen leitet dann mit ?termin=einzig hierher).
-    hinweis = "Es ist nur ein Termin veröffentlicht." if request.args.get("termin") == "einzig" else None
+    hinweis = {"einzig": "Es ist nur ein Termin veröffentlicht.",
+               "gewechselt": "Die Seite gehörte zu einem anderen Termin. Bitte tippe hier noch einmal an, was du richtest.",
+               }.get(request.args.get("termin", ""))
+    # Jeder Knopf schickt die ganze neue Wahl mit: Doppeltes Antippen oder eine ältere Seite kehrt nichts um.
+    knoepfe = [{"text": _DISZIPLIN_KURZ[d], "gewaehlt": d in gewaehlt,
+                "wert": ",".join(x for x in angebot if (x in gewaehlt) != (x == d))} for d in angebot]
     return render_template("teilnehmerliste.html", veranstaltung=veranstaltung, zeilen=zeilen,
-                           suche=suche, nur_offene=nur_offene, gesamt=len(alle_teilnehmer), meldung=meldung,
-                           hinweis=hinweis, anzahl_bewertet=bewertet, anzahl_offen=offen)
+                           suche=suche, nur_offene=nur_offene, stand=stand, meldung=meldung,
+                           hinweis=hinweis, naechster=naechster, gewaehlt=gewaehlt, verdeckt=verdeckt,
+                           wahl_knoepfe=knoepfe if len(angebot) > 1 else [], gesamt=len(alle_zeilen),
+                           alle_disziplinen=db.ALLE_DISZIPLINEN, kurznamen=_DISZIPLIN_KURZ)
 
+
+def _listen_suche(werte) -> str:
+    """Suchtext der Teilnehmerliste aus Adresse oder Formular."""
+    return (werte.get("q") or "").strip()[:80]
+
+
+def _zeilen_zur_suche(zeilen: list[dict], suche: str) -> list[dict]:
+    """Suche der Teilnehmerliste (Marco 10.11.2026, wie im Desktop-Programm): jedes Wort in Nachname, Vorname oder Hund.
+    W18 (UX-Test Web 12/2026): eine reine Zahl sucht die Start-Nr. (der Prüfungsleiter ruft Nummern)."""
+    if suche.isascii() and suche.isdigit():
+        return [z for z in zeilen if z["teilnehmer"]["startnummer"] == int(suche)]
+    return [z for z in zeilen if _name_passt_zur_suche(z["teilnehmer"], suche)] if suche else zeilen
+
+
+#: Kurze Namen der Disziplinen für die Bogen-Knöpfe der Liste, wie in den Prüfungsbezeichnungen („Trümmer LK 1“).
+_DISZIPLIN_KURZ = {d: db.pruefung_bezeichnung("ED", 1, d).removesuffix(" LK 1") for d in db.ALLE_DISZIPLINEN}
 
 #: W19: Status-Arten der Teilnehmerliste, die als „offen“ zählen (Zählstand und Filter „nur offene“).
 _LISTE_OFFEN = ("offen", "teilweise")
 
 
-def _listen_status(teilnehmer: dict, ergebnis: dict, teilbewertung: int | None = None) -> dict:
+def _listen_status(teilnehmer: dict, ergebnis: dict, teilbewertung: int | None = None,
+                   disziplinen: list[str] | None = None) -> dict:
     """Status eines Teilnehmers in der Teilnehmerliste (UX-Test Web 19.11.2026, B2, Marco: vier
     Stufen; vorher nur „offen“/„bewertet“, auch bei Disqualifikation und Abbruch). Liefert Text
     und Art (Name der CSS-Klasse status-<art>):
@@ -983,15 +1425,20 @@ def _listen_status(teilnehmer: dict, ergebnis: dict, teilbewertung: int | None =
       - „offen“ (offen): noch nichts eingetragen.
     PO5 (Marco 15.12.2026): ein Grund der Disqualifikation steht in Klammern dahinter.
     W20 (UX-Test Web 12/2026): „bewertet“ mit der Summe („bewertet: 182 Punkte“), ein Abbruch mit
-    `teilbewertung` (Punkte laut db.berechne_auswertung) als „Abbruch: Teilbewertung n Punkte“; keine Plätze."""
+    `teilbewertung` (Punkte laut db.berechne_auswertung) als „Abbruch: Teilbewertung n Punkte“; keine Plätze.
+    Mit `disziplinen` (Disziplinwahl, _zeilen_der_wahl) zählt nur dieser Teil der Prüfung; ist er fertig, steht
+    „Trümmerfeld gespeichert“ da wie im Bogen, keine Summe, weil die Prüfung noch nicht fertig sein muss."""
     if ergebnis.get("disqualifiziert"):
         return {"text": _dq_text(ergebnis), "art": "dq"}
     if ergebnis.get("abbruch"):
         text = "Abbruch" if teilbewertung is None else f"Abbruch: Teilbewertung {teilbewertung} Punkte"
         return {"text": text, "art": "abbruch"}
-    disziplinen = _disziplinen_von(teilnehmer)
+    nur_teil = disziplinen is not None
+    disziplinen = disziplinen or _disziplinen_von(teilnehmer)
     fertig = sum(1 for d in disziplinen if db.disziplin_punkte(ergebnis, d) is not None)
     angefangen = any(ergebnis.get(spalte) is not None for d in disziplinen for spalte in db.DISZIPLIN_SPALTEN[d])
+    if fertig == len(disziplinen) and nur_teil:
+        return {"text": f"{' und '.join(disziplinen)} gespeichert", "art": "fertig"}
     if fertig == len(disziplinen):
         summe = sum(db.disziplin_punkte(ergebnis, d) for d in disziplinen)
         return {"text": f"bewertet: {summe} Punkte", "art": "fertig"}
@@ -1019,23 +1466,20 @@ def _meldung_nach_einzelseite(conn) -> str | None:
     return f"Gespeichert: {name}."
 
 
-# PO3 (neue PO 13, Marco 15.12.2026): ab der neuen PO disqualifiziert db.setze_ergebnis_status einen
-# Hund in allen seinen Starts der Veranstaltung mit. Die IDs der so mit disqualifizierten Starts merkt
-# sich die Sitzung (nur Zahlen, an den Termin gebunden), bis die nächste Seite mit Meldung sie als
-# Hinweis zeigt - auch über die Weiterleitungen nach dem Speichern hinweg. Name und Startnummer kommen
-# beim Anzeigen aus der Datenbank, nie Text aus Formular oder Adresse.
+# Umfang einer Disqualifikation ab der neuen PO (Marco 23.12.2026, db_disqualifikation): Eine Änderung kann
+# weitere Starts mit treffen; davor steht die Bestätigungsseite (_dq_bestaetigen). Die IDs der so geänderten
+# Starts merkt sich die Sitzung (nur Zahlen, an den Termin gebunden), bis die nächste Seite mit Meldung sie
+# nennt - auch über die Weiterleitungen nach dem Speichern hinweg. Name und Startnummer kommen beim
+# Anzeigen aus der Datenbank, nie Text aus Formular oder Adresse.
 _AUCH_DQ_SCHLUESSEL = "auch_dq"
 _AUCH_DQ_MAX = 50
-# Funktionstest 12/2026 (B1): IDs der Starts, deren Disqualifikation eben zurückgenommen wurde. Beim
-# Anzeigen prüft _mit_auch_dq_hinweis in der Datenbank, welche weiteren Starts desselben Hundes noch
-# disqualifiziert sind (die Rücknahme gilt je Start, PO3) - so gibt es keinen falschen Hinweis, wenn
-# dasselbe Speichern auch den anderen Start zurückgenommen hat.
+#: Starts, deren Disqualifikation dabei mit zurückgenommen wurde.
 _DQ_ZURUECK_SCHLUESSEL = "dq_zurueck"
 
 
 def _auch_dq_merken(ids: list[int], schluessel: str = _AUCH_DQ_SCHLUESSEL) -> None:
-    """Merkt die IDs zusätzlich disqualifizierter Starts für _mit_auch_dq_hinweis (mit
-    schluessel=_DQ_ZURUECK_SCHLUESSEL die IDs zurückgenommener Disqualifikationen)."""
+    """Merkt die IDs mit disqualifizierter Starts für _mit_auch_dq_hinweis (mit
+    schluessel=_DQ_ZURUECK_SCHLUESSEL die der mit zurückgenommenen Disqualifikationen)."""
     if not ids:
         return
     gemerkt = session.get(schluessel)
@@ -1052,38 +1496,12 @@ def _gemerkte_ids(schluessel: str) -> list[int]:
     return [tid for tid in gemerkt.get("ids") or [] if isinstance(tid, int)]
 
 
-def _noch_disqualifiziert_text(conn, zurueckgenommen: list[int]) -> Markup | None:
-    """B1: Hinweis (als Markup mit Links zu den Bögen, W14), welche weiteren Starts der Hunde, deren
-    Disqualifikation eben zurückgenommen wurde, weiterhin disqualifiziert bleiben (nur nach der neuen
-    PO, nur wenn der zurückgenommene Start jetzt wirklich frei ist)."""
-    if not zurueckgenommen or not db.neue_po_gilt_fuer_veranstaltung(conn):
-        return None
-    starts = []
-    for tid in zurueckgenommen:
-        if (db.get_ergebnis(conn, tid) or {}).get("disqualifiziert"):
-            continue
-        # Auch zurückgezogene Starts („keine Teilnahme“): Die DQ geht seit N2 auf sie über und bliebe sonst
-        # unbemerkt hängen (Verifikation 16.12.2026).
-        for weitere_id in db.weitere_starts_des_hundes(conn, tid, nur_teilnehmende=False):
-            if weitere_id in [s[0] for s in starts]:
-                continue
-            if not (db.get_ergebnis(conn, weitere_id) or {}).get("disqualifiziert"):
-                continue
-            t = db.get_teilnehmer(conn, weitere_id)
-            if t is None:
-                continue
-            # Hund dazu: speichert eine Tabelle mehrere Rücknahmen, ist sonst nicht klar, welcher gemeint ist.
-            # W14 (UX-Test Web 12/2026): die Start-Nr. ist ein Link zum Bogen dieses Starts.
-            nummer = Markup("{}, ").format(_start_verweis(t)) if t.get("startnummer") else ""
-            zusatz = ", keine Teilnahme" if t.get("keine_teilnahme") else ""
-            starts.append((weitere_id, Markup("{} ({}{}{})").format(
-                db.leistungsklasse_label(t), nummer, t["rufname_hund"], zusatz)))
-    if not starts:
-        return None
-    # „desselben Hundes“ statt „dieses Hundes“: nach „Speichern, nächster Start“ steht der Hinweis auf dem
-    # Bogen eines anderen Hundes (Verifikation 16.12.2026); der Hund steht deshalb in jedem Eintrag.
-    return Markup("Nach der Rücknahme bleiben weitere Starts desselben Hundes disqualifiziert: {}. "
-                  "Bei Bedarf dort einzeln zurücknehmen.").format(Markup("; ").join(s[1] for s in starts))
+def _dq_folgen_merken(plan: db.DqVorschau | None) -> None:
+    """Merkt nach dem erfolgreichen Schreiben (nach dem Commit), welche weiteren Starts der Plan geändert hat."""
+    if plan is None:
+        return
+    _auch_dq_merken([tid for tid in plan.weitere if plan.vorher[tid] is None and plan.nachher[tid] is not None])
+    _auch_dq_merken([tid for tid in plan.weitere if plan.nachher[tid] is None], _DQ_ZURUECK_SCHLUESSEL)
 
 
 def _start_verweis(t: dict, bevorzugt: str | None = None) -> Markup:
@@ -1100,25 +1518,25 @@ def _start_verweis(t: dict, bevorzugt: str | None = None) -> Markup:
         url_for("bewertungsbogen", teilnehmer_id=t["id"], disziplin=disziplin), text)
 
 
-def _mit_auch_dq_hinweis(conn, meldung: str | None) -> Markup | None:
-    """Hängt den PO3-Hinweis „Auch disqualifiziert (gleicher Hund): …“ an `meldung` an, wenn die
-    Sitzung zusätzlich disqualifizierte Starts gemerkt hat (und vergisst sie dabei); ebenso den
-    Hinweis auf weiterhin disqualifizierte Starts nach einer Rücknahme (B1). Liefert Markup (W14: der
-    Rücknahme-Hinweis enthält Links); einfacher Text wird dabei maskiert (Markup.join)."""
-    namen = []
-    for tid in _gemerkte_ids(_AUCH_DQ_SCHLUESSEL):
-        t = db.get_teilnehmer(conn, tid)
-        if t is None or t.get("keine_teilnahme"):
-            continue
-        nummer = f"Start-Nr. {t['startnummer']}, " if t.get("startnummer") else ""
-        namen.append(f"{nummer}{t['nachname']}, {t['vorname']} ({db.leistungsklasse_label(t)})")
+def _dq_start_text(t: dict) -> str:
+    """„Start-Nr. 12, Nachname, Vorname mit Hund (Trümmer LK 1)“ für Bestätigungsseite und Hinweise."""
+    nummer = f"Start-Nr. {t['startnummer']}, " if t.get("startnummer") else ""
+    hund = f" mit {t['rufname_hund']}" if t.get("rufname_hund") else ""
+    zusatz = ", keine Teilnahme" if t.get("keine_teilnahme") else ""
+    return f"{nummer}{t['nachname']}, {t['vorname']}{hund} ({db.leistungsklasse_label(t)}{zusatz})"
+
+
+def _mit_auch_dq_hinweis(conn, meldung: str | None) -> str | None:
+    """Hängt an `meldung` an, welche weiteren Starts beim letzten Speichern mit disqualifiziert bzw. mit
+    zurückgenommen wurden (_dq_folgen_merken), und vergisst sie dabei."""
     hinweise = [meldung] if meldung else []
-    if namen:
-        hinweise.append(f"Auch disqualifiziert (gleicher Hund): {'; '.join(namen)}.")
-    noch_dq = _noch_disqualifiziert_text(conn, _gemerkte_ids(_DQ_ZURUECK_SCHLUESSEL))
-    if noch_dq:
-        hinweise.append(noch_dq)
-    return Markup(" ").join(hinweise) if hinweise else None
+    for schluessel, text in ((_AUCH_DQ_SCHLUESSEL, "Auch disqualifiziert"),
+                             (_DQ_ZURUECK_SCHLUESSEL, "Disqualifikation auch zurückgenommen")):
+        starts = [db.get_teilnehmer(conn, tid) for tid in _gemerkte_ids(schluessel)]
+        namen = [_dq_start_text(t) for t in starts if t is not None]
+        if namen:
+            hinweise.append(f"{text}: {'; '.join(namen)}.")
+    return " ".join(hinweise) if hinweise else None
 
 
 def _feld_zu_text(formular, name: str) -> str:
@@ -1214,11 +1632,28 @@ def _geladene_werte_aus_formular(formular, disziplinen: list[str]) -> dict[str, 
     Dreikampf-Teilnehmers durch zwei Richter zu vermeiden (QS-Fund 21.09., siehe
     ergebnis_erfassen: ohne das überschrieb ein Richter beim Speichern IMMER alle drei
     Disziplinen mit dem bei ihm noch alten Stand, auch die von einem anderen Richter
-    zwischenzeitlich geänderte)."""
+    zwischenzeitlich geänderte). Hat die Seite neben einer offenen Eingabe einen fremden Stand gezeigt (_GEZEIGT_FELD),
+    gilt dieser."""
     return {
-        disziplin: (_feld_roh(formular, f"geladen_suche_{disziplin}"), _feld_roh(formular, f"geladen_anzeige_{disziplin}"))
+        disziplin: _paar_lesen(_feld_roh(formular, f"{_GEZEIGT_FELD}{disziplin}")) or (
+            _feld_roh(formular, f"geladen_suche_{disziplin}"), _feld_roh(formular, f"geladen_anzeige_{disziplin}"))
         for disziplin in disziplinen
     }
+
+
+#: Vergleichsstand, der zu keinem gespeicherten Stand passt und deshalb immer einen Konflikt ergibt: je Teil eines Paares
+#: bzw. als DQ-Teil, als Notiz ein Zeichen, das niemand eintippt. Für eine offene Eingabe, der der gespeicherte Stand
+#: beim Wiederanzeigen gerade gleicht: Was danach gespeichert wird, stand nie daneben.
+_PASST_NIE, _NOTIZ_PASST_NIE = "?", "\N{REPLACEMENT CHARACTER}"
+_PAAR_PASST_NIE = (_PASST_NIE, _PASST_NIE)
+
+
+def _paar_lesen(text: str | None) -> tuple[str, str] | None:
+    """„41,21“ -> ("41", "21"); None, wenn der Text fehlt oder kaputt ist."""
+    teile = tuple((text or "").split(","))
+    if teile == _PAAR_PASST_NIE:
+        return teile
+    return teile if len(teile) == 2 and all(not w or (w.isascii() and w.isdigit()) for w in teile) else None
 
 
 def _wert_zu_text(wert: int | None) -> str:
@@ -1268,82 +1703,254 @@ def _zeilen_aus_formular(formular, disziplinen: list[str]) -> list[dict]:
     return zeilen
 
 
-def _einzelseite_speichern(conn, teilnehmer_id: int, form, status: dict | None, werte: dict,
-                           geladene_werte: dict) -> tuple[bool, list[str]]:
-    """Schreibt die geprüften Eingaben der Einzelseite; liefert (etwas geschrieben, Konflikttexte).
+# Offene Eingaben (Marco 24. und 25.12.2026, C7): Steht neben einer nicht gespeicherten Eingabe ein fremder Stand auf der
+# Seite, trägt das Formular ihn in einem eigenen versteckten Feld gezeigt_*; die geladen_*-Felder behalten den Stand vom
+# Laden. Ersetzt wird nur der gezeigte Stand. Fehlt das Feld oder ist es kaputt, gilt der geladene und es ist wieder ein
+# Konflikt. Wird das Formular nur wieder angezeigt (Eingabefehler, „Abbrechen“, neue Anmeldung), bleiben die Eingaben
+# offen; der fremde Stand kommt dabei immer frisch aus der Datenbank (_wieder_offen). Gleicht er gerade der eigenen
+# Eingabe, steht nichts daneben: geladen_* behält den Stand vom Laden, gezeigt_* bekommt _PASST_NIE (_einst_offen).
+_GEZEIGT_FELD = "gezeigt_"  # + Disziplin bzw. „status“ (Einzelseite), + ID (Tabelle, Bogen), + „notiz_“/„skizze_“ und ID
+
+
+class _Konflikt(NamedTuple):
+    """Was beim Speichern eines Starts offen blieb. `offen` sind die nicht gespeicherten Eingaben: {Disziplin bzw.
+    db.BEREICH_STATUS: der im Konflikttext genannte aktuelle Stand}. Die Seite behält sie und nennt diesen Stand
+    (_GEZEIGT_FELD): Erst ein erneutes Speichern ersetzt ihn, in der Tabelle nur mit dem Haken „Meinen Wert übernehmen“,
+    und eine weitere fremde Änderung ist wieder ein Konflikt."""
+
+    texte: list[str]  # was nicht gespeichert wurde
+    offen: dict[str, tuple]
+    weggefallen: str | None = None  # eigene Statuswahl, die nicht mehr im Formular steht (_weggefallene_wahl_text)
+    # Listentext des stehen gebliebenen Abbruchgrunds, den ein erneutes Speichern ablehnt (_abbruch_fehler)
+    abbruch_ungueltig: str | None = None
+    ursachen: frozenset[str] = frozenset()  # _FREMD, _EIGEN, _OHNE_HAKEN, _WIEDER (für die Meldung über der Tabelle)
+    dq_bleibt: bool = False  # das nächste Speichern behält die fremde Disqualifikation (_wieder_offen)
+
+
+# Warum etwas offen blieb: jemand anderes hat den Stand geändert, die eigene Änderung an einem anderen Start hat ihn
+# geändert (Folge einer Disqualifikation oder Rücknahme), der Haken der Konfliktzeile fehlt, oder das Formular wird nur
+# wieder angezeigt.
+_FREMD, _EIGEN, _OHNE_HAKEN, _WIEDER = "fremd", "eigen", "ohne Haken", "wieder angezeigt"
+
+
+def _abbruch_ungueltig_text(konflikt: _Konflikt, ersetzen: str = "Erneutes Speichern") -> str | None:
+    if konflikt.abbruch_ungueltig is None:
+        return None
+    return (f"Wähle beim Abbruch zuerst einen anderen Grund („{konflikt.abbruch_ungueltig}“ lässt sich nicht mehr "
+            f"speichern). {ersetzen} ersetzt dann den aktuellen Stand.")
+
+
+def _konflikt_erlaeuterungen(konflikt: _Konflikt, zurueck_ziel: str) -> list[str]:
+    """Einzelseite und Bogen: wie es nach den Konflikttexten weitergeht."""
+    texte = [konflikt.weggefallen] if konflikt.weggefallen else []
+    if konflikt.offen:
+        ersetzen = (_abbruch_ungueltig_text(konflikt)
+                    or "Erneutes Speichern ersetzt damit den aktuellen Stand.")
+        if konflikt.dq_bleibt:
+            ersetzen = ("Erneutes Speichern behält die gespeicherte Disqualifikation"
+                        + (" und ersetzt sonst den aktuellen Stand." if len(konflikt.offen) > 1 else "."))
+        texte.append(f"Deine {'übrigen ' if konflikt.weggefallen else ''}nicht gespeicherten Eingaben stehen noch im "
+                     f"Formular. {ersetzen} Soll er bleiben: ohne Speichern zurück {zurueck_ziel}.")
+    return texte
+
+
+def _offener_status(neu: tuple, geladen: tuple | None, aktuell: tuple, neue_po: bool, mit_haken: bool = False) -> _Konflikt:
+    """Folgen eines Status-Konflikts für das Formular (ohne Konflikttext). Eine fremde Disqualifikation bleibt
+    angehakt: Das nächste Speichern nähme sie sonst nebenbei zurück. In der Tabelle (`mit_haken`) verhindert das der
+    Haken, dort bleibt die eigene Eingabe stehen."""
+    if aktuell[0] and not neu[0] and not mit_haken:
+        return _Konflikt([], {}, weggefallen=_weggefallene_wahl_text(neu, geladen, aktuell))
+    return _Konflikt([], {db.BEREICH_STATUS: aktuell}, abbruch_ungueltig=_abbruch_ungueltig(neu, aktuell, neue_po))
+
+
+def _abbruch_ungueltig(neu: tuple, aktuell: tuple, neue_po: bool) -> str | None:
+    if not _abbruch_code_gueltig(neu[1]) or not _abbruch_fehler(neu[1], aktuell[1], neue_po):
+        return None
+    return "ohne Grund" if neu[1] == _ABBRUCH_OHNE_GRUND else db.abbruch_listentext(neu[1])
+
+
+def _bleibt_offen(neu, geladen, gezeigt: bool, aktuell, auch_neue: bool = False) -> bool:
+    """Steht im Formular eine eigene Eingabe neben einem anderen Stand, den ein Speichern nicht einfach ersetzen darf?
+    `geladen` wie beim Speichern (None = unbekannt), `gezeigt`: Die Eingabe war schon offen. `auch_neue`: auch wenn der
+    Konflikt noch nicht gemeldet ist; sonst meldet ihn erst das nächste Speichern."""
+    if geladen is None or neu in (geladen, aktuell):
+        return False
+    return gezeigt or (auch_neue and geladen != aktuell)
+
+
+def _einst_offen(neu, gezeigt) -> bool:
+    """Eine beim Wiederanzeigen nicht mehr offene Eingabe, die vorher neben dem Stand `gezeigt` stand (None: nicht offen):
+    Gleicht ihr der gespeicherte Stand nur gerade (True), oder hat der Benutzer den gezeigten übernommen (False)?"""
+    return gezeigt is not None and neu != gezeigt
+
+
+def _punkte_normal(paar: tuple[str, str]) -> tuple[str, str]:
+    """Eingegebene Punkte wie gespeichert geschrieben („040“ -> „40“), Ungültiges unverändert."""
+    return tuple((w.lstrip("0") or "0") if w.isascii() and w.isdigit() else w for w in paar)
+
+
+def _wieder_offen(conn, teilnehmer_id: int, eingaben: dict[str, tuple[str, str]], geladene_werte: dict,
+                  status: tuple[tuple, tuple | None] | None, gezeigt: Collection[str], ergebnis: dict, neue_po: bool, *,
+                  mit_haken: bool = False, auch_neue: bool = False) -> _Konflikt:
+    """Offene Eingaben eines Starts, dessen Formular nur wieder angezeigt wird (Eingabefehler, „Abbrechen“, neue
+    Anmeldung) oder dessen Bestätigungsseite entsteht. `eingaben` sind die Punkte je Disziplin als Text, `status` (neu,
+    geladen) oder None, `gezeigt` die schon offenen Einheiten, `ergebnis` der frisch gelesene Stand, `auch_neue` siehe
+    _bleibt_offen. Eine fremde Disqualifikation, die noch nicht auf der Seite stand, nimmt auf Einzelseite und Bogen
+    auch das nächste Speichern nicht zurück (`dq_bleibt`, wie _offener_status)."""
+    texte: list[str] = []
+    offen: dict[str, tuple] = {}
+    ungueltig, dq_bleibt = None, False
+    if status is not None:
+        neu, geladen = status
+        aktuell = _status_tupel(ergebnis)
+        if _bleibt_offen(neu, geladen, db.BEREICH_STATUS in gezeigt, aktuell, auch_neue):
+            offen[db.BEREICH_STATUS] = aktuell
+            dq_bleibt = aktuell[0] and not neu[0] and geladen != aktuell and not mit_haken
+            ungueltig = _abbruch_ungueltig(neu, aktuell, neue_po)
+            texte.append(f"Disqualifiziert/Abbruch: Deine Änderung ist nicht gespeichert (aktuell: "
+                         f"{_status_aktuell_text(ergebnis)})."
+                         + (" Der Haken nimmt die Disqualifikation zurück." if mit_haken and aktuell[0] and not neu[0] else "")
+                         + _zuletzt_geaendert_text(conn, teilnehmer_id, db.BEREICH_STATUS))
+    for disziplin, eingabe in eingaben.items():
+        aktuell = tuple(_wert_zu_text(ergebnis.get(spalte)) for spalte in db.DISZIPLIN_SPALTEN[disziplin])
+        geladen = None if None in geladene_werte[disziplin] else geladene_werte[disziplin]
+        if _bleibt_offen(_punkte_normal(eingabe), geladen, disziplin in gezeigt, aktuell, auch_neue):
+            offen[disziplin] = aktuell
+            texte.append(f"{disziplin}: Deine Eingabe {_paar_text(*eingabe)} ist nicht gespeichert (aktuell Suche/Anzeige: "
+                         f"{_paar_text(*aktuell)})." + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+    return _Konflikt(texte, offen, abbruch_ungueltig=ungueltig, ursachen=frozenset({_WIEDER} if offen else ()),
+                     dq_bleibt=dq_bleibt)
+
+
+def _offene_fuer_rueckfrage(start: dict, konflikt: _Konflikt, ersetzt: Collection[str], bleibt: str,
+                            folge: bool = False) -> list[str]:
+    """Offene Eingaben eines Starts für die Bestätigungsseite: `ersetzt` sind die Einheiten, die das Bestätigen speichert,
+    `bleibt` steht bei den übrigen. `folge`: Die Änderung an einem anderen Start ändert den Status dieses Starts mit."""
+    texte = []
+    for einheit, stand in konflikt.offen.items():
+        was, wert = (("Disqualifiziert/Abbruch", _status_stand_text(stand)) if einheit == db.BEREICH_STATUS
+                     else (einheit, _paar_text(*stand) if einheit in db.ALLE_DISZIPLINEN else stand))
+        gespeichert = f"gespeichert ist {wert}" if wert != _paar_text(None, None) else "noch keine Punkte gespeichert"
+        texte.append(f"{_dq_start_text(start)}, {was}: {gespeichert} – "
+                     + ("wird durch deine Eingabe ersetzt" if einheit in ersetzt
+                        else bleibt.removeprefix("bleibt, ") + "; die Änderung oben gilt trotzdem"
+                        if folge and einheit == db.BEREICH_STATUS else bleibt))
+    return texte
+
+
+def _punkte_schreiben(conn, teilnehmer_id: int, form, werte: dict, geladene_werte: dict, lesen, dq_gewaehlt: bool, *,
+                      extern_gesperrt: bool, ohne_sperre: bool, ohne_haken: Collection[str] = (),
+                      commit: bool = True) -> tuple[bool, _Konflikt]:
+    """Schreibt die geprüften Punkte eines Starts je Disziplin als eigene Einheit mit Lost-Update-Schutz
+    (_einheit_entscheiden); liefert (etwas geschrieben, was offen blieb). `lesen()` gibt die aktuelle Ergebniszeile.
+    `extern_gesperrt` (_extern_gesperrt) und `ohne_sperre` (_ohne_sperre_text): Punkte nicht speichern, sondern
+    nennen. `ohne_haken`: offene Disziplinen einer Konfliktzeile ohne Haken, sie werden nie geschrieben. Gemeinsam für
+    Einzelseite, Tabelle und Bogen."""
+    geschrieben = False
+    ursachen: set[str] = set()
+    texte: list[str] = []
+    offen: dict[str, tuple] = {}
+    verworfen: list[tuple] = []  # F1: wegen fremder Sperre nicht gespeicherte Punkte
+    ohne_sperre_disziplinen: list[str] = []
+    bleiben: list[str] = []  # Stand neben den wegen einer Sperre nicht gespeicherten Punkten
+    for disziplin, (suche, anzeige) in werte.items():
+        ergebnis = lesen()
+        aktuell = tuple(ergebnis.get(spalte) for spalte in db.DISZIPLIN_SPALTEN[disziplin])
+        aktuelle_texte = tuple(map(_wert_zu_text, aktuell))
+        entscheidung = _einheit_entscheiden(
+            unveraendert=_disziplin_unveraendert(form, disziplin, geladene_werte),
+            schon_gleich=(suche, anzeige) == aktuell,
+            geladen_bekannt=None not in geladene_werte[disziplin],
+            aktuell_wie_geladen=aktuelle_texte == geladene_werte[disziplin],
+        )
+        if entscheidung == _UEBERSPRINGEN:
+            continue
+        if entscheidung == _SCHREIBEN and disziplin in ohne_haken:
+            offen[disziplin] = aktuelle_texte
+            ursachen.add(_OHNE_HAKEN)
+            texte.append(f"{disziplin}: Deine Eingabe {_paar_text(suche, anzeige)} ist nicht gespeichert, der Haken "
+                         f"„{_HAKEN_TEXT}“ fehlt (aktuell Suche/Anzeige: {_paar_text(*aktuelle_texte)}).")
+            continue
+        if entscheidung == _SCHREIBEN and not extern_gesperrt and not ohne_sperre:
+            db.eintragen_ergebnis(conn, teilnehmer_id, disziplin, suche, anzeige, commit=commit)
+            _aenderung_merken(conn, teilnehmer_id, disziplin, commit=commit)
+            geschrieben = True
+            continue
+        offen[disziplin] = aktuelle_texte
+        if extern_gesperrt:
+            verworfen.append((disziplin, suche, anzeige))
+            ursachen.add(_FREMD)
+        elif ohne_sperre and entscheidung != _KONFLIKT:
+            ohne_sperre_disziplinen.append(disziplin)
+        if entscheidung != _KONFLIKT and any(aktuelle_texte):
+            bleiben.append(f"{disziplin} {_paar_text(*aktuelle_texte)}")
+        # Auch neben einer Sperre: Fremde Punkte, die ein erneutes Speichern ersetzt, nennt die Meldung immer.
+        if entscheidung == _KONFLIKT:
+            ursachen.add(_FREMD)
+            texte.append(_punkte_konflikt_text(disziplin, suche, anzeige, aktuelle_texte)
+                         + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+    if verworfen:
+        texte.append(_gesperrt_konflikt_text(lesen(), verworfen)
+                     + _zuletzt_geaendert_text(conn, teilnehmer_id, db.BEREICH_STATUS))
+    if ohne_sperre_disziplinen:
+        texte.append(_ohne_sperre_text(ohne_sperre_disziplinen, dq_gewaehlt))
+    if bleiben:
+        texte.append(f"Gespeichert sind weiter die Punkte: {', '.join(bleiben)}.")
+    return geschrieben, _Konflikt(texte, offen, ursachen=frozenset(ursachen))
+
+
+def _weggefallene_wahl_text(neu: tuple, geladen: tuple | None, aktuell: tuple) -> str | None:
+    """Nennt die eigene Statuswahl `neu` (ohne „Disqualifiziert“), die das Formular nach einem Konflikt mit der fremden
+    Disqualifikation `aktuell` nicht mehr zeigt; None, wenn nichts weggefallen ist."""
+    if neu[1] and neu[1] != aktuell[1]:
+        grund = "Abbruch ohne Grund" if neu[1] == _ABBRUCH_OHNE_GRUND else f"Abbruch: {db.abbruch_statustext(neu[1])}"
+        wahl = f"Deine Wahl „{grund}“"
+    elif geladen and geladen[0]:
+        wahl = "Deine Rücknahme der Disqualifikation"
+    elif aktuell[1] and not neu[1]:
+        wahl = "Deine Rücknahme des Abbruchs"
+    else:
+        return None
+    return f"{wahl} steht nicht mehr im Formular, weil dort die gespeicherte Disqualifikation angehakt bleibt."
+
+
+def _einzelseite_speichern(conn, teilnehmer_id: int, form, status_einheit: dict, werte: dict,
+                           geladene_werte: dict, aktuell_ergebnis: dict, freigabe: _DqFreigabe) -> tuple[bool, _Konflikt]:
+    """Schreibt die geprüften Eingaben der Einzelseite; liefert (etwas geschrieben, was offen blieb).
 
     Punkte je Disziplin (QS-Fund 21.09.): Bei einem Dreikampf wurden früher IMMER alle drei
     Disziplinen aus dem beim Laden sichtbaren Stand gespeichert - bearbeiteten zwei Richter
     gleichzeitig verschiedene Disziplinen desselben Hundes, überschrieb der später speichernde die
     Eintragung des anderen still. Deshalb je Disziplin: abgeschickter Wert == geladener (versteckter
-    geladen_*-)Wert → diese Disziplin wurde nicht bearbeitet, nichts schreiben. Steht der Wert schon
-    so da, ebenfalls nichts (wie `schon_gleich` der Tabelle, QS U13). Eine abweichende fremde Änderung
-    einer bearbeiteten Disziplin überschreibt die Einzelseite weiter (C7, bekannt).
+    geladen_*-)Wert → diese Disziplin wurde nicht bearbeitet, nichts schreiben. Hat jemand anderes eine bearbeitete
+    Disziplin inzwischen geändert, wird sie nicht überschrieben, sondern als Konflikt gemeldet (C7, Marco 24.12.2026).
 
     Status (seit 19.11.2026, UX-Test Web D1): mit denselben Hilfen wie die Tabelle
-    (_status_einheit_schreiben, _extern_gesperrt); hat jemand anderes die Zeile inzwischen gesperrt,
-    werden Punkte aus dem alten Stand nicht geschrieben, sondern als Konflikt gemeldet."""
-    geschrieben = False
-    konflikt_texte: list[str] = []
-    extern_gesperrt = False
-    if status is not None:
-        aktuell_ergebnis = db.get_ergebnis(conn, teilnehmer_id) or {}
-        status_geschrieben, status_konflikt, _weitere = _status_einheit_schreiben(
-            conn, teilnehmer_id, _status_neu(status["dq"], status["abbruch"], status["dq_grund"]),
-            status["geladen"], aktuell_ergebnis)
-        geschrieben = status_geschrieben
-        if status_konflikt:
-            konflikt_texte.append(status_konflikt)
-        extern_gesperrt = _extern_gesperrt(status["geladen"], _status_tupel(aktuell_ergebnis),
-                                           db.neue_po_gilt_fuer_veranstaltung(conn))
-    verworfen: list[tuple] = []  # F1: wegen fremder Sperre nicht gespeicherte Punkte
-    for disziplin, (suche, anzeige) in werte.items():
-        if _disziplin_unveraendert(form, disziplin, geladene_werte):
-            continue
-        spalte_suche, spalte_anzeige = db.DISZIPLIN_SPALTEN[disziplin]
-        vorher = db.get_ergebnis(conn, teilnehmer_id) or {}
-        vorher_werte = (vorher.get(spalte_suche), vorher.get(spalte_anzeige))
-        if (suche, anzeige) == vorher_werte:
-            continue
-        if extern_gesperrt:
-            verworfen.append((disziplin, suche, anzeige))
-            continue
-        db.eintragen_ergebnis(conn, teilnehmer_id, disziplin, suche, anzeige)
-        _aenderung_merken(conn, teilnehmer_id, disziplin)
-        geschrieben = True
-    if verworfen:
-        konflikt_texte.append(_gesperrt_konflikt_text(db.get_ergebnis(conn, teilnehmer_id) or {}, verworfen)
-                              + _zuletzt_geaendert_text(conn, teilnehmer_id, db.BEREICH_STATUS))
-    return geschrieben, konflikt_texte
-
-
-def _einzelseite_punkte_verworfen_text(conn, teilnehmer_id: int, form, disziplinen: list[str],
-                                       geladene_werte: dict, dq: bool) -> str | None:
-    """Funktionstest 12/2026 (B2): Hinweis, wenn auf der Einzelseite Punkte eingetragen wurden, der
-    abgeschickte Status sie aber sperrt (_punkte_gesperrt) - der Server ignoriert sie dann. Zählt nur
-    Disziplinen, die seit dem Laden verändert wurden und nicht ohnehin so gespeichert sind."""
-    ergebnis = db.get_ergebnis(conn, teilnehmer_id) or {}
-    betroffen = []
-    for disziplin in disziplinen:
-        if _disziplin_unveraendert(form, disziplin, geladene_werte):
-            continue
-        gespeichert = tuple(_wert_zu_text(ergebnis.get(spalte)) for spalte in db.DISZIPLIN_SPALTEN[disziplin])
-        if _disziplin_text_werte(form, disziplin) != gespeichert:
-            betroffen.append(disziplin)
-    if not betroffen:
-        return None
-    punkte = f"Die eingetragenen Punkte ({', '.join(betroffen)}) wurden nicht gespeichert"
-    if not _punkte_gesperrt(*_status_tupel(ergebnis), neue_po=db.neue_po_gilt_fuer_veranstaltung(conn)):
-        # Der Status wurde nicht gespeichert (Konflikt mit einem anderen Richter, eigener Hinweis dazu):
-        # dann nicht behaupten, der Start sei gesperrt.
-        wahl = "„Disqualifiziert“" if dq else "„Abbruch ohne Grund“"
-        return f"{punkte}, weil Sie {wahl} gewählt hatten. Bitte den aktuellen Stand prüfen."
-    if dq:
-        return (f"{punkte}, weil der Start disqualifiziert ist. Die Disqualifikation ist gespeichert; sollen die "
-                "Punkte nicht zählen, ist nichts weiter zu tun. Sonst das Häkchen bei „Disqualifiziert“ entfernen "
-                "und erneut speichern.")
-    return (f"{punkte}, weil ein Abbruch ohne Grund die Punkte sperrt. Zum Eintragen von Punkten einen Grund "
-            "wählen.")
+    (_status_einheiten_schreiben, _extern_gesperrt); `status_einheit` ist {ID: (neu, geladen)} oder leer,
+    `aktuell_ergebnis` die aktuelle Ergebniszeile, `freigabe` siehe _dq_bestaetigen. Hat
+    jemand anderes die Zeile inzwischen gesperrt, werden Punkte aus dem alten Stand nicht geschrieben, sondern als Konflikt gemeldet."""
+    geschrieben = extern_gesperrt = ohne_sperre = dq_gewaehlt = False
+    status = _Konflikt([], {})
+    if status_einheit:
+        neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
+        status_neu, status_geladen = status_einheit[teilnehmer_id]
+        dq_gewaehlt = status_neu[0]
+        geschriebene, konflikte, plan = _status_einheiten_schreiben(
+            conn, status_einheit, {teilnehmer_id: aktuell_ergebnis}, freigabe)
+        _dq_folgen_merken(plan)
+        geschrieben = teilnehmer_id in geschriebene
+        status_aktuell = _status_tupel(aktuell_ergebnis)
+        if konflikte:
+            status = _offener_status(status_neu, status_geladen, status_aktuell, neue_po)._replace(
+                texte=list(konflikte.values()))
+        extern_gesperrt = _extern_gesperrt(status_geladen, status_aktuell, neue_po)
+        ohne_sperre = _punkte_gesperrt(*status_neu, neue_po=neue_po) and not _punkte_gesperrt(
+            *_status_tupel(db.get_ergebnis(conn, teilnehmer_id) or {}), neue_po=neue_po)
+    punkte_geschrieben, punkte = _punkte_schreiben(
+        conn, teilnehmer_id, form, werte, geladene_werte, lambda: db.get_ergebnis(conn, teilnehmer_id) or {}, dq_gewaehlt,
+        extern_gesperrt=extern_gesperrt, ohne_sperre=ohne_sperre)
+    return geschrieben or punkte_geschrieben, status._replace(
+        texte=status.texte + punkte.texte, offen={**status.offen, **punkte.offen})
 
 
 @app.route("/teilnehmer/<int:teilnehmer_id>", methods=["GET", "POST"])
@@ -1353,7 +1960,8 @@ def ergebnis_erfassen(conn, teilnehmer_id):
     speichert (_einzelseite_speichern). Die Seite trägt je Disziplin versteckte "geladen_*"-Felder
     und geladen_status mit dem beim GET sichtbaren Stand (siehe _zeilen_aus_ergebnis/
     templates/ergebnis_erfassen.html) - Grundlage für den Lost-Update-Schutz. Bei Eingabefehlern
-    zeigt die Seite die abgeschickten Werte, bei Konflikten Hinweis und aktuellen Stand."""
+    zeigt die Seite die abgeschickten Werte, bei Konflikten den Hinweis, die nicht gespeicherten Eingaben und
+    sonst den aktuellen Stand."""
     teilnehmer = db.get_teilnehmer(conn, teilnehmer_id)
     if teilnehmer is None or teilnehmer.get("keine_teilnahme"):
         abort(404)
@@ -1363,6 +1971,8 @@ def ergebnis_erfassen(conn, teilnehmer_id):
     konflikt = None
     meldung = None
     status_formular = None  # abgeschickter Status (dq, abbruch, geladen) bei Neuaufbau, sonst None
+    offen: dict[str, tuple] = {}  # nicht gespeicherte Eingaben nach einem Konflikt, siehe _Konflikt
+    erlaeuterungen: list[str] = []
     if request.method == "POST":
         form = request.form
         # UX-Test Web 19.11.2026 (D1, B18 überholt): Disqualifiziert und Abbruch auch hier. Ein
@@ -1372,25 +1982,41 @@ def ergebnis_erfassen(conn, teilnehmer_id):
         if status is not None:
             fehler = _status_fehler(status["dq"], status["abbruch"], status["dq_grund"], status["geladen"],
                                     db.neue_po_gilt_fuer_veranstaltung(conn))
-        gesperrt = status is not None and _punkte_gesperrt(
-            status["dq"], status["abbruch"], neue_po=db.neue_po_gilt_fuer_veranstaltung(conn))
         geladene_werte = _geladene_werte_aus_formular(form, disziplinen)
         werte = {}
-        if fehler is None and not gesperrt:  # gesperrt: Punkte ignoriert (wie in der Tabelle)
+        if fehler is None:  # auch bei „Disqualifiziert“: gespeichert, aber nicht gewertet (Marco 23.12.2026)
             werte, fehler = _pruefe_und_parse_formular(form, disziplinen, geladene_werte,
                                                        abbruch=bool(status and status["abbruch"]))
-        if fehler is None:
-            geschrieben, konflikt_texte = _einzelseite_speichern(
-                conn, teilnehmer_id, form, status, werte, geladene_werte)
-            verworfen_text = None
-            if gesperrt:
-                # B2: Punkte eines gesperrten Starts werden ignoriert - das nicht still tun, sondern
-                # auf der Seite sagen (statt „Keine Änderungen zu speichern“ in der Liste).
-                verworfen_text = _einzelseite_punkte_verworfen_text(
-                    conn, teilnehmer_id, form, disziplinen, geladene_werte, status["dq"])
-                if verworfen_text:
-                    konflikt_texte.append(verworfen_text)
-            if not konflikt_texte:
+        status_einheit = {} if status is None else {
+            teilnehmer_id: (_status_neu(status["dq"], status["abbruch"], status["dq_grund"]), status["geladen"])}
+        nur_anzeigen = _nur_anzeigen_text()
+
+        def wieder_offen(ergebnis: dict, auch_neue: bool = False) -> _Konflikt:
+            schon_offen = [d for d in disziplinen if _paar_lesen(_feld_roh(form, f"{_GEZEIGT_FELD}{d}"))]
+            return _wieder_offen(
+                conn, teilnehmer_id, {d: _disziplin_text_werte(form, d) for d in disziplinen}, geladene_werte,
+                status_einheit.get(teilnehmer_id),
+                schon_offen + ([db.BEREICH_STATUS] if status and status["gezeigt"] else []), ergebnis,
+                db.neue_po_gilt_fuer_veranstaltung(conn), auch_neue=auch_neue)
+
+        def offene_texte(stand: dict[int, dict], _folgen: Collection[int]) -> list[str]:
+            ergebnis = stand.get(teilnehmer_id) or {}
+            offene = wieder_offen(ergebnis, auch_neue=True)
+            ersetzt = [d for d in offene.offen if (status["geladen"] if d == db.BEREICH_STATUS else geladene_werte[d])
+                       == offene.offen[d]]
+            return _offene_fuer_rueckfrage(teilnehmer, offene, ersetzt, "bleibt, deine Eingabe wird nicht gespeichert")
+
+        if fehler is None and nur_anzeigen is None:
+            seite, gespeichert = _dq_speichern(
+                conn, status_einheit, url_for("ergebnis_erfassen", teilnehmer_id=teilnehmer_id),
+                lambda stand, freigabe: _einzelseite_speichern(
+                    conn, teilnehmer_id, form, status_einheit, werte, geladene_werte,
+                    stand.get(teilnehmer_id) or {}, freigabe), offene_texte)
+            if seite is not None:
+                return seite
+            geschrieben, offen_geblieben = gespeichert
+            wieder = False
+            if not offen_geblieben.texte:
                 # UX-Test Web 19.11.2026 (A1): „Bewertungsbogen … öffnen“ speichert zuerst die
                 # Eingaben dieser Seite (sonst gingen sie verloren) und öffnet dann den Bogen.
                 bogen = form.get("bogen")
@@ -1398,23 +2024,47 @@ def ergebnis_erfassen(conn, teilnehmer_id):
                     return redirect(url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=bogen,
                                             von="teilnehmer"))
                 return redirect(url_for("teilnehmerliste", gespeichert=teilnehmer_id, aenderung=int(geschrieben)))
-            # Konflikt: Seite mit dem aktuellen Stand und dem Hinweis zeigen.
-            konflikt = konflikt_texte
+            # Konflikt: Nicht gespeicherte Eingaben bleiben stehen, alles andere zeigt den aktuellen Stand.
+            konflikt = offen_geblieben.texte
             if geschrieben:
                 meldung = "Die übrigen Eingaben wurden gespeichert."
             meldung = _mit_auch_dq_hinweis(conn, meldung)
-            if gesperrt and konflikt_texte == [verworfen_text]:
-                # B2: nur die Punkte wurden wegen der Sperre nicht gespeichert - sie bleiben in den
-                # Feldern stehen (mit dem beim Laden sichtbaren Stand als geladen_*), damit sie nach dem
-                # Entfernen des Häkchens nicht neu eingetippt werden müssen.
-                zeilen = _zeilen_aus_formular(form, disziplinen)
-            else:
-                zeilen = _zeilen_aus_ergebnis(db.get_ergebnis(conn, teilnehmer_id) or {}, disziplinen)
+            zeilen = _zeilen_aus_ergebnis(db.get_ergebnis(conn, teilnehmer_id) or {}, disziplinen)
+            if db.BEREICH_STATUS in offen_geblieben.offen:
+                dq_neu, abbruch_neu, grund_neu = status_einheit[teilnehmer_id][0]
+                status_formular = {**status, "dq": dq_neu, "abbruch": abbruch_neu, "dq_grund": grund_neu}
         else:
-            # Fehlerfall: Seite mit den gerade abgeschickten (nicht den gespeicherten) Werten
-            # neu aufbauen, siehe _zeilen_aus_formular.
+            # Fehlerfall oder nur anzeigen (z. B. „Abbrechen“ auf der Bestätigungsseite): Seite mit den gerade abgeschickten
+            # (nicht den gespeicherten) Werten neu aufbauen, siehe _zeilen_aus_formular.
+            offen_geblieben = wieder_offen(db.get_ergebnis(conn, teilnehmer_id) or {})
+            konflikt = ([] if fehler else [nur_anzeigen]) + offen_geblieben.texte
             zeilen = _zeilen_aus_formular(form, disziplinen)
-            status_formular = status
+            status_formular, wieder = status, True
+        offen = offen_geblieben.offen
+        erlaeuterungen = _konflikt_erlaeuterungen(offen_geblieben, _BOGEN_HERKUNFT_TEXT["liste"])
+        for zeile in zeilen:
+            disziplin = zeile["disziplin"]
+            if disziplin in offen:
+                zeile["suche"], zeile["anzeige"] = _disziplin_text_werte(form, disziplin)
+                zeile["geladen_suche"], zeile["geladen_anzeige"] = (
+                    _feld_zu_text(form, f"geladen_{art}_{disziplin}") for art in ("suche", "anzeige"))
+                zeile["gezeigt"] = ",".join(offen[disziplin])
+            elif wieder and _einst_offen(_punkte_normal((zeile["suche"], zeile["anzeige"])),
+                                         _paar_lesen(_feld_roh(form, f"{_GEZEIGT_FELD}{disziplin}"))):
+                zeile["geladen_suche"], zeile["geladen_anzeige"] = (
+                    _feld_zu_text(form, f"geladen_{art}_{disziplin}") for art in ("suche", "anzeige"))
+                zeile["gezeigt"] = ",".join(_PAAR_PASST_NIE)
+        if status_formular is not None:
+            gezeigt = status["gezeigt"] if offen_geblieben.dq_bleibt else offen.get(db.BEREICH_STATUS)
+            if db.BEREICH_STATUS in offen and not status_formular["dq"] and fehler != _DQ_HAEKCHEN_FEHLT_TEXT:
+                status_formular = {**status_formular, "dq_grund": ""}  # wie in _tabellenzeile
+            if db.BEREICH_STATUS not in offen and _einst_offen(
+                    _status_neu(status["dq"], status["abbruch"], status["dq_grund"]), status["gezeigt"]):
+                status_formular = {**status, "dq_grund": status["dq_grund"] if status["dq"] else ""}
+                gezeigt = _status_passt_nie(status["abbruch"])
+            elif db.BEREICH_STATUS not in offen and status["geladen"] is not None:
+                status_formular = {**status, "geladen_roh": _einzelseite_status_text(*status["geladen"])}
+            status_formular["gezeigt"] = gezeigt and _einzelseite_status_text(*gezeigt)
     else:
         zeilen = _zeilen_aus_ergebnis(db.get_ergebnis(conn, teilnehmer_id) or {}, disziplinen)
         # Rückweg aus dem Bewertungsbogen („Speichern und zurück zur Seite des Teilnehmers“, Marco nach
@@ -1434,6 +2084,13 @@ def ergebnis_erfassen(conn, teilnehmer_id):
     else:
         dq, abbruch, dq_grund = _status_tupel(ergebnis)
         geladen_status = _einzelseite_status_text(dq, abbruch, dq_grund)
+    # Nur nach dem Speichern (Rückweg vom Bogen): Weg zum nächsten offenen Start, aber nicht zu diesem selbst.
+    naechster = None
+    if meldung and request.method == "GET":
+        listen_zeilen = _listen_zeilen(conn)
+        naechster = _naechster_offener(listen_zeilen, teilnehmer_id, _disziplinwahl(listen_zeilen)[1])
+        if naechster and naechster["id"] == teilnehmer_id:
+            naechster = None
 
     return render_template(
         "ergebnis_erfassen.html",
@@ -1445,18 +2102,27 @@ def ergebnis_erfassen(conn, teilnehmer_id):
         zeilen=zeilen,
         fehler=fehler,
         konflikt=konflikt,
+        erlaeuterungen=erlaeuterungen,
+        fehlerfeld=_tabellen_fehlerfeld(fehler, {z["disziplin"]: (z["suche"], z["anzeige"]) for z in zeilen}),
         meldung=meldung,
+        naechster=naechster,
         dq=dq,
         abbruch=abbruch,
         dq_grund=dq_grund,
         dq_gruende=_DQ_AUSWAHL,
         neue_po=neue_po,
         geladen_status=geladen_status,
+        gezeigt_status=status_formular and status_formular["gezeigt"],
         abbruch_gruende=_abbruch_auswahl(neue_po, abbruch, gespeicherter_abbruch),
         # „ohne Grund“ gibt es nur als Altdatum und wird nur dann angeboten (wie in der Tabelle).
         abbruch_ohne_grund=_ABBRUCH_OHNE_GRUND in (abbruch, gespeicherter_abbruch),
         gesperrt=_punkte_gesperrt(dq, abbruch, neue_po=neue_po),
-        status_text=_tabellen_status_text(ergebnis),
+        offen=offen,
+        status_offen=db.BEREICH_STATUS in offen,
+        # Nach einem Fehler oder mit nicht gespeicherten Punkten sind die Felder trotz Sperre offen.
+        punkte_offen=fehler is not None or any(d in offen for d in disziplinen),
+        stand_text=_tabellen_stand(teilnehmer, ergebnis),
+        status_aktuell=_status_aktuell_text(ergebnis),
         suche_max=db.SUCHE_MAX,
         anzeige_max=db.ANZEIGE_MAX,
     )
@@ -1466,8 +2132,8 @@ def ergebnis_erfassen(conn, teilnehmer_id):
 #
 # UX-Test Web 19.11.2026 (D1, Marco: B18 überholt). Gleiche Regeln wie in der Ergebnistabelle
 # (gemeinsame Hilfen unten): ein Abbruch braucht einen Grund („ohne Grund“ nur als Altdatum),
-# Disqualifiziert oder (nur nach alter PO) Abbruch ohne Grund sperren die Punkte (der Server ignoriert sie), und der
-# Status ist eine eigene Einheit mit Lost-Update-Schutz (_einheit_entscheiden). Der beim Laden
+# bei Disqualifiziert oder (nur nach alter PO) Abbruch ohne Grund werden die Punkte gespeichert, aber nicht
+# gewertet, und der Status ist eine eigene Einheit mit Lost-Update-Schutz (_einheit_entscheiden). Der beim Laden
 # sichtbare Stand steht im versteckten Feld geladen_status („0|“, „1|krankheit“ ...; PO5: mit
 # Grund der Disqualifikation steht dessen Code statt der „1“, z. B. „sozialvertraeglichkeit|“).
 
@@ -1478,18 +2144,30 @@ def _einzelseite_status_text(dq: bool, abbruch: str, dq_grund: str = "") -> str:
 
 def _einzelseite_status_lesen(formular) -> dict | None:
     """Abgeschickter Status der Einzelseite oder None, wenn das Formular keinen Status trägt
-    (kein Feld geladen_status). geladen ist None, wenn das Feld kaputt ist (dann gilt der Status
-    als verändert, wie _geladen_lesen)."""
+    (weder geladen_status noch der gezeigte Stand). Ist geladen_status kaputt, passt geladen zu keinem Stand
+    (_status_passt_nie)."""
     roh = _feld_roh(formular, "geladen_status")
-    if roh is None:
+    gezeigt = _status_lesen(_feld_roh(formular, f"{_GEZEIGT_FELD}status"))
+    if roh is None and gezeigt is None:
         return None
-    geladen = None
-    dq_geladen, trenner, abbruch_geladen = roh.partition("|")
-    dq_teil = _dq_teil_lesen(dq_geladen)
-    if trenner and dq_teil is not None and _abbruch_code_gueltig(abbruch_geladen):
-        geladen = (dq_teil[0], abbruch_geladen, dq_teil[1])
     return {"dq": _feld_zu_text(formular, "dq") == "1", "abbruch": _feld_zu_text(formular, "abbruch"),
-            "dq_grund": _feld_zu_text(formular, "dq_grund"), "geladen": geladen, "geladen_roh": roh}
+            "dq_grund": _feld_zu_text(formular, "dq_grund"), "gezeigt": gezeigt,
+            "geladen": gezeigt or _status_lesen(roh) or (None if roh is None else _status_passt_nie()),
+            "geladen_roh": roh or ""}
+
+
+def _status_lesen(text: str | None) -> tuple[bool, str, str] | None:
+    """Gegenstück zu _einzelseite_status_text als Status-Tupel (_status_tupel); None, wenn der Text fehlt oder kaputt ist."""
+    dq_text, trenner, abbruch = (text or "").partition("|")
+    dq_teil = (None, "") if dq_text == _PASST_NIE else _dq_teil_lesen(dq_text)
+    if not trenner or dq_teil is None or not _abbruch_code_gueltig(abbruch):
+        return None
+    return dq_teil[0], abbruch, dq_teil[1]
+
+
+def _status_passt_nie(abbruch: str = "") -> tuple[None, str, str]:
+    """Status-Tupel zu _PASST_NIE; mit dem Abbruchgrund, der schon dasteht (sonst ließe _abbruch_fehler ihn nicht zu)."""
+    return None, abbruch, ""
 
 
 # Gemeinsame Regeln für Punkte, Disqualifiziert/Abbruch und Notiz: Ergebnistabelle (_tabelle_pruefen/
@@ -1536,10 +2214,11 @@ def _status_neu(dq: bool, abbruch: str, dq_grund: str) -> tuple[bool, str, str]:
 
 
 def _punkte_gesperrt(dq: bool, abbruch: str, *_rest, neue_po: bool) -> bool:
-    """Disqualifiziert oder (nach alter PO) ein Abbruch ohne Grund sperren die Punkte (der Server
-    ignoriert sie). Ab der neuen PO zählt auch ein Abbruch ohne Grund als Teilbewertung, die Punkte
-    bleiben bearbeitbar (Marco 15.12.2026, wie db.berechne_auswertung). Weitere Teile eines
-    Status-Tupels (DQ-Grund) spielen keine Rolle."""
+    """Disqualifiziert oder (nach alter PO) ein Abbruch ohne Grund sperren die Punkte: Die Felder sind
+    gesperrt, mitgeschickte gültige Punkte werden gespeichert, aber nicht gewertet (Marco 23.12.2026).
+    Ab der neuen PO zählt auch ein Abbruch ohne Grund als Teilbewertung, die Punkte bleiben bearbeitbar
+    (Marco 15.12.2026, wie db.berechne_auswertung). Weitere Teile eines Status-Tupels (DQ-Grund) spielen
+    keine Rolle."""
     return dq or (abbruch == _ABBRUCH_OHNE_GRUND and not neue_po)
 
 
@@ -1550,9 +2229,11 @@ def _abbruch_code_gueltig(abbruch: str) -> bool:
     return not abbruch or abbruch == _ABBRUCH_OHNE_GRUND or abbruch in db.ALLE_ABBRUCH_CODES
 
 
-def _dq_teil(dq: bool, dq_grund: str) -> str:
+def _dq_teil(dq: bool | None, dq_grund: str) -> str:
     """DQ-Teil eines geladen-Feldes: „0“, „1“ (disqualifiziert ohne Grund) oder der Code des Grundes
-    (PO5). So bleibt das Format für Zeilen ohne Grund unverändert."""
+    (PO5). So bleibt das Format für Zeilen ohne Grund unverändert. None: _status_passt_nie."""
+    if dq is None:
+        return _PASST_NIE
     if not dq:
         return "0"
     return dq_grund if dq_grund in db.DQ_GRUENDE else "1"
@@ -1585,6 +2266,10 @@ def _abbruch_fehler(abbruch: str, geladen_abbruch: str | None, neue_po: bool) ->
     return None
 
 
+_DQ_HAEKCHEN_FEHLT_TEXT = ("Ein Grund der Disqualifikation gilt nur zusammen mit „Disqualifiziert“ - bitte das Häkchen "
+                           "setzen oder „ohne Grund“ wählen.")
+
+
 def _status_fehler(dq: bool, abbruch: str, dq_grund: str, geladen: tuple | None, neue_po: bool) -> str | None:
     """Prüft einen abgeschickten Status (`geladen` wie _status_tupel oder None = unbekannt).
     PO5: der DQ-Grund muss "" oder ein Code aus db.DQ_GRUENDE sein. Ein NEU gewählter Grund ohne
@@ -1597,8 +2282,7 @@ def _status_fehler(dq: bool, abbruch: str, dq_grund: str, geladen: tuple | None,
     if dq_grund and dq_grund not in db.DQ_GRUENDE:
         return "Unbekannter Grund der Disqualifikation."
     if dq_grund and not dq and (geladen is None or geladen[2] != dq_grund):
-        return ("Ein Grund der Disqualifikation gilt nur zusammen mit „Disqualifiziert“ - bitte das Häkchen "
-                "setzen oder „ohne Grund“ wählen.")
+        return _DQ_HAEKCHEN_FEHLT_TEXT
     return None
 
 
@@ -1609,38 +2293,245 @@ def _aenderung_merken(conn, teilnehmer_id: int, bereich: str, commit: bool = Tru
     db.aenderung_merken(conn, teilnehmer_id, bereich, session.get("benutzername") or "?", commit=commit)
 
 
-def _dq_zurueckgenommen(ergebnis_vorher: dict, neu: tuple) -> bool:
-    """B1: Nimmt der geschriebene Status (Tupel wie _status_tupel) eine gespeicherte Disqualifikation zurück?"""
-    return bool(ergebnis_vorher.get("disqualifiziert")) and not neu[0]
+class _DqAbweichung(Exception):
+    """Beim Schreiben ergaben sich andere Folgen als bestätigt; es ist nichts gespeichert (siehe _dq_speichern)."""
 
 
-def _status_einheit_schreiben(conn, teilnehmer_id: int, neu: tuple, geladen: tuple | None, ergebnis: dict,
-                              commit: bool = True, merken: bool = True) -> tuple[bool, str | None, list[int]]:
-    """Schreibt den Status (Tupel wie _status_tupel) als eigene Einheit mit Lost-Update-Schutz
-    (_einheit_entscheiden). `ergebnis` ist der aktuelle DB-Stand. Liefert (geschrieben, Konflikttext,
-    IDs der wegen PO3 mit disqualifizierten weiteren Starts desselben Hundes); diese IDs merkt sich
-    die Sitzung auch für den Hinweis (_auch_dq_merken) - außer mit merken=False: dann merkt sich der
-    Aufrufer sie selbst, erst nach dem erfolgreichen Commit (Sammelspeichern der Ergebnistabelle)."""
-    entscheidung = _wert_entscheiden(neu, geladen, _status_tupel(ergebnis))
-    if entscheidung == _SCHREIBEN:
-        dq, abbruch, dq_grund = neu
-        weitere = db.setze_ergebnis_status(
-            conn, teilnehmer_id, dq, bool(abbruch),
-            abbruch_grund=abbruch if abbruch in db.ALLE_ABBRUCH_CODES else None,
-            dq_grund=dq_grund if dq and dq_grund in db.DQ_GRUENDE else None, commit=commit) or []
-        _aenderung_merken(conn, teilnehmer_id, db.BEREICH_STATUS, commit=commit)
-        for weitere_id in weitere:
-            _aenderung_merken(conn, weitere_id, db.BEREICH_STATUS, commit=commit)
-        if merken:
-            _auch_dq_merken(weitere)
-            if _dq_zurueckgenommen(ergebnis, neu):
-                _auch_dq_merken([teilnehmer_id], _DQ_ZURUECK_SCHLUESSEL)
-        return True, None, weitere
-    if entscheidung == _KONFLIKT:
-        return False, ("Disqualifiziert/Abbruch wurde inzwischen von jemand anderem geändert "
-                       f"(aktuell: {_tabellen_status_text(ergebnis)}) - Ihre Änderung wurde nicht gespeichert."
-                       + _zuletzt_geaendert_text(conn, teilnehmer_id, db.BEREICH_STATUS)), []
-    return False, None, []
+class _DqFreigabe(NamedTuple):
+    """Ergebnis von _dq_bestaetigen: `nur_hund` sind die Starts mit der Wahl „Nur Starts von <Hund>“,
+    `pruefwert` (_dq_pruefwert) steht für genau die Änderungen, die geschrieben werden dürfen."""
+
+    nur_hund: frozenset[int]
+    pruefwert: str
+
+
+def _status_einheiten_schreiben(
+    conn, einheiten: dict[int, tuple[tuple, tuple | None]], ergebnis_je_id: dict[int, dict], freigabe: _DqFreigabe,
+    commit: bool = True,
+) -> tuple[set[int], dict[int, str], db.DqVorschau | None]:
+    """Schreibt die Status ({ID: (neu, geladen)}, Tupel wie _status_tupel) aller Zeilen eines Speicherns mit
+    allen Folgen für weitere Starts (db.setze_status_mehrere) in EINER Transaktion, jede Zeile als eigene
+    Einheit mit Lost-Update-Schutz. `ergebnis_je_id` ist der aktuelle DB-Stand, `freigabe` kommt von
+    _dq_bestaetigen: Ergibt der Datenstand beim Schreiben andere Folgen, wird alles zurückgenommen und
+    _DqAbweichung ausgelöst. Liefert (IDs mit geschriebenem Status, {ID: Konflikttext}, geschriebener Plan). Mit
+    commit=False (Sammelspeichern) committet der Aufrufer; den Plan gibt er erst danach an _dq_folgen_merken,
+    damit die Seite nach einem gescheiterten Speichern keine Folgen nennt."""
+    dq: dict[int, str | None] = {}
+    abbruch: dict[int, str | None] = {}
+    konflikte: dict[int, str] = {}
+    for tid, (neu, geladen) in einheiten.items():
+        ergebnis = ergebnis_je_id.get(tid) or {}
+        entscheidung = _status_entscheiden(tid, neu, geladen, _status_tupel(ergebnis))
+        if entscheidung == _SCHREIBEN:
+            dq[tid], abbruch[tid] = _dq_wert(neu), neu[1] or None
+        elif entscheidung == _KONFLIKT:
+            konflikte[tid] = (_status_konflikt_text(ergebnis, "wurde inzwischen von jemand anderem geändert")
+                              + _zuletzt_geaendert_text(conn, tid, db.BEREICH_STATUS))
+    if not dq:
+        return set(), konflikte, None
+    plan = db.setze_status_mehrere(conn, dq, abbruch, nur_hund=freigabe.nur_hund, commit=False)
+    if _dq_pruefwert(plan) != freigabe.pruefwert:
+        conn.rollback()
+        raise _DqAbweichung
+    for tid in sorted({*dq, *plan.nachher}):
+        _aenderung_merken(conn, tid, db.BEREICH_STATUS, commit=False)
+    if commit:
+        conn.commit()
+    return set(dq), konflikte, plan
+
+
+def _status_konflikt_text(ergebnis: dict, geaendert: str) -> str:
+    return (f"Disqualifiziert/Abbruch {geaendert} (aktuell: {_status_aktuell_text(ergebnis)}) - deine Änderung wurde "
+            "nicht gespeichert.")
+
+
+# --- Bestätigungsseite einer Disqualifikation (Marco 23.12.2026) ------------------------------------
+#
+# Trifft eine Änderung weitere Starts (nur Prüfungen ab der neuen PO), fragt der Server VOR jedem Schreiben
+# nach - auch vor Punkten, Notiz und Skizze. Die Seite kommt ohne JavaScript aus: Sie führt alle Felder des
+# Formulars versteckt mit (auch den gedrückten Knopf `bogen`/`weiter` und die geladen_*-Stände) und schickt
+# sie an dieselbe Adresse zurück. Beim Bestätigen prüft der Server die Konflikte neu und rechnet die Liste
+# neu aus; passt sie nicht mehr zur gezeigten (Prüfwert), fragt er noch einmal - auch dann, wenn sich der
+# Datenstand erst zwischen dieser Prüfung und dem Schreiben ändert (_dq_speichern). Dazu
+# _bestaetigung_ausfuehren. „Abbrechen“ zeigt das
+# Formular mit allen Eingaben wieder, gespeichert ist nichts.
+
+_DQ_ABBRECHEN = "dq_abbrechen"
+_DQ_BESTAETIGT = "dq_bestaetigt"
+_DQ_KENNUNG = "dq_kennung"  # gilt für genau eine Bestätigungsseite
+_DQ_KENNUNGEN_MAX = 10  # so viele offene Bestätigungsseiten merkt sich die Sitzung
+_DQ_UMFANG = "dq_umfang_"  # + ID des auslösenden Starts: „alle“ oder „hund“
+_DQ_ENDE = "dq_ende_"  # + ID eines Starts, der „anders als eingegeben“ endet: angekündigter DQ-Wert ("" = frei)
+_DQ_VERSUCHE = 5  # so oft prüft _dq_speichern neu, wenn andere gleichzeitig speichern
+_DQ_ABGEBROCHEN_TEXT = "Abgebrochen: Mit diesem Schritt wurde nichts gespeichert. Deine Eingaben stehen noch da."
+_DQ_ERNEUT_TEXT = (
+    "Diese Bestätigung wurde schon einmal abgeschickt oder gilt nicht mehr. Mit diesem Schritt wurde nichts "
+    "gespeichert. Deine Eingaben stehen noch da: Bitte prüfe sie und speichere bei Bedarf neu.")
+_DQ_GLEICHZEITIG_TEXT = (
+    "Während des Speicherns haben andere mehrmals etwas an den Disqualifikationen oder Teilnehmern geändert. Mit "
+    "diesem Schritt wurde nichts gespeichert. Deine Eingaben stehen noch da: Bitte speichere noch einmal.")
+
+
+def _dq_wert(status: tuple) -> str | None:
+    """DQ-Wert der Datenschicht (None, db.DQ_OHNE_GRUND oder Code) zu einem Status wie _status_tupel."""
+    dq, _abbruch, dq_grund = status
+    return (dq_grund if dq_grund in db.DQ_GRUENDE else db.DQ_OHNE_GRUND) if dq else None
+
+
+def _dq_kennungen_offen() -> list[str]:
+    """Die Kennungen „<Zeit>.<Zufall>“ der Bestätigungsseiten, die diese Sitzung zuletzt gezeigt hat und die nicht älter
+    als eine Sitzung sind."""
+    grenze = time.time() - app.permanent_session_lifetime.total_seconds()
+    return [k for k in session.get("dq_kennungen", [])
+            if k.partition(".")[0].isdecimal() and int(k.partition(".")[0]) >= grenze]
+
+
+def _dq_kennung_neu() -> str:
+    """Kennung für eine neue Bestätigungsseite; die Sitzung merkt sie sich."""
+    kennung = f"{int(time.time())}.{secrets.token_urlsafe(9)}"
+    session["dq_kennungen"] = [*_dq_kennungen_offen(), kennung][-_DQ_KENNUNGEN_MAX:]
+    return kennung
+
+
+def _dq_kennung_verbrauchen(conn) -> bool:
+    """Gehört das Formular zu einer Bestätigungsseite dieser Sitzung, die noch gilt? Danach gilt sie nicht mehr;
+    maßgeblich ist die Datenbank (db.bestaetigung_verbrauchen, ohne Commit). Aufbewahrt wird doppelt so lange,
+    wie eine Kennung gilt."""
+    kennung = request.form.get(_DQ_KENNUNG)
+    return kennung in _dq_kennungen_offen() and db.bestaetigung_verbrauchen(
+        conn, kennung, 2 * app.permanent_session_lifetime)
+
+
+def _status_entscheiden(tid: int, neu: tuple, geladen: tuple | None, aktuell: tuple) -> str:
+    """_wert_entscheiden für den Status eines Starts. Steht schon der Stand da, den die Bestätigungsseite für einen
+    „anders als eingegeben“ endenden Start angekündigt hat, ist nichts mehr zu tun: Sonst meldete ein doppelt
+    abgeschicktes Formular einen Konflikt mit sich selbst. Gilt die Seite noch und ist der Stand der geladene, ist noch
+    nichts geschehen: Der Start gehört dann weiter zur bestätigten Liste."""
+    ende = request.form.get(f"{_DQ_ENDE}{tid}")
+    erledigt = not g.get("dq_seite_gilt") or aktuell != geladen
+    if ende is not None and erledigt and aktuell == (bool(ende), neu[1], ende if ende in db.DQ_GRUENDE else ""):
+        return _UEBERSPRINGEN
+    return _wert_entscheiden(neu, geladen, aktuell)
+
+
+def _dq_pruefwert(plan: db.DqVorschau) -> str:
+    """Kennung der gezeigten Liste, damit das Bestätigen nur für genau diese Folgen gilt."""
+    inhalt = json.dumps([[tid, plan.vorher[tid], wert, tid in plan.weitere] for tid, wert in plan.nachher.items()]
+                        + [[f.ausloeser, f.betroffen] for f in plan.faelle])
+    return hashlib.sha256(inhalt.encode("utf-8")).hexdigest()
+
+
+def _dq_bestaetigen(conn, einheiten: dict[int, tuple[tuple, tuple | None]], ergebnis_je_id: dict[int, dict],
+                    ziel_url: str, seite_gilt: bool, offene_texte) -> tuple[str | None, _DqFreigabe | None]:
+    """Vor dem Speichern aufrufen: Liefert (Bestätigungsseite, None), wenn die Status-Änderungen weitere Starts
+    treffen und das Formular sie noch nicht (oder für eine andere Liste) bestätigt, sonst (None, Freigabe
+    für _status_einheiten_schreiben). `einheiten` wie in
+    _status_einheiten_schreiben, `ergebnis_je_id` der Stand ALLER Starts; Zeilen mit Konflikt werden
+    nicht geschrieben und zählen nicht. `seite_gilt`: siehe _bestaetigung_ausfuehren. `offene_texte(ergebnis_je_id,
+    folgen)` nennt die offenen Konflikte des Formulars (_offene_fuer_rueckfrage); `folgen`: IDs der mitgeänderten Starts."""
+    wuensche = {tid: _dq_wert(neu) for tid, (neu, geladen) in einheiten.items()
+                if _status_entscheiden(tid, neu, geladen, _status_tupel(ergebnis_je_id.get(tid) or {})) == _SCHREIBEN}
+    # Konfliktprüfung, gezeigte Liste und Freigabe zu „Nur Starts von …“ rechnen mit demselben Stand.
+    stand = {tid: db.dq_wert(ergebnis) for tid, ergebnis in ergebnis_je_id.items()}
+    plan = db.dq_vorschau(conn, wuensche, stand=stand)
+    if not plan.weitere:
+        return None, _DqFreigabe(frozenset(), _dq_pruefwert(plan))
+    form, pruefwert = request.form, _dq_pruefwert(plan)
+    wahl = {fall: form.get(f"{_DQ_UMFANG}{fall.ausloeser[0]}") for fall in plan.faelle}
+    if seite_gilt and form.get(_DQ_BESTAETIGT) == pruefwert and all(w in ("alle", "hund") for w in wahl.values()):
+        nur_hund = frozenset(tid for fall, w in wahl.items() if w == "hund" for tid in fall.ausloeser)
+        if nur_hund:
+            plan = db.dq_vorschau(conn, wuensche, stand=stand, nur_hund=nur_hund)
+        return None, _DqFreigabe(nur_hund, _dq_pruefwert(plan))
+
+    starts = {t["id"]: t for t in db.list_teilnehmer(conn)}
+    punkte_spalten = [spalte for spalten in db.DISZIPLIN_SPALTEN.values() for spalte in spalten]
+    ergebnisse = db.ergebnisse_je_teilnehmer(conn)
+
+    def eintraege(quelle: db.DqVorschau, ids) -> dict[str, list[dict]]:
+        listen = {"gesetzt": [], "geaendert": [], "frei": []}
+        for tid in ids:
+            neu = quelle.nachher[tid]
+            listen["frei" if neu is None else "gesetzt" if quelle.vorher[tid] is None else "geaendert"].append({
+                "name": _dq_start_text(starts[tid]), "grund": db.dq_wert_text(neu),
+                "punkte": any(ergebnisse[tid].get(s) is not None for s in punkte_spalten),
+                "abweichend": tid in quelle.weitere and tid in wuensche,
+            })
+        return listen
+
+    # Mit Wahl („Alle“ oder „Nur Starts von <Hund>“) stehen in den Listen nur die Folgen, die auf jeden Fall eintreten;
+    # was von der Wahl abhängt, steht getrennt (UX-Test Web 25.12.2026).
+    wenig = plan if not plan.faelle else db.dq_vorschau(
+        conn, wuensche, stand=stand, nur_hund=[tid for fall in plan.faelle for tid in fall.ausloeser])
+    sicher = [tid for tid, neu in plan.nachher.items() if tid in wenig.nachher and wenig.nachher[tid] == neu]
+    immer = eintraege(plan, sicher)
+    nur_alle = eintraege(plan, [tid for tid in plan.nachher if tid not in sicher])
+    nur_dieser_hund = eintraege(wenig, [tid for tid in wenig.nachher if tid not in sicher])
+    gesetzt, geaendert, frei = (immer[art] + nur_alle[art] for art in ("gesetzt", "geaendert", "frei"))
+    faelle = [{"feld": f"{_DQ_UMFANG}{fall.ausloeser[0]}",
+               "person": f"{starts[fall.ausloeser[0]]['vorname']} {starts[fall.ausloeser[0]]['nachname']}",
+               "hund": starts[fall.ausloeser[0]]["rufname_hund"] or "diesem Hund",
+               "nummern": ", ".join(_dq_start_text(starts[tid]) for tid in fall.betroffen)}
+              for fall in plan.faelle]
+    # Eine einzige Änderung: „Alle“ und „Nur Starts von <Hund>“ als Knöpfe, sonst die Wahl je Fall.
+    als_knoepfe = len(faelle) == 1 and sum(
+        wert != db.dq_wert(ergebnis_je_id.get(tid)) for tid, wert in wuensche.items()) == 1
+    # Überschrift nach Eingabe und Folgen: Eine Rücknahme heißt nicht „Disqualifikation bestätigen“.
+    geaendert_auf = {wert for tid, wert in wuensche.items() if wert != stand.get(tid)}
+    ruecknahme = None in geaendert_auf or bool(frei)
+    disqualifikation = bool(geaendert_auf - {None} or gesetzt or geaendert)
+    titel = ("Änderungen bestätigen" if ruecknahme and disqualifikation
+             else "Rücknahme bestätigen" if ruecknahme else "Disqualifikation bestätigen")
+    if faelle and not als_knoepfe:  # der Knopf speichert mehr als die Auswahl, wenn auch etwas zurückgenommen wird
+        knopf = "Alles so speichern" if ruecknahme else "Auswahl übernehmen"
+    elif not frei and not geaendert:
+        knopf = "Alle disqualifizieren"
+    elif not gesetzt and not geaendert:
+        knopf = "Alle zurücknehmen"
+    else:
+        knopf = "Alles so speichern"
+    felder = _felder_weiterreichen(form) + [
+        (f"{_DQ_ENDE}{tid}", wert or "") for tid, wert in plan.nachher.items() if tid in plan.weitere and tid in wuensche]
+    return render_template(
+        "dq_bestaetigen.html", veranstaltung=db.get_veranstaltung(conn),
+        ziel_url=ziel_url, felder=felder, pruefwert=pruefwert, kennung=_dq_kennung_neu(),
+        erneut=_DQ_BESTAETIGT in form,
+        titel=titel, immer=immer, nur_alle=nur_alle, nur_dieser_hund=nur_dieser_hund,
+        bleiben=[f"{_dq_start_text(starts[tid])}: {db.dq_wert_text(db.dq_wert(ergebnisse[tid]))}"
+                 for tid in plan.bleiben],
+        faelle=faelle, knopf=knopf, als_knoepfe=als_knoepfe, offene=offene_texte(ergebnis_je_id, set(plan.weitere)),
+    ), None
+
+
+def _dq_speichern(conn, einheiten: dict[int, tuple[tuple, tuple | None]], ziel_url: str, schreiben, offene_texte,
+                  gesammelt: bool = False):
+    """Fragt bei Bedarf nach (_dq_bestaetigen) und speichert: liefert (Bestätigungsseite, None) oder (None,
+    Ergebnis von `schreiben(stand, freigabe)`). `stand`: Ergebniszeilen aller Starts je ID. `offene_texte`: siehe
+    _dq_bestaetigen.
+    Hat jemand anderes genau zwischen Prüfung und Schreiben etwas geändert, beginnt beides von vorn: Dann
+    erscheint die Bestätigungsseite mit der neuen Liste bzw. die übliche Konfliktmeldung. Nach _DQ_VERSUCHE
+    Versuchen zeigt _termin_erforderlich das Formular mit den Eingaben und einem Hinweis.
+    Wird alles in EINER Transaktion geschrieben (`gesammelt` oder Bestätigungsseite), sperrt jeder Versuch die
+    Ergebniszeilen vor dem Lesen: Was andere bis dahin speichern, steht im Stand und ergibt einen Konflikt."""
+    for versuch in range(_DQ_VERSUCHE):
+        if isinstance(conn, _EineTransaktion):
+            conn.ergebnisse_sperren()
+        elif gesammelt:
+            db.ergebnisse_sperren(conn)
+        stand = db.ergebnisse_je_teilnehmer(conn)
+        seite, freigabe = _dq_bestaetigen(conn, einheiten, stand, ziel_url, bool(g.get("dq_seite_gilt")), offene_texte)
+        if seite is not None:
+            g.dq_gefragt = True
+            return seite, None
+        try:
+            return None, schreiben(stand, freigabe)
+        except _DqAbweichung:
+            if versuch == _DQ_VERSUCHE - 1:
+                raise
+            # Das Zurücknehmen hat bei PostgreSQL auch die Wahl des Termin-Schemas zurückgenommen.
+            db.oeffne_termin_postgres(conn, session["schema_name"])
+            if g.get("dq_seite_gilt") and not conn.beanspruchen():  # auch der Verbrauch ist zurückgenommen
+                raise _SeiteVerbraucht
 
 
 def _zuletzt_geaendert_text(conn, teilnehmer_id: int, bereich: str) -> str:
@@ -1657,19 +2548,34 @@ def _zuletzt_geaendert_text(conn, teilnehmer_id: int, bereich: str) -> str:
 
 
 def _extern_gesperrt(geladen: tuple | None, aktuell: tuple, neue_po: bool) -> bool:
-    """Hat jemand anderes die Zeile seit dem Laden gesperrt (Disqualifiziert/Abbruch ohne Grund),
-    sind Punkte aus dem alten Stand hinfällig (wie im Desktop: Eingaben verworfen)."""
-    return (geladen is not None and _punkte_gesperrt(*aktuell, neue_po=neue_po)
-            and not _punkte_gesperrt(*geladen, neue_po=neue_po))
+    """Hat jemand anderes die Zeile seit dem Laden disqualifiziert oder durch einen Abbruch ohne Grund
+    gesperrt, sind Punkte aus dem alten Stand hinfällig (wie im Desktop: Eingaben verworfen)."""
+    if geladen is None:
+        return False
+    return (aktuell[0] and not geladen[0]) or (
+        _punkte_gesperrt(*aktuell, neue_po=neue_po) and not _punkte_gesperrt(*geladen, neue_po=neue_po))
+
+
+def _ohne_sperre_text(disziplinen: list[str], dq: bool) -> str:
+    """Hinweis, wenn Punkte nicht gespeichert wurden, weil der abgeschickte Status sie von der Wertung ausnehmen
+    sollte (_punkte_gesperrt), der Start danach aber nicht gesperrt ist - etwa weil jemand anderes den Status
+    inzwischen geändert hat. Gespeichert würden sie sofort gewertet. Neutral formuliert: Das Häkchen kann auch von
+    jemand anderem stammen (beim Laden schon da oder nach einem Konflikt der Einzelseite stehen geblieben)."""
+    wahl = "„Disqualifiziert“ angehakt" if dq else "„Abbruch ohne Grund“ gewählt"
+    return (f"Die eingetragenen Punkte ({', '.join(disziplinen)}) wurden nicht gespeichert, weil im Formular {wahl} "
+            "war. Bitte den aktuellen Stand prüfen.")
 
 
 def _punkte_konflikt_text(disziplin: str, suche, anzeige, aktuelle_texte: tuple) -> str:
     """Hinweis, wenn die Punkte einer Disziplin nicht gespeichert wurden, weil sie inzwischen jemand
     anderes geändert hat; `aktuelle_texte` ist der aktuelle Stand als Texte (Suche, Anzeige)."""
-    ihre = f"{_wert_zu_text(suche) or '–'}/{_wert_zu_text(anzeige) or '–'}"
-    jetzt = f"{aktuelle_texte[0] or '–'}/{aktuelle_texte[1] or '–'}"
-    return (f"{disziplin} wurde inzwischen von jemand anderem geändert (aktuell Suche/Anzeige: {jetzt}) - "
-            f"Ihre Eingabe {ihre} wurde nicht gespeichert.")
+    return (f"{disziplin} wurde inzwischen von jemand anderem geändert (aktuell Suche/Anzeige: {_paar_text(*aktuelle_texte)}) - "
+            f"deine Eingabe {_paar_text(suche, anzeige)} wurde nicht gespeichert.")
+
+
+def _paar_text(suche, anzeige) -> str:
+    """Punkte einer Disziplin (Zahlen, Texte oder None) als „40/–“."""
+    return "/".join("–" if wert in (None, "") else str(wert) for wert in (suche, anzeige))
 
 
 def _gesperrt_konflikt_text(ergebnis: dict, eingaben: list[tuple]) -> str:
@@ -1678,7 +2584,7 @@ def _gesperrt_konflikt_text(ergebnis: dict, eingaben: list[tuple]) -> str:
     Punkte. `ergebnis` ist der aktuelle Stand, `eingaben` die verworfenen (Disziplin, Suche, Anzeige)."""
     ihre = "; ".join(f"{d} {_wert_zu_text(s) or '–'}/{_wert_zu_text(a) or '–'}" for d, s, a in eingaben)
     return (f"Dieser Start wurde inzwischen von jemand anderem geändert (aktuell: {_tabellen_status_text(ergebnis)}) - "
-            f"Ihre Punkte ({ihre}) wurden nicht gespeichert.")
+            f"deine Punkte ({ihre}) wurden nicht gespeichert.")
 
 
 # --- Ergebnistabelle (/ergebnisse) -----------------------------------------------------
@@ -1702,10 +2608,20 @@ def _gesperrt_konflikt_text(ergebnis: dict, eingaben: list[tuple]) -> str:
 #     Stand. Unveränderte Einheiten werden nicht geschrieben. Eine geänderte Einheit, deren DB-
 #     Stand inzwischen vom geladenen abweicht (anderer Richter), wird NICHT überschrieben: die
 #     Zeile erscheint mit dem Hinweis „inzwischen von jemand anderem geändert“ und dem aktuellen
-#     Wert; die übrigen Einheiten und Zeilen sind gespeichert (die Meldung nennt beides).
-#   - Disqualifiziert oder (nur nach alter PO) Abbruch ohne Grund sperren die Punkte der Zeile: der
-#     Server ignoriert sie (die gespeicherten Punkte bleiben unangetastet). Ein Abbruch braucht einen
-#     Grund. Siehe _punkte_gesperrt.
+#     Wert, die eigene Eingabe bleibt im Feld, bis sie erneut gespeichert wird (_Konflikt); die
+#     übrigen Einheiten und Zeilen sind gespeichert (die Meldung nennt beides).
+#   - Haken je Konfliktzeile (Marco 25.12.2026): Offene Einheiten stehen mit dem genannten Stand in gezeigt_<id>
+#     (_GEZEIGT_FELD). Sie werden nur mit dem Haken „Meinen Wert übernehmen“ (_HAKEN_FELD) gespeichert, sonst bleibt der
+#     andere Stand und die Zeile offen. Ohne offene Einheit ist der Haken wirkungslos; er ersetzt weder die
+#     Konfliktprüfung noch die Bestätigungsseite. Vorbelegt ist er nur nach „Abbrechen“ auf der Bestätigungsseite.
+#   - Disqualifiziert oder (nur nach alter PO) Abbruch ohne Grund: Punkte, die im selben Schritt
+#     eingetragen sind, werden geprüft und gespeichert, aber nicht gewertet (Marco 23.12.2026, wie im
+#     Desktop); nach einer Rücknahme zählen sie wieder. Ein Abbruch braucht einen Grund. Siehe
+#     _punkte_gesperrt.
+
+_HAKEN_FELD = "uebernehmen_"  # + ID
+_HAKEN_TEXT = "Meinen Wert übernehmen"
+_STATUS_OHNE_HAKEN = (None, "", "")  # geladener Status, der zu keinem Stand passt: ergibt immer einen Konflikt
 
 _TABELLE_MAX_FORMULARFELDER = 10000
 _TABELLE_MAX_FORMULARBYTES = 4 * 1024 * 1024
@@ -1761,6 +2677,36 @@ def _tabellen_status_text(ergebnis: dict) -> str:
     return "noch kein Ergebnis"
 
 
+def _status_stand_text(status: tuple) -> str:
+    """Wie _tabellen_status_text, aber für ein Status-Tupel (_status_tupel) ohne Ergebniszeile."""
+    dq, abbruch, _grund = status
+    if dq:
+        return f"disqualifiziert, {db.dq_wert_text(_dq_wert(status))}"
+    if not abbruch:
+        return "kein Abbruch, nicht disqualifiziert"
+    return "Abbruch" if abbruch == _ABBRUCH_OHNE_GRUND else f"Abbruch: {db.abbruch_statustext(abbruch)}"
+
+
+def _status_aktuell_text(ergebnis: dict) -> str:
+    """Gespeicherter Status neben einer offenen Eingabe zu Disqualifiziert/Abbruch. Ohne beides steht das da und nicht,
+    ob Punkte gespeichert sind."""
+    if ergebnis.get("disqualifiziert") or ergebnis.get("abbruch"):
+        return _tabellen_status_text(ergebnis)
+    return _status_stand_text((False, "", ""))
+
+
+def _tabellen_stand(teilnehmer: dict, ergebnis: dict) -> str:
+    """Status einer Zeile der Ergebnistabelle in den Worten von „Ergebnisse eintragen“ am PC
+    (desktop_ergebnis._zeilenstatus_setzen): „offen“, „n Felder fehlen“, sonst wie _tabellen_status_text."""
+    text = _tabellen_status_text(ergebnis)
+    if text == "noch kein Ergebnis":
+        return "offen"
+    if text != "gespeichert":
+        return text
+    fehlend = sum(ergebnis.get(spalte) is None for d in _disziplinen_von(teilnehmer) for spalte in db.DISZIPLIN_SPALTEN[d])
+    return "gespeichert" if not fehlend else "1 Feld fehlt" if fehlend == 1 else f"{fehlend} Felder fehlen"
+
+
 def _ergebnis_zustand(teilnehmer: dict, ergebnis: dict) -> dict:
     """Der in der Tabelle sichtbare Stand einer Zeile aus der Datenbank: Punkte je Disziplin als
     Text, Disqualifiziert, Abbruchcode, DQ-Grund."""
@@ -1781,13 +2727,34 @@ def _geladen_text(teilnehmer: dict, zustand: dict) -> str:
     """Inhalt des versteckten Feldes geladen_<id>: "S,A" je Disziplin (Reihenfolge von
     _disziplinen_von), dann der DQ-Teil (0/1 oder Code des DQ-Grundes, _dq_teil) und der
     Abbruchcode, getrennt durch "|"."""
-    teile = [f"{s},{a}" for s, a in (zustand["punkte"][d] for d in _disziplinen_von(teilnehmer))]
-    return "|".join(teile + [_dq_teil(zustand["dq"], zustand["dq_grund"]), zustand["abbruch"]])
+    punkte = [",".join(zustand["punkte"][d]) for d in _disziplinen_von(teilnehmer)]
+    return "|".join([*punkte, _dq_teil(zustand["dq"], zustand["dq_grund"]), zustand["abbruch"]])
+
+
+def _gezeigt_text(teilnehmer: dict, offen: dict[str, tuple]) -> str:
+    """Inhalt des versteckten Feldes gezeigt_<id> (_GEZEIGT_FELD): wie _geladen_text, aber nur mit den offenen Einheiten;
+    die übrigen Teile bleiben leer. Ohne offene Einheit leer."""
+    if not offen:
+        return ""
+    status = offen.get(db.BEREICH_STATUS)
+    return "|".join([*(",".join(offen.get(d, ())) for d in _disziplinen_von(teilnehmer)),
+                     _einzelseite_status_text(*status) if status else "|"])
+
+
+def _gezeigt_lesen(teilnehmer: dict, roh: str | None) -> dict[str, tuple]:
+    """Gegenstück zu _gezeigt_text; fehlende und kaputte Teile gelten als nicht gezeigt."""
+    teile = (roh or "").split("|")
+    disziplinen = _disziplinen_von(teilnehmer)
+    if len(teile) != len(disziplinen) + 2:
+        return {}
+    stand = {d: _paar_lesen(teil) for d, teil in zip(disziplinen, teile)}
+    stand[db.BEREICH_STATUS] = _status_lesen("|".join(teile[-2:]))
+    return {einheit: wert for einheit, wert in stand.items() if wert is not None}
 
 
 def _geladen_lesen(teilnehmer: dict, roh: str | None) -> dict | None:
-    """Gegenstück zu _geladen_text. None, wenn das Feld fehlt oder kaputt ist: dann gibt es keine
-    Information über den geladenen Stand, und die Zeile gilt als verändert (wie _feld_roh)."""
+    """Gegenstück zu _geladen_text. None, wenn das Feld fehlt oder kaputt ist; was daraus folgt, entscheidet
+    _geladen_aus_formular."""
     if roh is None:
         return None
     teile = roh.split("|")
@@ -1806,6 +2773,56 @@ def _geladen_lesen(teilnehmer: dict, roh: str | None) -> dict | None:
     return {"punkte": punkte, "dq": dq_teil[0], "abbruch": abbruch, "dq_grund": dq_teil[1]}
 
 
+def _geladen_aus_formular(teilnehmer: dict, formular) -> dict | None:
+    """Vergleichsstand einer Zeile (Tabelle, Bogen) wie _geladen_lesen, für die offenen Einheiten der auf der Seite
+    gezeigte Stand; diese stehen in `offen`. Fehlt geladen_<id>, ist der Stand unbekannt (None); ist es da, aber kaputt,
+    passt es zu keinem Stand und jede Eingabe ist ein Konflikt."""
+    tid = teilnehmer["id"]
+    geladen = _geladen_lesen(teilnehmer, _feld_roh(formular, f"geladen_{tid}"))
+    gezeigt = _gezeigt_lesen(teilnehmer, _feld_roh(formular, f"{_GEZEIGT_FELD}{tid}"))
+    if geladen is None:
+        if not gezeigt and f"geladen_{tid}" not in formular:
+            return None
+        geladen = {"punkte": {d: _PAAR_PASST_NIE for d in _disziplinen_von(teilnehmer)}, "dq": None, "abbruch": "", "dq_grund": ""}
+    return _zustand_mit(geladen, gezeigt) | {"offen": frozenset(gezeigt)}
+
+
+def _zustand_mit(zustand: dict, einheiten: dict[str, tuple]) -> dict:
+    """`zustand` (wie _ergebnis_zustand), in dem die genannten Einheiten ersetzt sind."""
+    dq, abbruch, dq_grund = einheiten.get(db.BEREICH_STATUS, _zustand_status(zustand))
+    return {"punkte": {d: einheiten.get(d, paar) for d, paar in zustand["punkte"].items()},
+            "dq": dq, "abbruch": abbruch, "dq_grund": dq_grund}
+
+
+def _zeile_wieder_offen(conn, teilnehmer: dict, formular, ergebnis: dict, neue_po: bool, *, mit_haken: bool,
+                        auch_neue: bool = False) -> _Konflikt:
+    """_wieder_offen für eine abgeschickte Zeile der Tabelle bzw. den Bogen."""
+    tid, disziplinen = teilnehmer["id"], _disziplinen_von(teilnehmer)
+    geladen = _geladen_aus_formular(teilnehmer, formular)
+    zeile = _ZeilenFormular(formular, tid, geladen)
+    status = _status_neu(_feld_zu_text(zeile, "dq") == "1", _feld_zu_text(zeile, "abbruch"), _feld_zu_text(zeile, "dq_grund"))
+    return _wieder_offen(
+        conn, tid, {d: _disziplin_text_werte(zeile, d) for d in disziplinen}, _geladene_werte_aus_formular(zeile, disziplinen),
+        (status, geladen and _zustand_status(geladen)), geladen["offen"] if geladen else (), ergebnis, neue_po,
+        mit_haken=mit_haken, auch_neue=auch_neue)
+
+
+def _zeile_offene_texte(conn, teilnehmer: dict, formular, ergebnis: dict, neue_po: bool, *, mit_haken: bool,
+                         folge: bool = False) -> list[str]:
+    """Offene Konflikte einer Zeile bzw. des Bogens für die Bestätigungsseite (_offene_fuer_rueckfrage)."""
+    konflikt = _zeile_wieder_offen(conn, teilnehmer, formular, ergebnis, neue_po, mit_haken=mit_haken, auch_neue=True)
+    if not konflikt.offen:
+        return []
+    ohne_haken = mit_haken and _feld_zu_text(formular, f"{_HAKEN_FELD}{teilnehmer['id']}") != "1"
+    geladen = _geladen_aus_formular(teilnehmer, formular)
+    ersetzt = [] if ohne_haken else [
+        einheit for einheit, stand in konflikt.offen.items() if (einheit in geladen["offen"] or not mit_haken)
+        and geladen["punkte"].get(einheit, _zustand_status(geladen)) == stand]
+    return _offene_fuer_rueckfrage(teilnehmer, konflikt, ersetzt,
+                                   f"bleibt, der Haken „{_HAKEN_TEXT}“ fehlt" if ohne_haken
+                                   else "bleibt, deine Eingabe wird nicht gespeichert", folge)
+
+
 class _ZeilenFormular:
     """Sicht auf die Felder EINER Tabellenzeile mit den Feldnamen der Einzelseite
     (suche_<Disziplin>, geladen_suche_<Disziplin> ...), damit _pruefe_und_parse_formular und die
@@ -1818,6 +2835,8 @@ class _ZeilenFormular:
         self._geladen = geladen
 
     def get(self, name: str, default=None):
+        if name.startswith(_GEZEIGT_FELD):  # steckt schon in `geladen` (_geladen_aus_formular)
+            return default
         if name.startswith(("geladen_suche_", "geladen_anzeige_")):
             art, _, disziplin = name[len("geladen_"):].partition("_")
             if self._geladen is None or disziplin not in self._geladen["punkte"]:
@@ -1826,13 +2845,11 @@ class _ZeilenFormular:
         return self._formular.get(f"{name}_{self._id}", default)
 
 
-def _tabellen_filter() -> dict:
-    """Filter aus der Adresse (GET und, über die Adresse des Speicher-Formulars, auch POST)."""
-    return {
-        "lk": (request.args.get("lk") or "").strip()[:80],
-        "nr": (request.args.get("nr") or "").strip()[:10],
-        "q": (request.args.get("q") or "").strip()[:80],
-    }
+def _tabellen_filter(quelle=None, vorsatz: str = "") -> dict:
+    """Filter aus der Adresse (GET und, über die Adresse des Speicher-Formulars, auch POST) oder aus den Feldern
+    `vorsatz`<Name> eines Formulars."""
+    quelle = request.args if quelle is None else quelle
+    return {name: (quelle.get(vorsatz + name) or "").strip()[:laenge] for name, laenge in (("lk", 80), ("nr", 10), ("q", 80))}
 
 
 def _tabellen_teilnehmer(conn, filter_: dict) -> list[dict]:
@@ -1858,178 +2875,205 @@ def _tabellen_teilnehmer(conn, filter_: dict) -> list[dict]:
 
 def _zeilen_ids_aus_formular(formular) -> list[int]:
     """Teilnehmer-IDs der abgeschickten Zeilen (aus den Feldern geladen_<id>), ohne Doppelte."""
-    ids: list[int] = []
+    ids: dict[int, None] = {}
     for name in formular.keys():
         nummer = name[len("geladen_"):]
         if name.startswith("geladen_") and nummer.isascii() and nummer.isdigit() and len(nummer) <= 12:
-            if int(nummer) not in ids:
-                ids.append(int(nummer))
-    return ids
+            ids[int(nummer)] = None
+    return list(ids)
 
 
-def _tabelle_pruefen(formular, ids: list[int], teilnehmer_je_id: dict, neue_po: bool) -> tuple[dict, dict]:
+def _tabelle_pruefen(formular, ids: list[int], teilnehmer_je_id: dict, neue_po: bool, *,
+                     mit_haken: bool) -> tuple[dict, dict]:
     """Phase 1 des Speicherns: liest und prüft alle Zeilen. Liefert ({id: Plan}, {id: Fehlertext});
-    gespeichert wird nur, wenn es keinen Fehler gibt. `neue_po`: gilt für den Termin die neue PO
-    (dann sperrt ein Abbruch ohne Grund die Punkte nicht, _punkte_gesperrt)."""
+    gespeichert wird nur, wenn es keinen Fehler gibt. Die Punkte werden auch bei einem gesperrten Start
+    (_punkte_gesperrt) geprüft. `neue_po`: gilt für den Termin die neue PO (für den Abbruchgrund). `ohne_haken` im Plan:
+    die offenen Einheiten der Zeile, wenn der Haken „Meinen Wert übernehmen“ fehlt (`mit_haken`: nur in der Tabelle)."""
     plaene: dict[int, dict] = {}
     fehler: dict[int, str] = {}
     for tid in ids:
         t = teilnehmer_je_id[tid]
         disziplinen = _disziplinen_von(t)
-        geladen = _geladen_lesen(t, _feld_roh(formular, f"geladen_{tid}"))
+        geladen = _geladen_aus_formular(t, formular)
         zeile = _ZeilenFormular(formular, tid, geladen)
         dq = _feld_zu_text(formular, f"dq_{tid}") == "1"
         abbruch = _feld_zu_text(formular, f"abbruch_{tid}")
         dq_grund = _feld_zu_text(formular, f"dq_grund_{tid}")
-        status_fehler = _status_fehler(dq, abbruch, dq_grund, None if geladen is None else _zustand_status(geladen),
-                                       neue_po)
+        ohne_haken = (geladen["offen"] if mit_haken and geladen is not None and _feld_zu_text(formular, f"{_HAKEN_FELD}{tid}") != "1"
+                      else frozenset())
+        status_geladen = None if geladen is None else _zustand_status(geladen)
+        if db.BEREICH_STATUS in ohne_haken:
+            # Ein stehen gebliebener Grund, der sich nicht mehr speichern lässt, hält die übrigen Zeilen nicht auf.
+            status_geladen = (status_geladen[0], abbruch, status_geladen[2])
+        status_fehler = _status_fehler(dq, abbruch, dq_grund, status_geladen, neue_po)
         if status_fehler:
             fehler[tid] = status_fehler
             continue
-        werte = None
         geladene_werte = _geladene_werte_aus_formular(zeile, disziplinen)
-        if not _punkte_gesperrt(dq, abbruch, neue_po=neue_po):  # sonst sind die Punkte gesperrt (ignoriert)
-            werte, text = _pruefe_und_parse_formular(zeile, disziplinen, geladene_werte, abbruch=bool(abbruch))
-            if text is not None:
-                fehler[tid] = text
-                continue
+        werte, text = _pruefe_und_parse_formular(zeile, disziplinen, geladene_werte, abbruch=bool(abbruch))
+        if text is not None:
+            fehler[tid] = text
+            continue
         plaene[tid] = {"zeile": zeile, "geladen": geladen, "geladene_werte": geladene_werte,
-                       "status": _status_neu(dq, abbruch, dq_grund), "werte": werte}
+                       "status": _status_neu(dq, abbruch, dq_grund), "werte": werte, "ohne_haken": ohne_haken}
     return plaene, fehler
 
 
-#: Konflikttext einer Tabellenzeile, deren Start eben in DIESEM Speichern über PO3 mit disqualifiziert
-#: wurde (Marco 15.12.2026, Punkt 6) - statt des irreführenden „von jemand anderem geändert“.
-_EBEN_MIT_DQ_TEXT = ("Dieser Start wurde eben beim Speichern mit disqualifiziert (gleicher Hund, neue "
-                     "Prüfungsordnung) - die übrigen Änderungen dieser Zeile wurden nicht gespeichert, bitte prüfen.")
-
-
-def _status_nach_weitergabe(neu: tuple, geladen: tuple, aktuell: tuple) -> tuple[tuple, tuple]:
-    """Status-Einheit einer Zeile, deren Start eben in DIESEM Speichern über PO3 mit disqualifiziert
-    wurde (Prüfung 15.12.2026): Unterscheidet sich der aktuelle Stand vom geladenen nur durch diese
-    DQ, gilt sie als Teil des geladenen Stands. Ein eingegebener Abbruch wird mit ihr gespeichert; hat
-    die Zeile selbst „Disqualifiziert“ (mit eigenem Grund) gesetzt, gilt ihre Eingabe. So wie im
-    Desktop und unabhängig davon, ob die Zeile vor oder nach dem auslösenden Start steht. Sonst bleibt
-    alles wie es ist (Konflikt, _EBEN_MIT_DQ_TEXT). Liefert (neuer Status, Vergleichsbasis statt `geladen`)."""
-    dq_neu, abbruch_neu, _grund_neu = neu
-    dq_geladen, abbruch_geladen, _grund_geladen = geladen
-    dq_aktuell, abbruch_aktuell, grund_aktuell = aktuell
-    if dq_aktuell and not dq_geladen and abbruch_aktuell == abbruch_geladen:
-        basis = (True, abbruch_geladen, grund_aktuell)
-        return (neu if dq_neu else (True, abbruch_neu, grund_aktuell)), basis
-    return neu, geladen
-
-
-def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_id: dict) -> tuple[set, dict]:
-    """Phase 2: Konfliktprüfung gegen den aktuellen DB-Stand und Schreiben. Liefert (IDs der
-    Zeilen mit geschriebenen Werten, {id: [Konflikttexte]}). Ab _TABELLE_SAMMELSPEICHERN_UEBER
-    Zeilen in EINER Transaktion (ganz oder gar nicht), sonst mit einem Commit je Wert. Konflikte einer
-    Zeile, die eben in diesem Speichern über PO3 mit disqualifiziert wurde, stehen als
-    [_EBEN_MIT_DQ_TEXT] da; ihr Status wird gegen den Stand mit dieser DQ geprüft
-    (_status_nach_weitergabe), ein eingegebener Abbruch bleibt also erhalten."""
-    gesammelt = len(plaene) > _TABELLE_SAMMELSPEICHERN_UEBER
-    neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
-    gespeichert: set[int] = set()
-    konflikte: dict[int, list[str]] = {}
-    eben_mit_dq: set[int] = set()
-    nach_commit_merken: list[int] = []
-    nach_commit_zurueck: list[int] = []  # B1: zurückgenommene Disqualifikationen (Sammelspeichern)
-    # Nur Zeilen, die beim Bearbeiten SCHON mit disqualifiziert waren: ihre Konflikte kommen aus der
-    # Weitergabe. Eine früher bearbeitete Zeile behält ihre Texte (z. B. ein echter fremder Punktekonflikt).
-    nach_weitergabe: set[int] = set()
+def _status_einheiten(plaene: dict) -> dict[int, tuple[tuple, tuple | None]]:
+    """{ID: (neuer Status, geladener Status)} aus den Plänen von _tabelle_pruefen. Ein offener Status ohne Haken bekommt
+    _STATUS_OHNE_HAKEN: So schreibt ihn niemand, auch nicht nach der Bestätigungsseite."""
+    einheiten = {}
     for tid, plan in plaene.items():
-        if tid in eben_mit_dq:
-            nach_weitergabe.add(tid)
-        t = teilnehmer_je_id[tid]
-        aktuell_ergebnis = ergebnis_je_id.get(tid) or {}
-        aktuell = _ergebnis_zustand(t, aktuell_ergebnis)
-        geladen = plan["geladen"]
-        meldungen = konflikte.setdefault(tid, [])
+        geladen = None if plan["geladen"] is None else _zustand_status(plan["geladen"])
+        if db.BEREICH_STATUS in plan["ohne_haken"] and plan["status"] != geladen:
+            geladen = _STATUS_OHNE_HAKEN
+        einheiten[tid] = plan["status"], geladen
+    return einheiten
 
-        geladen_status = None if geladen is None else _zustand_status(geladen)
-        status_neu, status_basis = plan["status"], geladen_status
-        if tid in eben_mit_dq and geladen_status is not None:
-            status_neu, status_basis = _status_nach_weitergabe(status_neu, geladen_status, _status_tupel(aktuell_ergebnis))
-        status_geschrieben, status_konflikt, weitere = _status_einheit_schreiben(
-            conn, tid, status_neu, status_basis, aktuell_ergebnis, commit=not gesammelt, merken=not gesammelt)
-        if status_geschrieben:
+
+def _gesammelt_speichern(plaene: dict) -> bool:
+    """Viele Zeilen: alles in EINER Transaktion speichern (ganz oder gar nicht)."""
+    return len(plaene) > _TABELLE_SAMMELSPEICHERN_UEBER
+
+
+def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_id: dict,
+                       freigabe: _DqFreigabe, *, mit_haken: bool) -> tuple[set, dict[int, _Konflikt]]:
+    """Phase 2: Konfliktprüfung gegen den aktuellen DB-Stand und Schreiben. Liefert (IDs der
+    Zeilen mit geschriebenen Werten, {id: was offen blieb}). Zuerst alle Status zusammen
+    (_status_einheiten_schreiben, unabhängig von der Reihenfolge der Zeilen), dann die Punkte. Ab
+    _TABELLE_SAMMELSPEICHERN_UEBER Zeilen alles in EINER Transaktion (ganz oder gar nicht; die Ergebniszeilen
+    sperrt _dq_speichern vor dem Lesen, eine feste Reihenfolge der Zeilen gibt es hier nicht), sonst die
+    Status in einer und die Punkte mit einem Commit je Wert. Punkte eines Starts, den dieses Speichern
+    (mit) disqualifiziert, werden gespeichert und nur nicht gewertet; endet ein als disqualifiziert
+    abgeschickter Start ohne Sperre, werden sie nicht gespeichert, sondern genannt (_ohne_sperre_text).
+    `mit_haken`: Konfliktzeilen bekommen den Haken „Meinen Wert übernehmen“ (Tabelle, nicht Bogen)."""
+    gesammelt = _gesammelt_speichern(plaene)
+    neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
+    einheiten = _status_einheiten(plaene)
+    gespeichert, status_konflikte, dq_plan = _status_einheiten_schreiben(
+        conn, einheiten, ergebnis_je_id, freigabe, commit=not gesammelt)
+    konflikte: dict[int, _Konflikt] = {}
+    gesperrt = {tid for tid, plan in plaene.items() if _punkte_gesperrt(*plan["status"], neue_po=neue_po)}
+    mitbetroffen = set(dq_plan.nachher) if dq_plan is not None else set()
+    danach = db.ergebnisse_je_teilnehmer(conn) if gesperrt or mitbetroffen & set(status_konflikte) else {}
+    ohne_sperre = {tid for tid in gesperrt
+                   if not _punkte_gesperrt(*_status_tupel(danach.get(tid) or {}), neue_po=neue_po)}
+    for tid, plan in plaene.items():
+        ergebnis = ergebnis_je_id.get(tid) or {}
+        status_neu, status_aktuell = plan["status"], _status_tupel(ergebnis)
+        status_geladen = None if plan["geladen"] is None else _zustand_status(plan["geladen"])
+        status = _Konflikt([], {})
+        if tid in status_konflikte:
+            text, ursache, stand = status_konflikte[tid], _FREMD, ergebnis
+            if tid in mitbetroffen:  # Folge der eigenen Änderung an einem anderen Start: es gilt der Stand danach
+                stand, ursache = danach.get(tid) or {}, _EIGEN
+                text = _status_konflikt_text(stand, "wurde inzwischen geändert")
+            elif db.BEREICH_STATUS in plan["ohne_haken"] and status_aktuell == status_geladen:
+                ursache = _OHNE_HAKEN
+                text = (f"Disqualifiziert/Abbruch: Deine Änderung ist nicht gespeichert, der Haken „{_HAKEN_TEXT}“ fehlt "
+                        f"(aktuell: {_status_aktuell_text(ergebnis)}).")
+            if _status_tupel(stand) != status_neu:
+                if mit_haken and _status_tupel(stand)[0] and not status_neu[0]:
+                    text += " Der Haken nimmt die Disqualifikation zurück."
+                status = _offener_status(status_neu, status_geladen, _status_tupel(stand), neue_po, mit_haken)._replace(
+                    texte=[text], ursachen=frozenset({ursache}))
+        geschrieben, punkte = _punkte_schreiben(
+            conn, tid, plan["zeile"], plan["werte"], plan["geladene_werte"], lambda stand=ergebnis: stand, status_neu[0],
+            extern_gesperrt=_extern_gesperrt(status_geladen, status_aktuell, neue_po), ohne_sperre=tid in ohne_sperre,
+            ohne_haken=plan["ohne_haken"], commit=not gesammelt)
+        if geschrieben:
             gespeichert.add(tid)
-        if status_konflikt:
-            meldungen.append(status_konflikt)
-        # PO3: mit disqualifizierte Starts desselben Hundes haben jetzt einen neuen Stand; spätere Zeilen
-        # dieses Formulars werden gegen ihn geprüft, nicht gegen den Stand vor dem Speichern.
-        for weitere_id in weitere:
-            ergebnis_je_id[weitere_id] = db.get_ergebnis(conn, weitere_id) or {}
-        eben_mit_dq.update(weitere)
-        # Sammelspeichern: der Hinweis „Auch disqualifiziert“ wird erst nach dem Commit gemerkt, damit
-        # ein gescheitertes (zurückgerollte) Speichern ihn nicht auf der Folgeseite zeigt.
-        if gesammelt:
-            nach_commit_merken.extend(weitere)
-            if status_geschrieben and _dq_zurueckgenommen(aktuell_ergebnis, status_neu):
-                nach_commit_zurueck.append(tid)
-
-        if plan["werte"] is None:
-            continue  # Punkte gesperrt: ignoriert, die gespeicherten Punkte bleiben
-        extern_gesperrt = _extern_gesperrt(geladen_status, _zustand_status(aktuell), neue_po)
-        verworfen: list[tuple] = []  # F1: wegen fremder Sperre nicht gespeicherte Punkte
-        for disziplin, (suche, anzeige) in plan["werte"].items():
-            aktuelle_texte = aktuell["punkte"][disziplin]
-            spalte_suche, spalte_anzeige = db.DISZIPLIN_SPALTEN[disziplin]
-            entscheidung = _einheit_entscheiden(
-                unveraendert=_disziplin_unveraendert(plan["zeile"], disziplin, plan["geladene_werte"]),
-                schon_gleich=(suche, anzeige) == (aktuell_ergebnis.get(spalte_suche), aktuell_ergebnis.get(spalte_anzeige)),
-                geladen_bekannt=geladen is not None,
-                aktuell_wie_geladen=geladen is not None and aktuelle_texte == geladen["punkte"].get(disziplin),
-            )
-            if entscheidung != _UEBERSPRINGEN and extern_gesperrt:
-                verworfen.append((disziplin, suche, anzeige))
-            elif entscheidung == _SCHREIBEN:
-                db.eintragen_ergebnis(conn, tid, disziplin, suche, anzeige, commit=not gesammelt)
-                _aenderung_merken(conn, tid, disziplin, commit=not gesammelt)
-                gespeichert.add(tid)
-            elif entscheidung == _KONFLIKT:
-                meldungen.append(_punkte_konflikt_text(disziplin, suche, anzeige, aktuelle_texte)
-                                 + _zuletzt_geaendert_text(conn, tid, disziplin))  # W16
-        if verworfen:
-            meldungen.append(_gesperrt_konflikt_text(aktuell_ergebnis, verworfen)
-                             + _zuletzt_geaendert_text(conn, tid, db.BEREICH_STATUS))
+        if status.texte or punkte.texte:
+            # Ohne eigene Ursache: nur Punkte, die wegen des Hakens „Disqualifiziert“ liegen blieben (ohne_sperre).
+            ursachen = status.ursachen | punkte.ursachen or {_EIGEN if tid in mitbetroffen else _FREMD}
+            konflikte[tid] = status._replace(texte=status.texte + punkte.texte, offen={**status.offen, **punkte.offen},
+                                             ursachen=frozenset(ursachen))
     if gesammelt:
         conn.commit()
-        _auch_dq_merken(nach_commit_merken)
-        _auch_dq_merken(nach_commit_zurueck, _DQ_ZURUECK_SCHLUESSEL)
-    for tid in nach_weitergabe & konflikte.keys():
-        if konflikte[tid]:
-            konflikte[tid] = [_EBEN_MIT_DQ_TEXT]
-    return gespeichert, {tid: m for tid, m in konflikte.items() if m}
+    _dq_folgen_merken(dq_plan)
+    return gespeichert, konflikte
+
+
+def _tabellen_fehlerfeld(fehler: str | None, punkte: dict[str, tuple[str, str]]) -> str | None:
+    """Name (ohne ID) des Feldes, das der Fehlertext einer Zeile meint: „suche_<Disziplin>“, „anzeige_<Disziplin>“,
+    „abbruch“, „dq_grund“ oder „dq“ (das fehlende Häkchen) - Ziel der Sprungmarke und Markierung; None ohne Fehler
+    oder wenn er keines dieser Felder meint."""
+    if fehler is None:
+        return None
+    for disziplin, (suche, _anzeige) in punkte.items():
+        if disziplin in fehler:
+            # „Bitte Suche UND Anzeige eintragen“: das leere Feld
+            anzeige_gemeint = fehler.startswith("Anzeigeleistung") or (not fehler.startswith("Suchleistung") and suche.isdigit())
+            return f"{'anzeige' if anzeige_gemeint else 'suche'}_{disziplin}"
+    if fehler == _DQ_HAEKCHEN_FEHLT_TEXT:
+        return "dq"
+    return "dq_grund" if "Disqualifi" in fehler else "abbruch" if "Abbruch" in fehler else None
 
 
 def _tabellenzeile(t: dict, ergebnis: dict, formular=None, fehler: str | None = None, konflikt: list[str] | None = None,
-                   *, neue_po: bool) -> dict:
-    """Eine Tabellenzeile fürs Template. Mit `formular` (Neuaufbau nach einem Validierungsfehler)
-    stammen Eingaben, Häkchen und Auswahl aus den abgeschickten Werten, das versteckte Feld
-    geladen_<id> UNVERÄNDERT aus dem Formular (der ursprünglich geladene Stand, siehe
-    _zeilen_aus_formular); sonst alles aus der Datenbank. Status und Abbruch-Optionen zeigen
-    immer den gespeicherten Stand. `neue_po`: Abbruchgründe und Sperre der Punkte nach der neuen PO."""
+                   offen: _Konflikt | None = None, wieder: bool = False, *, neue_po: bool, mit_haken: bool = False) -> dict:
+    """Eine Tabellenzeile fürs Template, ohne `formular` ganz aus der Datenbank. Mit `formular` (dem abgeschickten) stammen
+    die Einheiten aus `offen` von dort: Eingaben, Häkchen, Auswahl und in geladen_<id> der ursprünglich geladene Stand;
+    der gezeigte steht in gezeigt_<id>. `wieder`: Das Formular wird nur wieder angezeigt (Eingabefehler, „Abbrechen“,
+    neue Anmeldung), alle Eingaben und der geladene Stand kommen von dort (wie _zeilen_aus_formular). Status und
+    Abbruch-Optionen zeigen immer den gespeicherten Stand. `neue_po`: Abbruchgründe und Sperre der Punkte nach der neuen PO.
+    `gesperrt` (Punktefelder nur lesbar) gilt nur für gespeicherte Sperren und nicht für eine Zeile mit Fehler
+    oder nicht gespeicherten Punkten: ohne JavaScript ließen sich die Punkte sonst nicht berichtigen.
+    `mit_haken` (Tabelle): Eine Zeile mit offenen Einheiten bekommt den Haken."""
     zustand = _ergebnis_zustand(t, ergebnis)
     geladen = _geladen_text(t, zustand)
     dq, abbruch, dq_grund = _zustand_status(zustand)
     punkte = dict(zustand["punkte"])
+    einheiten = offen.offen if offen is not None else {}
+    gezeigt: dict[str, tuple] = {}
+    einst_offen: dict[str, tuple] = {}
+    haken_gesetzt = ungespeichert = False
     if formular is not None:
         zeile = _ZeilenFormular(formular, t["id"], None)
-        geladen = _feld_roh(formular, f"geladen_{t['id']}") or ""
-        dq = _feld_zu_text(formular, f"dq_{t['id']}") == "1"
-        abbruch = _feld_zu_text(formular, f"abbruch_{t['id']}")
-        dq_grund = _feld_zu_text(formular, f"dq_grund_{t['id']}")
+        roh = _feld_roh(formular, f"geladen_{t['id']}")
+        urspruenglich, vorher = _geladen_lesen(t, roh), _geladen_aus_formular(t, formular)
+        schon_gezeigt = _gezeigt_lesen(t, _feld_roh(formular, f"{_GEZEIGT_FELD}{t['id']}"))
+        if wieder:
+            einst_offen = {d: _PAAR_PASST_NIE for d in punkte if d not in einheiten and _einst_offen(
+                _punkte_normal(_disziplin_text_werte(zeile, d)), schon_gezeigt.get(d))}
+            status = _status_neu(_feld_zu_text(zeile, "dq") == "1", _feld_zu_text(zeile, "abbruch"), _feld_zu_text(zeile, "dq_grund"))
+            if db.BEREICH_STATUS not in einheiten and _einst_offen(status, schon_gezeigt.get(db.BEREICH_STATUS)):
+                einst_offen[db.BEREICH_STATUS] = _status_passt_nie(status[1])
+        if urspruenglich is None and (wieder or einheiten):
+            geladen = roh or ""
+        elif wieder or einheiten:
+            geladen = _geladen_text(t, _zustand_mit(vorher if wieder else zustand, {
+                e: urspruenglich["punkte"].get(e, _zustand_status(urspruenglich)) for e in (*einheiten, *einst_offen)}))
+        gezeigt = {**einheiten, **einst_offen}
+        if offen is not None and offen.dq_bleibt:  # nicht als gezeigt führen: Speichern ergibt wieder einen Konflikt
+            gezeigt.pop(db.BEREICH_STATUS)
+            if db.BEREICH_STATUS in schon_gezeigt:
+                gezeigt[db.BEREICH_STATUS] = schon_gezeigt[db.BEREICH_STATUS]
+        # Vorbelegt nur nach „Abbrechen“, und nur wenn er noch genau den genannten Stand ersetzt.
+        haken_gesetzt = (_DQ_ABBRECHEN in formular and _feld_zu_text(formular, f"{_HAKEN_FELD}{t['id']}") == "1"
+                         and all(schon_gezeigt.get(e) == stand for e, stand in einheiten.items()))
+        if wieder or db.BEREICH_STATUS in einheiten:
+            dq = _feld_zu_text(formular, f"dq_{t['id']}") == "1"
+            abbruch = _feld_zu_text(formular, f"abbruch_{t['id']}")
+            dq_grund = _feld_zu_text(formular, f"dq_grund_{t['id']}")
         for disziplin in punkte:
-            punkte[disziplin] = _disziplin_text_werte(zeile, disziplin)
-    gesperrt = _punkte_gesperrt(dq, abbruch, neue_po=neue_po)
+            if wieder or disziplin in einheiten:
+                punkte[disziplin] = _disziplin_text_werte(zeile, disziplin)
+        ungespeichert = (_status_neu(dq, abbruch, dq_grund) != _zustand_status(zustand)
+                         or any(_punkte_normal(paar) != zustand["punkte"][d] for d, paar in punkte.items()))
+    if (db.BEREICH_STATUS in einheiten or db.BEREICH_STATUS in einst_offen) and not dq and fehler != _DQ_HAEKCHEN_FEHLT_TEXT:
+        dq_grund = ""  # sonst verlangte das nächste Speichern das Häkchen dazu (_status_fehler)
+    punkte_offen = any(d in einheiten for d in punkte)
+    gesperrt = (fehler is None and not punkte_offen and _punkte_gesperrt(dq, abbruch, neue_po=neue_po)
+                and _punkte_gesperrt(*_zustand_status(zustand), neue_po=neue_po))
     return {
         "id": t["id"],
         "teilnehmer": t,
         "label": db.leistungsklasse_label(t),
         "geladen": geladen,
+        "gezeigt": _gezeigt_text(t, gezeigt),
         "punkte": [
-            {"disziplin": d, "aktiv": d in punkte,
+            {"disziplin": d, "aktiv": d in punkte, "offen": d in einheiten,
              "suche": punkte[d][0] if d in punkte else "", "anzeige": punkte[d][1] if d in punkte else ""}
             for d in db.ALLE_DISZIPLINEN
         ],
@@ -2038,10 +3082,17 @@ def _tabellenzeile(t: dict, ergebnis: dict, formular=None, fehler: str | None = 
         "dq_grund": dq_grund,
         "abbruch_gruende": _abbruch_auswahl(neue_po, abbruch, zustand["abbruch"]),
         "gesperrt": gesperrt,
+        "punkte_offen": punkte_offen,
+        "status_offen": db.BEREICH_STATUS in einheiten,
+        "ungespeichert": ungespeichert,
+        "haken": mit_haken and bool(einheiten),
+        "haken_gesetzt": haken_gesetzt,
         # „ohne Grund“ gibt es nur als Altdatum und wird nur dann angeboten (wie im Desktop).
         "abbruch_ohne_grund": abbruch == _ABBRUCH_OHNE_GRUND or zustand["abbruch"] == _ABBRUCH_OHNE_GRUND,
-        "status": _tabellen_status_text(ergebnis),
+        "status": _tabellen_stand(t, ergebnis),
+        "status_aktuell": _status_aktuell_text(ergebnis),
         "fehler": fehler,
+        "fehlerfeld": _tabellen_fehlerfeld(fehler, punkte),
         "konflikt": konflikt,
     }
 
@@ -2093,6 +3144,24 @@ def _vor_wann(zeitpunkt_iso: str, jetzt: datetime | None = None) -> str:
     return f"am {ortszeit.day:02d}.{ortszeit.month:02d}."
 
 
+@app.template_filter("hochgeladen")
+def _hochgeladen_text(erstellt_am, jetzt: datetime | None = None) -> str:
+    """„hochgeladen heute um 9:40 Uhr“ bzw. „hochgeladen am 26.12.2026 um 18:05 Uhr“ (deutsche Zeit) für die
+    Terminlisten: Nach erneutem Veröffentlichen gleichen sich zwei Termine sonst in Verein, Ort, Datum und
+    Anzahl (Marco 27.12.2026). `erstellt_am` ist ein datetime aus psycopg2 (TIMESTAMPTZ) oder ISO-Text;
+    ohne lesbaren Zeitpunkt leer, die Liste bleibt dann bedienbar."""
+    try:
+        zeitpunkt = erstellt_am if isinstance(erstellt_am, datetime) else datetime.fromisoformat(erstellt_am)
+    except (TypeError, ValueError):
+        return ""
+    if zeitpunkt.tzinfo is None:
+        zeitpunkt = zeitpunkt.replace(tzinfo=timezone.utc)
+    ortszeit = _deutsche_zeit(zeitpunkt)
+    heute = _deutsche_zeit(jetzt or datetime.now(timezone.utc)).date()
+    tag = "heute" if ortszeit.date() == heute else f"am {ortszeit:%d.%m.%Y}"
+    return f"hochgeladen {tag} um {ortszeit.hour}:{ortszeit.minute:02d} Uhr"
+
+
 def _zuletzt_texte(aenderungen: dict[str, tuple[str, str]] | None) -> tuple[str | None, str | None]:
     """(Kurztext der letzten Änderung, Einzelheiten je Bereich) für eine Tabellenzeile (nur Admins, B6)."""
     if not aenderungen:
@@ -2115,16 +3184,43 @@ def _gespeichert_text(anzahl: int) -> str:
     return f"Gespeichert: {anzahl} Teilnehmer."
 
 
+def _sprungmarken(ids, sichtbare: list[dict], ziel: str) -> Markup:
+    """„ Zur Zeile: Start-Nr. 5, Start-Nr. 32.“ - Links auf #<ziel>-<id> zu den genannten sichtbaren Zeilen in der
+    Reihenfolge der Tabelle, ohne Startnummer mit dem Namen; leer, wenn keine davon zu sehen ist."""
+    marken = [Markup('<a href="#{}-{}">{}</a>').format(
+        ziel, t["id"], f"Start-Nr. {t['startnummer']}" if t.get("startnummer") else f"{t['nachname']}, {t['vorname']}")
+        for t in sichtbare if t["id"] in ids]
+    return Markup(" Zur Zeile: {}.").format(Markup(", ").join(marken)) if marken else Markup("")
+
+
 def _tabellen_fehlermeldung(fehler_je_id: dict[int, str], sichtbare: list[dict]) -> Markup:
-    """UX-Test Web 12/2026 (W2): obere Meldung bei Fehlerzeilen mit Sprungmarken (#zeile-<id>, ohne Skript)
-    zu jeder Fehlerzeile, in der Reihenfolge der Tabelle: „Start-Nr. 32“, ohne Startnummer der Name.
+    """UX-Test Web 12/2026 (W2): obere Meldung bei Fehlerzeilen mit Sprungmarken (ohne Skript) zu jeder
+    Fehlerzeile, in der Reihenfolge der Tabelle: „Start-Nr. 32“, ohne Startnummer der Name. Seit 25.12.2026 führen
+    sie zum betroffenen Feld (#feld-<id>, _tabellen_fehlerfeld), am Handy lag es sonst seitlich außer Sicht.
     Gespeichert wird weiterhin nichts (W3: alles oder nichts)."""
-    sprungmarken = [Markup('<a href="#zeile-{}">{}</a>').format(
-        t["id"], f"Start-Nr. {t['startnummer']}" if t.get("startnummer") else f"{t['nachname']}, {t['vorname']}")
-        for t in sichtbare if t["id"] in fehler_je_id]
-    zeilen = Markup(" Zur Zeile: {}.").format(Markup(", ").join(sprungmarken)) if sprungmarken else ""
     return Markup("Es wurde nichts gespeichert: {} mit Fehlern (rot markiert).{} Alle Eingaben stehen noch in "
-                  "der Tabelle.").format(_anzahl(len(fehler_je_id), "Zeile", "Zeilen"), zeilen)
+                  "der Tabelle.").format(_anzahl(len(fehler_je_id), "Zeile", "Zeilen"),
+                                         _sprungmarken(fehler_je_id, sichtbare, "feld"))
+
+
+def _tabellen_konfliktmeldung(konflikte: dict[int, _Konflikt]) -> str:
+    """Meldung über der Tabelle: wie viele Zeilen inzwischen geändert sind und wie vielen nur der Haken fehlt. „von jemand
+    anderem“ steht nur da, wenn keine davon eine Folge der eigenen Änderung an einem anderen Start ist."""
+    geaendert = [k.ursachen for k in konflikte.values() if k.ursachen not in ({_OHNE_HAKEN}, {_WIEDER})]
+    ohne_haken = sum(k.ursachen == {_OHNE_HAKEN} for k in konflikte.values())
+    wieder = sum(k.ursachen == {_WIEDER} for k in konflikte.values())
+    saetze = []
+    if geaendert:
+        von = "" if any(_EIGEN in ursachen for ursachen in geaendert) else "von jemand anderem "
+        saetze.append(f"Bei {_anzahl(len(geaendert), 'Teilnehmer', 'Teilnehmern')} wurde inzwischen {von}etwas geändert; "
+                      "diese Werte wurden NICHT überschrieben (gelb markiert).")
+    if ohne_haken:
+        saetze.append(f"Bei {_anzahl(ohne_haken, 'Teilnehmer', 'Teilnehmern')} fehlt der Haken „{_HAKEN_TEXT}“: Deine "
+                      "Eingabe ist dort nicht gespeichert (gelb markiert).")
+    if wieder:
+        saetze.append(f"{_anzahl(wieder, 'Zeile', 'Zeilen')} mit offenem Konflikt: Dort ist inzwischen etwas anderes "
+                      "gespeichert (gelb markiert).")
+    return " ".join(saetze)
 
 
 def _bogen_ziel(wert: str | None, teilnehmer_je_id: dict) -> tuple[int, str] | None:
@@ -2153,8 +3249,9 @@ def ergebnistabelle(conn):
     hinweis = None
     fehlermeldung = None
     fehler_je_id: dict[int, str] = {}
-    konflikte: dict[int, list[str]] = {}
+    konflikte: dict[int, _Konflikt] = {}
     formular = None
+    ids: list[int] = []
     neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
 
     if request.method == "POST":
@@ -2164,13 +3261,26 @@ def ergebnistabelle(conn):
         abgeschickt = _zeilen_ids_aus_formular(request.form)
         ids = [tid for tid in abgeschickt if tid in teilnehmer_je_id]
         ignoriert = len(abgeschickt) - len(ids)
-        plaene, fehler_je_id = _tabelle_pruefen(request.form, ids, teilnehmer_je_id, neue_po)
+        plaene, fehler_je_id = _tabelle_pruefen(request.form, ids, teilnehmer_je_id, neue_po, mit_haken=True)
+        nur_anzeigen = _nur_anzeigen_text()
         if fehler_je_id:
             # Der Text mit den Sprungmarken zu den Fehlerzeilen (W2) entsteht unten, wenn die Reihenfolge der
             # sichtbaren Zeilen feststeht.
             formular = request.form
+        elif nur_anzeigen is not None:
+            formular = request.form
+            hinweis = nur_anzeigen
         else:
-            gespeichert, konflikte = _tabelle_schreiben(conn, plaene, teilnehmer_je_id, db.ergebnisse_je_teilnehmer(conn))
+            seite, geschrieben = _dq_speichern(
+                conn, _status_einheiten(plaene),
+                url_for("ergebnistabelle", _anchor="meldung", **{k: v for k, v in filter_.items() if v}),
+                lambda stand, freigabe: _tabelle_schreiben(conn, plaene, teilnehmer_je_id, stand, freigabe, mit_haken=True),
+                lambda stand, folgen: [text for tid in ids for text in _zeile_offene_texte(
+                    conn, teilnehmer_je_id[tid], request.form, stand.get(tid) or {}, neue_po, mit_haken=True, folge=tid in folgen)],
+                gesammelt=_gesammelt_speichern(plaene))
+            if seite is not None:
+                return seite
+            gespeichert, konflikte = geschrieben
             if not konflikte and not ignoriert:
                 # UX-Test Web 19.11.2026 (C3): „Bogen“ ist ein Absendeknopf dieses Formulars - erst
                 # speichern, dann den Bogen öffnen (vorher gingen nicht gespeicherte Eingaben verloren).
@@ -2178,8 +3288,12 @@ def ergebnistabelle(conn):
                 if bogen is not None:
                     return redirect(url_for("bewertungsbogen", teilnehmer_id=bogen[0], disziplin=bogen[1],
                                             **{k: v for k, v in filter_.items() if v}))
-                return redirect(url_for("ergebnistabelle", gespeichert=len(gespeichert), **{
-                    k: v for k, v in filter_.items() if v}))
+                # UX-Test Web 25.12.2026: zurück an die letzte geänderte Zeile statt an den Anfang der Tabelle; ohne
+                # Änderung behält der Browser den Anker #meldung des Formulars.
+                letzte = [tid for tid in ids if tid in gespeichert][-1:]
+                return redirect(url_for("ergebnistabelle", gespeichert=len(gespeichert),
+                                        _anchor=f"zeile-{letzte[0]}" if letzte else None,
+                                        **{k: v for k, v in filter_.items() if v}))
             # Funktionstest 12/2026 (B4): statt „Gespeichert: 0 Teilnehmer.“ - mit Konflikten wurde
             # durchaus etwas geändert, nur nicht gespeichert.
             if gespeichert:
@@ -2187,22 +3301,6 @@ def ergebnistabelle(conn):
             else:
                 teile = ["Nichts gespeichert." if konflikte else "Keine Änderungen zu speichern."]
                 meldung_warnung = bool(konflikte)  # W5: gelb statt grün, wenn wirklich nichts gespeichert wurde
-            if konflikte:
-                fremd = [tid for tid, texte in konflikte.items() if texte != [_EBEN_MIT_DQ_TEXT]]
-                if fremd:
-                    bei = _anzahl(len(fremd), "Teilnehmer", "Teilnehmern")
-                    fehlermeldung = (f"Bei {bei} wurde inzwischen von jemand anderem etwas "
-                                     "geändert; diese Werte wurden NICHT überschrieben (gelb markiert, die Tabelle "
-                                     "zeigt den aktuellen Stand).")
-                else:
-                    fehlermeldung = ""
-                eben = len(konflikte) - len(fremd)
-                if eben:
-                    fehlermeldung = (fehlermeldung + " " if fehlermeldung else "") + (
-                        f"{_anzahl(eben, 'Start wurde', 'Starts wurden')} eben mit disqualifiziert (gleicher Hund); "
-                        "die übrigen Änderungen dort wurden nicht gespeichert (gelb markiert).")
-                if request.form.get("bogen"):
-                    fehlermeldung += " Der Bewertungsbogen wurde deshalb nicht geöffnet - bitte erst prüfen."
             if ignoriert:
                 teile.append(f"{_anzahl(ignoriert, 'Zeile', 'Zeilen')} gehören nicht (mehr) zu diesem Termin und wurden ignoriert.")
             meldung = " ".join(teile)
@@ -2225,21 +3323,55 @@ def ergebnistabelle(conn):
     meldung = _mit_auch_dq_hinweis(conn, meldung)
 
     ergebnis_je_id = db.ergebnisse_je_teilnehmer(conn)
+    if formular is not None:  # nur wieder angezeigt: Offene Konflikte bleiben offen
+        for tid in ids:
+            konflikt = _zeile_wieder_offen(conn, teilnehmer_je_id[tid], formular, ergebnis_je_id.get(tid) or {}, neue_po,
+                                           mit_haken=True)
+            if konflikt.offen:
+                konflikte[tid] = konflikt
     # UX-Test Web 19.11.2026 (B6): nur Admins sehen, welches Konto wann zuletzt eingetragen hat.
     aenderungen = db.aenderungen_lesen(conn) if session.get("ist_admin") else {}
     sichtbare = _tabellen_teilnehmer(conn, filter_)
+    # Zeilen mit nicht gespeicherten Eingaben bleiben da, auch wenn der Start inzwischen nicht mehr zum Filter passt.
+    schon_sichtbar = {t["id"] for t in sichtbare}
+    sichtbare += [teilnehmer_je_id[tid] for tid in ids if (formular is not None or tid in konflikte)
+                  and tid not in schon_sichtbar]
     zeilen = []
     for t in sichtbare:
-        eigenes_formular = formular if formular is not None and f"geladen_{t['id']}" in formular else None
+        wieder = formular is not None and f"geladen_{t['id']}" in formular
+        konflikt = konflikte.get(t["id"])
         zeilen.append(_tabellenzeile(
-            t, ergebnis_je_id.get(t["id"]) or {}, eigenes_formular,
-            fehler=fehler_je_id.get(t["id"]), konflikt=konflikte.get(t["id"]), neue_po=neue_po,
+            t, ergebnis_je_id.get(t["id"]) or {}, request.form if konflikt or wieder else None,
+            fehler=fehler_je_id.get(t["id"]), konflikt=konflikt and [
+                *konflikt.texte, *filter(None, (_abbruch_ungueltig_text(konflikt, "Haken setzen und speichern"),))],
+            offen=konflikt, wieder=wieder, neue_po=neue_po, mit_haken=True,
         ))
         zeilen[-1]["zuletzt"], zeilen[-1]["zuletzt_einzeln"] = _zuletzt_texte(aenderungen.get(t["id"]))
         # Der Knopf „Bogen“ je aktiver Disziplin ist seit UX-Test Web 19.11.2026 (C3) ein Absendeknopf
         # (siehe _bogen_ziel); der Filter hängt an der Adresse des Speicher-Formulars.
+    if konflikte:  # wie bei Fehlern: Sprungmarken zu den gelben Zeilen
+        weiter = Markup("")
+        kopf = Markup("{}{}{}").format(
+            _tabellen_konfliktmeldung(konflikte), " Der Bewertungsbogen wurde deshalb nicht geöffnet - bitte erst prüfen."
+            if request.form.get("bogen") and formular is None else "", _sprungmarken(konflikte, sichtbare, "zeile"))
+        if any(k.offen for k in konflikte.values()):
+            weiter = Markup(
+                '<p class="weiter">Deine nicht gespeicherten Eingaben stehen noch in den markierten Feldern. Haken „{}“ '
+                'setzen und speichern ersetzt den aktuellen Stand; ohne Haken bleibt er. Eingaben verwerfen: '
+                '<a href="{}">Tabelle neu öffnen</a>.</p>').format(
+                    _HAKEN_TEXT, url_for("ergebnistabelle", **{k: v for k, v in filter_.items() if v}))
+        fehlermeldung = kopf + weiter
     if fehler_je_id:
         fehlermeldung = _tabellen_fehlermeldung(fehler_je_id, sichtbare)
+        if konflikte:
+            fehlermeldung += Markup('<p class="weiter">{}</p>').format(kopf) + weiter
+    if formular is not None and any(
+            z["haken"] and not z["haken_gesetzt"] and f"{_HAKEN_FELD}{z['id']}" in request.form for z in zeilen):
+        neu_setzen = f" Den Haken „{_HAKEN_TEXT}“ bitte neu setzen."
+        if fehler_je_id:
+            fehlermeldung += neu_setzen
+        else:
+            hinweis = f"{hinweis or ''}{neu_setzen}".strip()
 
     return render_template(
         "ergebnis_tabelle.html",
@@ -2256,6 +3388,8 @@ def ergebnistabelle(conn):
         meldung_warnung=meldung_warnung,
         hinweis=hinweis,
         fehlermeldung=fehlermeldung,
+        ist_konflikt=bool(konflikte) and not fehler_je_id,
+        offene_zeilen=[z["id"] for z in zeilen if z["haken"]],
         speichern_url=url_for("ergebnistabelle", **{k: v for k, v in filter_.items() if v}),
         boegen_pdf_url=url_for("ergebnis_boegen_pdf", **{k: v for k, v in filter_.items() if v}),
     )
@@ -2386,27 +3520,30 @@ def _bogen_zusammenfassung(teilnehmer: dict, ergebnis: dict, disziplin: str) -> 
         if wertnote is None and teilnehmer["art"] != "ED":
             hinweis = ("Die Wertnote des Dreikampfs steht fest, sobald für alle drei Disziplinen "
                        "Suche und Anzeige eingetragen sind.")
+    # Stand dieser Disziplin, nicht des ganzen Starts: nie „gespeichert“, solange hier etwas fehlt. Wie weit der
+    # Dreikampf insgesamt ist, steht daneben (`fortschritt`). Disqualifikation und Abbruch gelten für die ganze Prüfung.
+    fortschritt = None
+    if ergebnis.get("disqualifiziert") or ergebnis.get("abbruch"):
+        status = schild = _tabellen_status_text(ergebnis)
+    else:
+        fehlend = sum(ergebnis.get(spalte) is None for spalte in db.DISZIPLIN_SPALTEN[disziplin])
+        status, schild = (("gespeichert", f"{disziplin} gespeichert"), ("1 Feld fehlt", f"{disziplin}: 1 Feld fehlt"),
+                          ("offen", f"{disziplin} noch offen"))[fehlend]
+        disziplinen = _disziplinen_von(teilnehmer)
+        if len(disziplinen) > 1:
+            fertig = sum(db.disziplin_punkte(ergebnis, d) is not None for d in disziplinen)
+            fortschritt = f"{fertig} von {len(disziplinen)} Disziplinen"
     # W12 (UX-Test Web 12/2026): `dq` - die Gesamtpunktzahl steht da, wird aber nicht gewertet.
-    return {"gesamt": gesamt, "status": _tabellen_status_text(ergebnis), "wertnote": wertnote,
+    return {"gesamt": gesamt, "status": status, "schild": schild, "fortschritt": fortschritt, "wertnote": wertnote,
             "wertnote_hinweis": hinweis, "teilbewertung": None, "dq": bool(ergebnis.get("disqualifiziert"))}
 
 
-def _weitere_dq_starts(conn, teilnehmer_id: int, ergebnis: dict, disziplin: str) -> list[Markup]:
-    """W13 (UX-Test Web 12/2026, Marco: beim Anzeigen ermitteln, kein neues Feld): ist dieser Start
-    disqualifiziert, die weiteren, ebenfalls disqualifizierten teilnehmenden Starts desselben Hundes
-    (db.weitere_starts_des_hundes) als Links zu ihrem Bogen. Welcher Start die Disqualifikation ausgelöst
-    hat, ist nicht gespeichert - der Hinweis steht deshalb bei allen Starts des Hundes. Nur nach der neuen
-    PO (Marco 16.12.2026): nach der alten wird eine DQ nicht übertragen, der Satz klänge danach."""
-    if not ergebnis.get("disqualifiziert") or not db.neue_po_gilt_fuer_veranstaltung(conn):
-        return []
-    verweise = []
-    for weitere_id in db.weitere_starts_des_hundes(conn, teilnehmer_id):
-        if not (db.get_ergebnis(conn, weitere_id) or {}).get("disqualifiziert"):
-            continue
-        t = db.get_teilnehmer(conn, weitere_id)
-        if t is not None:
-            verweise.append(_start_verweis(t, disziplin))
-    return verweise
+def _weitere_dq_starts(conn, teilnehmer_id: int, disziplin: str) -> list[Markup]:
+    """W13 (UX-Test Web 12/2026, Marco: beim Anzeigen ermitteln, kein neues Feld): die weiteren teilnehmenden
+    Starts, für die die Disqualifikation dieses Starts auch gilt (db.gemeinsam_disqualifiziert), als Links zu
+    ihrem Bogen. Welcher Start sie ausgelöst hat, ist nicht gespeichert - der Hinweis steht bei allen."""
+    starts = (db.get_teilnehmer(conn, tid) for tid in db.gemeinsam_disqualifiziert(conn, teilnehmer_id))
+    return [_start_verweis(t, disziplin) for t in starts if t is not None and not t.get("keine_teilnahme")]
 
 
 def _bogen_gespeichert_text(teilnehmer: dict, ergebnis: dict, disziplin: str) -> str:
@@ -2461,10 +3598,23 @@ def _bogen_notiz_schreiben(conn, teilnehmer_id: int, disziplin: str, neu: str, g
         _aenderung_merken(conn, teilnehmer_id, disziplin)
         return True, None
     if entscheidung == _KONFLIKT:
-        return False, ("Die Notiz wurde inzwischen von jemand anderem geändert - Ihre Änderung wurde nicht "
-                       "gespeichert (die Seite zeigt die aktuelle Notiz)."
-                       + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+        return False, (f"Die Notiz wurde inzwischen von jemand anderem geändert (aktuell: {_notiz_kurz(aktuell)}) - deine Notiz wurde "
+                       "nicht gespeichert." + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
     return False, None
+
+
+def _notiz_kurz(notiz: str) -> str:
+    einzeilig = " ".join(notiz.split())
+    return "leer" if not notiz else f"„{einzeilig if len(einzeilig) <= 60 else einzeilig[:60].rstrip() + ' …'}“"
+
+
+def _skizze_beschreiben(disziplin: str, werte: tuple) -> str:
+    """(Position, Kammer) als Text für Meldungen, z. B. „Feld 9, unten rechts“ oder „Behältnis 3, Kammer 2“."""
+    position, kammer = werte
+    if disziplin != "Behältnisstrecke":
+        return "keine Angabe" if position is None else f"Feld {position}, {_RASTER_BESCHRIFTUNG[position - 1]}"
+    teile = [f"{was} {wert}" for was, wert in (("Behältnis", position), ("Kammer", kammer)) if wert is not None]
+    return ", ".join(teile) or "keine Angabe"
 
 
 def _skizze_gespeichert(ergebnis: dict, disziplin: str) -> tuple:
@@ -2479,13 +3629,14 @@ def _skizze_text_fuer_formular(werte: tuple) -> str:
 
 
 def _skizze_geladen(roh: str | None, disziplin: str, stufe) -> tuple | None:
-    """Liest geladen_skizze_<id>; fehlt es oder ist es kaputt, None (= Stand unbekannt)."""
-    if roh is None or roh.count(",") != 1:
+    """Liest geladen_skizze_<id> bzw. gezeigt_skizze_<id>; fehlt das Feld, None (= Stand unbekannt), ist es kaputt,
+    _PAAR_PASST_NIE (= jede Eingabe ist ein Konflikt)."""
+    if roh is None:
         return None
     try:
-        return db.pruefe_skizze(disziplin, stufe, *roh.split(","))
+        return db.pruefe_skizze(disziplin, stufe, *roh.split(",")) if roh.count(",") == 1 else _PAAR_PASST_NIE
     except ValueError:
-        return None
+        return _PAAR_PASST_NIE
 
 
 def _bogen_skizze_schreiben(conn, teilnehmer_id: int, disziplin: str, neu: tuple, geladen: tuple | None,
@@ -2496,13 +3647,14 @@ def _bogen_skizze_schreiben(conn, teilnehmer_id: int, disziplin: str, neu: tuple
         try:
             db.setze_skizze(conn, teilnehmer_id, disziplin, *neu)
         except ValueError as fehler:
-            return False, f"Die Position des Gegenstands wurde nicht gespeichert: {fehler}"
+            return False, (f"Die Position des Gegenstands ({_skizze_beschreiben(disziplin, neu)}) wurde nicht "
+                           f"gespeichert: {fehler}")
         _aenderung_merken(conn, teilnehmer_id, disziplin)
         return True, None
     if entscheidung == _KONFLIKT:
-        return False, ("Die Position des Gegenstands wurde inzwischen von jemand anderem geändert - Ihre "
-                       "Änderung wurde nicht gespeichert (die Seite zeigt die aktuelle Angabe)."
-                       + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+        jetzt = _skizze_beschreiben(disziplin, _skizze_gespeichert(ergebnis, disziplin))
+        return False, (f"Die Position des Gegenstands wurde inzwischen von jemand anderem geändert (aktuell: {jetzt}) - deine "
+                       f"Angabe ({_skizze_beschreiben(disziplin, neu)}) wurde nicht gespeichert." + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
     return False, None
 
 
@@ -2526,14 +3678,30 @@ def _bogen_ruecksprung(von: str | None, teilnehmer_id: int, filter_: dict,
     return url_for("ergebnistabelle", _anchor=f"zeile-{teilnehmer_id}", **bestaetigung, **filter_)
 
 
+def _starts_der_disziplin(conn, disziplin: str, filter_: dict) -> list[dict]:
+    """Teilnehmende Starts mit dieser Disziplin in der Reihenfolge der Tabelle, innerhalb ihres Filters."""
+    tabellen_filter = {schluessel: filter_.get(schluessel, "") for schluessel in ("lk", "nr", "q")}
+    return [t for t in _tabellen_teilnehmer(conn, tabellen_filter) if disziplin in _disziplinen_von(t)]
+
+
+def _naechste_disziplin(ergebnis: dict, disziplin: str, andere: list[str]) -> str | None:
+    """Disziplin für den zweiten Knopf in der festen Leiste („Speichern, weiter mit …“): beim Dreikampf die nächste
+    noch nicht vollständige nach `disziplin`, nach der letzten wieder von vorn. None, wenn keine fehlt oder der Start
+    disqualifiziert bzw. abgebrochen ist; die Knöpfe unter der Leiste gibt es trotzdem."""
+    if ergebnis.get("disqualifiziert") or ergebnis.get("abbruch"):
+        return None
+    position = db.ALLE_DISZIPLINEN.index(disziplin)
+    reihe = [*db.ALLE_DISZIPLINEN[position + 1:], *db.ALLE_DISZIPLINEN[:position]]
+    return next((d for d in reihe if d in andere and db.disziplin_punkte(ergebnis, d) is None), None)
+
+
 def _naechster_start(conn, teilnehmer_id: int, disziplin: str, filter_: dict) -> int | None:
     """ID des nächsten Starts derselben Disziplin für „Speichern, nächster Start“ (Marco
     21.11.2026): der nächste teilnehmende Teilnehmer in der Reihenfolge der Tabelle (nach
     Startnummer, ohne Startnummer am Ende), der diese Disziplin hat - bewertet oder nicht. Kam der
     Bogen aus einer gefilterten Tabelle (lk, nr, q in `filter_`), wird innerhalb dieses Filters
     geblättert (Marco 21.11.2026: „was der Richter gerade sieht“). None nach dem letzten."""
-    tabellen_filter = {schluessel: filter_.get(schluessel, "") for schluessel in ("lk", "nr", "q")}
-    reihe = [t["id"] for t in _tabellen_teilnehmer(conn, tabellen_filter) if disziplin in _disziplinen_von(t)]
+    reihe = [t["id"] for t in _starts_der_disziplin(conn, disziplin, filter_)]
     if teilnehmer_id not in reihe:
         return None
     position = reihe.index(teilnehmer_id)
@@ -2548,7 +3716,8 @@ def _naechster_teilnehmer(conn, teilnehmer_id: int, disziplin: str, filter_: dic
 
 def _naechster_zusatz(conn, naechster: dict | None, disziplin: str) -> str | None:
     """W8 (UX-Test Web 12/2026): Kennzeichnung hinter „Danach: …“, wenn der nächste Start schon erledigt ist -
-    „disqualifiziert“, „Abbruch“ oder „bereits bewertet“ (Suche und Anzeige dieser Disziplin gespeichert)."""
+    „disqualifiziert“, „Abbruch“ oder „Trümmerfeld schon eingetragen“ (Suche und Anzeige dieser Disziplin; der
+    Dreikampf kann trotzdem erst teilweise bewertet sein)."""
     if naechster is None:
         return None
     ergebnis = db.get_ergebnis(conn, naechster["id"]) or {}
@@ -2557,14 +3726,44 @@ def _naechster_zusatz(conn, naechster: dict | None, disziplin: str) -> str | Non
     if ergebnis.get("abbruch"):
         return "Abbruch"
     if db.disziplin_punkte(ergebnis, disziplin) is not None:
-        return "bereits bewertet"
+        return f"{disziplin} schon eingetragen"
     return None
+
+
+#: Sitzung: Text zu den noch offenen Starts vor dem letzten, für die Seite nach der Weiterleitung.
+_OFFENE_DAVOR_SCHLUESSEL = "offene_davor"
+_OFFENE_DAVOR_MAX = 10
+
+
+def _offene_davor_merken(conn, teilnehmer_id: int, disziplin: str, filter_: dict) -> None:
+    """Merkt beim Speichern des letzten Starts der Disziplin, welche davor in ihr noch keine vollständigen Punkte
+    haben (disqualifizierte und abgebrochene sind erledigt). Nur Startnummern, keine Namen in der Sitzung."""
+    session.pop(_OFFENE_DAVOR_SCHLUESSEL, None)
+    ergebnisse = db.ergebnisse_je_teilnehmer(conn)
+    offene = []
+    for t in _starts_der_disziplin(conn, disziplin, filter_):
+        if t["id"] == teilnehmer_id:
+            break
+        ergebnis = ergebnisse.get(t["id"]) or {}
+        if not (ergebnis.get("disqualifiziert") or ergebnis.get("abbruch")
+                or db.disziplin_punkte(ergebnis, disziplin) is not None):
+            offene.append(f"Start-Nr. {t['startnummer']}" if t["startnummer"] else "ohne Nummer")
+    if offene:
+        nummern = ", ".join(offene[:_OFFENE_DAVOR_MAX]).replace(", Start-Nr. ", ", ") + (" …" if len(offene) > _OFFENE_DAVOR_MAX else "")
+        session[_OFFENE_DAVOR_SCHLUESSEL] = {
+            "termin": session.get("schema_name"),
+            "text": f" Davor {'ist' if len(offene) == 1 else 'sind'} noch {_anzahl(len(offene), 'Start', 'Starts')} "
+                    f"offen ({nummern})."}
 
 
 def _letzter_start_hinweis() -> str:
     """Zusatz zur Bestätigung, wenn „Speichern, nächster Start“ beim letzten Start der Disziplin
-    zurückgeführt hat (?letzter=1); sonst leer."""
-    return " Das war der letzte Start in dieser Disziplin." if request.args.get("letzter") == "1" else ""
+    zurückgeführt hat (?letzter=1); sonst leer. Sind davor noch Starts offen, steht das dabei (_offene_davor_merken)."""
+    if request.args.get("letzter") != "1":
+        return ""
+    gemerkt = session.pop(_OFFENE_DAVOR_SCHLUESSEL, None) or {}
+    offene = gemerkt.get("text", "") if gemerkt.get("termin") == session.get("schema_name") else ""
+    return f" Das war der letzte Start in dieser Disziplin.{offene}"
 
 
 def _vorheriger_start_text(conn) -> str | None:
@@ -2617,20 +3816,26 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
 
     fehler = None
     konflikt = None
+    fehlerfeld = None  # betroffenes Feld außerhalb der Tabellen-Hilfen: „notiz“ oder „position“
     formular = None
     meldung = None
-    punkte_behalten = None  # W11: wegen der Sperre nicht gespeicherte Punkte, die im Feld stehen bleiben
-    punkte_geladen_alt = None  # W11: die beim Laden sichtbaren Punkte dieser Disziplin (Lost-Update-Schutz)
+    offen: dict[str, tuple] | None = None  # nicht gespeicherte Punkte und Status nach einem Konflikt, siehe _Konflikt
+    notiz_offen: str | None = None  # ebenso Notiz und Skizze: der in der Meldung genannte Stand
+    skizze_offen: tuple | None = None
+    offen_geblieben: _Konflikt | None = None
+    erlaeuterungen: list[str] = []
     neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
     # W8 (UX-Test Web 12/2026): die anderen Disziplinen desselben Dreikampf-Starts.
     andere_disziplinen = [d for d in _disziplinen_von(teilnehmer) if d != disziplin]
     if request.method == "POST":
         form = request.form
-        plaene, fehler_je_id = _tabelle_pruefen(form, [teilnehmer_id], {teilnehmer_id: sicht}, neue_po)
+        plaene, fehler_je_id = _tabelle_pruefen(form, [teilnehmer_id], {teilnehmer_id: sicht}, neue_po, mit_haken=False)
         fehler = fehler_je_id.get(teilnehmer_id)
+        nur_anzeigen = _nur_anzeigen_text()
         notiz_neu = _notiz_text(form.get(notiz_feld)) if notiz_feld in form else None
         if fehler is None and notiz_neu is not None and len(notiz_neu) > db.NOTIZ_MAX:
             fehler = f"Die Notiz ist zu lang: höchstens {db.NOTIZ_MAX} Zeichen sind möglich."
+            fehlerfeld = "notiz"
         # Skizze (B21): nur, wenn das Formular die Felder schickt; Server-seitig geprüft (Bereich je LK).
         skizze_neu = None
         # Nur wenn ALLE Felder der Skizze ankommen (Behältnis: Position und Kammer); ein unvollständiges
@@ -2641,47 +3846,86 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
                 skizze_neu = db.pruefe_skizze(disziplin, teilnehmer["stufe"], form.get(position_feld),
                                               form.get(kammer_feld) if disziplin == "Behältnisstrecke" else None)
             except ValueError as skizzen_fehler:
-                fehler = fehler or f"Position des Gegenstands: {skizzen_fehler}"
-        if fehler is not None:
+                if fehler is None:
+                    fehler, fehlerfeld = f"Position des Gegenstands: {skizzen_fehler}", "position"
+        # Notiz und Skizze: Vergleichsstand ist der neben einer offenen Eingabe gezeigte, sonst der geladene.
+        notiz_gezeigt = _feld_roh(form, f"{_GEZEIGT_FELD}notiz_{teilnehmer_id}")
+        notiz_vergleich = form.get(notiz_geladen_feld) if notiz_gezeigt is None else notiz_gezeigt
+        skizze_gezeigt = _skizze_geladen(_feld_roh(form, f"{_GEZEIGT_FELD}skizze_{teilnehmer_id}"), disziplin, teilnehmer["stufe"])
+        skizze_vergleich = skizze_gezeigt or _skizze_geladen(form.get(skizze_geladen_feld), disziplin, teilnehmer["stufe"])
+
+        def wieder_offen(ergebnis: dict, auch_neue: bool = False) -> tuple[_Konflikt, str | None, tuple | None]:
+            """Offene Eingaben des wieder angezeigten Bogens; dazu der Stand von Notiz und Skizze, wenn sie offen sind."""
+            konflikt = _zeile_wieder_offen(conn, sicht, form, ergebnis, neue_po, mit_haken=False)
+            texte, notiz_stand, skizze_stand = list(konflikt.texte), None, None
+            aktuell = _notiz_text(ergebnis.get(db.NOTIZ_SPALTEN[disziplin]))
+            if notiz_neu is not None and notiz_vergleich is not None and _bleibt_offen(
+                    notiz_neu, _notiz_text(notiz_vergleich), notiz_gezeigt is not None, aktuell, auch_neue):
+                notiz_stand = aktuell
+                texte.append(f"Deine Notiz ist nicht gespeichert (aktuell: {_notiz_kurz(aktuell)})."
+                             + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+            aktuell = _skizze_gespeichert(ergebnis, disziplin)
+            if skizze_neu is not None and _bleibt_offen(
+                    skizze_neu, skizze_vergleich, skizze_gezeigt is not None, aktuell, auch_neue):
+                skizze_stand = aktuell
+                texte.append(f"Position des Gegenstands: Deine Angabe ({_skizze_beschreiben(disziplin, skizze_neu)}) ist nicht "
+                             f"gespeichert (aktuell: {_skizze_beschreiben(disziplin, aktuell)})."
+                             + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+            return konflikt._replace(texte=texte), notiz_stand, skizze_stand
+
+        def offene_texte(stand: dict[int, dict], _folgen: Collection[int]) -> list[str]:
+            ergebnis = stand.get(teilnehmer_id) or {}
+            _, notiz_stand, skizze_stand = wieder_offen(ergebnis, auch_neue=True)
+            weitere = {"Notiz": (notiz_stand and _notiz_kurz(notiz_stand), notiz_stand == _notiz_text(notiz_vergleich)),
+                       "Position des Gegenstands": (skizze_stand and _skizze_beschreiben(disziplin, skizze_stand),
+                                                    skizze_stand == skizze_vergleich)}
+            if notiz_stand == "":
+                weitere["Notiz"] = (_notiz_kurz(""), weitere["Notiz"][1])
+            weitere = {name: wert for name, wert in weitere.items() if wert[0]}
+            return _zeile_offene_texte(conn, sicht, form, ergebnis, neue_po, mit_haken=False) + _offene_fuer_rueckfrage(
+                teilnehmer, _Konflikt([], {name: text for name, (text, _) in weitere.items()}),
+                [name for name, (_, ersetzt) in weitere.items() if ersetzt], "bleibt, deine Eingabe wird nicht gespeichert")
+
+        offen_geblieben = _Konflikt([], {})
+        if fehler is not None or nur_anzeigen is not None:
             formular = form  # nichts gespeichert, alle Eingaben bleiben stehen
+            offen_geblieben, notiz_offen, skizze_offen = wieder_offen(db.get_ergebnis(conn, teilnehmer_id) or {})
+            konflikt_texte = ([] if fehler is not None else [nur_anzeigen]) + offen_geblieben.texte
         else:
-            gespeichert, konflikte = _tabelle_schreiben(
-                conn, plaene, {teilnehmer_id: sicht}, {teilnehmer_id: db.get_ergebnis(conn, teilnehmer_id) or {}})
-            konflikt_texte = list(konflikte.get(teilnehmer_id, []))
+            seite, tabelle_geschrieben = _dq_speichern(
+                conn, _status_einheiten(plaene),
+                url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=disziplin, **filter_),
+                lambda stand, freigabe: _tabelle_schreiben(conn, plaene, {teilnehmer_id: sicht}, stand, freigabe, mit_haken=False),
+                offene_texte)
+            if seite is not None:
+                return seite
+            gespeichert, konflikte = tabelle_geschrieben
+            offen_geblieben = konflikte.get(teilnehmer_id) or _Konflikt([], {})
+            konflikt_texte = list(offen_geblieben.texte)
             geschrieben = teilnehmer_id in gespeichert
-            plan = plaene[teilnehmer_id]
-            if plan["werte"] is None:
-                # W11: Die Felder sind seit 12/2026 nicht mehr `readonly` (Rücknahme und Punkte in einem
-                # Schritt); Punkte eines gesperrten Starts ignoriert der Server - das sagt er wie auf der
-                # Einzelseite (B2), statt „Gespeichert“ zu melden.
-                verworfen_text = _einzelseite_punkte_verworfen_text(
-                    conn, teilnehmer_id, plan["zeile"], [disziplin], plan["geladene_werte"], plan["status"][0])
-                if verworfen_text:
-                    konflikt_texte.append(verworfen_text)
-                    punkte_behalten = _disziplin_text_werte(plan["zeile"], disziplin)
-                    if plan["geladen"] is not None:
-                        punkte_geladen_alt = plan["geladen"]["punkte"].get(disziplin)
             if notiz_neu is not None:
+                stand = db.get_ergebnis(conn, teilnehmer_id) or {}
                 notiz_geschrieben, notiz_konflikt = _bogen_notiz_schreiben(
-                    conn, teilnehmer_id, disziplin, notiz_neu, form.get(notiz_geladen_feld),
-                    db.get_ergebnis(conn, teilnehmer_id) or {})
+                    conn, teilnehmer_id, disziplin, notiz_neu, notiz_vergleich, stand)
                 geschrieben = geschrieben or notiz_geschrieben
                 if notiz_konflikt:
                     konflikt_texte.append(notiz_konflikt)
+                    notiz_offen = _notiz_text(stand.get(db.NOTIZ_SPALTEN[disziplin]))
             if skizze_neu is not None:
+                stand = db.get_ergebnis(conn, teilnehmer_id) or {}
                 skizze_geschrieben, skizze_konflikt = _bogen_skizze_schreiben(
-                    conn, teilnehmer_id, disziplin, skizze_neu,
-                    _skizze_geladen(form.get(skizze_geladen_feld), disziplin, teilnehmer["stufe"]),
-                    db.get_ergebnis(conn, teilnehmer_id) or {})
+                    conn, teilnehmer_id, disziplin, skizze_neu, skizze_vergleich, stand)
                 geschrieben = geschrieben or skizze_geschrieben
                 if skizze_konflikt:
                     konflikt_texte.append(skizze_konflikt)
+                    skizze_offen = _skizze_gespeichert(stand, disziplin)
             if not konflikt_texte:
                 if form.get("weiter") == "tabelle":  # „Speichern und zurück …“
                     return redirect(_bogen_ruecksprung(von, teilnehmer_id, filter_, geschrieben))
                 if form.get("weiter") == "naechster":  # „Speichern, nächster Start“ (Marco 21.11.2026)
                     naechster = _naechster_start(conn, teilnehmer_id, disziplin, filter_)
                     if naechster is None:  # letzter Start: zurück, woher der Bogen kam
+                        _offene_davor_merken(conn, teilnehmer_id, disziplin, filter_)
                         return redirect(_bogen_ruecksprung(von, teilnehmer_id, filter_, geschrieben, letzter=True))
                     return redirect(url_for("bewertungsbogen", teilnehmer_id=naechster, disziplin=disziplin,
                                             vorher=teilnehmer_id, gespeichert=int(geschrieben), **filter_))
@@ -2692,9 +3936,15 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
                                             gespeichert=int(geschrieben), aus=disziplin, **filter_))
                 return redirect(url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=disziplin,
                                         gespeichert=int(geschrieben), **filter_))
-            konflikt = konflikt_texte
             if geschrieben:
                 meldung = "Die übrigen Eingaben wurden gespeichert."
+        # Wie auf der Einzelseite: Nicht gespeicherte Eingaben bleiben stehen; nach dem Speichern zeigt alles andere den
+        # aktuellen Stand.
+        konflikt, offen = konflikt_texte or None, offen_geblieben.offen
+        erlaeuterungen = _konflikt_erlaeuterungen(
+            offen_geblieben._replace(offen={**offen, **{name: stand for name, stand in (
+                ("notiz", notiz_offen), ("skizze", skizze_offen)) if stand is not None}}),
+            _BOGEN_HERKUNFT_TEXT.get(von, "zur Tabelle"))
     else:
         gespeichert_arg = request.args.get("gespeichert")
         aus = request.args.get("aus")
@@ -2709,33 +3959,33 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
     meldung = _mit_auch_dq_hinweis(conn, meldung)
 
     ergebnis = db.get_ergebnis(conn, teilnehmer_id) or {}
-    zeile = _tabellenzeile(sicht, ergebnis, formular, fehler=fehler, konflikt=konflikt, neue_po=neue_po)
-    if punkte_behalten is not None:
-        # W11: wie die Einzelseite (B2) - die nicht gespeicherten Punkte bleiben im Feld. Im versteckten
-        # geladenen Stand steht der Status aus der Datenbank (der ist gespeichert), für die Punkte dieser
-        # Disziplin aber weiter der beim Laden sichtbare Stand: hat inzwischen jemand anderes Punkte
-        # gespeichert, meldet das nächste Speichern einen Konflikt, statt sie still zu überschreiben.
-        for p in zeile["punkte"]:
-            if p["disziplin"] == disziplin:
-                p["suche"], p["anzeige"] = punkte_behalten
-        if punkte_geladen_alt is not None:
-            zustand = _ergebnis_zustand(sicht, ergebnis)
-            zustand["punkte"][disziplin] = punkte_geladen_alt
-            zeile["geladen"] = _geladen_text(sicht, zustand)
+    zeile = _tabellenzeile(sicht, ergebnis, request.form if request.method == "POST" else None, fehler=fehler,
+                           konflikt=konflikt, offen=offen_geblieben, wieder=formular is not None, neue_po=neue_po)
     gespeicherte_notiz = _notiz_text(ergebnis.get(db.NOTIZ_SPALTEN[disziplin]))
-    if formular is not None:
+    notiz_im_formular, skizze_im_formular = notiz_offen, skizze_offen  # Inhalt der Felder gezeigt_*
+    if formular is not None and notiz_feld in formular:  # nach der Anmeldung fehlt eine unveränderte Notiz (_eingaben_lesen)
         notiz = (formular.get(notiz_feld) or "")
-        notiz_geladen = _feld_roh(formular, notiz_geladen_feld) or ""
+        if notiz_offen is None and _einst_offen(notiz_neu, notiz_gezeigt and _notiz_text(notiz_gezeigt)):
+            notiz_im_formular = _NOTIZ_PASST_NIE
+        notiz_geladen = _feld_roh(formular, notiz_geladen_feld) if notiz_im_formular is not None else notiz_vergleich
     else:
         notiz = notiz_geladen = gespeicherte_notiz
+        if notiz_offen is not None:
+            notiz, notiz_geladen = notiz_neu, _feld_roh(form, notiz_geladen_feld)
     # Skizze (B21): bei einem Fehler bleiben die Eingaben stehen, sonst der gespeicherte Stand.
     skizze_gespeichert = _skizze_gespeichert(ergebnis, disziplin)
-    if formular is not None:
+    if formular is not None and skizze_geladen_feld in formular:
         skizze_wahl = (formular.get(position_feld) or "", formular.get(kammer_feld) or "")
-        skizze_geladen = _feld_roh(formular, skizze_geladen_feld) or ""
+        if skizze_offen is None and skizze_neu is not None and _einst_offen(skizze_neu, skizze_gezeigt):
+            skizze_im_formular = _PAAR_PASST_NIE
+        skizze_geladen = (_feld_roh(formular, skizze_geladen_feld) or "" if skizze_im_formular is not None or skizze_vergleich is None
+                          else _skizze_text_fuer_formular(skizze_vergleich))
     else:
         skizze_wahl = tuple("" if w is None else str(w) for w in skizze_gespeichert)
         skizze_geladen = _skizze_text_fuer_formular(skizze_gespeichert)
+        if skizze_offen is not None:
+            skizze_wahl = (form.get(position_feld) or "", form.get(kammer_feld) or "")
+            skizze_geladen = _feld_roh(form, skizze_geladen_feld) or ""
     hoechst_position, hoechst_kammer = db.skizze_hoechstwerte(disziplin, teilnehmer["stufe"])
     naechster = _naechster_teilnehmer(conn, teilnehmer_id, disziplin, filter_)
 
@@ -2751,7 +4001,18 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         notiz=notiz,
         notiz_geladen=notiz_geladen,
         notiz_max=db.NOTIZ_MAX,
-        verleitung=db.verleitungen(neue_po).get((disziplin, teilnehmer["stufe"])),  # PO6
+        erlaeuterungen=erlaeuterungen,
+        offen=offen or {},
+        notiz_offen=notiz_offen,
+        skizze_offen=None if skizze_offen is None else _skizze_beschreiben(disziplin, skizze_offen),
+        notiz_gezeigt=notiz_im_formular,
+        skizze_gezeigt=None if skizze_im_formular is None else _skizze_text_fuer_formular(skizze_im_formular),
+        fehlerfeld=fehlerfeld or zeile["fehlerfeld"],
+        # Das PDF enthält nur benutzte Bögen und lässt sich über die Start-Nr. auf diesen Start eingrenzen.
+        pdf_url=(url_for("ergebnis_boegen_pdf", nr=teilnehmer["startnummer"])
+                 if teilnehmer.get("startnummer") and _bogen_benutzt(ergebnis) else None),
+        # PO6: die Aufzählungspunkte der neuen PO einzeln, Wortlaut und Reihenfolge unverändert
+        verleitungen=(db.verleitungen(neue_po).get((disziplin, teilnehmer["stufe"])) or "").split(" • "),
         skizze_position=skizze_wahl[0],
         skizze_kammer=skizze_wahl[1],
         skizze_geladen=skizze_geladen,
@@ -2770,7 +4031,8 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         naechster=naechster,
         naechster_zusatz=_naechster_zusatz(conn, naechster, disziplin),
         andere_disziplinen=andere_disziplinen,
-        weitere_dq=_weitere_dq_starts(conn, teilnehmer_id, ergebnis, disziplin),
+        naechste_disziplin=_naechste_disziplin(ergebnis, disziplin, andere_disziplinen),
+        weitere_dq=_weitere_dq_starts(conn, teilnehmer_id, disziplin),
         tabelle_url=_bogen_ruecksprung(von, teilnehmer_id, filter_),
         zurueck_ziel=_BOGEN_HERKUNFT_TEXT.get(von, "zur Tabelle"),
     )
@@ -2820,12 +4082,215 @@ def _api_fehler(text: str, status: int, **kopfzeilen):
     return antwort
 
 
+#: Fehlerseiten: Überschrift und Erklärung je Statuscode, nur feste Texte.
+_FEHLERTEXTE = {
+    400: ("Das hat nicht geklappt", "Die Anfrage war unvollständig oder nicht mehr gültig. Es wurde nichts gespeichert."),
+    403: ("Kein Zugriff", "Dein Konto darf diese Seite nicht öffnen."),
+    404: ("Seite nicht gefunden", "Diese Seite gibt es nicht oder nicht mehr."),
+    405: ("Seite nicht gefunden", "Diese Adresse lässt sich nicht direkt öffnen."),
+    413: ("Zu viele Daten", "Die Datei oder das Formular ist zu groß. Es wurde nichts gespeichert."),
+    500: ("Fehler im Programm", "Beim Bearbeiten ist ein Fehler aufgetreten. Bitte nachsehen, ob deine Eingaben gespeichert "
+                                "sind. Bleibt der Fehler, bitte den Administrator informieren."),
+}
+
+
+# --- Nicht gespeicherte Eingaben nach abgelaufener Anmeldung ----------------------------------------
+#
+# Trifft ein Ergebnis-Formular auf eine abgelaufene Anmeldung, wird nichts gespeichert. Die Anmeldeseite nennt dann
+# die geänderten Werte aus genau dieser Anfrage und nimmt sie signiert in einem versteckten Feld mit (nicht im
+# Sitzungs-Cookie, nichts bleibt auf dem Server): je geändertem Start die Punkte- und Statusfelder samt geladenem Stand,
+# Notiz und Skizze nur, wenn sie geändert sind. Das Feld ist signiert, nicht verschlüsselt. Der Suchfilter der Tabelle geht
+# in eigenen Feldern daneben mit (_FILTER_FELD); er bestimmt nur, was die Seite danach zeigt. Nach der Anmeldung führt ein
+# Knopf zurück zum selben Formular; dort stehen die Eingaben wieder, gespeichert wird erst mit dem Speichern-Knopf und den
+# üblichen Prüfungen. Ohne Anmeldung liest dieser Weg nichts aus der Datenbank und nennt weder Termin noch Teilnehmer.
+
+_EINGABEN_FELD = "eingaben"
+_FILTER_FELD = "filter_"  # + lk, nr, q (_tabellen_filter)
+_EINGABEN_SALZ = "shs-eingaben-v1"
+_EINGABEN_MAX_ZEICHEN = 200_000  # vor und nach dem Verpacken
+# Ohne gültige Anmeldung wird ein größeres Formular gar nicht erst gelesen bzw. ausgewertet.
+_EINGABEN_MAX_BYTES = 500_000
+_EINGABEN_MAX_FELDER = 10_000
+_EINGABEN_MAX_WERTE = 40
+#: Formulare mit Ergebnissen; nur zu ihnen führt der Weg zurück.
+_EINGABEN_ANSICHTEN = ("ergebnis_erfassen", "bewertungsbogen", "ergebnistabelle")
+
+
+def _anfrage_von_eigener_seite() -> bool:
+    """Hat nachweislich eine Seite dieser Anwendung das Formular abgeschickt? Ohne Angabe des Browsers: nein."""
+    herkunft = request.headers.get("Sec-Fetch-Site")
+    if herkunft is not None:
+        return herkunft == "same-origin"
+    try:
+        return urlsplit(request.headers.get("Origin", "")).netloc == request.host
+    except ValueError:  # keine gültige Adresse
+        return False
+
+
+class _Eingaben(NamedTuple):
+    """Geänderte Eingaben eines Ergebnis-Formulars (_eingaben_lesen)."""
+
+    werte: list[tuple[str, str]]  # (Beschriftung, eingegebener Wert)
+    felder: list[tuple[str, str]]  # die Formularfelder dazu, mit denen sich das Formular wieder anzeigen lässt
+    zeilen: dict[str, int]  # Teilnehmer-ID -> Nummer der Tabellenzeile
+
+
+def _eingaben_verpacken(eingaben: _Eingaben) -> str | None:
+    """Ansicht und geänderte Eingaben der aktuellen Anfrage als signierter Text; None, wenn er zu groß würde."""
+    if sum(len(name) + len(wert) for name, wert in eingaben.felder) > _EINGABEN_MAX_ZEICHEN:
+        return None
+    text = URLSafeTimedSerializer(app.secret_key, salt=_EINGABEN_SALZ).dumps({
+        "ansicht": request.endpoint, "teile": request.view_args or {},
+        "filter": {"von": request.args["von"][:20]} if "von" in request.args else {},
+        "felder": eingaben.felder, "zeilen": eingaben.zeilen})
+    return text if len(text) <= _EINGABEN_MAX_ZEICHEN else None
+
+
+def _eingaben_auspacken(text: str) -> dict | None:
+    """Gegenstück zu _eingaben_verpacken; None, wenn der Text fehlt, verändert oder älter als eine Sitzung ist."""
+    if not text or len(text) > _EINGABEN_MAX_ZEICHEN:
+        return None
+    try:
+        daten = URLSafeTimedSerializer(app.secret_key, salt=_EINGABEN_SALZ).loads(
+            text, max_age=int(app.config["PERMANENT_SESSION_LIFETIME"].total_seconds()))
+    except BadSignature:
+        return None
+    daten["felder"] = [(name, wert) for name, wert in daten["felder"]]
+    return daten
+
+
+def _eingaben_lesen(ansicht: str, form, zeilen: dict[str, int] | None = None) -> _Eingaben:
+    """Die gegenüber dem geladenen Stand geänderten Eingaben, nur aus dem Formular selbst. Die Tabelle nennt statt Namen
+    die Zeile, sie stehen nicht im Formular; `zeilen` sind die schon vergebenen Nummern."""
+    werte: list[tuple[str, str]] = []
+    namen = [_TERMIN_FELD]
+    punkte = [f"{art}_{d}" for d in db.ALLE_DISZIPLINEN for art in ("suche", "anzeige")]
+    status = ["dq", "dq_grund", "abbruch"]
+
+    def ergebnis(zeilen: dict[str, int]) -> _Eingaben:
+        return _Eingaben(werte, [(name, form[name]) for name in namen if name in form], zeilen)
+
+    def vergleichen(vorsatz: str, zeile, punkte_geladen: dict, status_geladen: tuple | None) -> None:
+        for disziplin in db.ALLE_DISZIPLINEN:
+            for nr, (art, name) in enumerate((("suche", "Suche"), ("anzeige", "Anzeige"))):
+                wert = _feld_roh(zeile, f"{art}_{disziplin}")
+                if wert is not None and wert != (punkte_geladen.get(disziplin) or ("", ""))[nr]:
+                    werte.append((f"{vorsatz}{disziplin}, {name}", wert or "(leer)"))
+        dq, abbruch, grund = (_feld_zu_text(zeile, "dq") == "1", _feld_zu_text(zeile, "abbruch"),
+                              _feld_zu_text(zeile, "dq_grund"))
+        vorher = status_geladen or (False, "", "")
+        if (dq, grund) != (vorher[0], vorher[2]):
+            text = db.DQ_GRUENDE[grund][0] if grund in db.DQ_GRUENDE else "ohne Grund"
+            werte.append((f"{vorsatz}Disqualifiziert", f"{'ja' if dq else 'nein'}{f', {text}' if dq or grund else ''}"))
+        if abbruch != vorher[1]:
+            werte.append((f"{vorsatz}Abbruch", (db.abbruch_listentext(abbruch) or "ohne Grund") if abbruch else "kein Abbruch"))
+
+    if ansicht == "ergebnis_erfassen":
+        abgeschickt = _einzelseite_status_lesen(form)
+        vergleichen("", form, {d: tuple(w or "" for w in paar) for d, paar in _geladene_werte_aus_formular(
+            form, list(db.ALLE_DISZIPLINEN)).items()}, abgeschickt["geladen"] if abgeschickt else None)
+        namen += [*punkte, *status, *(f"geladen_{name}" for name in punkte), "geladen_status",
+                  *(f"{_GEZEIGT_FELD}{name}" for name in (*db.ALLE_DISZIPLINEN, "status"))]
+        return ergebnis({})
+    geaendert: dict[str, int] = {}
+    for nummer, tid in enumerate(_zeilen_ids_aus_formular(form), 1):
+        nummer = (zeilen or {}).get(str(tid), nummer)
+        vorher_genannt = len(werte)
+        disziplinen = [d for d in db.ALLE_DISZIPLINEN if f"suche_{d}_{tid}" in form]
+        roh = form.get(f"geladen_{tid}") or ""
+        art = "DK" if roh.count("|") > 2 else "ED"
+        geladen = (_geladen_aus_formular({"id": tid, "art": art, "disziplin": disziplinen[0]}, form)
+                   if disziplinen else None)
+        vergleichen(f"Zeile {nummer}: " if ansicht == "ergebnistabelle" else "", _ZeilenFormular(form, tid, geladen),
+                    geladen["punkte"] if geladen else {}, _zustand_status(geladen) if geladen else None)
+        notiz = _notiz_text(form.get(_BOGEN_NOTIZ_FELD.format(tid)))
+        gezeigt = f"{_GEZEIGT_FELD}notiz_{tid}"
+        if notiz != _notiz_text(form.get(gezeigt if gezeigt in form else _BOGEN_NOTIZ_GELADEN.format(tid))):
+            werte.append(("Notiz", notiz or "(leer)"))
+            namen += [_BOGEN_NOTIZ_FELD.format(tid), _BOGEN_NOTIZ_GELADEN.format(tid), gezeigt]
+        skizze = tuple(_feld_zu_text(form, feld.format(tid)) for feld in (_BOGEN_POSITION_FELD, _BOGEN_KAMMER_FELD))
+        gezeigt = f"{_GEZEIGT_FELD}skizze_{tid}"
+        vorher = ((form.get(gezeigt) or form.get(_BOGEN_SKIZZE_GELADEN.format(tid)) or "").split(",") + ["", ""])[:2]
+        if skizze != tuple(vorher):
+            werte.append(("Position des Gegenstands", " / Kammer ".join(teil for teil in skizze if teil) or "keine Angabe"))
+            namen += [feld.format(tid) for feld in (_BOGEN_POSITION_FELD, _BOGEN_KAMMER_FELD, _BOGEN_SKIZZE_GELADEN)] + [gezeigt]
+        if len(werte) > vorher_genannt:
+            geaendert[str(tid)] = nummer
+            namen += [f"{name}_{tid}" for name in ("geladen", _GEZEIGT_FELD.rstrip("_"), *punkte, *status)]
+    return ergebnis(geaendert)
+
+
+def _anmeldeseite_mit_eingaben(eingaben: str | None, werte: list[tuple[str, str]], filter_: dict, fehler: str | None = None,
+                               benutzername: str = "") -> str:
+    return render_template("login.html", fehler=fehler, abgemeldet=False, benutzername=benutzername, abgelaufen=True,
+                           eingaben=eingaben, filterfelder=[(_FILTER_FELD + name, wert) for name, wert in filter_.items() if wert],
+                           **_eingaben_anzeige(werte))
+
+
+def _eingaben_anzeige(werte: list[tuple[str, str]]) -> dict:
+    """Vorlagenwerte für die Liste der Eingaben: höchstens _EINGABEN_MAX_WERTE und die Zahl der weiteren."""
+    return {"werte": werte[:_EINGABEN_MAX_WERTE], "weitere": max(0, len(werte) - _EINGABEN_MAX_WERTE)}
+
+
+def _eingaben_ausgepackt(daten: dict) -> _Eingaben:
+    return _eingaben_lesen(daten["ansicht"], MultiDict(daten["felder"]), daten.get("zeilen"))
+
+
+def _eingaben_zurueck(conn, daten: dict, filter_: dict) -> str:
+    """Seite nach der Anmeldung: Der Knopf zeigt das Formular zum Termin der Eingaben wieder an (ohne zu speichern), mit
+    dem Suchfilter von vorher."""
+    formular_termin = dict(daten["felder"]).get(_TERMIN_FELD, "")
+    termin = next((t for t in db.liste_termine_postgres(conn) if t.schema_name == formular_termin and t.lesbar), None)
+    return render_template(
+        "eingaben_zurueck.html", termin=termin, felder=daten["felder"],
+        **_eingaben_anzeige(_eingaben_ausgepackt(daten).werte),
+        ziel_url=url_for(daten["ansicht"], **{**{name: wert for name, wert in filter_.items() if wert}, **daten["filter"],
+                                              **daten["teile"]}))
+
+
+def _fehlerseite(fehler: HTTPException):
+    """Fehlerseite wie die übrigen Seiten, ohne Datenbank; Statuscode und Kopfzeilen (z. B. Allow) bleiben die der
+    Ausnahme. Codes ohne eigenen Text und Ausnahmen mit eigener Antwort gibt der Handler unverändert weiter."""
+    if fehler.response is not None or fehler.code not in _FEHLERTEXTE:
+        return fehler
+    titel, text = _FEHLERTEXTE[fehler.code]
+    werte, seite = [], None
+    if fehler.code == 403 and g.get("formular_veraltet"):  # Formular ohne gültiges Token (_csrf_pruefen)
+        # Eingaben nur bis zu einer festen Größe auswerten.
+        if (request.endpoint in _EINGABEN_ANSICHTEN and (request.content_length or 0) <= _EINGABEN_MAX_BYTES
+                and _anfrage_von_eigener_seite()
+                and sum(len(liste) for _, liste in request.form.lists()) <= _EINGABEN_MAX_FELDER):
+            eingaben = _eingaben_lesen(request.endpoint, request.form)
+            werte = eingaben.werte
+        if session.get("benutzername"):
+            titel, text = "Nicht gespeichert", ("Diese Seite war veraltet. Es wurde nichts gespeichert. Bitte die Seite neu "
+                                                "öffnen und die Eingaben wiederholen.")
+        else:
+            titel, text = "Nicht gespeichert", ("Deine Anmeldung ist abgelaufen. Es wurde nichts gespeichert. Bitte neu "
+                                                "anmelden und die Eingaben wiederholen.")
+            if werte:
+                seite = _anmeldeseite_mit_eingaben(_eingaben_verpacken(eingaben), werte, _tabellen_filter())
+    antwort = fehler.get_response()
+    antwort.data = seite or render_template("fehlerseite.html", titel=titel, text=text, **_eingaben_anzeige(werte))
+    antwort.content_type = "text/html; charset=utf-8"
+    return antwort
+
+
 @app.errorhandler(HTTPException)
 def _http_fehler(fehler):
     """Unter /api/ immer JSON {"fehler": ...} statt der HTML-Fehlerseite; für alle übrigen
-    Pfade bleibt das Verhalten unverändert (die Ausnahme selbst ist die Antwort)."""
+    Pfade eine Seite im Aussehen der Web-Oberfläche (_fehlerseite)."""
     if not request.path.startswith("/api/"):
-        return fehler
+        try:
+            return _fehlerseite(fehler)
+        except Exception:  # die Fehlerseite selbst darf nie scheitern
+            app.logger.exception("Fehlerseite ließ sich nicht erstellen")
+            titel, text = _FEHLERTEXTE.get(fehler.code, _FEHLERTEXTE[500])
+            antwort = HTTPException.get_response(fehler)
+            antwort.data = (f'<!DOCTYPE html><html lang="de"><meta charset="utf-8"><title>{titel}</title>'
+                            f'<h1>{titel}</h1><p>{text}</p><p><a href="/">Zur Startseite</a></p></html>')
+            antwort.content_type = "text/html; charset=utf-8"
+            return antwort
     texte = {
         400: "Ungültige Anfrage.",
         401: "Anmeldung erforderlich.",
@@ -2855,6 +4320,10 @@ def _termin_json(termin) -> dict:
         "ort": termin.ort,
         "datum": _json_wert(termin.datum),
         "anzahl_teilnehmer": termin.anzahl_teilnehmer,
+        "lesbar": termin.lesbar,
+        "kennung": db.termin_kennung(termin),
+        "veroeffentlicht": _json_wert(termin.erstellt_am),
+        "upload_kennung": termin.upload_kennung,
     }
 
 
@@ -2927,6 +4396,15 @@ def _login_fehlversuch_merken(schluessel: list[str]) -> None:
             _login_fehlversuche.setdefault(name, []).append(jetzt)
 
 
+@api.get("/version")
+def api_version():
+    """GET /api/version - ohne Anmeldung und ohne Datenbank, für die Container-Verwaltung im Desktop-Programm: Sie prüft
+    damit, ob der laufende Dienst zu ihr passt. Die Nummer steht auch in der Fußzeile jeder Seite.
+
+    Antwort 200: {"version": "1.2.3"}."""
+    return jsonify({"version": VERSION})
+
+
 @api.post("/login")
 def api_login():
     """POST /api/login - Anmeldung mit dem Web-Administrator-Konto.
@@ -2967,7 +4445,12 @@ def api_termine():
     """GET /api/termine - alle veröffentlichten Termine.
 
     Antwort 200: {"termine": [{"schema_name": str, "verein": str|null, "ort": str|null,
-    "datum": "JJJJ-MM-TT"|null, "anzahl_teilnehmer": int}, ...]}."""
+    "datum": "JJJJ-MM-TT"|null, "anzahl_teilnehmer": int, "lesbar": bool, "kennung": str,
+    "veroeffentlicht": Zeitpunkt nach ISO 8601, "upload_kennung": str|null}, ...]}. "kennung" steht
+    für genau diesen Termin, auch nach einem Neuanfang des Servers. "upload_kennung" hat das Desktop-Programm beim Hochladen
+    mitgeschickt; null bei Terminen, die anders entstanden sind. "lesbar": false heißt, dass sich die
+    Tabellen des Termins nicht lesen lassen; Verein, Ort und Datum sind dann null, die Zahl 0. Ältere Desktop-Versionen
+    kennen das Feld nicht und übergehen es."""
     termine = db.liste_termine_postgres(_postgres_verbindung())
     return jsonify({"termine": [_termin_json(t) for t in termine]})
 
@@ -2979,11 +4462,13 @@ def api_termin_veroeffentlichen():
     admin_termin_veroeffentlichen).
 
     Anfrage: multipart/form-data mit dem Feld "sqlite_datei" (Dateiname endet auf .sqlite,
-    höchstens _API_MAX_UPLOAD_BYTES = 100 MB).
-    Antwort 201: {"termin": {"schema_name", "verein", "ort", "datum", "anzahl_teilnehmer"},
+    höchstens _API_MAX_UPLOAD_BYTES = 100 MB), dazu freiwillig "upload_kennung" (64 Hexzeichen, zufällig): Der Server legt sie zum
+    Termin ab, damit das Desktop-Programm ihn auch dann wiedererkennt, wenn diese Antwort nicht ankommt.
+    Antwort 201: {"termin": {"schema_name", "verein", "ort", "datum", "anzahl_teilnehmer", "lesbar", "kennung",
+    "veroeffentlicht", "upload_kennung"},
     "dublette_hinweis": str|null} - der Hinweis (gleicher Verein und Datum bereits
     veröffentlicht) blockiert nicht.
-    Fehler: 400 (Datei fehlt, falsche Endung, keine gültige SHS-Termin-Datei),
+    Fehler: 400 (Datei fehlt, falsche Endung, keine gültige SHS-Termin-Datei, ungültige upload_kennung),
     413 (zu groß), 500 (Serverfehler beim Veröffentlichen)."""
     request.max_content_length = _API_MAX_UPLOAD_BYTES
     if request.content_length is not None and request.content_length > _API_MAX_UPLOAD_BYTES:
@@ -2993,17 +4478,20 @@ def api_termin_veroeffentlichen():
         return _api_fehler("Bitte eine .sqlite-Termin-Datei im Feld sqlite_datei senden.", 400)
     if not datei.filename.lower().endswith(".sqlite"):
         return _api_fehler("Das ist keine .sqlite-Termin-Datei.", 400)
+    upload_kennung = request.form.get("upload_kennung")
+    if upload_kennung is not None and not re.fullmatch("[0-9a-f]{64}", upload_kennung):
+        return _api_fehler("Die Angabe upload_kennung ist ungültig.", 400)
 
     conn = _postgres_verbindung()
     temp_pfad = _hochgeladene_termin_datei_speichern(datei)
     try:
         try:
-            sqlite_conn = db.init_db(temp_pfad)
+            sqlite_conn, veranstaltung = _termin_datei_oeffnen(temp_pfad)
         except sqlite3.Error:
             return _api_fehler("Diese Datei ist keine gültige SHS-Termin-Datei.", 400)
         try:
-            dublette_hinweis = _dublette_hinweis_pruefen(conn, db.get_veranstaltung(sqlite_conn))
-            termin = db.exportiere_termin_nach_postgres(sqlite_conn, conn)
+            dublette_hinweis = _dublette_hinweis_pruefen(conn, veranstaltung)
+            termin = db.exportiere_termin_nach_postgres(sqlite_conn, conn, upload_kennung)
         except Exception:
             app.logger.exception("Veröffentlichen über die API fehlgeschlagen")
             return _api_fehler("Das Veröffentlichen ist auf dem Server fehlgeschlagen.", 500)
@@ -3019,6 +4507,20 @@ def api_termin_veroeffentlichen():
     return antwort
 
 
+def _api_teilnehmer(conn) -> list[dict]:
+    """Teilnehmer und Ergebnisse des geöffneten Termins, wie api_termin_ergebnisse sie liefert."""
+    ergebnisse = db.ergebnisse_je_teilnehmer(conn)
+    felder = ("startnummer", "nachname", "vorname", "rufname_hund", "art", "stufe", "disziplin")
+    return [{**{feld: t.get(feld) for feld in felder},
+             "ergebnis": {k: _json_wert(v) for k, v in ergebnisse[t["id"]].items()} if t["id"] in ergebnisse else None}
+            for t in db.list_teilnehmer(conn)]
+
+
+def _api_pruefwert(termin, teilnehmer: list[dict]) -> str:
+    """Steht für genau den Stand, den das Desktop-Programm geholt hat (siehe api_termin_loeschen)."""
+    return _loeschen_pruefwert(termin.schema_name, termin.erstellt_am, teilnehmer)
+
+
 @api.get("/termine/<schema_name>/ergebnisse")
 @_api_admin_erforderlich
 def api_termin_ergebnisse(schema_name):
@@ -3029,9 +4531,12 @@ def api_termin_ergebnisse(schema_name):
     Antwort 200: {"teilnehmer": [ {"startnummer": int|null, "nachname": str,
     "vorname": str, "rufname_hund": str, "art": "ED"|"DK", "stufe": 1|2|3,
     "disziplin": "Trümmerfeld"|"Flächensuche"|"Behältnisstrecke"|null,
-    "ergebnis": {...}|null}, ... ]}, sortiert nach Startnummer.
+    "ergebnis": {...}|null}, ... ], "pruefwert": str, "kennung": str}, sortiert nach Startnummer. "pruefwert" gehört zu
+    genau dieser Liste und wird beim Löschen (POST .../loeschen) wieder mitgeschickt. "kennung" steht für diesen Termin, auch
+    nach einem Neuanfang des Servers; darunter merkt sich die Termin-Datei, was sie zuletzt im Web gesehen hat
+    (db_web_basis.py). Ältere Desktop-Versionen übergehen beide.
     "ergebnis" enthält alle Spalten der Tabelle ergebnisse: teilnehmer_id (Web-seitige ID,
-    für den Desktop ohne Bedeutung), suche_truemmerfeld, anzeige_truemmerfeld,
+    ordnet auf dem Desktop die Vergleichsbasis zu), suche_truemmerfeld, anzeige_truemmerfeld,
     suche_flaechensuche, anzeige_flaechensuche, suche_behaeltnis, anzeige_behaeltnis
     (je int|null), disqualifiziert, abbruch (0/1), abbruch_grund (str|null, Code der alten PO),
     abbruch_grund_neu (str|null, Code nur der neuen PO wie „fehlverhalten“, PO4), dq_grund (str|null,
@@ -3039,29 +4544,69 @@ def api_termin_ergebnisse(schema_name):
     stechen_sieger (0/1), notiz_truemmerfeld/_flaechensuche/_behaeltnis (str|null),
     position_truemmerfeld/_flaechensuche/_behaeltnis und kammer_behaeltnis (int|null, Skizze B21);
     null, falls zum Teilnehmer keine Ergebniszeile existiert.
-    Fehler: 404 (Schema-Name ungültig oder kein veröffentlichter Termin)."""
+    Fehler: 404 (Schema-Name ungültig oder kein veröffentlichter Termin), 409 (Termin nicht lesbar), 500 (Termin
+    lässt sich nicht öffnen)."""
     conn = _postgres_verbindung()
     try:
         db._pruefe_schema_name(schema_name)
     except ValueError:
         return _api_fehler("Termin nicht gefunden.", 404)
-    if schema_name not in {t.schema_name for t in db.liste_termine_postgres(conn)}:
+    termin = next((t for t in db.liste_termine_postgres(conn) if t.schema_name == schema_name), None)
+    if termin is None:
         return _api_fehler("Termin nicht gefunden.", 404)
-    db.oeffne_termin_postgres(conn, schema_name)
-    teilnehmer = []
-    for t in db.list_teilnehmer(conn):
-        ergebnis = db.get_ergebnis(conn, t["id"])
-        teilnehmer.append({
-            "startnummer": t.get("startnummer"),
-            "nachname": t.get("nachname"),
-            "vorname": t.get("vorname"),
-            "rufname_hund": t.get("rufname_hund"),
-            "art": t.get("art"),
-            "stufe": t.get("stufe"),
-            "disziplin": t.get("disziplin"),
-            "ergebnis": None if ergebnis is None else {k: _json_wert(v) for k, v in ergebnis.items()},
-        })
-    return jsonify({"teilnehmer": teilnehmer})
+    if not termin.lesbar:
+        return _api_fehler("Dieser Termin ist auf dem Server nicht lesbar: Seine Tabellen fehlen oder sind beschädigt.", 409)
+    try:
+        db.oeffne_termin_postgres(conn, schema_name)
+    except Exception:
+        app.logger.exception("Termin %s lässt sich nicht öffnen", schema_name)
+        return _api_fehler("Dieser Termin ließ sich auf dem Server nicht öffnen.", 500)
+    conn.commit()  # das Öffnen kann Spalten nachgerüstet haben; danach beginnt der festgehaltene Stand
+    db.lesestand_festhalten(conn)
+    teilnehmer = _api_teilnehmer(conn)
+    return jsonify({"teilnehmer": teilnehmer, "pruefwert": _api_pruefwert(termin, teilnehmer),
+                    "kennung": db.termin_kennung(termin)})
+
+
+@api.post("/termine/<schema_name>/loeschen")
+@_api_admin_erforderlich
+def api_termin_loeschen(schema_name):
+    """POST /api/termine/<schema_name>/loeschen - löscht einen Termin, aber nur mit unverändertem Stand. Damit ersetzt das
+    Desktop-Programm einen Termin, ohne dass ein inzwischen eingetragenes Ergebnis verloren geht.
+
+    Anfrage: JSON {"pruefwert": str} aus GET .../ergebnisse. Prüfen und Löschen stehen in einer Transaktion.
+    Antwort 200: {"geloescht": true}.
+    Fehler: 400 (kein Prüfwert), 404 (kein veröffentlichter Termin), 409 (seitdem geändert oder nicht lesbar: nichts
+    gelöscht), 503 (gerade belegt, von einem Richter oder einer früheren Löschanfrage: später erneut versuchen), 500."""
+    daten = request.get_json(silent=True)
+    pruefwert = daten.get("pruefwert") if isinstance(daten, dict) else None
+    if not isinstance(pruefwert, str) or not pruefwert:
+        return _api_fehler("Erwartet wird JSON mit pruefwert.", 400)
+    conn = _postgres_verbindung()
+    try:
+        db._pruefe_schema_name(schema_name)
+    except ValueError:
+        return _api_fehler("Termin nicht gefunden.", 404)
+    termin = next((t for t in db.liste_termine_postgres(conn) if t.schema_name == schema_name), None)
+    if termin is None:
+        return _api_fehler("Termin nicht gefunden.", 404)
+    if not termin.lesbar:
+        return _api_fehler("Dieser Termin ist auf dem Server nicht lesbar. Er wurde nicht gelöscht.", 409)
+    try:
+        db.oeffne_termin_postgres(conn, schema_name)  # vor der Sperre: das Nachrüsten von Spalten committet
+        conn.commit()
+        ausgang = db.loesche_termin_wenn_unveraendert(
+            conn, schema_name, pruefwert, lambda c: _api_pruefwert(termin, _api_teilnehmer(c)))
+    except Exception:
+        app.logger.exception("Termin %s ließ sich nicht löschen", schema_name)
+        return _api_fehler("Dieser Termin ließ sich auf dem Server nicht löschen.", 500)
+    if ausgang == "geloescht":
+        return jsonify({"geloescht": True})
+    if ausgang == "weg":
+        return _api_fehler("Termin nicht gefunden.", 404)
+    if ausgang == "belegt":
+        return _api_fehler("Im Web wird gerade gespeichert. Bitte gleich noch einmal versuchen.", 503)
+    return _api_fehler("Im Web wurde seit dem Holen etwas geändert. Der Termin wurde nicht gelöscht.", 409)
 
 
 app.register_blueprint(api)

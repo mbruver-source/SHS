@@ -274,8 +274,26 @@ class TestMitServer(unittest.TestCase):
             {"schema_name": "termin_1", "verein": "V", "ort": "O", "datum": "2026-12-01", "anzahl_teilnehmer": 3},
             "kaputt", {"ohne": "schema"}]}, {})
         termine = self.client.termine()
-        self.assertEqual([t["schema_name"] for t in termine], ["termin_1"])
+        # Ein älterer Server nennt weder Kennung noch Zeitpunkt.
+        self.assertEqual(termine, [{"schema_name": "termin_1", "verein": "V", "ort": "O", "datum": "2026-12-01", "anzahl_teilnehmer": 3,
+                                    "lesbar": True, "kennung": None, "upload_kennung": None}])
         self.assertEqual(self.server.anfragen[1][2]["Authorization"], "Bearer tok123")
+
+    def test_angaben_der_terminliste_haben_die_erwartete_form(self):
+        self._anmelden()
+        gut = "0a" * 32
+        self.server.antworten[("GET", "/api/termine")] = (200, {"termine": [
+            {"schema_name": "termin_1", "verein": ["V"], "ort": 5, "datum": None, "veroeffentlicht": {}, "anzahl_teilnehmer": "3\n4",
+             "kennung": 1, "upload_kennung": gut.upper(), "lesbar": "x"},
+            {"schema_name": "termin_2", "anzahl_teilnehmer": True, "lesbar": False, "kennung": gut, "upload_kennung": gut},
+            {"schema_name": "termin_3", "anzahl_teilnehmer": 10 ** 30}, {"schema_name": "termin_4", "anzahl_teilnehmer": -1},
+            {"schema_name": "termin 5"}, {"schema_name": "t" * 81}, {"schema_name": "termin_6\n"}, {"schema_name": ["x"]}]}, {})
+        erster, zweiter, dritter, vierter = self.client.termine()
+        self.assertEqual(erster, {"schema_name": "termin_1", "verein": None, "ort": None, "datum": None, "veroeffentlicht": None,
+                                  "anzahl_teilnehmer": None, "lesbar": True, "kennung": None, "upload_kennung": None})
+        self.assertEqual(zweiter, {"schema_name": "termin_2", "anzahl_teilnehmer": None, "lesbar": False, "kennung": gut,
+                                   "upload_kennung": gut})
+        self.assertEqual([t["anzahl_teilnehmer"] for t in (dritter, vierter)], [None, None])
 
     def test_pinning_abweichend_bricht_ab_und_sendet_nichts(self):
         falsch = web_sync.WebClient(self.server.adresse, "00" * 32)
@@ -304,6 +322,11 @@ class TestMitServer(unittest.TestCase):
         self.assertTrue(kopf["Content-Type"].startswith("multipart/form-data; boundary="))
         self.assertIn(b'name="sqlite_datei"', koerper)
         self.assertIn(pfad.read_bytes(), koerper)
+        self.assertNotIn(b"upload_kennung", koerper)
+        self.client.veroeffentlichen(str(pfad), "0a" * 32)
+        koerper = self.server.anfragen[-1][3]
+        self.assertIn(b'Content-Disposition: form-data; name="upload_kennung"\r\n\r\n' + b"0a" * 32 + b"\r\n--", koerper)
+        self.assertIn(pfad.read_bytes(), koerper)
 
     def test_veroeffentlichen_ohne_hinweis(self):
         self._anmelden()
@@ -311,6 +334,10 @@ class TestMitServer(unittest.TestCase):
         pfad.write_bytes(b"daten")
         self.server.antworten[("POST", "/api/termine")] = (201, {"termin": {"schema_name": "termin_8"}, "dublette_hinweis": None}, {})
         self.assertEqual(self.client.veroeffentlichen(str(pfad))[1], None)
+        self.server.antworten[("POST", "/api/termine")] = (
+            201, {"termin": {"schema_name": "termin_8"}, "dublette_hinweis": "Schon da.\n" + "x" * 500}, {})
+        hinweis = self.client.veroeffentlichen(str(pfad))[1]
+        self.assertEqual((len(hinweis), hinweis[:11]), (300, "Schon da. x"))
 
     def test_veroeffentlichen_fehlende_datei(self):
         self._anmelden()
@@ -323,6 +350,30 @@ class TestMitServer(unittest.TestCase):
         self.assertEqual(self.client.ergebnisse("termin_7"), [{"startnummer": 1, "ergebnis": None}])
         with self.assertRaises(web_sync.WebFehler):
             self.client.ergebnisse("../etc")
+
+    def test_pruefwert_und_geprueftes_loeschen(self):
+        self._anmelden()
+        pfad = "/api/termine/termin_7/ergebnisse"
+        gueltig = "0123456789abcdef" * 4
+        for feld, stelle in (("pruefwert", 1), ("kennung", 2)):
+            for wert in (None, 5, "abc", gueltig + "\n", gueltig + "0", "g" * 64, gueltig):
+                self.server.antworten[("GET", pfad)] = (200, {"teilnehmer": [], feld: wert}, {})
+                erwartet = [[], None, None]
+                erwartet[stelle] = wert if wert == gueltig else None
+                self.assertEqual(self.client.web_stand("termin_7"), tuple(erwartet))
+        self.server.antworten[("GET", "/api/termine")] = (200, {"termine": [
+            {"schema_name": "termin_1"}, {"schema_name": "termin_2", "kennung": ["x"]}, {"schema_name": "termin_3", "kennung": gueltig}]}, {})
+        self.assertEqual([t["kennung"] for t in self.client.termine()], [None, None, gueltig])
+        loeschen = ("POST", "/api/termine/termin_7/loeschen")
+        for status, antwort, erwartet in ((200, {"geloescht": True}, True), (404, {"fehler": "x"}, True), (409, {"fehler": "x"}, False)):
+            self.server.antworten[loeschen] = (status, antwort, {})
+            self.assertIs(self.client.loesche_wenn_unveraendert("termin_7", "abc"), erwartet)
+        for status, antwort in ((200, {}), (500, {"fehler": "x"}), (400, {"fehler": "x"}), (401, {"fehler": "x"})):
+            self.server.antworten[loeschen] = (status, antwort, {})
+            with self.assertRaises(web_sync.WebFehler):
+                self.client.loesche_wenn_unveraendert("termin_7", "abc")
+        with self.assertRaises(web_sync.WebFehler):
+            self.client.loesche_wenn_unveraendert("../etc", "abc")
 
     def test_ergebnisse_im_format_des_servers_laufen_durch_den_import(self):
         from db import add_teilnehmer, get_ergebnis, importiere_ergebnisse_aus_liste, init_db, list_teilnehmer, NeuerTeilnehmer
@@ -525,6 +576,29 @@ class TestVerbindungsfehler(unittest.TestCase):
         self.assertIn("nicht gelesen", web_sync._uebersetze_fehler(ValueError("x")).meldung)
 
 
+class TestNurAmPcGeaendert(unittest.TestCase):
+    """Beruhigen darf das Programm nur, wenn der Wert im Web nachweislich geholt war und sich dort seitdem nichts getan hat."""
+
+    def test_nur_mit_nachweis(self):
+        import db_sync
+        from db_web_basis import Basiszeile
+        punkte, wert, anders = "punkte:Trümmerfeld", (30, 20), (50, 37)
+        geholt = {punkte: (wert, (None, None))}
+        for name, zeile, kopie, erwartet in (
+            ("geholt", Basiszeile(1, {punkte: wert}, geholt=geholt), frozenset(), True),
+            ("nur gesehen", Basiszeile(1, {punkte: wert}), frozenset(), False),
+            ("etwas anderes geholt", Basiszeile(1, {punkte: wert}, geholt={punkte: (anders, wert)}), frozenset(), False),
+            ("im Web zurückgestellt", Basiszeile(1, {punkte: anders}, geholt=geholt), frozenset(), False),
+            ("aus einer Kopie", Basiszeile(1, {punkte: wert}, geholt=geholt), frozenset({1}), False),
+            ("Kopien unlesbar", Basiszeile(1, {punkte: wert}, geholt=geholt), None, False),
+            ("anderer Start", Basiszeile(2, {punkte: wert}, geholt=geholt), frozenset(), False),
+        ):
+            with self.subTest(name), mock.patch.object(db_sync, "basis_lesen", return_value={"k": {7: zeile}}), mock.patch.object(
+                    db_sync, "aus_kopie_lesen", return_value=kopie):
+                self.assertIs(db_sync.nur_am_pc_geaendert(None, "k")(1, punkte, wert), erwartet)
+                self.assertFalse(db_sync.nur_am_pc_geaendert(None, "")(1, punkte, wert))
+
+
 class TestRueckholStatus(unittest.TestCase):
     """db_sync beim Zurückholen der Web-Ergebnisse (PO4/PO5): Status-Kurztext im Bericht und der Zweig für
     ältere Server ohne die Schlüssel abbruch_grund_neu und dq_grund. Ohne Netz, nur die Termin-Datei."""
@@ -581,7 +655,8 @@ class TestRueckholStatus(unittest.TestCase):
 
     def test_aelterer_server_abbruch_ohne_grund(self):
         """Ein Server ohne abbruch_grund_neu meldet einen Abbruch ohne Grund: ein Grund der neuen PO in der
-        Datei bleibt (der Server kann ihn nicht kennen), ein Grund der bisherigen PO wird entfernt."""
+        Datei bleibt (der Server kann ihn nicht kennen), ein Grund der bisherigen PO bleibt auch, steht aber im Bericht: Den
+        könnte dort jemand entfernt haben (Marco 26.12.2026)."""
         neu_po = self._teilnehmer()
         self.db.setze_ergebnis_status(self.conn, neu_po, False, True, abbruch_grund="fehlverhalten")
         alt_po = self._teilnehmer()
@@ -589,9 +664,10 @@ class TestRueckholStatus(unittest.TestCase):
         liste = [self._web_eintrag(tid, abbruch_grund=None, abbruch_grund_neu=..., dq_grund=...)
                  for tid in (neu_po, alt_po)]
         bericht = self.db.importiere_ergebnisse_aus_liste(self.conn, liste)
-        self.assertEqual(bericht.status_geaendert, ["Nr. 2 Muster, Ina: Abbruch (Ungehorsam) → Abbruch"])
+        self.assertEqual((bericht.status_geaendert, bericht.nur_hier),
+                         ([], ["Nr. 2 Muster, Ina – Abbruch: ja (Ungehorsam) (im Web: ja)"]))
         self.assertEqual(self.db.abbruch_code(self.db.get_ergebnis(self.conn, neu_po)), "fehlverhalten")
-        self.assertIsNone(self.db.abbruch_code(self.db.get_ergebnis(self.conn, alt_po)))
+        self.assertEqual(self.db.abbruch_code(self.db.get_ergebnis(self.conn, alt_po)), "ungehorsam")
         # Der DQ-Grund der Datei bleibt ebenso, wenn der Server dq_grund nicht kennt.
         dq = self._teilnehmer()
         self.db.setze_ergebnis_status(self.conn, dq, True, False, dq_grund="sozialvertraeglichkeit")

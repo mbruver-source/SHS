@@ -1,0 +1,552 @@
+QMainWindow, QDialog {
+    background: #EEF0EC;
+}
+QWidget {
+    color: #1B2220;
+}
+QLabel {
+    color: #1B2220;
+}
+
+/* Rahmen des Hauptfensters (desktop_seitenleiste, seit 23.12.2026 statt der Reiter): dunkle
+Seitenleiste, Überschrift der Ansicht und Bausteine für Karten. Schriftgrößen (PT_…) folgen
+der Grundschrift und der gewählten Stufe, siehe _schriftgroessen(). */
+#seitenleiste {
+    background: #2A3035;
+}
+#leistenBereich, #leistenBereich QScrollBar {
+    background: #2A3035;
+}
+#seitenleiste QLabel {
+    color: #B9C1BC;
+    background: transparent;
+}
+#seitenleiste QLabel#seitenVerein, #seitenleiste QLabel#seitenGruppe {
+    color: #F1F3F2;
+    font-weight: 600;
+}
+#seitenleiste QPushButton {
+    background: transparent;
+    color: #F1F3F2;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    padding: 0px 8px;
+    text-align: left;
+    font-weight: 400;
+    outline: none;
+}
+#seitenleiste QPushButton:hover {
+    background: #3B434A;
+}
+#seitenleiste QPushButton:checked {
+    background: #3B434A;
+    font-weight: 600;
+}
+#seitenleiste QPushButton:focus {
+    border-color: #FFD43B;
+}
+#seitenleiste QPushButton:disabled {
+    color: #B9C1BC;
+    border: 1px dashed #6E777C;
+}
+#seitenleiste QPushButton#seitenDemo {
+    border: 1px solid #6E777C;
+    text-align: center;
+}
+#seitenleiste QPushButton#seitenDemo:focus {
+    border: 2px solid #FFD43B;
+}
+#seitenleiste QFrame#seitenTrenner {
+    background: #6E777C;
+    border: none;
+}
+QLabel#ansichtTitel {
+    color: #0F1513;
+    font-size: 19.2pt;
+    font-weight: 600;
+}
+QFrame#karte {
+    background: #FFFFFF;
+    border: 1px solid #C9CFCB;
+    border-radius: 12px;
+}
+QLabel#kartenTitel {
+    font-size: 12.6pt;
+    font-weight: 600;
+}
+QLabel#leise {
+    color: #4F5853;
+}
+QLabel#zeilenTitel {
+    font-weight: 600;
+}
+QFrame#trennlinie {
+    background: #C9CFCB;
+    border: none;
+}
+QFrame#rollRahmen {
+    background: transparent;
+    border: 3px solid #2A3035;
+    border-radius: 6px;
+}
+QFrame#karte QCheckBox, QFrame#karte QRadioButton, QFrame#karte #leseText {
+    border: 2px solid transparent;
+    border-radius: 6px;
+    outline: none;
+}
+QFrame#karte QCheckBox:focus, QFrame#karte QRadioButton:focus, QFrame#karte #leseText:focus {
+    border-color: #2A3035;
+}
+QToolButton#kategorieKopf {
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    padding: 4px 2px;
+    font-size: 12.6pt;
+    font-weight: 600;
+    text-align: left;
+}
+QToolButton#kategorieKopf:hover {
+    background: #E4E8E5;
+}
+QToolButton#kategorieKopf:focus {
+    border-color: #2A3035;
+}
+QLabel#kopfTitel {
+    font-size: 14.3pt;
+    font-weight: bold;
+}
+
+/* Schaltflächen: neutral/sekundär als Standard; die jeweilige Haupt-Aktion einer
+Ansicht/eines Dialogs trägt objectName "primaerButton" (siehe z.B. TeilnehmerTab) und wird
+in der Akzentfarbe hervorgehoben - ebenso automatisch jeder Dialog-Default-Button (die "OK"-Schaltfläche
+einer QDialogButtonBox, über die Qt-eigene :default-Pseudoklasse, ohne dass jeder
+Dialog einzeln angepasst werden muss). */
+QPushButton {
+    background: #FFFFFF;
+    color: #1B2220;
+    border: 1px solid #7A837E;
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-weight: 600;
+    outline: none;
+}
+QPushButton:hover {
+    background: #E4E8E5;
+}
+QPushButton:pressed {
+    background: #D6DCD8;
+}
+QPushButton:disabled {
+    color: #A3AAA6;
+    background: #F4F5F3;
+    border-color: #C9CFCB;
+}
+/* Nur die Farbe: Weitere Angaben nähmen dem Menü seine gewohnte Form. Ohne diese Regel gilt die Schriftfarbe von QWidget. */
+QMenu::item:disabled {
+    color: #A3AAA6;
+}
+QPushButton#primaerButton, QPushButton:default:enabled {
+    background: #2A3035;
+    color: #FFFFFF;
+    border: 1px solid #2A3035;
+    font-weight: 600;
+}
+QPushButton#primaerButton:hover, QPushButton:default:enabled:hover {
+    background: #3B434A;
+    border-color: #3B434A;
+}
+QPushButton#primaerButton:pressed, QPushButton:default:enabled:pressed {
+    background: #1B2024;
+    border-color: #1B2024;
+}
+QPushButton#primaerButton:disabled {
+    color: #A3AAA6;
+    background: #F4F5F3;
+    border-color: #C9CFCB;
+}
+/* Tastaturrahmen: 2 px statt 1 px, dafür innen 1 px weniger, damit nichts springt. */
+QPushButton:focus {
+    border: 2px solid #2A3035;
+    padding: 5px 13px;
+}
+QPushButton#primaerButton:focus, QPushButton:default:enabled:focus {
+    border: 2px solid #FFD43B;
+    padding: 5px 13px;
+}
+QPushButton::menu-indicator {
+    image: url("/SHS/pfeil_runter_1B2220.png");
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    right: 10px;
+    width: 10px;
+    height: 10px;
+}
+QPushButton[mitMenue="ja"] {
+    padding-right: 20px;
+}
+QPushButton[mitMenue="ja"]:focus {
+    padding-right: 19px;
+}
+
+/* Bausteine der Ansichten (desktop_bausteine) */
+QPushButton#linkKnopf {
+    background: transparent;
+    border: 2px solid transparent;
+    padding: 5px 6px;
+    text-decoration: underline;
+}
+QPushButton#linkKnopf:hover {
+    background: #E4E8E5;
+}
+QPushButton#linkKnopf:focus {
+    border-color: #2A3035;
+}
+QPushButton#chip {
+    background: #EEF0EC;
+    border: 2px solid #C9CFCB;
+    border-radius: 14px;
+    padding: 4px 12px;
+    font-weight: 400;
+}
+QPushButton#chip:hover {
+    background: #E4E8E5;
+}
+QPushButton#chip:checked {
+    background: #2A3035;
+    color: #FFFFFF;
+    border-color: #2A3035;
+}
+QPushButton#chip:focus {
+    border-color: #2A3035;
+}
+QPushButton#chip:checked:focus {
+    border-color: #FFD43B;
+}
+QPushButton#kachel {
+    background: #FFFFFF;
+    border: 1px solid #C9CFCB;
+    border-radius: 12px;
+    padding: 0px;
+}
+QPushButton#kachel:hover {
+    border-color: #7A837E;
+}
+QPushButton#kachel[zustand="offen"] {
+    border-left: 5px solid #FFD43B;
+}
+QPushButton#kachel:focus {
+    border: 2px solid #2A3035;
+}
+QPushButton#kachel[zustand="offen"]:focus {
+    border-left: 5px solid #FFD43B;
+}
+QLabel#kachelWert {
+    font-size: 20.9pt;
+    font-weight: 600;
+}
+QProgressBar#fortschritt {
+    background: #DFE3DF;
+    border: 1px solid #C9CFCB;
+    border-radius: 4px;
+}
+QProgressBar#fortschritt::chunk {
+    background: #2A7A47;
+    border-radius: 3px;
+}
+QFrame#hinweisZeile {
+    background: #FFF0B3;
+    border: 1px solid #C9CFCB;
+    border-radius: 10px;
+}
+QFrame#hinweisZeile QLabel {
+    color: #5A3A00;
+}
+QFrame#hinweisZeile[art="ruhig"] {
+    background: #FFFFFF;
+}
+QFrame#hinweisZeile[art="ruhig"] QLabel {
+    color: #1B2220;
+}
+QFrame#fussLeiste {
+    background: #FFFFFF;
+    border: 1px solid #C9CFCB;
+    border-radius: 10px;
+}
+QFrame#meldung {
+    background: #1B2220;
+    border: none;
+    border-radius: 8px;
+}
+QPushButton#meldungKnopf {
+    background: transparent;
+    color: #FFD43B;
+    border: 2px solid transparent;
+    padding: 3px 8px;
+    text-decoration: underline;
+}
+QPushButton#meldungKnopf:hover {
+    background: #3B434A;
+}
+QPushButton#meldungKnopf:focus {
+    border-color: #FFD43B;
+}
+
+/* Eingabefelder */
+QLineEdit, QComboBox, QAbstractSpinBox {
+    background: #FFFFFF;
+    border: 1px solid #7A837E;
+    border-radius: 4px;
+    padding: 4px 8px;
+    color: #1B2220;
+}
+/* Im Fokus nur der Rahmen: Grau gefüllt sah das Feld mit Cursor aus wie ein gesperrtes (UX-Test 24.12.2026). Der Rahmen
+   ist 1 px breiter, der Innenabstand 1 px schmaler. */
+QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {
+    border: 2px solid #2A3035;
+    padding: 3px 7px;
+}
+QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {
+    color: #A3AAA6;
+    background: #F4F5F3;
+}
+/* Ohne eigene Regel zeichnet Qt den Rahmen mehrzeiliger Felder bei Faktor 1.5 nur teilweise. Oben und unten nur der
+   Abstand, den der breitere Rahmen im Fokus braucht: Das Textdokument bringt selbst 4 px mit. */
+QPlainTextEdit {
+    background: #FFFFFF;
+    border: 1px solid #7A837E;
+    border-radius: 4px;
+    padding: 1px 4px;
+    color: #1B2220;
+}
+QPlainTextEdit:focus {
+    border: 2px solid #2A3035;
+    padding: 0px 3px;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 20px;
+}
+/* Ohne eigenes Bild zeichnet Qt bei gestaltetem Rahmen keinen Pfeil: Auswahlfelder sahen aus
+wie Textfelder und niemand erkannte, dass sie sich aufklappen lassen (Marco 12.11.2026). */
+QComboBox::down-arrow {
+    image: url("/SHS/pfeil_runter_1B2220.png");
+    width: 10px;
+    height: 10px;
+}
+QComboBox::down-arrow:disabled {
+    image: url("/SHS/pfeil_runter_A3AAA6.png");
+}
+/* Pfeilknöpfe der Zahlenfelder (Marco 01.11.2026, Erscheinungsbild „Beagle“): Sobald das
+Feld selbst einen Rahmen aus dem Stylesheet hat, zeichnet Qt die Knöpfe nur noch als flache
+Kästchen ohne Pfeil. Deshalb eigene Knöpfe und Pfeile als Bild (_pfeile_bereitstellen()).
+Die Knöpfe sind durchsichtig und lassen außen 2 px frei (so breit ist der Rahmen mit Cursor): Der Rahmen des Feldes
+läuft auch um die Pfeile, wie bei den Auswahlfeldern. QAbstractSpinBox gilt auch für Kommazahlen und Datumsfelder. */
+QAbstractSpinBox {
+    padding-right: 22px;
+}
+QAbstractSpinBox:focus {
+    padding-right: 21px;
+}
+QAbstractSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 18px;
+    margin: 2px 2px 0px 0px;
+    border: none;
+    border-top-right-radius: 2px;
+    background: transparent;
+}
+QAbstractSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 18px;
+    margin: 0px 2px 2px 0px;
+    border: none;
+    border-bottom-right-radius: 2px;
+    background: transparent;
+}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {
+    background: #E4E8E5;
+}
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {
+    background: #D6DCD8;
+}
+QAbstractSpinBox::up-arrow {
+    image: url("/SHS/pfeil_hoch_1B2220.png");
+    width: 10px;
+    height: 10px;
+}
+QAbstractSpinBox::down-arrow {
+    image: url("/SHS/pfeil_runter_1B2220.png");
+    width: 10px;
+    height: 10px;
+}
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {
+    image: url("/SHS/pfeil_hoch_A3AAA6.png");
+}
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {
+    image: url("/SHS/pfeil_runter_A3AAA6.png");
+}
+QCheckBox, QRadioButton {
+    color: #1B2220;
+    spacing: 6px;
+}
+
+/* Tabellen (Teilnehmer, Ergebniserfassung, Auswertung, Zeitplan, Terminübersicht) */
+QTableWidget {
+    background: #FFFFFF;
+    alternate-background-color: #F6F7F5;
+    gridline-color: #C9CFCB;
+    border: 1px solid #7A837E;
+    border-radius: 4px;
+    selection-background-color: #DCE2E5;
+    selection-color: #1B2220;
+}
+QTableWidget::item {
+    padding: 4px 6px;
+}
+QTableWidget::item:selected {
+    background: #DCE2E5;
+    color: #1B2220;
+}
+QHeaderView::section {
+    background: #F6F7F5;
+    color: #4F5853;
+    padding: 6px;
+    border: none;
+    border-bottom: 1px solid #7A837E;
+    font-weight: 600;
+}
+QTableWidget[inKarte="ja"] {
+    border: 2px solid transparent;
+    border-radius: 6px;
+    outline: none;
+}
+QTableWidget[inKarte="ja"] QHeaderView {
+    background: #F6F7F5;
+}
+QTableWidget[inKarte="ja"]:focus {
+    border-color: #2A3035;
+}
+QTableCornerButton::section {
+    background: #F6F7F5;
+    border: none;
+    border-bottom: 1px solid #7A837E;
+}
+
+QScrollBar:vertical, QScrollBar:horizontal {
+    background: #EEF0EC;
+    border: none;
+}
+QScrollBar::handle {
+    background: #B9C1BC;
+    border-radius: 5px;
+}
+QScrollBar::handle:hover {
+    background: #98A19C;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0;
+    height: 0;
+}
+
+/* Spalten im Zeitplan: vier Knöpfe nebeneinander, deshalb schmalere Ränder. */
+#richterSpalte QPushButton {
+    padding-left: 8px;
+    padding-right: 8px;
+}
+#richterSpalte QPushButton:focus {
+    padding-left: 7px;
+    padding-right: 7px;
+}
+
+/* Kopfbalken des Startdialogs (desktop_gemeinsam.KopfBalken), Gruppen als helle Karten und
+der kurze Hinweis mit Hilfe-Symbol (desktop_gemeinsam.kurzer_hinweis) - Marco 01.11.2026,
+seit 21.11.2026 in Schiefer. Rand und Hover im Kopf sind feste Farben statt
+durchscheinender, damit „Hoher Kontrast“ einen klaren weißen Rand bekommt. */
+#kopfBalken {
+    background: #2A3035;
+}
+#kopfBalken QLabel {
+    color: #F1F3F2;
+    background: transparent;
+}
+#kopfBalken QLabel#kopfUnterzeile {
+    color: #B9C1BC;
+}
+#kopfBalken QPushButton {
+    background: transparent;
+    color: #F1F3F2;
+    border: 1px solid #6E777C;
+    border-radius: 4px;
+    padding: 6px 12px;
+}
+#kopfBalken QPushButton:hover {
+    background: #3B434A;
+}
+#kopfBalken QPushButton:pressed {
+    background: #3B434A;
+    border-color: #B9C1BC;
+}
+#kopfBalken QPushButton:focus {
+    border: 2px solid #FFD43B;
+    padding: 5px 11px;
+}
+QGroupBox {
+    background: #FFFFFF;
+    border: 1px solid #C9CFCB;
+    border-radius: 6px;
+    margin-top: 18px;
+    padding: 12px 8px 8px 8px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 4px;
+    color: #2A3035;
+}
+QLabel#kurzHinweis {
+    color: #4F5853;
+}
+
+QCheckBox::indicator, QAbstractItemView::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #4F5853;
+    border-radius: 3px;
+    background: #FFFFFF;
+}
+QCheckBox::indicator:hover, QAbstractItemView::indicator:hover {
+    border-color: #2A3035;
+}
+QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {
+    background: #2A3035;
+    border-color: #2A3035;
+    image: url("/SHS/haken.png");
+}
+QCheckBox::indicator:disabled, QAbstractItemView::indicator:disabled {
+    background: #F4F5F3;
+    border-color: #C9CFCB;
+}
+QCheckBox::indicator:checked:disabled, QAbstractItemView::indicator:checked:disabled {
+    background: #A3AAA6;
+    border-color: #A3AAA6;
+    image: url("/SHS/haken_1B2220.png");
+}
+QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #4F5853;
+    border-radius: 8px;
+    background: #FFFFFF;
+}
+QRadioButton::indicator:hover {
+    border-color: #2A3035;
+}
+QRadioButton::indicator:checked {
+    width: 6px;
+    height: 6px;
+    border: 5px solid #2A3035;
+}

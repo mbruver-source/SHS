@@ -26,17 +26,25 @@ psycopg2 und läuft überall, deckt aber die komplette übrige Anwendungslogik
 (Formularvalidierung, Session, Weiterleitung, Statusanzeige, Rollenprüfung) mit echten
 Datenbankzugriffen statt gemockten Rückgabewerten ab."""
 
+import ast
+import dataclasses
 import io
 import os
+import random
 import re
 import secrets
 import sqlite3
+import subprocess
 import tempfile
 import time
 import unittest
+from collections import Counter
+from datetime import datetime, timezone
+from html import escape, unescape
 from html.parser import HTMLParser
-from unittest.mock import patch
-from urllib.parse import quote
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from db_testhilfen import patch_db
 
 from flask.testing import FlaskClient
@@ -48,6 +56,10 @@ import db
 def _ohne_leerraum(text: str) -> str:
     """CSS-Regeln unabhängig von Zeilenumbrüchen und Einrückung vergleichen (U17)."""
     return re.sub(r"\s+", "", text)
+
+#: Microsoft Edge zum Ausmessen von Seiten (unter Windows vorhanden), sonst None.
+_EDGE = next((p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                          r"C:\Program Files\Microsoft\Edge\Application\msedge.exe") if os.path.exists(p)), None)
 
 _TEST_SCHEMA = "termin_test"  # Platzhalter - die SQLite-Ersatzfunktion unten ignoriert
                                # den Schema-Namen ohnehin (eine einzelne Datei kennt
@@ -97,15 +109,16 @@ def _fake_loesche_termin(fall, conn, schema_name):
     echtes "DROP SCHEMA ... CASCADE" auszuführen (SQLite kennt keine Schemas)."""
     fall.geloeschte_termine.append(schema_name)
     fall.termine = [t for t in fall.termine if t.schema_name != schema_name]
+    return True
 
 
-def _fake_exportiere_termin(fall, sqlite_conn, postgres_conn):
+def _fake_exportiere_termin(fall, sqlite_conn, postgres_conn, upload_kennung):
     """Ersatz für db.exportiere_termin_nach_postgres - liefert das von den Tests
     steuerbare fall.export_ergebnis statt tatsächlich in eine PostgreSQL-Schema zu
     schreiben. Öffnet die hochgeladene Datei aber wirklich (sqlite_conn), damit
     Fehler beim Öffnen selbst (z. B. eine kaputte Datei) real durchschlagen."""
     fall.export_aufrufe.append(sqlite_conn)
-    return fall.export_ergebnis
+    return dataclasses.replace(fall.export_ergebnis, upload_kennung=upload_kennung)
 
 
 def _fake_importiere_ergebnisse(fall, postgres_conn, schema_name, sqlite_conn):
@@ -136,11 +149,13 @@ class _CsrfTestClient(FlaskClient):
             if not token:
                 token = secrets.token_urlsafe(32)
                 sess["csrf_token"] = token
+            # Der Termin des Formulars: wie das Token das versteckte Feld einer eben
+            # geladenen Seite. Tests zu einem anderen oder fehlenden Termin geben ihn an (None lässt ihn weg).
+            zusatz = {"csrf_token": token, "termin": sess.get("schema_name", "")}
         daten = kwargs.get("data")
-        if daten is None:
-            kwargs["data"] = {"csrf_token": token}
-        elif isinstance(daten, dict) and "csrf_token" not in daten:
-            kwargs["data"] = {**daten, "csrf_token": token}
+        if daten is None or isinstance(daten, dict):
+            daten = {**zusatz, **(daten or {})}
+            kwargs["data"] = {name: wert for name, wert in daten.items() if wert is not None}
         return super().post(*args, **kwargs)
 
 
@@ -171,6 +186,7 @@ class _AppWebTestBasis(unittest.TestCase):
         # Wer hat wann eingetragen (UX-Test Web 19.11.2026, B6): im Web legt oeffne_termin_postgres die
         # Tabelle an, das hier ersetzt wird - deshalb wie web_benutzer von Hand.
         self.conn.execute(db._WEB_AENDERUNGEN_SCHEMA)
+        self.conn.execute(db._WEB_BESTAETIGUNGEN_SCHEMA)
 
         # Von den Tests steuerbare "aktuell veröffentlichte Termine" für termin_waehlen()
         # - Standard: genau ein Termin (passend zu _TEST_SCHEMA), damit die Auswahl wie
@@ -194,7 +210,7 @@ class _AppWebTestBasis(unittest.TestCase):
             patch_db("liste_termine_postgres", lambda conn: self.termine),
             patch_db("_setze_termin_suchpfad", _fake_setze_termin_suchpfad),
             patch_db("loesche_termin_postgres", lambda conn, schema_name: _fake_loesche_termin(self, conn, schema_name)),
-            patch_db("exportiere_termin_nach_postgres", lambda sqlite_conn, postgres_conn: _fake_exportiere_termin(self, sqlite_conn, postgres_conn)),
+            patch_db("exportiere_termin_nach_postgres", lambda sqlite_conn, postgres_conn, upload_kennung=None: _fake_exportiere_termin(self, sqlite_conn, postgres_conn, upload_kennung)),
             patch_db("importiere_ergebnisse_aus_postgres", lambda postgres_conn, schema_name, sqlite_conn: _fake_importiere_ergebnisse(self, postgres_conn, schema_name, sqlite_conn)),
         ]
         for p in self._patches:
@@ -418,6 +434,22 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertEqual(antwort.status_code, 200, pfade)
         self.assertEqual(pfade, ["/", "/teilnehmer", "/termin-waehlen", "/teilnehmer"])
 
+    def test_einziger_termin_laesst_sich_nicht_oeffnen(self):
+        """Dann steht er mit einer Meldung in der Auswahl, statt dass die Seiten hin und her leiten."""
+        self._anmelden()
+        self.termine = [_termin_info(_TEST_SCHEMA, verein="Testverein")]
+        with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=RuntimeError("gestört")), \
+                self.assertLogs(app_web.app.logger, "ERROR"):
+            for antwort in (self.client.get("/teilnehmer", follow_redirects=True),
+                            self.client.post("/termin-waehlen", data={"schema_name": _TEST_SCHEMA}, follow_redirects=True)):
+                self.assertEqual((antwort.status_code, antwort.request.path), (200, "/termin-waehlen"))
+                html = antwort.data.decode()
+                self.assertIn("ließ sich nicht öffnen", html)
+                self.assertIn('name="schema_name"', html)
+        # Geht es wieder, führt die Auswahl wie sonst ohne Umweg zur Liste.
+        antwort = self.client.get("/termin-waehlen", follow_redirects=True)
+        self.assertEqual(antwort.request.path, "/teilnehmer")
+
     def test_terminauswahl_ohne_termin_knopf_nur_fuer_admins(self):
         self.termine = []
         self._anmelden()
@@ -428,6 +460,8 @@ class TestAppWeb(_AppWebTestBasis):
         html = antwort.data.decode()
         self.assertIn("kein Termin veröffentlicht", html)
         self.assertNotIn('<a class="knopf" href="/admin/termine">', html)
+        for wort in ("sync_termin", "README", "Termine verwalten"):  # UX-Test 27.12.2026: damit kann ein Richter nichts anfangen
+            self.assertNotIn(wort, html)
 
     def test_startseite_ohne_anmeldung_zeigt_formular(self):
         self._anmelden()
@@ -521,6 +555,31 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertNotIn(b"2026-09-27", antwort.data)
         self.assertIn(b"ohne Datum", antwort.data)
 
+    def test_gleiche_termine_sind_an_der_hochladezeit_unterscheidbar(self):
+        """Marco 27.12.2026: Nach erneutem Veröffentlichen standen in „Termin wählen“ zwei gleiche Einträge."""
+        gleich = {"verein": "Verein A", "ort": "Musterstadt", "datum": "2026-09-27", "anzahl_teilnehmer": 23}
+        self.termine = [
+            _termin_info("termin_2", erstellt_am=datetime(2026, 9, 26, 16, 5, tzinfo=timezone.utc), **gleich),
+            _termin_info("termin_1", erstellt_am="2026-09-25T22:30:00+00:00", **gleich),
+        ]
+        auswahl = self._anmelden().get_data(as_text=True)
+        verwalten = self.client.get("/admin/termine").get_data(as_text=True)
+        for seite in (auswahl, verwalten):
+            self.assertIn("hochgeladen am 26.09.2026 um 18:05 Uhr", seite)
+            self.assertIn("hochgeladen am 26.09.2026 um 0:30 Uhr", seite)  # Tageswechsel in deutscher Zeit
+
+    def test_hochladezeit_heute_und_ohne_zeitpunkt(self):
+        text = app_web._hochgeladen_text
+        winter = datetime(2026, 12, 27, 8, 40, tzinfo=timezone.utc)
+        self.assertEqual(text(winter, jetzt=winter), "hochgeladen heute um 9:40 Uhr")
+        self.assertEqual(text("2026-12-27T08:40:00", jetzt=winter), "hochgeladen heute um 9:40 Uhr")
+        # 23:30 UTC am 26.12. ist in Deutschland schon der 27.12.
+        self.assertEqual(text("2026-12-26T23:30:00+00:00", jetzt=winter), "hochgeladen heute um 0:30 Uhr")
+        self.assertEqual(text("2026-12-26T22:30:00+00:00", jetzt=winter), "hochgeladen am 26.12.2026 um 23:30 Uhr")
+        self.assertEqual((text(None), text("kaputt")), ("", ""))
+        self.termine = [_termin_info("termin_a", erstellt_am=None), _termin_info("termin_b", erstellt_am=None)]
+        self.assertNotIn("hochgeladen", self._anmelden().get_data(as_text=True))
+
     def test_termin_auswahl_per_post_setzt_schema_und_leitet_weiter(self):
         self.termine = [
             _termin_info("termin_a", verein="Verein A"),
@@ -546,8 +605,9 @@ class TestAppWeb(_AppWebTestBasis):
         # Der Hinweis verweist auf Desktop und Web-Oberfläche, nicht nur auf das Kommandozeilenskript
         # (UX-Test Web 19.11.2026, A3: Admin bekommt zusätzlich den Knopf „Termine verwalten“).
         html = antwort.data.decode()
-        self.assertIn("„Ins Web veröffentlichen…“", html)
+        self.assertIn("„Für die Richter veröffentlichen…“", html)
         self.assertIn('<a class="knopf" href="/admin/termine">Termine verwalten</a>', html)
+        self.assertNotIn("sync_termin", html)
 
     def test_passwortfeld_hat_dieselbe_gestaltung_wie_textfelder(self):
         """Das Passwortfeld der Anmeldung war schmal und ungestaltet (offener Punkt 23.09.)."""
@@ -658,15 +718,126 @@ class TestAppWeb(_AppWebTestBasis):
     def test_admin_kann_benutzer_loeschen(self):
         self._anmelden()
         db.benutzer_anlegen(self.conn, "helfer", "helferpasswort")
-        self.client.post("/admin/benutzer/helfer/loeschen", follow_redirects=True)
+        self._benutzer_loeschen("helfer")
         self.assertIsNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+
+    def _loeschseite(self, name: str) -> str:
+        """Rückfrage „Benutzer löschen?“ zu diesem Konto."""
+        return self.client.post("/admin/benutzer/loeschen", data={"benutzername": name}).data.decode()
+
+    def _endgueltig(self, seite: str, pfad: str = "/admin/benutzer/loeschen"):
+        """Schickt die gezeigte Rückfrage mit „Endgültig löschen“ ab."""
+        return self.client.post(pfad, data={**_FormularLeser_daten(seite), "bestaetigt": "1"}, follow_redirects=True)
+
+    def _benutzer_loeschen(self, name: str) -> str:
+        return self._endgueltig(self._loeschseite(name)).data.decode()
+
+    def test_loeschen_ist_an_das_angezeigte_konto_gebunden(self):
+        """Hat sich das Konto seit der Rückfrage geändert, fragt die Seite neu, statt zu löschen."""
+        self._anmelden()
+        db.benutzer_anlegen(self.conn, "helfer", "helferpasswort")
+        seite = self._loeschseite("helfer")
+        self.conn.execute("UPDATE web_benutzer SET ist_admin = 1 WHERE benutzername = ?", ("helfer",))
+        self.conn.commit()
+        neu = self._endgueltig(seite).data.decode()
+        self.assertIsNotNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+        self.assertIn("<strong>helfer</strong> (Administrator)", neu)
+        self.assertIn("Es wurde nichts gelöscht", neu)
+        # Konto gleichen Namens neu angelegt
+        self.conn.execute("UPDATE web_benutzer SET erstellt_am = ? WHERE benutzername = ?", ("2027-01-01T00:00:00+00:00", "helfer"))
+        self.conn.commit()
+        neu = self._endgueltig(neu).data.decode()
+        self.assertIsNotNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+        # Bestätigung ganz ohne Angabe, welches Konto gezeigt wurde
+        self.client.post("/admin/benutzer/loeschen", data={"benutzername": "helfer", "bestaetigt": "1"})
+        self.assertIsNotNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+        self.assertIn("Benutzer „helfer“ wurde gelöscht.", self._endgueltig(neu).data.decode())
+        self.assertIsNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+        self.assertIn("Dieses Konto gibt es nicht mehr.", self._endgueltig(neu).data.decode())
+
+    def test_konten_mit_schraegstrich_und_punkten_sind_loeschbar(self):
+        self._anmelden()
+        for name in ("a/b", ".", "..", "../termine", "a?b#c%2F", "<b>&"):
+            with self.subTest(name=name):
+                db.benutzer_anlegen(self.conn, name, "helferpasswort")
+                liste = self.client.get("/admin/benutzer").data.decode()
+                self.assertIn(f'<input type="hidden" name="benutzername" value="{escape(name)}">', liste)
+                self.assertIn(f"Benutzer „{escape(name)}“ wurde gelöscht.", self._benutzer_loeschen(name))
+                self.assertIsNone(db.pruefe_login(self.conn, name, "helferpasswort"))
+        self.assertEqual(self.client.post("/admin/benutzer/helfer/loeschen").status_code, 404)  # alte Adresse
+
+    def test_loeschmeldungen_je_seite_und_fehler_nie_gruen(self):
+        self._anmelden()
+        # Die Meldung zum Konto wartet noch, während die Seite „Termine verwalten“ aufgerufen wird.
+        self.client.post("/admin/benutzer/loeschen", data={"benutzername": _ADMIN_NAME})
+        self.assertNotIn("nicht gelöscht", self.client.get("/admin/termine").data.decode())
+        seite = self.client.get("/admin/benutzer").data.decode()
+        self.assertRegex(seite, r'<div class="fehler" role="alert">Benutzer „chef“ wurde nicht gelöscht')
+        with self.client.session_transaction() as sitzung:
+            sitzung[app_web._LOESCHMELDUNG_TERMIN] = ["Der Termin wurde nicht gelöscht.", True]
+        seite = self.client.get("/admin/termine").data.decode()
+        self.assertIn('<div class="fehler" role="alert">Der Termin wurde nicht gelöscht.</div>', seite)
+        self.assertNotIn("karte-erfolg", seite.split("<main")[1])
 
     def test_letzter_admin_kann_sich_nicht_selbst_loeschen(self):
         self._anmelden()
-        self.client.post(f"/admin/benutzer/{_ADMIN_NAME}/loeschen", follow_redirects=True)
-        # Löschen wurde von db.benutzer_loeschen abgelehnt (ValueError, siehe db.py) -
-        # das Konto existiert weiterhin.
-        self.assertIsNotNone(db.pruefe_login(self.conn, _ADMIN_NAME, _ADMIN_PASSWORT))
+        for daten in ({}, {"bestaetigt": "1"}):
+            html = self.client.post("/admin/benutzer/loeschen", data={"benutzername": _ADMIN_NAME, **daten},
+                                    follow_redirects=True).data.decode()
+            self.assertIsNotNone(db.pruefe_login(self.conn, _ADMIN_NAME, _ADMIN_PASSWORT))
+            self.assertIn(f"Benutzer „{_ADMIN_NAME}“ wurde nicht gelöscht: Das ist der letzte Administrator.", html)
+        # Auch wenn die anderen Administratoren erst zwischen Anzeigen und Löschen verschwinden (ValueError, siehe db.py).
+        db.benutzer_anlegen(self.conn, "zweite.leitung", "leitungspasswort", ist_admin=True)
+        with patch.object(db, "benutzer_loeschen", side_effect=ValueError("letzter Administrator")):
+            html = self._benutzer_loeschen(_ADMIN_NAME)
+        self.assertIn("wurde nicht gelöscht: Das ist der letzte Administrator.", html)
+
+    def test_benutzer_loeschen_fragt_erst_nach(self):
+        """UX-Test Web 25.12.2026: ein POST ohne Bestätigung zeigt nur die Rückfrage und löscht nichts."""
+        self._anmelden()
+        db.benutzer_anlegen(self.conn, "helfer", "helferpasswort")
+        for daten in ({}, {"bestaetigt": ""}, {"bestaetigt": "0"}):
+            antwort = self.client.post("/admin/benutzer/loeschen", data={"benutzername": "helfer", **daten})
+            self.assertEqual(antwort.status_code, 200)
+            self.assertIsNotNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+        html = antwort.data.decode()
+        self.assertIn("<h1>Benutzer löschen?</h1>", html)
+        self.assertIn("<strong>helfer</strong> (Nur Eintragen)", html)
+        self.assertIn("Dieses Konto kann sich danach nicht mehr anmelden.", html)
+        self.assertNotIn("dein eigenes Konto", html)
+        self.assertLess(html.index(">Abbrechen</a>"), html.index(">Endgültig löschen</button>"))
+        self.assertNotIn("Es wurde nichts gelöscht", html)  # nur nach einer Änderung
+        html = self._endgueltig(html).data.decode()
+        self.assertIsNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+        self.assertIn("Benutzer „helfer“ wurde gelöscht.", html)
+        self.assertNotIn("wurde gelöscht", self.client.get("/admin/benutzer").data.decode())  # nur einmal
+        # inzwischen schon gelöscht: zurück zur Liste, kein Fehler
+        self.assertEqual(self.client.post("/admin/benutzer/loeschen", data={"benutzername": "helfer"}).status_code, 302)
+
+    def test_eigenes_konto_loeschen_warnt_und_meldet_ab(self):
+        self._anmelden()
+        db.benutzer_anlegen(self.conn, "zweite.leitung", "leitungspasswort", ist_admin=True)
+        seite = self._loeschseite(_ADMIN_NAME)
+        self.assertIn("Das ist dein eigenes Konto. Du wirst sofort abgemeldet.", seite)
+        self.assertIn("Anmelden</h1>", self._endgueltig(seite).data.decode())
+        self.assertEqual([b["benutzername"] for b in db.liste_benutzer(self.conn)], ["zweite.leitung"])
+
+    def test_loeschen_beide_schritte_nur_fuer_admin_und_mit_token(self):
+        self._anmelden()
+        db.benutzer_anlegen(self.conn, "helfer", "helferpasswort")
+        pfade = ("/admin/benutzer/loeschen", f"/admin/termine/{_TEST_SCHEMA}/loeschen")
+        schritte = ({"benutzername": "helfer"}, {"benutzername": "helfer", "bestaetigt": "1"})
+        for pfad in pfade:
+            for daten in schritte:
+                for token in (None, "anderes"):  # None lässt das Feld weg
+                    self.assertEqual(self.client.post(pfad, data={**daten, "csrf_token": token}).status_code, 403, pfad)
+        self.client.post("/logout")
+        self.client.post("/", data={"benutzername": "helfer", "passwort": "helferpasswort"})
+        for pfad in pfade:
+            for daten in schritte:
+                self.assertEqual(self.client.post(pfad, data=daten).status_code, 403, pfad)
+        self.assertIsNotNone(db.pruefe_login(self.conn, "helfer", "helferpasswort"))
+        self.assertEqual(self.geloeschte_termine, [])
 
     def test_geloeschtes_konto_wird_bei_naechster_anfrage_ausgeloggt(self):
         """QS-Fund 21.09.: _login_erforderlich/_admin_erforderlich/_termin_erforderlich
@@ -1161,22 +1332,28 @@ class TestAppWeb(_AppWebTestBasis):
             self.assertIsNone(ergebnis.get("suche_flaechensuche"), abbruch)
             self.assertFalse(ergebnis.get("abbruch"), abbruch)
 
-    def test_einzelseite_disqualifiziert_sperrt_punkte(self):
+    def test_einzelseite_disqualifiziert_speichert_gueltige_punkte_mit(self):
         tid = self._ed_teilnehmer()
         db.eintragen_ergebnis(self.conn, tid, "Flächensuche", 40, 30)
         self._anmelden()
-        # Auch ein Wert über dem Höchstwert führt nicht zum Fehler: die Punkte sind gesperrt.
-        antwort = self.client.post(f"/teilnehmer/{tid}", data={
+        daten = {
             "suche_Flächensuche": "84", "anzeige_Flächensuche": "30",
             "geladen_suche_Flächensuche": "40", "geladen_anzeige_Flächensuche": "30",
             "geladen_status": "0|", "dq": "1",
-        })
-        # Funktionstest 12/2026 (B2): die verworfenen Punkte werden genannt statt still ignoriert.
+        }
+        # Ein Wert über dem Höchstwert wird gemeldet; gespeichert ist dann nichts, auch nicht die DQ.
+        antwort = self.client.post(f"/teilnehmer/{tid}", data=daten)
         self.assertEqual(antwort.status_code, 200)
-        self.assertIn("Die eingetragenen Punkte (Flächensuche) wurden nicht gespeichert", antwort.data.decode())
+        html = antwort.data.decode()
+        self.assertIn("Suchleistung Flächensuche: nur Werte von 0 bis 60 möglich.", html)
+        self.assertNotIn("pointer-events: none", html)  # sonst ließe sich der Wert nicht berichtigen
+        self.assertIn('name="dq" value="1" checked', html)
+        self.assertFalse(db.get_ergebnis(self.conn, tid)["disqualifiziert"])
+        # Marco 23.12.2026 („Auch im Web mitspeichern“): gültige Punkte werden mitgespeichert.
+        self.assertEqual(self.client.post(f"/teilnehmer/{tid}", data={**daten, "suche_Flächensuche": "48"}).status_code, 302)
         ergebnis = db.get_ergebnis(self.conn, tid)
         self.assertTrue(ergebnis["disqualifiziert"])
-        self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]), (40, 30))
+        self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]), (48, 30))
 
     def test_einzelseite_status_konflikt_ueberschreibt_nicht(self):
         tid = self._ed_teilnehmer()
@@ -1196,7 +1373,7 @@ class TestAppWeb(_AppWebTestBasis):
         # der Tabelle) nicht geschrieben. Funktionstest 12/2026 (F1): der Hinweis nennt den neuen
         # Status, nicht (unveränderte) Punkte.
         self.assertIn("Dieser Start wurde inzwischen von jemand anderem geändert (aktuell: disqualifiziert) - "
-                      "Ihre Punkte (Flächensuche 30/20) wurden nicht gespeichert.", html)
+                      "deine Punkte (Flächensuche 30/20) wurden nicht gespeichert.", html)
         self.assertNotIn("Flächensuche wurde inzwischen von jemand anderem geändert", html)
         self.assertNotIn("Die übrigen Eingaben wurden gespeichert.", html)
         self.assertIn('name="geladen_status" value="1|"', html)  # Seite zeigt den aktuellen Stand
@@ -1267,7 +1444,7 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertEqual(seite.count('name="dq"'), 1)
         self.assertIn("Aktuell gespeichert: disqualifiziert", seite)
 
-    def test_einzelseite_kaputtes_statusfeld_gilt_als_veraendert(self):
+    def test_einzelseite_kaputtes_statusfeld_ist_ein_konflikt(self):
         tid = self._ed_teilnehmer()
         self._anmelden()
         antwort = self.client.post(f"/teilnehmer/{tid}", data={
@@ -1275,6 +1452,10 @@ class TestAppWeb(_AppWebTestBasis):
             "geladen_suche_Flächensuche": "", "geladen_anzeige_Flächensuche": "",
             "geladen_status": "kaputt", "dq": "1",
         })
+        self.assertEqual(antwort.status_code, 200)
+        self.assertFalse((db.get_ergebnis(self.conn, tid) or {}).get("disqualifiziert"))
+        # Die Seite nennt den gespeicherten Stand; noch einmal gespeichert gilt die Eingabe.
+        antwort = self.client.post(f"/teilnehmer/{tid}", data=_FormularLeser_daten(antwort.data.decode()))
         self.assertEqual(antwort.status_code, 302)
         self.assertTrue(db.get_ergebnis(self.conn, tid)["disqualifiziert"])
 
@@ -1639,7 +1820,7 @@ class TestAppWeb(_AppWebTestBasis):
             follow_redirects=True,
         )
         self.assertEqual(antwort.status_code, 200)
-        self.assertIn("bereits einen veröffentlichten Termin".encode(), antwort.data)
+        self.assertIn("ein weiterer Termin im Web".encode(), antwort.data)
         self.assertIn("Testverein".encode(), antwort.data)
 
     def test_termin_veroeffentlichen_ohne_dublette_zeigt_keinen_hinweis(self):
@@ -1652,14 +1833,15 @@ class TestAppWeb(_AppWebTestBasis):
             follow_redirects=True,
         )
         self.assertEqual(antwort.status_code, 200)
-        self.assertNotIn("bereits einen veröffentlichten Termin".encode(), antwort.data)
+        self.assertNotIn("ein weiterer Termin im Web".encode(), antwort.data)
 
     def test_termin_zurueckholen_zeigt_abweichungen(self):
         # Codeprüfung 22.09. (M2): nicht übernommene Ergebnisse wegen abweichendem
         # Teilnehmer müssen für den Admin sichtbar sein.
         self.import_bericht = db.ImportBericht(
             aktualisiert=0, ohne_startnummer_uebersprungen=[], nicht_gefunden=[],
-            abweichungen=["Nr. 1: Web Muster, A (Rex, Trümmer LK 1) ≠ Termin-Datei Beispiel, B (Bello, Trümmer LK 1)"],
+            nicht_zugeordnet=["Nr. 1 Muster, A (Rex, Trümmer LK 1): Trümmerfeld 40/20 – Startnummer 1 hat in dieser Datei "
+                              "Beispiel, B (Bello, Trümmer LK 1)"], nachfrage_moeglich=1,
         )
         self._anmelden()
         antwort = self.client.post(
@@ -1670,12 +1852,15 @@ class TestAppWeb(_AppWebTestBasis):
         )
         self.assertEqual(antwort.status_code, 200)
         text = antwort.data.decode()
-        self.assertIn("NICHT übernommen", text)
-        self.assertIn("Beispiel, B (Bello, Trümmer LK 1)", text)
+        self.assertIn("Nicht alles aus dem Web ist in der Datei angekommen.", text)
+        self.assertIn("Nicht übernommen, bitte von Hand nachtragen:", text)
+        self.assertIn("Trümmerfeld 40/20 – Startnummer 1 hat in dieser Datei Beispiel, B (Bello, Trümmer LK 1)", text)
+        self.assertIn("Das Programm fragt dort nach", text)
 
     def test_termin_zurueckholen_zeigt_bericht_und_download_funktioniert(self):
         self.import_bericht = db.ImportBericht(
-            aktualisiert=2, ohne_startnummer_uebersprungen=["Muster, A"], nicht_gefunden=["7"], unveraendert=5
+            aktualisiert=2, ohne_startnummer_uebersprungen=["Muster, A"], nicht_gefunden=[], unveraendert=5,
+            nicht_zugeordnet_leer=["Muster, A (Rex, DK LK 1) – keine Startnummer"], ersetzt=["Nr. 4 Beispiel, B – Trümmerfeld: 40/20 → 47/36"],
         )
         self._anmelden()
         antwort = self.client.post(
@@ -1687,8 +1872,10 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertEqual(antwort.status_code, 200)
         text = antwort.data.decode()
         self.assertIn("2 Teilnehmer geändert, 5 unverändert.", text)  # wie im Desktop (U16)
-        self.assertIn("Muster, A", text)
-        self.assertIn("7", text)
+        self.assertIn("Muster, A (Rex, DK LK 1) – keine Startnummer", text)
+        self.assertIn("Trümmerfeld: 40/20 → 47/36", text)
+        self.assertNotIn("Nicht alles aus dem Web", text)
+        self.assertNotIn("Das Programm fragt dort nach", text)
         self.assertEqual(self.import_aufrufe, [_TEST_SCHEMA])
 
         # Der Download-Link in der Antwort funktioniert genau einmal.
@@ -1704,7 +1891,7 @@ class TestAppWeb(_AppWebTestBasis):
         # Durchsicht 28.11.2026 (B1): wie im Desktop-Bericht.
         self.import_bericht = db.ImportBericht(
             aktualisiert=2, ohne_startnummer_uebersprungen=[], nicht_gefunden=[],
-            status_geaendert=["Nr. 1 Muster, A: disqualifiziert → ohne Status"],
+            ersetzt=["Nr. 1 Muster, A – disqualifiziert → ohne Status"],
             notizen_uebernommen=3, notizen_geloescht=2, skizzen_uebernommen=4,
         )
         self._anmelden()
@@ -1715,7 +1902,7 @@ class TestAppWeb(_AppWebTestBasis):
             follow_redirects=True,
         )
         text = antwort.data.decode()
-        self.assertIn("Disqualifikation/Abbruch aus dem Web übernommen", text)
+        self.assertIn("Gespeicherte Werte ersetzt (vorher → jetzt):", text)
         self.assertIn("disqualifiziert → ohne Status", text)
         self.assertIn("3 Notiz(en) zum Bewertungsbogen übernommen", text)
         self.assertIn("2 Notiz(en) im Web gelöscht", text)
@@ -1798,8 +1985,9 @@ class TestAppWeb(_AppWebTestBasis):
     def test_termin_loeschen_entfernt_termin_und_session(self):
         self._anmelden()
         self.assertEqual(self.client.get("/teilnehmer").status_code, 200)
-        antwort = self.client.post(f"/admin/termine/{_TEST_SCHEMA}/loeschen", follow_redirects=True)
+        antwort = self._termin_endgueltig_loeschen(self._termin_loeschseite())
         self.assertEqual(antwort.status_code, 200)
+        self.assertRegex(antwort.data.decode(), r"Der Termin „[^“]+“ wurde gelöscht\.")
         self.assertEqual(self.geloeschte_termine, [_TEST_SCHEMA])
         self.assertEqual(self.termine, [])
         # Die Session-Auswahl wurde entfernt - ein erneuter Aufruf der Teilnehmerliste
@@ -1807,15 +1995,100 @@ class TestAppWeb(_AppWebTestBasis):
         antwort = self.client.get("/teilnehmer", follow_redirects=True)
         self.assertIn("kein Termin veröffentlicht".encode(), antwort.data)
 
+    def _termin_loeschseite(self) -> str:
+        return self.client.post(f"/admin/termine/{_TEST_SCHEMA}/loeschen").data.decode()
+
+    def _termin_endgueltig_loeschen(self, seite: str):
+        """Schickt die gezeigte Rückfrage mit „Endgültig löschen“ ab."""
+        return self.client.post(f"/admin/termine/{_TEST_SCHEMA}/loeschen",
+                                data={**_FormularLeser_daten(seite), "bestaetigt": "1"}, follow_redirects=True)
+
+    def test_termin_loeschen_fragt_nach_neuen_ergebnissen_noch_einmal(self):
+        self._anmelden()
+        F, T = "Flächensuche", "Trümmerfeld"
+        start = db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname="Testuser1", vorname="Kim", rufname_hund="Rex", art="DK", stufe=1, startnummer=1))
+        seite = self._termin_loeschseite()
+        # Auch eine einzelne Disziplin, die am Zählstand („0 bewertet“) nichts ändert, darf nicht unbemerkt verloren gehen.
+        for disziplin in (F, T):
+            db.eintragen_ergebnis(self.conn, start, disziplin, 50, 30)
+            seite = self._termin_endgueltig_loeschen(seite).data.decode()
+            self.assertEqual(self.geloeschte_termine, [])
+            self.assertIn("inzwischen Ergebnisse dazugekommen", " ".join(seite.split()))
+        # Bestätigung ohne Angabe des gezeigten Stands
+        self.client.post(f"/admin/termine/{_TEST_SCHEMA}/loeschen", data={"bestaetigt": "1"})
+        self.assertEqual(self.geloeschte_termine, [])
+        self._termin_endgueltig_loeschen(seite)
+        self.assertEqual(self.geloeschte_termine, [_TEST_SCHEMA])
+
+    def test_termin_ohne_auswertbaren_stand_bleibt_loeschbar(self):
+        self._anmelden()
+        with patch("app_web._listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
+            seite = self._termin_loeschseite()
+            self.assertIn("Anzahl nicht ermittelbar", seite)
+            self.assertNotIn("bewertet", seite.split("<h1>")[1])
+            self.assertIn("wurde gelöscht.", self._termin_endgueltig_loeschen(seite).data.decode())
+        self.assertEqual(self.geloeschte_termine, [_TEST_SCHEMA])
+
+    def test_termin_inzwischen_wieder_auswertbar_fragt_neu(self):
+        self._anmelden()
+        with patch("app_web._listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
+            seite = self._termin_loeschseite()
+        self.assertIn("Termin löschen?", self._termin_endgueltig_loeschen(seite).data.decode())
+        self.assertEqual(self.geloeschte_termine, [])
+
+    def test_termin_gleichzeitig_geloescht_meldet_das_statt_fehlerseite(self):
+        self._anmelden()
+        seite = self._termin_loeschseite()
+        with patch.object(db, "loesche_termin_postgres", return_value=False):  # der andere war zwischen Prüfen und Löschen schneller
+            html = self._termin_endgueltig_loeschen(seite).data.decode()
+        self.assertIn("wurde schon gelöscht.", html)
+        # schon beim Aufruf nicht mehr da
+        for daten in ({}, {"bestaetigt": "1"}):
+            antwort = self.client.post("/admin/termine/termin_77/loeschen", data=daten, follow_redirects=True)
+            self.assertEqual(antwort.status_code, 200)
+            self.assertIn("Der Termin wurde schon gelöscht.", antwort.data.decode())
+        self.assertEqual(self.geloeschte_termine, [])
+
+    def test_loeschmeldung_kuerzt_langen_vereinsnamen(self):
+        self.termine = [_termin_info(_TEST_SCHEMA, verein="Ä" * 5000, ort="Ö" * 5000, datum="2027-03-13")]
+        self._anmelden()
+        antwort = self.client.post(f"/admin/termine/{_TEST_SCHEMA}/loeschen",
+                                   data={**_FormularLeser_daten(self._termin_loeschseite()), "bestaetigt": "1"})
+        self.assertLess(max(len(c) for c in antwort.headers.getlist("Set-Cookie")), 2500)  # Browser verwerfen ab 4096
+        self.assertRegex(self.client.get("/admin/termine").data.decode(), "Der Termin „Ä{79}…, Ö{39}…, 13.03.2027“ wurde gelöscht")
+
     def test_termin_loeschen_lehnt_unbekanntes_schema_ab(self):
         # Codeprüfung 22.09., G7: wie beim Zurückholen nur registrierte Termine - ein
         # unbekannter (wenn auch formal gültiger) Schema-Name erreicht
         # db.loesche_termin_postgres gar nicht erst.
         self._anmelden()
-        antwort = self.client.post("/admin/termine/termin_unbekannt/loeschen")
-        self.assertEqual(antwort.status_code, 400)
+        for daten in ({}, {"bestaetigt": "1"}):
+            antwort = self.client.post("/admin/termine/termin_unbekannt/loeschen", data=daten)
+            self.assertEqual(antwort.status_code, 400)
         self.assertEqual(self.geloeschte_termine, [])
         self.assertEqual([t.schema_name for t in self.termine], [_TEST_SCHEMA])
+
+    def test_termin_loeschen_fragt_erst_nach(self):
+        """UX-Test Web 25.12.2026: Rückfrage mit Starts und Stand; ohne Bestätigung wird nichts gelöscht."""
+        self._anmelden()
+        F = "Flächensuche"
+        starts = [db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname=f"Testuser{nr}", vorname="Kim", rufname_hund="Rex", art="ED", stufe=1, disziplin=F, startnummer=nr))
+            for nr in range(1, 5)]
+        db.eintragen_ergebnis(self.conn, starts[0], F, 50, 30)
+        db.setze_ergebnis_status(self.conn, starts[1], True, False)
+        db.setze_ergebnis_status(self.conn, starts[2], False, True, abbruch_grund="krankheit")
+        gesamt = len(db.list_teilnehmer(self.conn, nur_teilnehmende=True))
+        antwort = self.client.post(f"/admin/termine/{_TEST_SCHEMA}/loeschen")
+        self.assertEqual(antwort.status_code, 200)
+        self.assertEqual(self.geloeschte_termine, [])
+        html = " ".join(antwort.data.decode().split())
+        self.assertIn("<h1>Termin löschen?</h1>", html)
+        self.assertIn(self.termine[0].verein or "(ohne Vereinsnamen)", html)
+        self.assertIn(f"{gesamt} Starts, davon 1 bewertet, 1 Abbruch, 1 disqualifiziert.", html)
+        self.assertIn("Ergebnisse, die noch nicht zurückgeholt sind, gehen endgültig verloren.", html)
+        self.assertLess(html.index(">Abbrechen</a>"), html.index(">Endgültig löschen</button>"))
 
     # --- Session-Gültigkeit (Codeprüfung 22.09., G8) -----------------------------
 
@@ -1949,7 +2222,7 @@ class TestErgebnistabelle(_AppWebTestBasis):
             self.assertIn(f"suche_{d}_{self.dk}", daten)
         self.assertIn(">gespeichert</span>", html)
         self.assertIn(">disqualifiziert</span>", html)
-        self.assertIn(">noch kein Ergebnis</span>", html)
+        self.assertIn(">offen</span>", html)  # wie am PC, vorher „noch kein Ergebnis“
         self.assertEqual(daten[f"dq_{self.ed2}"], "1")
         self.assertIn("Suche (0-60)", html)
         self.assertIn("Anzeige (0-40)", html)
@@ -2175,7 +2448,7 @@ class TestErgebnistabelle(_AppWebTestBasis):
     def test_unveraenderte_zeilen_werden_nicht_geschrieben(self):
         self._anmelden()
         daten = self._seite()
-        with patch.object(db, "eintragen_ergebnis") as eintragen, patch.object(db, "setze_ergebnis_status") as status:
+        with patch.object(db, "eintragen_ergebnis") as eintragen, patch.object(db, "setze_status_mehrere") as status:
             antwort = self._speichern(daten, follow_redirects=True)
         self.assertIn("Keine Änderungen zu speichern", antwort.data.decode())
         eintragen.assert_not_called()
@@ -2258,9 +2531,9 @@ class TestErgebnistabelle(_AppWebTestBasis):
         self.assertEqual((dk["suche_flaechensuche"], dk["anzeige_flaechensuche"]), (44, 22))  # B's andere Disziplin
         neu = _FormularLeser()
         neu.feed(html)
-        self.assertEqual(neu.daten[f"suche_{self.T}_{self.dk}"], "50")  # aktueller Wert wird gezeigt
+        self.assertEqual(neu.daten[f"suche_{self.T}_{self.dk}"], "10")  # die eigene Eingabe bleibt (Marco 25.12.2026)
         self.assertIn("aktuell Suche/Anzeige: 50/30", html)
-        self.assertIn("Ihre Eingabe 10/10", html)
+        self.assertIn("deine Eingabe 10/10", html)
 
     def test_lost_update_bei_status(self):
         self._anmelden()
@@ -2291,12 +2564,18 @@ class TestErgebnistabelle(_AppWebTestBasis):
 
     # --- Disqualifiziert / Abbruch ---------------------------------------------------
 
-    def test_disqualifiziert_wird_gesetzt_und_ignoriert_punkte_der_zeile(self):
-        db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 20)
+    def test_disqualifiziert_wird_gesetzt_und_speichert_punkte_der_zeile_mit(self):
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 30, 20)
         self._anmelden()
         daten = self._seite()
         daten[f"dq_{self.ed}"] = "1"
-        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "5", ""  # würde sonst abgelehnt
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "5", ""
+        # Unvollständige Punkte werden gemeldet statt still verworfen; das Feld bleibt bearbeitbar.
+        html = self._speichern(daten).data.decode()
+        self.assertIn("Bitte Suche UND Anzeige eintragen", html)
+        self.assertNotRegex(html, rf'name="suche_{self.F}_{self.ed}"[^>]*readonly')
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"], 0)
+        daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "40", "20"
         antwort = self._speichern(daten)
         self.assertEqual(antwort.status_code, 302)
         ergebnis = db.get_ergebnis(self.conn, self.ed)
@@ -2439,9 +2718,14 @@ class TestErgebnistabelle(_AppWebTestBasis):
         self._anmelden()
         daten = self._seite()
         for kaputt in ("", "quatsch", "1,2|3,4|5,6|1|x", "|||"):
+            db.eintragen_ergebnis(self.conn, self.dk, self.T, 41, 21)
             daten[f"geladen_{self.dk}"] = kaputt
             daten[f"suche_{self.T}_{self.dk}"], daten[f"anzeige_{self.T}_{self.dk}"] = "11", "12"
-            self.assertEqual(self._speichern(daten).status_code, 302)
+            antwort = self._speichern(daten)
+            self.assertEqual(antwort.status_code, 200)  # Vergleichsstand unlesbar: ein Konflikt
+            self.assertEqual(db.get_ergebnis(self.conn, self.dk)["suche_truemmerfeld"], 41)
+            neu = {**_FormularLeser_daten(antwort.data.decode()), f"uebernehmen_{self.dk}": "1"}
+            self.assertEqual(self._speichern(neu).status_code, 302)
             self.assertEqual(db.get_ergebnis(self.conn, self.dk)["suche_truemmerfeld"], 11)
 
     def test_tabelle_laesst_sich_ohne_javascript_und_mit_festem_kopf_ausliefern(self):
@@ -2477,6 +2761,25 @@ class TestErgebnistabelle(_AppWebTestBasis):
         # alle außer self.ed (ED Flächensuche: das Feld für Trümmerfeld gibt es dort nicht)
         self.assertIn("Gespeichert: 252 Teilnehmer.", antwort.data.decode())
         self.assertEqual(db.get_ergebnis(self.conn, max(ids))["suche_truemmerfeld"], 20)
+
+    def test_sammelspeichern_sperrt_die_zeilen_vor_dem_schreiben(self):
+        tid = self._teilnehmer("Reihe", "X", "Hund", "ED", 1, 100, "Trümmerfeld")
+        self._anmelden()
+        for grenze, erwartet in ((0, ["sperren", "schreiben"]), (200, ["schreiben"])):
+            with self.subTest(grenze=grenze):
+                daten = self._seite()
+                daten[f"suche_{self.T}_{tid}"], daten[f"anzeige_{self.T}_{tid}"] = "20", str(10 + len(erwartet))
+                ablauf, echt = [], db.eintragen_ergebnis
+
+                def schreiben(*args, **kwargs):
+                    ablauf.append("schreiben")
+                    return echt(*args, **kwargs)
+
+                with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", grenze), \
+                        patch.object(db, "ergebnisse_sperren", lambda conn: ablauf.append("sperren")), \
+                        patch.object(db, "eintragen_ergebnis", schreiben):
+                    self._speichern(daten)
+                self.assertEqual(ablauf, erwartet)
 
     def test_sammelspeichern_rollt_bei_einem_fehler_alles_zurueck(self):
         for i in range(210):
@@ -2554,15 +2857,71 @@ class TestBewertungsbogen(_AppWebTestBasis):
         html = antwort.data.decode()
         self.assertEqual(antwort.status_code, 200)
         self.assertIn("Bewertungsbogen SHS – Spürhundsport", html)
-        for text in ("Muster, Anna", "Rex", "Flächensuche", "Metallröhrchen", "Suchleistung – Punktzahl (0-60)",
-                     "Anzeige – Punktzahl (0-40)", "Disqualifiziert", "Notiz zum Bogen (Besonderheiten)",
-                     "Speichern und zurück zur Tabelle"):
+        # Der Punktebereich steht in einem eigenen Element, damit „(0-60)“ nie umbricht.
+        for text in ("Muster, Anna", "Rex", "Flächensuche", "Metallröhrchen",
+                     'Suchleistung – Punktzahl <span class="bereich">(0-60)</span>',
+                     'Anzeige – Punktzahl <span class="bereich">(0-40)</span>', "Disqualifiziert",
+                     "Notiz zum Bogen (Besonderheiten)", "Speichern und zurück zur Tabelle"):
             self.assertIn(text, html)
         self.assertIn("Gesamtpunktzahl Flächensuche", html)
         daten = self._bogen(self.ed, self.F)
         for name in (f"suche_{self.F}_{self.ed}", f"anzeige_{self.F}_{self.ed}", f"geladen_{self.ed}",
                      f"geladen_notiz_{self.ed}", f"notiz_{self.ed}", f"abbruch_{self.ed}", "csrf_token"):
             self.assertIn(name, daten)
+
+    @unittest.skipUnless(_EDGE, "braucht Microsoft Edge")
+    def test_punktefelder_stehen_auf_gleicher_hoehe(self):
+        """Bilder zum Handbuch 25.12.2026: „(0-60)“ brach mitten im Bereich um, und das Feld der Suche stand
+        tiefer als das der Anzeige. Gemessen in Edge, am Handy (360 px) ohne seitliches Rollen; auch mit
+        Fehlerhinweis unter einem der Felder."""
+        self._anmelden()
+        seite = self.client.get(self._pfad(self.ed, self.F)).data.decode()
+        zu_hoch = seite.replace('id="suche"', 'id="suche" data-hoch')
+        rahmen = "".join(
+            f'<iframe data-breite="{breite}" style="width:{breite}px;height:3000px;border:0" srcdoc="{escape(html)}"></iframe>'
+            for breite in (360, 700, 900) for html in (seite, zu_hoch))
+        # Seite je Teilnehmer: dieselben Auswahlfelder mit langen Gründen, hier zählt nur die Breite am Handy
+        einzelseite = self.client.get(f"/teilnehmer/{self.ed}").data.decode()
+        self.assertIn('class="status-auswahl"', einzelseite)
+        rahmen += f'<iframe id="einzelseite" style="width:360px;height:3000px;border:0" srcdoc="{escape(einzelseite)}"></iframe>'
+        # onload wartet auch auf die Rahmen. Die letzten beiden Werte: in wie vielen Zeilen der Bereich steht.
+        messen = """<script>onload = () => {
+            const einzelseite = document.getElementById("einzelseite").contentDocument.documentElement;
+            const werte = [...document.querySelectorAll("iframe[data-breite]")].map(f => {
+              const d = f.contentDocument, hoch = d.querySelector("[data-hoch]");
+              if (hoch) hoch.value = 84;
+              const oben = id => Math.round(d.getElementById(id).getBoundingClientRect().top);
+              const zeilen = [...d.querySelectorAll(".bogen-punkte label")].map(label => {
+                const texte = d.createTreeWalker(label, NodeFilter.SHOW_TEXT), bereich = d.createRange();
+                let text;
+                while ((text = texte.nextNode()) && !text.data.includes("(0-"));
+                bereich.setStart(text, text.data.indexOf("(0-"));
+                bereich.setEnd(text, text.data.indexOf(")") + 1);
+                return new Set([...bereich.getClientRects()].map(r => Math.round(r.top))).size;
+              });
+              return [f.dataset.breite, oben("suche"), oben("anzeige"),
+                      d.documentElement.scrollWidth, d.documentElement.clientWidth, ...zeilen].join(" ");
+            });
+            document.body.innerHTML = "<pre id=ergebnis>" + werte.join(";") + "|" + einzelseite.scrollWidth + "</pre>";
+          }</script>"""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as ordner:
+            datei = Path(ordner) / "seite.html"
+            datei.write_text(f"<!DOCTYPE html><meta charset=utf-8><body>{rahmen}{messen}", encoding="utf-8")
+            dom = subprocess.run(
+                [_EDGE, "--headless=new", "--disable-gpu", f"--user-data-dir={Path(ordner) / 'profil'}",
+                 "--virtual-time-budget=5000", "--dump-dom", datei.as_uri()],
+                capture_output=True, timeout=60, check=True).stdout.decode("utf-8", "replace")
+        treffer = re.search(r"<pre id=\"ergebnis\">([^<]+)</pre>", dom)
+        self.assertIsNotNone(treffer, dom[-500:])
+        bogen, einzelseite_breite = treffer.group(1).split("|")
+        self.assertLessEqual(int(einzelseite_breite), 360)
+        werte = [[int(w) for w in zeile.split()] for zeile in bogen.split(";")]
+        self.assertEqual([w[0] for w in werte], [360, 360, 700, 700, 900, 900])
+        for breite, suche, anzeige, inhalt, sichtbar, zeilen_suche, zeilen_anzeige in werte:
+            with self.subTest(breite=breite):
+                self.assertEqual((zeilen_suche, zeilen_anzeige), (1, 1))
+                self.assertLessEqual(inhalt, sichtbar)
+                self.assertEqual(suche, anzeige)  # seit 25.12.2026 auch am Handy nebeneinander
 
     def test_zeigt_bei_dk_nur_die_gewaehlte_disziplin_mit_ihrem_gegenstand(self):
         self._anmelden()
@@ -2578,6 +2937,15 @@ class TestBewertungsbogen(_AppWebTestBasis):
         html = self.client.get(self._pfad(self.dk, self.F)).data.decode()
         self.assertNotIn("nicht hinterlegt", html)
         self.assertNotIn("Zu suchender Gegenstand", html)
+
+    def test_dreikampf_lk1_zeigt_den_einen_gegenstand_bei_jeder_disziplin(self):
+        # Frage 80/81 (24.12.2026): ein Suchgegenstand für alle drei Disziplinen, auch ohne Zuordnung.
+        tid = db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname="Beispiel", vorname="Jan", rufname_hund="Bella", art="DK", stufe=1, startnummer=977,
+            gegenstand_1="Lederball"))
+        self._anmelden()
+        for disziplin in (self.T, self.F, self.B):
+            self.assertIn("<dd>Lederball</dd>", self.client.get(self._pfad(tid, disziplin)).data.decode())
 
     def test_bogen_zeigt_hinweis_bei_ungueltigen_punkten_und_erklaert_hf(self):
         # UX-Test Web 19.11.2026 (B4, D3): Hinweis direkt am Feld (per CSS bei :invalid sichtbar).
@@ -2643,7 +3011,7 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self.assertLess(html.index('value="naechster"'), html.index('value="tabelle"'))
         self.assertIn('value="tabelle" class="knopf-sekundaer"', html)
         # Persona Heinz (21.11.2026): wer als Nächstes kommt; „Abbrechen“ als Textlink, nicht als Knopf.
-        self.assertIn('id="naechster-hinweis">Danach: Start-Nr. 2, Beispiel, Bernd (Bello)</p>', html)
+        self.assertIn('id="naechster-hinweis"><span class="kuerzbar">Danach: Start-Nr. 2, Beispiel, Bernd (Bello)</span></p>', html)
         self.assertIn('<p class="abbrechen"><a href="', html)
         self.assertNotIn('class="knopf knopf-sekundaer" href="/ergebnisse', html)
         # Der Hinweis folgt dem Tabellenfilter wie der Knopf selbst (Nr. 1 ist bei q=Rex der einzige).
@@ -2933,7 +3301,7 @@ class TestBewertungsbogen(_AppWebTestBasis):
     def test_unveraendert_speichern_schreibt_nichts(self):
         self._anmelden()
         daten = self._bogen(self.ed, self.F)
-        with patch.object(db, "eintragen_ergebnis") as eintragen, patch.object(db, "setze_ergebnis_status") as status, \
+        with patch.object(db, "eintragen_ergebnis") as eintragen, patch.object(db, "setze_status_mehrere") as status, \
                 patch.object(db, "setze_notiz") as notiz:
             antwort = self._senden(daten, self.ed, self.F, follow_redirects=True)
         self.assertIn("Keine Änderungen zu speichern", antwort.data.decode())
@@ -2998,7 +3366,8 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self.assertEqual((ergebnis["suche_truemmerfeld"], ergebnis["anzeige_truemmerfeld"]), (50, 30))
         neu = _FormularLeser()
         neu.feed(html)
-        self.assertEqual(neu.daten[f"suche_{self.T}_{self.dk}"], "50")  # aktueller Stand wird gezeigt
+        self.assertEqual(neu.daten[f"suche_{self.T}_{self.dk}"], "10")  # die eigene Eingabe bleibt (Marco 25.12.2026)
+        self.assertIn("Deine Eingabe ist nicht gespeichert. Gespeichert: Suche 50, Anzeige 30.", html)
 
     def test_lost_update_bei_der_notiz(self):
         self._anmelden()
@@ -3015,7 +3384,8 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self.assertEqual(db.get_ergebnis(self.conn, self.ed)[db.NOTIZ_SPALTEN[self.F]], "Notiz von A")
         neu = _FormularLeser()
         neu.feed(html)
-        self.assertEqual(neu.daten[f"notiz_{self.ed}"], "Notiz von A")
+        self.assertEqual(neu.daten[f"notiz_{self.ed}"], "Notiz von B")  # die eigene bleibt (Marco 25.12.2026)
+        self.assertEqual(neu.daten[f"gezeigt_notiz_{self.ed}"], "Notiz von A")
 
     # --- Skizze und Verleitungs-Hinweis (B21, Marco 05.12.2026) ---------------------------------
 
@@ -3107,6 +3477,13 @@ class TestBewertungsbogen(_AppWebTestBasis):
         # LK 1 ohne Verleitungen - seit W9 (12/2026) steht das auch da
         self.assertIn('<p class="verleitung">LK 1: keine Verleitungen</p>', html_lk1)
 
+    def _verleitungen(self, html: str) -> str:
+        """Die Liste im Bogen (ein Punkt je Zeile) wieder als eine Zeile: Wortlaut und Reihenfolge wie in der PO."""
+        liste = re.search(r'<ul class="verleitung">(.*?)</ul>', html, re.S).group(1)
+        punkte = re.findall(r"<li>(.*?)</li>", liste, re.S)
+        self.assertGreater(len(punkte), 1)
+        return " • ".join(punkte)
+
     def test_verleitungs_hinweis_nach_po_datum(self):
         """PO6: bis 31.12.2026 der Hinweis der alten Vorlage, ab 01.01.2027 der Wortlaut der neuen PO."""
         self._anmelden()
@@ -3116,11 +3493,11 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self.assertNotIn("materialähnliche", html)
         db.set_veranstaltung(self.conn, verein="Testverein", datum="2027-01-01")
         html = self.client.get(self._pfad(self.ed2, self.T)).data.decode()
-        self.assertIn(f'<p class="verleitung">{db.VERLEITUNGEN_2027[(self.T, 3)]}</p>', html)
+        self.assertEqual(self._verleitungen(html), db.VERLEITUNGEN_2027[(self.T, 3)])
         self.assertNotIn("Futter", html)
         html_lk2 = self.client.get(self._pfad(self.dk, self.B)).data.decode()
-        self.assertIn(f'<p class="verleitung">{db.VERLEITUNGEN_2027[(self.B, 2)]}</p>', html_lk2)
-        self.assertIn("die Verleitungseimer werden variabel in der Behältnisstrecke positioniert</p>", html_lk2)
+        self.assertEqual(self._verleitungen(html_lk2), db.VERLEITUNGEN_2027[(self.B, 2)])
+        self.assertIn("die Verleitungseimer werden variabel in der Behältnisstrecke positioniert</li>", html_lk2)
         self.assertIn('<p class="verleitung">LK 1: keine Verleitungen</p>',
                       self.client.get(self._pfad(self.ed, self.F)).data.decode())
         # Unlesbares Datum: alte PO.
@@ -3155,18 +3532,23 @@ class TestBewertungsbogen(_AppWebTestBasis):
 
     # --- Disqualifiziert / Abbruch ---------------------------------------------------
 
-    def test_disqualifiziert_sperrt_die_punkte(self):
+    def test_disqualifiziert_speichert_die_punkte_mit(self):
         db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 20)
         self._anmelden()
         daten = self._bogen(self.ed, self.F)
         daten[f"dq_{self.ed}"] = "1"
-        self._punkte(daten, self.ed, self.F, "5", "")  # würde sonst abgelehnt, ist aber gesperrt
-        # W11 (12/2026): die Punkte werden ignoriert, das sagt der Bogen (statt still „Gespeichert“).
+        self._punkte(daten, self.ed, self.F, "5", "")
+        # Unvollständige Punkte werden gemeldet, die Felder sind zum Berichtigen offen.
         antwort = self._senden(daten, self.ed, self.F)
         self.assertEqual(antwort.status_code, 200)
-        self.assertIn("wurden nicht gespeichert, weil der Start disqualifiziert ist", antwort.data.decode())
+        self.assertIn("Bitte Suche UND Anzeige eintragen", antwort.data.decode())
+        self.assertNotIn("pointer-events: none", antwort.data.decode())
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"], 0)
+        self._punkte(daten, self.ed, self.F, "5", "3")
+        self.assertEqual(self._senden(daten, self.ed, self.F).status_code, 302)
         ergebnis = db.get_ergebnis(self.conn, self.ed)
-        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (1, 40))
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]),
+                         (1, 5, 3))
         html = self.client.get(self._pfad(self.ed, self.F)).data.decode()
         # W11: gesperrt per CSS (:has), nicht mehr `readonly` - Rücknahme und Punkte in einem Schritt
         self.assertNotRegex(html, rf'name="suche_{self.F}_{self.ed}"[^>]*readonly')
@@ -3312,8 +3694,12 @@ class TestBewertungsbogen(_AppWebTestBasis):
         daten = self._bogen(self.dk, self.T)
         self._punkte(daten, self.dk, self.T, "11", "12")
         for kaputt in ("", "quatsch", "1,2|3,4|5,6|1|x"):
+            db.eintragen_ergebnis(self.conn, self.dk, self.T, 41, 21)
             daten[f"geladen_{self.dk}"] = kaputt
-            self.assertEqual(self._senden(daten, self.dk, self.T).status_code, 302)
+            antwort = self._senden(daten, self.dk, self.T)
+            self.assertEqual(antwort.status_code, 200)  # Vergleichsstand unlesbar: ein Konflikt
+            self.assertEqual(db.get_ergebnis(self.conn, self.dk)["suche_truemmerfeld"], 41)
+            self.assertEqual(self._senden(_FormularLeser_daten(antwort.data.decode()), self.dk, self.T).status_code, 302)
             self.assertEqual(db.get_ergebnis(self.conn, self.dk)["suche_truemmerfeld"], 11)
 
     # --- Knöpfe in der Ergebnistabelle -----------------------------------------------
@@ -3866,7 +4252,7 @@ class TestErscheinungsbild(_AppWebTestBasis):
 class TestNeuePoWeb(_AppWebTestBasis):
     """Neue PO ab Veranstaltungsdatum 01.01.2027 im Web (PO_01012027.md, Marco 15.12.2026): PO4 Abbruchgründe
     (mit „Fehlverhalten“, Teilbewertung auch ohne Grund), PO5 Grund der Disqualifikation (unabhängig vom Datum),
-    PO3 Disqualifikation für alle Starts desselben Hundes mit Hinweis."""
+    PO3 Umfang einer Disqualifikation mit Bestätigungsseite (Marco 23.12.2026)."""
 
     F, T = "Flächensuche", "Trümmerfeld"
     ALT, NEU = "2026-11-14", "2027-03-06"
@@ -3940,19 +4326,195 @@ class TestNeuePoWeb(_AppWebTestBasis):
             self.assertIn(self.client.post(pfad, data=daten).status_code, (200, 302), pfad)
             self.assertEqual(db.abbruch_code(db.get_ergebnis(self.conn, self.ed)), "fehlverhalten", pfad)
 
-    def test_abbruch_ohne_grund_sperrt_punkte_nur_nach_alter_po(self):
-        db.setze_ergebnis_status(self.conn, self.ed, False, True)  # Abbruch ohne Grund (Altdaten)
+    def _gewertet(self, tid):
+        return next(e.wertnote.punkte for e in db.berechne_auswertung(self.conn)[0] if e.id == str(tid))
+
+    def test_abbruch_ohne_grund_speichert_punkte_und_wertet_sie_nur_nach_neuer_po(self):
+        """Marco 23.12.2026 („Auch mitspeichern“): bis 31.12.2026 gespeichert, aber nicht gewertet."""
         self._anmelden()
-        for datum, gesperrt in ((self.ALT, True), (self.NEU, False)):
-            self._datum(datum)
-            daten = self._formular("/ergebnisse")
-            daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "30", "20"
-            self.assertEqual(self.client.post("/ergebnisse", data=daten).status_code, 302, datum)
-            ergebnis = db.get_ergebnis(self.conn, self.ed)
-            self.assertEqual(ergebnis["suche_flaechensuche"] is None, gesperrt, datum)
-            seite = self.client.get(f"/teilnehmer/{self.ed}").data.decode()
-            self.assertEqual("werden zurzeit nicht gewertet" in seite, gesperrt, datum)
-            self.assertTrue(ergebnis["abbruch"])
+        for nr in range(8):
+            for datum, gewertet in ((self.ALT, 0), (self.NEU, 50)):
+                with self.subTest(weg=nr, datum=datum):
+                    self._datum(datum)
+                    db.eintragen_ergebnis(self.conn, self.ed, self.F, None, None)
+                    db.setze_ergebnis_status(self.conn, self.ed, False, True)  # Abbruch ohne Grund (Altdaten)
+                    pfad, zusatz, knopf, _ziel = self._wege()[nr]
+                    daten = {**self._formular(pfad), f"suche_{self.F}{zusatz}": "70", f"anzeige_{self.F}{zusatz}": "20",
+                             **knopf}
+                    self.assertEqual(daten[f"abbruch{zusatz}"], "ohne_grund")
+                    self.assertIn("nur Werte von 0 bis 60", self.client.post(pfad, data=daten).data.decode())
+                    daten[f"suche_{self.F}{zusatz}"] = "30"
+                    self.assertEqual(self.client.post(pfad, data=daten).status_code, 302)
+                    ergebnis = db.get_ergebnis(self.conn, self.ed)
+                    self.assertEqual((ergebnis["abbruch"], ergebnis["suche_flaechensuche"],
+                                      ergebnis["anzeige_flaechensuche"]), (1, 30, 20))
+                    self.assertEqual(self._gewertet(self.ed), gewertet)
+                    seite = self.client.get(f"/teilnehmer/{self.ed}").data.decode()
+                    self.assertEqual("gespeichert, aber zurzeit nicht gewertet" in seite, gewertet == 0)
+                    daten = {**self._formular(pfad), f"abbruch{zusatz}": ""}
+                    self.assertEqual(self.client.post(pfad, data=daten).status_code, 302)
+                    self.assertEqual(self._gewertet(self.ed), 50)
+
+    def test_punkte_und_dq_in_einem_schritt_auf_allen_wegen(self):
+        """Marco 23.12.2026 („Auch im Web mitspeichern“): gespeichert, nicht gewertet, nach der Rücknahme zählt es;
+        mit weiterem Start desselben Hundes (neue PO) über die Bestätigungsseite."""
+        for nr in range(8):
+            for datum, mit_seite in ((self.ALT, False), (self.NEU, False), (self.NEU, True)):
+                with self.subTest(weg=nr, datum=datum, mit_seite=mit_seite):
+                    self.tearDown()
+                    self.setUp()
+                    self._datum(datum)
+                    if mit_seite:
+                        self._zwei_hunde()
+                    self._anmelden()
+                    pfad, zusatz, knopf, ziel = self._wege()[nr]
+                    daten = {**self._formular(pfad), f"dq{zusatz}": "1", f"suche_{self.F}{zusatz}": "50",
+                             f"anzeige_{self.F}{zusatz}": "30", **knopf}
+                    antwort = self.client.post(pfad, data=daten)
+                    if mit_seite:
+                        self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"])
+                        antwort = self._bestaetigen(pfad, antwort)
+                    self.assertEqual(antwort.status_code, 302)
+                    self.assertIn(ziel, antwort.headers["Location"])
+                    ergebnis = db.get_ergebnis(self.conn, self.ed)
+                    self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"],
+                                      ergebnis["anzeige_flaechensuche"]), (1, 50, 30))
+                    self.assertEqual(self._gewertet(self.ed), 0)
+                    daten = self._formular(pfad)
+                    del daten[f"dq{zusatz}"]
+                    antwort = self.client.post(pfad, data=daten)
+                    if mit_seite:
+                        antwort = self._bestaetigen(pfad, antwort)
+                    self.assertEqual(antwort.status_code, 302)
+                    self.assertEqual(self._gewertet(self.ed), 80)
+
+    def test_punkte_und_dq_ungueltige_punkte_werden_gemeldet(self):
+        self._zwei_hunde()
+        self._anmelden()
+        for nr in range(8):
+            for punkte, meldung in ((("70", "30"), "nur Werte von 0 bis 60"), (("50", ""), "Suche UND Anzeige"),
+                                    (("x", "30"), "nur Zahlen")):
+                with self.subTest(weg=nr, punkte=punkte):
+                    pfad, zusatz, knopf, _ziel = self._wege()[nr]
+                    daten = {**self._formular(pfad), f"dq{zusatz}": "1", f"suche_{self.F}{zusatz}": punkte[0],
+                             f"anzeige_{self.F}{zusatz}": punkte[1], **knopf}
+                    html = self.client.post(pfad, data=daten).data.decode()
+                    self.assertIn(meldung, html)
+                    self.assertNotIn(self.BESTAETIGUNG, html)
+                    leser = _FormularLeser()
+                    leser.feed(html)
+                    self.assertEqual((leser.daten[f"dq{zusatz}"], leser.daten[f"suche_{self.F}{zusatz}"]), ("1", punkte[0]))
+                    self.assertEqual(self._dq_werte(self.ed), [None])
+
+    def test_punkte_und_dq_konflikte_mit_anderen(self):
+        """Hat jemand anderes inzwischen disqualifiziert, gilt der bisherige Konfliktweg (Marco 02.10.2026); hat er
+        andere Punkte gespeichert, werden sie nicht überschrieben. Beides wird genannt."""
+        for nr in range(8):
+            for fremd in ("dq", "dq_nach_abbruch", "punkte"):
+                with self.subTest(weg=nr, fremd=fremd):
+                    self.tearDown()
+                    self.setUp()
+                    self._datum(self.ALT)
+                    self._anmelden()
+                    if fremd == "dq_nach_abbruch":  # beim Laden schon durch Abbruch ohne Grund gesperrt
+                        db.setze_ergebnis_status(self.conn, self.ed, False, True)
+                    pfad, zusatz, knopf, _ziel = self._wege()[nr]
+                    daten = {**self._formular(pfad), f"suche_{self.F}{zusatz}": "50", f"anzeige_{self.F}{zusatz}": "30",
+                             **knopf}
+                    if fremd != "dq_nach_abbruch":
+                        daten[f"dq{zusatz}"] = "1"
+                    if fremd == "punkte":
+                        db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+                    else:
+                        db.setze_ergebnis_status(self.conn, self.ed, True, fremd == "dq_nach_abbruch")
+                    antwort = self.client.post(pfad, data=daten)
+                    self.assertEqual(antwort.status_code, 200)
+                    ergebnis = db.get_ergebnis(self.conn, self.ed)
+                    self.assertEqual(ergebnis["disqualifiziert"], 1)
+                    if fremd == "punkte":
+                        self.assertIn("(aktuell Suche/Anzeige: 41/21) - deine Eingabe 50/30 wurde nicht gespeichert.",
+                                      antwort.data.decode())
+                        self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]), (41, 21))
+                    else:
+                        self.assertIn("(aktuell: disqualifiziert) - deine Punkte (Flächensuche 50/30) wurden nicht "
+                                      "gespeichert.", antwort.data.decode())
+                        self.assertIsNone(ergebnis["suche_flaechensuche"])
+
+    def test_punkte_und_dq_ohne_sperre_am_ende_werden_genannt(self):
+        """Der Status wird nicht übernommen (fremder Abbruch) oder die Sperre ist inzwischen anderswo zurückgenommen:
+        Gespeichert würden die Punkte sofort gewertet, deshalb werden sie nicht gespeichert, sondern genannt."""
+        for nr in range(8):
+            for fall, wahl in (("abbruch", "Disqualifiziert"), ("dq_zurueck", "Disqualifiziert"),
+                               ("abbruch_zurueck", "Abbruch ohne Grund")):
+                with self.subTest(weg=nr, fall=fall):
+                    self.tearDown()
+                    self.setUp()
+                    self._datum(self.ALT)
+                    self._anmelden()
+                    if fall != "abbruch":
+                        db.setze_ergebnis_status(self.conn, self.ed, fall == "dq_zurueck", fall == "abbruch_zurueck")
+                    pfad, zusatz, knopf, _ziel = self._wege()[nr]
+                    daten = {**self._formular(pfad), f"suche_{self.F}{zusatz}": "50", f"anzeige_{self.F}{zusatz}": "30",
+                             **knopf}
+                    if fall == "abbruch":
+                        daten[f"dq{zusatz}"] = "1"
+                        db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+                    else:
+                        db.setze_ergebnis_status(self.conn, self.ed, False, False)
+                    antwort = self.client.post(pfad, data=daten)
+                    self.assertEqual(antwort.status_code, 200)
+                    self.assertIn("Die eingetragenen Punkte (Flächensuche) wurden nicht gespeichert, weil im Formular "
+                                  f"„{wahl}“ {'angehakt' if wahl == 'Disqualifiziert' else 'gewählt'} war.",
+                                  antwort.data.decode())
+                    self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"])
+
+    def test_punkte_und_dq_fremde_dq_waehrend_der_bestaetigungsseite(self):
+        for nr in range(8):
+            with self.subTest(weg=nr):
+                self.tearDown()
+                self.setUp()
+                self._zwei_hunde()
+                self._anmelden()
+                pfad, zusatz, knopf, _ziel = self._wege()[nr]
+                daten = {**self._formular(pfad), f"dq{zusatz}": "1", f"suche_{self.F}{zusatz}": "50",
+                         f"anzeige_{self.F}{zusatz}": "30", **knopf}
+                seite = self.client.post(pfad, data=daten)
+                db.setze_ergebnis_status(self.conn, self.ed, True, False)  # jemand anderes, samt zweitem Start
+                antwort = self._bestaetigen(pfad, seite)
+                self.assertEqual(antwort.status_code, 200)
+                self.assertIn("deine Punkte (Flächensuche 50/30) wurden nicht gespeichert.", antwort.data.decode())
+                self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"])
+
+    def test_punkte_und_dq_im_sammelspeichern(self):
+        rex2, _bea = self._zwei_hunde()
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        daten.update({f"dq_{self.ed}": "1", f"suche_{self.F}_{self.ed}": "50", f"anzeige_{self.F}_{self.ed}": "30",
+                      f"suche_{self.T}_{rex2}": "44", f"anzeige_{self.T}_{rex2}": "33"})
+        with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", 0), \
+                patch.object(db, "ergebnisse_sperren", wraps=db.ergebnisse_sperren) as sperren:
+            antwort = self._bestaetigen("/ergebnisse", self.client.post("/ergebnisse", data=daten))
+        self.assertEqual(antwort.status_code, 302)
+        sperren.assert_called()
+        self.assertEqual(self._dq_werte(self.ed, rex2), ["ohne_grund"] * 2)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 50)
+        self.assertEqual(db.get_ergebnis(self.conn, rex2)["suche_truemmerfeld"], 44)
+
+    def test_neu_gewaehlte_dq_bleibt_bei_fehler_in_anderer_zeile_bearbeitbar(self):
+        rex2, _bea = self._zwei_hunde()
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        daten.update({f"dq_{self.ed}": "1", f"suche_{self.F}_{self.ed}": "50", f"anzeige_{self.F}_{self.ed}": "30",
+                      f"suche_{self.T}_{rex2}": "70", f"anzeige_{self.T}_{rex2}": "33"})
+        html = self.client.post("/ergebnisse", data=daten).data.decode()
+        self.assertIn("Es wurde nichts gespeichert", html)
+        self.assertNotRegex(html, r"<input[^>]*\sreadonly")
+        # Hat inzwischen jemand anderes disqualifiziert, ist nur die Zeile ohne Fehler nur lesbar.
+        db.setze_ergebnis_status(self.conn, rex2, True, False)
+        daten[f"dq_{rex2}"] = "1"
+        html = self.client.post("/ergebnisse", data=daten).data.decode()
+        self.assertRegex(html, rf'name="suche_{self.F}_{self.ed}"[^>]*readonly')
+        self.assertNotRegex(html, rf'name="suche_{self.T}_{rex2}"[^>]*readonly')
 
     def test_verletzung_hf_ergibt_eintrag_der_neuen_po(self):
         self._anmelden()
@@ -4061,50 +4623,459 @@ class TestNeuePoWeb(_AppWebTestBasis):
         self.assertEqual(self.client.post("/ergebnisse", data=daten).status_code, 302)
         self.assertEqual(db.get_ergebnis(self.conn, self.ed)["dq_grund"], "sozialvertraeglichkeit")
 
-    def test_kaputter_dq_teil_im_geladen_feld_gilt_als_unbekannt(self):
+    def test_kaputter_dq_teil_im_geladen_feld_ist_ein_konflikt(self):
         self._anmelden()
         daten = self._formular("/ergebnisse")
         daten[f"geladen_{self.ed}"] = ",|gibtsnicht|"
         daten.update({f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "sozialvertraeglichkeit"})
+        antwort = self.client.post("/ergebnisse", data=daten)
+        self.assertEqual(antwort.status_code, 200)
+        self.assertFalse((db.get_ergebnis(self.conn, self.ed) or {}).get("disqualifiziert"))
+        daten = {**_FormularLeser_daten(antwort.data.decode()), f"uebernehmen_{self.ed}": "1"}
         self.assertEqual(self.client.post("/ergebnisse", data=daten).status_code, 302)
         self.assertEqual(db.get_ergebnis(self.conn, self.ed)["dq_grund"], "sozialvertraeglichkeit")
 
-    # --- PO3: Disqualifikation für alle Starts desselben Hundes --------------------------------
+    # --- PO3: Umfang einer Disqualifikation, Bestätigungsseite (Marco 23.12.2026) ---------------------
 
-    def test_dq_gilt_ab_neuer_po_fuer_alle_starts_des_hundes_mit_hinweis(self):
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)  # gleicher Hund, zweite ED
-        fremd = self._teilnehmer("Beispiel", "Bernd", "Bello", 3, self.T)
+    HF, SOZIAL = "fehlverhalten_hf", "sozialvertraeglichkeit"
+    #: Steht nur auf der Bestätigungsseite; ihre Überschrift richtet sich nach der Eingabe (TestWebUxRunde2).
+    BESTAETIGUNG = '<input type="hidden" name="dq_bestaetigt"'
+
+    def _dq_werte(self, *ids):
+        return [db.dq_wert(db.get_ergebnis(self.conn, tid)) for tid in ids]
+
+    def _zwei_hunde(self):
+        """Dieselbe Person: Rex mit zweitem Start, dazu Bea als zweiter Hund."""
+        return (self._teilnehmer("Muster", "Anna", "Rex", 2, self.T),
+                self._teilnehmer("Muster", "Anna", "Bea", 3, self.F))
+
+    def _bestaetigen(self, pfad, seite, **knopf):
+        """Schickt die Bestätigungsseite so ab, wie es der Browser mit dem genannten Knopf täte."""
+        html = seite.data.decode()
+        self.assertEqual(seite.status_code, 200)
+        self.assertIn(self.BESTAETIGUNG, html)
+        leser = _FormularLeser()
+        leser.feed(html)
+        return self.client.post(pfad, data={**leser.daten, **knopf})
+
+    def _wege(self):
+        """Alle acht Speicherwege: (Pfad, Feld-Zusatz, Knopf des Formulars, Teil der Zieladresse)."""
+        bogen = f"/bewertungsbogen/{self.ed}/{quote(self.F)}"
+        return [
+            (f"/teilnehmer/{self.ed}", "", {}, "/teilnehmer"),
+            (f"/teilnehmer/{self.ed}", "", {"bogen": self.F}, bogen),
+            ("/ergebnisse", f"_{self.ed}", {}, "/ergebnisse"),
+            ("/ergebnisse", f"_{self.ed}", {"bogen": f"{self.ed}:{self.F}"}, bogen),
+            (bogen, f"_{self.ed}", {"weiter": "naechster"}, "/"),
+            (bogen, f"_{self.ed}", {"weiter": "tabelle"}, "/ergebnisse"),
+            (bogen, f"_{self.ed}", {"weiter": "bogen"}, bogen),
+            (bogen, f"_{self.ed}", {"weiter": f"disziplin:{self.T}"}, "/bewertungsbogen/"),
+        ]
+
+    def test_bestaetigungsseite_auf_allen_acht_wegen(self):
+        for nr, (_pfad, _zusatz, _knopf, _ziel) in enumerate(self._wege()):
+            for umfang in ("alle", "hund", "abbrechen"):
+                with self.subTest(weg=nr, umfang=umfang):
+                    self.tearDown()
+                    self.setUp()
+                    rex2, bea = self._zwei_hunde()
+                    self._anmelden()
+                    pfad, zusatz, knopf, ziel = self._wege()[nr]
+                    daten = {**self._formular(pfad), f"dq{zusatz}": "1", f"dq_grund{zusatz}": self.HF, **knopf}
+                    seite = self.client.post(pfad, data=daten)
+                    self.assertEqual(self._dq_werte(self.ed, rex2, bea), [None] * 3)
+                    html = seite.data.decode()
+                    self.assertIn("Start-Nr. 3, Muster, Anna mit Bea (Fläche LK 1)", html)
+                    self.assertNotIn("<script", html)
+                    if umfang == "abbrechen":
+                        antwort = self._bestaetigen(pfad, seite, dq_abbrechen="1")
+                        self.assertEqual(antwort.status_code, 200)
+                        self.assertIn("Mit diesem Schritt wurde nichts gespeichert. Deine Eingaben stehen noch da.",
+                                      antwort.data.decode())
+                        leser = _FormularLeser()
+                        leser.feed(antwort.data.decode())
+                        self.assertEqual((leser.daten[f"dq{zusatz}"], leser.daten[f"dq_grund{zusatz}"]), ("1", self.HF))
+                        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [None] * 3)
+                        continue
+                    antwort = self._bestaetigen(pfad, seite, **{f"dq_umfang_{self.ed}": umfang})
+                    self.assertEqual(antwort.status_code, 302)
+                    self.assertIn(ziel, antwort.headers["Location"])
+                    self.assertEqual(self._dq_werte(self.ed, rex2, bea),
+                                     [self.HF, self.HF, self.HF if umfang == "alle" else None])
+
+    def test_bestaetigungsseite_zeigt_im_kopf_den_termin(self):
+        """Bilder zum Handbuch 25.12.2026: Im Kopf stand „SHS-Prüfungsprogramm“ statt Verein und Datum."""
+        self._zwei_hunde()
         self._anmelden()
-        antwort = self._einzelseite(dq="1", dq_grund="sozialvertraeglichkeit")
-        self.assertEqual(antwort.status_code, 302)
-        ergebnis = db.get_ergebnis(self.conn, zweiter)
-        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["dq_grund"]), (1, "sozialvertraeglichkeit"))
-        self.assertFalse(db.get_ergebnis(self.conn, fremd)["disqualifiziert"])
+        kopf = re.compile(r'<span class="titel">.*?</span></span>', re.S)
+        vorher = kopf.search(self.client.get(f"/teilnehmer/{self.ed}").data.decode()).group()
+        self.assertIn("Testverein", vorher)
+        self.assertIn("06.03.2027", vorher)
+        for pfad, zusatz, knopf, _ziel in self._wege():
+            with self.subTest(pfad=pfad, knopf=knopf):
+                daten = {**self._formular(pfad), f"dq{zusatz}": "1", f"dq_grund{zusatz}": self.HF, **knopf}
+                html = self.client.post(pfad, data=daten).data.decode()
+                self.assertIn(self.BESTAETIGUNG, html)
+                self.assertEqual(kopf.search(html).group(), vorher)
+
+    def test_grund_hund_und_ohne_grund_mit_hinweis_danach(self):
+        rex2, bea = self._zwei_hunde()
+        fremd = self._teilnehmer("Beispiel", "Bernd", "Bello", 4, self.T)
+        self._anmelden()
+        pfad = f"/teilnehmer/{self.ed}"
+        seite = self._einzelseite(dq="1", dq_grund=self.SOZIAL)
+        self.assertNotIn("Nur Starts von", seite.data.decode())  # nur ein Hund: keine Wahl
+        antwort = self._bestaetigen(pfad, seite)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea, fremd), [self.SOZIAL, self.SOZIAL, None, None])
         liste = self.client.get(antwort.headers["Location"]).data.decode()
-        self.assertIn("Auch disqualifiziert (gleicher Hund): Start-Nr. 2, Muster, Anna", liste)
-        # Der Hinweis erscheint nur einmal.
-        self.assertNotIn("Auch disqualifiziert", self.client.get("/teilnehmer").data.decode())
+        self.assertIn("Auch disqualifiziert: Start-Nr. 2, Muster, Anna mit Rex (Trümmer LK 1).", liste)
+        self.assertNotIn("Auch disqualifiziert", self.client.get("/teilnehmer").data.decode())  # nur einmal
 
-    def test_dq_gilt_nach_alter_po_nur_fuer_den_einen_start(self):
-        self._datum(self.ALT)
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
-        self._anmelden()
-        antwort = self._einzelseite(dq="1")
-        self.assertEqual(antwort.status_code, 302)
-        self.assertFalse(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-        self.assertNotIn("Auch disqualifiziert", self.client.get(antwort.headers["Location"]).data.decode())
-
-    def test_dq_beider_starts_in_einem_formular_der_tabelle(self):
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
+    def test_ruecknahme_gilt_fuer_alle_starts(self):
+        """a) und e): auch bei anderem Grund und bei „keine Teilnahme“; der zweite Hund behält seinen Grund."""
+        rex2, bea = self._zwei_hunde()
+        db.setze_keine_teilnahme(self.conn, rex2, True)
+        db.setze_status_mehrere(self.conn, {self.ed: self.SOZIAL, rex2: "ohne_grund", bea: self.SOZIAL},
+                                weitergeben=False)
         self._anmelden()
         daten = self._formular("/ergebnisse")
-        daten.update({f"dq_{self.ed}": "1", f"dq_{zweiter}": "1"})
+        del daten[f"dq_{self.ed}"]
+        seite = self.client.post("/ergebnisse", data=daten)
+        self.assertIn("Alle zurücknehmen", seite.data.decode())
+        self.assertIn("Start-Nr. 2, Muster, Anna mit Rex (Trümmer LK 1, keine Teilnahme)", seite.data.decode())
+        antwort = self._bestaetigen("/ergebnisse", seite)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [None, None, self.SOZIAL])
+        self.assertIn("Disqualifikation auch zurückgenommen: Start-Nr. 2",
+                      self.client.get(antwort.headers["Location"]).data.decode())
+
+    def test_grundwechsel_und_eigener_grund_faellt_weg(self):
+        rex2, bea = self._zwei_hunde()
+        db.setze_ergebnis_status(self.conn, self.ed, True, False)
+        self._anmelden()
+        pfad = f"/bewertungsbogen/{self.ed}/{quote(self.F)}"
+
+        def grund_waehlen(grund, **knopf):
+            daten = {**self._formular(pfad), f"dq_grund_{self.ed}": grund, "weiter": "bogen"}
+            return self._bestaetigen(pfad, self.client.post(pfad, data=daten), **knopf)
+
+        grund_waehlen(self.HF, **{f"dq_umfang_{self.ed}": "alle"})  # c) alle bekommen den Grund
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [self.HF] * 3)
+        grund_waehlen(self.SOZIAL)  # b) der zweite Hund wird frei
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [self.SOZIAL, self.SOZIAL, None])
+        # Eigener Grund von Bea, dann unsportliches Verhalten mit Rex: ihre Rücknahme wechselt nur den Grund.
+        db.setze_ergebnis_status(self.conn, bea, True, False, dq_grund=self.SOZIAL)
+        db.setze_ergebnis_status(self.conn, self.ed, True, False, dq_grund=self.HF)
+        daten = self._formular("/ergebnisse")
+        del daten[f"dq_{bea}"]
+        seite = self.client.post("/ergebnisse", data=daten)
+        self.assertIn("anders als eingegeben", seite.data.decode())
+        self._bestaetigen("/ergebnisse", seite)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [self.HF] * 3)
+
+    def test_gleicher_hund_mit_anderem_hundefuehrer(self):
+        chip = "999000000000001"
+        db.delete_teilnehmer(self.conn, self.ed)
+        self.ed, fremd = (db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname="Muster", vorname=vorname, rufname_hund="Rex", art="ED", stufe=1, disziplin=self.F,
+            startnummer=nr, chip_nr=chip)) for vorname, nr in (("Anna", 1), ("Jan", 2)))
+        self._anmelden()
+        self.assertEqual(self._einzelseite(dq="1", dq_grund=self.HF).status_code, 302)  # keine Rückfrage
+        self.assertEqual(self._dq_werte(self.ed, fremd), [self.HF, None])
+        db.setze_ergebnis_status(self.conn, self.ed, False, False)
+        self._bestaetigen(f"/teilnehmer/{self.ed}", self._einzelseite(dq="1", dq_grund=self.SOZIAL))
+        self.assertEqual(self._dq_werte(self.ed, fremd), [self.SOZIAL] * 2)
+
+    def test_keine_rueckfrage_ohne_weitere_starts_oder_nach_alter_po(self):
+        rex2, bea = self._zwei_hunde()
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        # d) Beide Starts in einem Formular: nichts Weiteres betroffen, auch kein Scheinkonflikt.
+        daten.update({f"dq_{self.ed}": "1", f"dq_{rex2}": "1"})
+        self.assertEqual(self.client.post("/ergebnisse", data=daten).status_code, 302)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), ["ohne_grund", "ohne_grund", None])
+        self._datum(self.ALT)
+        daten = self._formular("/ergebnisse")
+        daten[f"dq_grund_{self.ed}"] = self.HF
         antwort = self.client.post("/ergebnisse", data=daten)
-        self.assertEqual(antwort.status_code, 302)  # kein Scheinkonflikt für den zweiten Start
-        for tid in (self.ed, zweiter):
-            self.assertTrue(db.get_ergebnis(self.conn, tid)["disqualifiziert"])
-        tabelle = self.client.get(antwort.headers["Location"]).data.decode()
-        self.assertIn("Auch disqualifiziert (gleicher Hund): Start-Nr. 2, Muster, Anna", tabelle)
+        self.assertEqual(antwort.status_code, 302)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [self.HF, "ohne_grund", None])
+        self.assertNotIn("Auch disqualifiziert", self.client.get(antwort.headers["Location"]).data.decode())
+
+    def test_tabelle_eine_seite_fuer_alles(self):
+        """Mehrere Fälle und Punkte in einem Formular: eine Seite, Wahl je Fall, danach alles gespeichert."""
+        rex2, bea = self._zwei_hunde()
+        ulk, ulk2, kim = (self._teilnehmer("Beispiel", "Bernd", hund, nr, disziplin)
+                          for hund, nr, disziplin in (("Ulk", 4, self.F), ("Ulk", 5, self.T), ("Kim", 6, self.F)))
+        andere = self._teilnehmer("Probe", "Paul", "Bello", 7, self.F)
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        for tid in (self.ed, ulk):
+            daten.update({f"dq_{tid}": "1", f"dq_grund_{tid}": self.HF})
+        daten.update({f"suche_{self.F}_{andere}": "50", f"anzeige_{self.F}_{andere}": "30",
+                      f"suche_{self.T}_{rex2}": "40", f"anzeige_{self.T}_{rex2}": "20"})
+        seite = self.client.post("/ergebnisse", data=daten)
+        html = seite.data.decode()
+        self.assertEqual(html.count("<fieldset>"), 2)
+        # Die Auswahl steht vor der Liste, und der Knopf verspricht nichts anderes als die Auswahl.
+        self.assertLess(html.rindex("<fieldset>"), html.index("Wird disqualifiziert</h2>"))
+        self.assertIn('<button type="submit">Auswahl übernehmen</button>', html)
+        self.assertNotIn(">Alle disqualifizieren</button>", html)
+        self.assertIsNone(db.get_ergebnis(self.conn, andere)["suche_flaechensuche"])
+        # Ohne Wahl je Fall fragt der Server noch einmal, statt eine Vorgabe anzunehmen.
+        seite = self._bestaetigen("/ergebnisse", seite)
+        self.assertIn("Bitte noch einmal prüfen", seite.data.decode())
+        antwort = self._bestaetigen("/ergebnisse", seite, **{f"dq_umfang_{self.ed}": "alle", f"dq_umfang_{ulk}": "hund"})
+        self.assertEqual(antwort.status_code, 302)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea, ulk, ulk2, kim), [self.HF] * 5 + [None])
+        self.assertEqual(db.get_ergebnis(self.conn, andere)["suche_flaechensuche"], 50)
+        # Punkte eines eben mit disqualifizierten Starts bleiben erhalten und zählen nur nicht.
+        self.assertEqual(db.get_ergebnis(self.conn, rex2)["suche_truemmerfeld"], 40)
+
+    def test_bestaetigen_prueft_konflikte_und_liste_neu(self):
+        rex2, bea = self._zwei_hunde()
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        daten.update({f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.HF})
+        seite = self.client.post("/ergebnisse", data=daten)
+        # Inzwischen kommt ein Start der Person dazu: die Liste stimmt nicht mehr, der Server fragt erneut.
+        neu = self._teilnehmer("Muster", "Anna", "Cid", 8, self.T)
+        seite = self._bestaetigen("/ergebnisse", seite, **{f"dq_umfang_{self.ed}": "alle"})
+        self.assertIn("Bitte noch einmal prüfen", seite.data.decode())
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea, neu), [None] * 4)
+        # Dann ändert jemand anderes den Status der Zeile selbst: Konflikt, nichts wird überschrieben.
+        db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+        antwort = self._bestaetigen("/ergebnisse", seite, **{f"dq_umfang_{self.ed}": "alle"})
+        self.assertIn("wurde inzwischen von jemand anderem", antwort.data.decode())
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea, neu), [None] * 4)
+
+    def test_einzelseite_punktekonflikt_hinter_der_bestaetigungsseite(self):
+        """C7: Speichert jemand anderes Punkte, während die Bestätigungsseite offen ist, gilt die Bestätigung nur für
+        die Disqualifikation; die Punkte sind ein Konflikt und werden erst mit dem nächsten Speichern ersetzt."""
+        rex2, bea = self._zwei_hunde()
+        self._anmelden()
+        pfad = f"/teilnehmer/{self.ed}"
+        daten = {**self._formular(pfad), "dq": "1", "dq_grund": self.HF,
+                 f"suche_{self.F}": "40", f"anzeige_{self.F}": "20"}
+        seite = self.client.post(pfad, data=daten)
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 33, 32)
+        antwort = self._bestaetigen(pfad, seite, **{f"dq_umfang_{self.ed}": "alle"})
+        html = antwort.data.decode()
+        self.assertEqual(antwort.status_code, 200)
+        self.assertIn("(aktuell Suche/Anzeige: 33/32) - deine Eingabe 40/20 wurde nicht gespeichert.", html)
+        self.assertIn("Auch disqualifiziert: ", html)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [self.HF] * 3)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 33)
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu.get("dq"), neu[f"suche_{self.F}"]), ("1", "40"))
+        self.assertEqual(self.client.post(pfad, data=neu).status_code, 302)  # ohne neue Rückfrage
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 40)
+
+    def test_aenderung_zwischen_pruefung_und_schreiben_fragt_neu(self):
+        """Kommt genau zwischen Prüfung und Schreiben ein Start der Person dazu, wird nichts gespeichert, sondern
+        neu gefragt - auch wenn zuvor keine oder eine andere Liste bestätigt war."""
+        original = db.setze_status_mehrere
+        for nr in (0, 2, 6):  # Einzelseite, Tabelle, Bogen
+            for bestaetigt in (False, True):
+                with self.subTest(weg=nr, bestaetigt=bestaetigt):
+                    self.tearDown()
+                    self.setUp()
+                    bekannt = [self._teilnehmer("Muster", "Anna", "Bea", 3, self.F)] if bestaetigt else []
+                    self._anmelden()
+                    pfad, zusatz, knopf, _ziel = self._wege()[nr]
+                    daten = {**self._formular(pfad), f"dq{zusatz}": "1", f"dq_grund{zusatz}": self.HF, **knopf}
+                    neu = []
+
+                    def schreiben(conn, *args, _neu=neu, **kwargs):
+                        if not _neu:
+                            _neu.append(self._teilnehmer("Muster", "Anna", "Cid", 8, self.T))
+                        return original(conn, *args, **kwargs)
+
+                    wahl = {f"dq_umfang_{self.ed}": "alle"}
+                    if bestaetigt:
+                        seite = self.client.post(pfad, data=daten)
+                        with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+                            seite = self._bestaetigen(pfad, seite, **wahl)
+                        self.assertIn("Bitte noch einmal prüfen", seite.data.decode())
+                    else:
+                        with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+                            seite = self.client.post(pfad, data=daten)
+                    self.assertIn("mit Cid", seite.data.decode())
+                    alle = (self.ed, *bekannt, *neu)
+                    self.assertEqual(self._dq_werte(*alle), [None] * len(alle))
+                    self.assertEqual(self._bestaetigen(pfad, seite, **wahl).status_code, 302)
+                    self.assertEqual(self._dq_werte(*alle), [self.HF] * len(alle))
+
+    def test_huelle_der_bestaetigungsseite_sperrt_die_umhuellte_verbindung(self):
+        roh = MagicMock()
+        huelle = app_web._EineTransaktion(db._PostgresConnection(roh))
+        huelle.ergebnisse_sperren()
+        self.assertEqual([c.args[0] for c in roh.cursor.return_value.execute.call_args_list],
+                         ["SELECT teilnehmer_id FROM ergebnisse ORDER BY teilnehmer_id FOR UPDATE"])
+        self.assertFalse(huelle.geschrieben)
+
+    def test_aenderung_beim_warten_auf_die_sperre_ergibt_konflikt(self):
+        """Was ein anderer speichert, während das Speichern in einer Transaktion auf die Zeilensperre wartet, wird
+        gemeldet statt überschrieben (Punkte und Status)."""
+        rex2, _bea = self._zwei_hunde()
+        self._anmelden()
+        daten = self._formular("/ergebnisse")
+        daten.update({f"suche_{self.F}_{self.ed}": "50", f"anzeige_{self.F}_{self.ed}": "30",
+                      f"abbruch_{rex2}": "krankheit"})
+
+        def anderer_speichert(_conn):
+            db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+            db.setze_ergebnis_status(self.conn, rex2, False, True, abbruch_grund="ungehorsam")
+
+        with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", 0), \
+                patch.object(db, "ergebnisse_sperren", anderer_speichert):
+            antwort = self.client.post("/ergebnisse", data=daten)
+        self.assertEqual(antwort.status_code, 200)
+        html = antwort.data.decode()
+        self.assertIn("(aktuell Suche/Anzeige: 41/21) - deine Eingabe 50/30 wurde nicht gespeichert.", html)
+        self.assertIn("Disqualifiziert/Abbruch wurde inzwischen von jemand anderem geändert", html)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 41)
+        self.assertEqual(db.abbruch_code(db.get_ergebnis(self.conn, rex2)), "ungehorsam")
+
+    def test_sperre_vor_jedem_versuch(self):
+        """Nach dem Zurücknehmen beginnt das Speichern von vorn, mit neuer Sperre - beim Sammelspeichern wie auf der
+        Bestätigungsseite, dort auf der umhüllten Verbindung."""
+        schreiben_echt, lesen_echt = db.setze_status_mehrere, db.ergebnisse_je_teilnehmer
+        for bestaetigt in (False, True):
+            with self.subTest(bestaetigt=bestaetigt):
+                self.tearDown()
+                self.setUp()
+                if bestaetigt:
+                    self._zwei_hunde()
+                self._anmelden()
+                daten = {**self._formular("/ergebnisse"), f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.HF}
+                seite = self.client.post("/ergebnisse", data=daten) if bestaetigt else None
+                ablauf = []
+
+                def sperren(conn):
+                    self.assertNotIsInstance(conn, app_web._EineTransaktion)
+                    ablauf.append("sperren")
+
+                def lesen(conn):
+                    ablauf.append("lesen")
+                    return lesen_echt(conn)
+
+                def schreiben(conn, *args, **kwargs):
+                    if "schreiben" not in ablauf:
+                        self._teilnehmer("Muster", "Anna", "Cid", 8, self.T)
+                    ablauf.append("schreiben")
+                    return schreiben_echt(conn, *args, **kwargs)
+
+                with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", 200 if bestaetigt else 0), \
+                        patch.object(db, "ergebnisse_sperren", sperren), \
+                        patch.object(db, "ergebnisse_je_teilnehmer", lesen), \
+                        patch.object(db, "setze_status_mehrere", schreiben):
+                    antwort = (self._bestaetigen("/ergebnisse", seite, **{f"dq_umfang_{self.ed}": "alle"}) if bestaetigt
+                               else self.client.post("/ergebnisse", data=daten))
+                self.assertIn("mit Cid", antwort.data.decode())
+                self.assertEqual(ablauf[:5], ["sperren", "lesen", "schreiben", "sperren", "lesen"])
+
+    def test_staendig_andere_folgen_zeigen_die_eingaben_statt_einer_fehlerseite(self):
+        """Ändert sich bei jedem Versuch genau vor dem Schreiben etwas, wird nichts gespeichert; das Formular steht mit
+        den Eingaben und einem Hinweis wieder da und lässt sich danach speichern."""
+        original, aufrufe = db.setze_status_mehrere, []
+
+        def schreiben(*args, **kwargs):
+            aufrufe.append(1)
+            plan = original(*args, **kwargs)
+            return dataclasses.replace(plan, vorher={**plan.vorher, self.ed: "anders"})
+
+        for nr in (0, 2, 6):  # Einzelseite, Tabelle, Bogen
+            for bestaetigt in (False, True):
+                with self.subTest(weg=nr, bestaetigt=bestaetigt):
+                    self.tearDown()
+                    self.setUp()
+                    aufrufe.clear()
+                    ids = (self.ed, *(self._zwei_hunde() if bestaetigt else ()))
+                    self._anmelden()
+                    pfad, zusatz, knopf, _ziel = self._wege()[nr]
+                    eingaben = {f"dq{zusatz}": "1", f"dq_grund{zusatz}": self.HF}
+                    daten = {**self._formular(pfad), **eingaben, **knopf}
+                    wahl = {f"dq_umfang_{self.ed}": "alle"}
+                    if bestaetigt:
+                        seite = self.client.post(pfad, data=daten)
+                    with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+                        antwort = (self._bestaetigen(pfad, seite, **wahl) if bestaetigt
+                                   else self.client.post(pfad, data=daten))
+                    self.assertEqual((antwort.status_code, len(aufrufe)), (200, app_web._DQ_VERSUCHE))
+                    self.assertIn("Bitte speichere noch einmal.", antwort.data.decode())
+                    self.assertEqual(self._dq_werte(*ids), [None] * len(ids))
+                    leser = _FormularLeser()
+                    leser.feed(antwort.data.decode())
+                    self.assertEqual({k: leser.daten.get(k) for k in eingaben}, eingaben)
+                    antwort = self.client.post(pfad, data={**leser.daten, **knopf})
+                    if bestaetigt:
+                        antwort = self._bestaetigen(pfad, antwort, **wahl)
+                    self.assertEqual(antwort.status_code, 302)
+                    self.assertEqual(self._dq_werte(*ids), [self.HF] * len(ids))
+
+    def test_fremde_aenderung_direkt_vor_dem_schreiben_ist_ein_konflikt(self):
+        self._anmelden()
+        daten = {**self._formular("/ergebnisse"), f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.SOZIAL}
+        original, aufrufe = db.setze_status_mehrere, []
+
+        def schreiben(conn, *args, **kwargs):
+            aufrufe.append(1)
+            if len(aufrufe) == 1:
+                original(conn, {self.ed: self.HF})
+            return original(conn, *args, **kwargs)
+
+        with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+            antwort = self.client.post("/ergebnisse", data=daten)
+        self.assertIn("wurde inzwischen von jemand anderem", antwort.data.decode())
+        self.assertEqual(self._dq_werte(self.ed), [self.HF])
+
+    def test_konfliktzeile_steht_nicht_in_der_vorschau(self):
+        """Eine Zeile, die inzwischen jemand anderes geändert hat, wird nicht geschrieben und fragt auch nicht."""
+        rex2, bea = self._zwei_hunde()
+        self._anmelden()
+        daten = {**self._formular("/ergebnisse"), f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.HF}
+        db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+        html = self.client.post("/ergebnisse", data=daten).data.decode()
+        self.assertNotIn(self.BESTAETIGUNG, html)
+        self.assertIn("wurde inzwischen von jemand anderem", html)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [None] * 3)
+
+    def test_aenderung_wird_auch_fuer_mitgeaenderte_starts_gemerkt(self):
+        rex2, bea = self._zwei_hunde()
+        self._anmelden()
+        pfad = f"/teilnehmer/{self.ed}"
+        seite = self.client.post(pfad, data={**self._formular(pfad), "dq": "1", "dq_grund": self.HF})
+        self.assertEqual(db.aenderungen_lesen(self.conn), {})
+        self._bestaetigen(pfad, seite, **{f"dq_umfang_{self.ed}": "hund"})
+        gemerkt = db.aenderungen_lesen(self.conn)
+        self.assertEqual({tid: gemerkt[tid][db.BEREICH_STATUS][0] for tid in gemerkt},
+                         {self.ed: _ADMIN_NAME, rex2: _ADMIN_NAME})
+
+    def test_bestaetigungsseite_schreibt_vorher_auch_keine_notiz(self):
+        self._zwei_hunde()
+        self._anmelden()
+        pfad = f"/bewertungsbogen/{self.ed}/{quote(self.F)}"
+        notiz = "\nZeile <b>1</b>\n„Zeile 2“ & mehr"
+        daten = {**self._formular(pfad), f"dq_{self.ed}": "1", f"notiz_{self.ed}": notiz, "weiter": "bogen"}
+        with patch.object(db, "setze_notiz") as setze_notiz:
+            seite = self.client.post(pfad, data=daten)
+        setze_notiz.assert_not_called()
+        self.assertNotIn("<b>1</b>", seite.data.decode())
+        # Auch Zeilenumbrüche der Notiz kommen unverändert wieder an.
+        self._bestaetigen(pfad, seite)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)[db.NOTIZ_SPALTEN[self.F]], notiz.strip())
+
+    def test_bestaetigung_braucht_csrf_token(self):
+        rex2, bea = self._zwei_hunde()
+        self._anmelden()
+        seite = self._einzelseite(dq="1", dq_grund=self.HF)
+        leser = _FormularLeser()
+        leser.feed(seite.data.decode())
+        self.assertTrue(leser.daten["csrf_token"])
+        antwort = FlaskClient.post(self.client, f"/teilnehmer/{self.ed}", data={
+            **leser.daten, "csrf_token": "falsch", f"dq_umfang_{self.ed}": "alle"})
+        self.assertEqual(antwort.status_code, 403)
+        self.assertEqual(self._dq_werte(self.ed, rex2, bea), [None] * 3)
 
     def _sammelformular(self, schreibfehler: bool):
         """Tabelle mit mehr als 200 Zeilen (Sammelspeichern): DQ am ersten Start von „Rex“ und Punkte in der
@@ -4116,13 +5087,14 @@ class TestNeuePoWeb(_AppWebTestBasis):
         daten = self._formular("/ergebnisse")
         daten.update({f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "sozialvertraeglichkeit",
                       f"suche_{self.F}_{letzter}": "20", f"anzeige_{self.F}_{letzter}": "7"})
+        seite = self.client.post("/ergebnisse", data=daten)
         if not schreibfehler:
-            return self.client.post("/ergebnisse", data=daten), zweiter
+            return self._bestaetigen("/ergebnisse", seite), zweiter
         alt = app_web.app.config.get("PROPAGATE_EXCEPTIONS")
         app_web.app.config["PROPAGATE_EXCEPTIONS"] = False  # sonst reicht der Testclient die Ausnahme durch
         try:
             with patch.object(app_web.db, "eintragen_ergebnis", side_effect=sqlite3.OperationalError("disk I/O error")):
-                antwort = self.client.post("/ergebnisse", data=daten)
+                antwort = self._bestaetigen("/ergebnisse", seite)
         finally:
             app_web.app.config["PROPAGATE_EXCEPTIONS"] = alt
         self.conn.rollback()  # wie das Schließen der Verbindung nach dem 500
@@ -4134,7 +5106,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
         disqualifiziert“ erzählen."""
         antwort, zweiter = self._sammelformular(schreibfehler=True)
         self.assertEqual(antwort.status_code, 500)
-        self.assertFalse(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
+        self.assertEqual(self._dq_werte(self.ed, zweiter), [None, None])
         self.assertNotIn("Auch disqualifiziert", self.client.get("/ergebnisse").data.decode())
         self.assertNotIn("Auch disqualifiziert", self.client.get("/teilnehmer").data.decode())
 
@@ -4143,75 +5115,40 @@ class TestNeuePoWeb(_AppWebTestBasis):
         self.assertEqual(antwort.status_code, 302)
         self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
         tabelle = self.client.get(antwort.headers["Location"]).data.decode()
-        self.assertIn("Auch disqualifiziert (gleicher Hund): Start-Nr. 2, Muster, Anna", tabelle)
+        self.assertIn("Auch disqualifiziert: Start-Nr. 2, Muster, Anna", tabelle)
 
-    def test_tabelle_meldet_eben_mit_disqualifiziert_statt_fremder_aenderung(self):
-        """Marco 15.12.2026, Punkt 6: Ändert dasselbe Formular einen Start, der eben über PO3 mit
-        disqualifiziert wurde, heißt es nicht „von jemand anderem geändert“."""
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
-        self._anmelden()
-        daten = self._formular("/ergebnisse")
-        # Punkte des mit disqualifizierten Starts verfallen (ein Abbruch dagegen bleibt, Test unten).
-        daten.update({f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "sozialvertraeglichkeit",
-                      f"suche_{self.T}_{zweiter}": "50", f"anzeige_{self.T}_{zweiter}": "20"})
-        seite = self.client.post("/ergebnisse", data=daten).data.decode()
-        self.assertNotIn("wurde inzwischen von jemand anderem", seite)
-        self.assertIn("1 Start wurde eben mit disqualifiziert (gleicher Hund)", seite)
-        self.assertIn(app_web._EBEN_MIT_DQ_TEXT.split(" - ")[0], seite)
-        ergebnis = db.get_ergebnis(self.conn, zweiter)
-        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_truemmerfeld"]), (1, None))
-
-    def _dq_und_abbruch_gleicher_hund(self, dq_bei_erstem: bool, **abbruch_zeile) -> dict:
-        """Prüfung 15.12.2026: Ein Formular disqualifiziert einen Start und wählt beim anderen Start
-        desselben Hundes „Abbruch wegen Krankheit“ (dazu `abbruch_zeile`: weitere Felder dieser Zeile,
-        z. B. dq="1"). Liefert das Ergebnis des Starts mit dem Abbruch."""
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)  # self.ed hat Start-Nr. 1
-        mit_dq, mit_abbruch = (self.ed, zweiter) if dq_bei_erstem else (zweiter, self.ed)
-        self._anmelden()
-        daten = self._formular("/ergebnisse")
-        daten.update({f"dq_{mit_dq}": "1", f"dq_grund_{mit_dq}": "sozialvertraeglichkeit",
-                      f"abbruch_{mit_abbruch}": "krankheit"})
-        daten.update({f"{feld}_{mit_abbruch}": wert for feld, wert in abbruch_zeile.items()})
-        antwort = self.client.post("/ergebnisse", data=daten)
-        self.assertEqual(antwort.status_code, 302)  # kein Konflikt
-        self.assertTrue(db.get_ergebnis(self.conn, mit_dq)["disqualifiziert"])
-        return db.get_ergebnis(self.conn, mit_abbruch)
-
-    def test_tabelle_behaelt_abbruch_wenn_dq_vorne_steht(self):
-        ergebnis = self._dq_und_abbruch_gleicher_hund(dq_bei_erstem=True)
-        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"], ergebnis["abbruch_grund"]),
-                         (1, 1, "krankheit"))
-        self.assertEqual(ergebnis["dq_grund"], "sozialvertraeglichkeit")
-
-    def test_tabelle_behaelt_abbruch_wenn_dq_hinten_steht(self):
-        ergebnis = self._dq_und_abbruch_gleicher_hund(dq_bei_erstem=False)
-        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"], ergebnis["abbruch_grund"]),
-                         (1, 1, "krankheit"))
-        self.assertEqual(ergebnis["dq_grund"], "sozialvertraeglichkeit")
-
-    def test_tabelle_behaelt_eigene_dq_und_abbruch_in_beiden_reihenfolgen(self):
-        """Setzt die Zeile mit dem Abbruch selbst „Disqualifiziert“ mit eigenem Grund, gilt ihre Eingabe
-        - wie im Desktop, egal welcher Start vorne steht."""
+    def test_tabelle_behaelt_abbruch_unabhaengig_von_der_zeilenreihenfolge(self):
+        """Der Abbruch einer Zeile, deren Start dasselbe Formular mit disqualifiziert, bleibt eingetragen; setzt
+        sie selbst eine DQ mit anderem Grund, gilt „unsportliches Verhalten“ - egal, welche Zeile vorne steht."""
         for dq_bei_erstem in (True, False):
-            with self.subTest(dq_bei_erstem=dq_bei_erstem):
-                self.tearDown()
-                self.setUp()
-                ergebnis = self._dq_und_abbruch_gleicher_hund(dq_bei_erstem, dq="1", dq_grund="fehlverhalten_hf")
-                self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"], ergebnis["abbruch_grund"],
-                                  ergebnis["dq_grund"]), (1, 1, "krankheit", "fehlverhalten_hf"))
+            for eigene_dq in (False, True):
+                with self.subTest(dq_bei_erstem=dq_bei_erstem, eigene_dq=eigene_dq):
+                    self.tearDown()
+                    self.setUp()
+                    zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
+                    mit_dq, mit_abbruch = (self.ed, zweiter) if dq_bei_erstem else (zweiter, self.ed)
+                    self._anmelden()
+                    daten = self._formular("/ergebnisse")
+                    daten.update({f"dq_{mit_dq}": "1", f"dq_grund_{mit_dq}": self.SOZIAL,
+                                  f"abbruch_{mit_abbruch}": "krankheit"})
+                    if eigene_dq:
+                        daten.update({f"dq_{mit_abbruch}": "1", f"dq_grund_{mit_abbruch}": self.HF})
+                    antwort = self._bestaetigen("/ergebnisse", self.client.post("/ergebnisse", data=daten))
+                    self.assertEqual(antwort.status_code, 302)
+                    self.assertEqual(self._dq_werte(mit_dq, mit_abbruch), [self.HF if eigene_dq else self.SOZIAL] * 2)
+                    ergebnis = db.get_ergebnis(self.conn, mit_abbruch)
+                    self.assertEqual((ergebnis["abbruch"], ergebnis["abbruch_grund"]), (1, "krankheit"))
 
-    def test_tabelle_behaelt_fremden_konflikt_einer_frueheren_zeile(self):
-        """Gegenprüfung 15.12.2026: Steht der mit disqualifizierte Start VOR dem auslösenden, bleibt ein
-        echter fremder Punktekonflikt dort als solcher gemeldet."""
-        auslöser = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)  # self.ed hat Start-Nr. 1
+    def test_punktekonflikt_im_mit_disqualifizierten_start_bleibt_gemeldet(self):
+        """Gegenprüfung 15.12.2026: Ein echter fremder Punktekonflikt bleibt als solcher gemeldet."""
+        ausloeser = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
         self._anmelden()
         daten = self._formular("/ergebnisse")
         db.eintragen_ergebnis(self.conn, self.ed, self.F, 50, 20)  # jemand anderes
         daten.update({f"suche_{self.F}_{self.ed}": "60", f"anzeige_{self.F}_{self.ed}": "30",
-                      f"dq_{auslöser}": "1"})
-        seite = self.client.post("/ergebnisse", data=daten).data.decode()
+                      f"dq_{ausloeser}": "1"})
+        seite = self._bestaetigen("/ergebnisse", self.client.post("/ergebnisse", data=daten)).data.decode()
         self.assertIn("wurde inzwischen von jemand anderem etwas", seite)
-        self.assertNotIn("eben mit disqualifiziert (gleicher Hund);", seite)
         ergebnis = db.get_ergebnis(self.conn, self.ed)
         self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["disqualifiziert"]), (50, 1))
 
@@ -4227,24 +5164,25 @@ class TestNeuePoWeb(_AppWebTestBasis):
             app_web._auch_dq_merken([13])
             self.assertEqual(app_web.session[app_web._AUCH_DQ_SCHLUESSEL], {"termin": "termin_b", "ids": [13]})
 
-    def test_auch_dq_hinweis_uebergeht_geloeschte_und_nicht_teilnehmende_starts(self):
+    def test_auch_dq_hinweis_uebergeht_geloeschte_und_nennt_zurueckgezogene_starts(self):
         keine = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
         db.setze_keine_teilnahme(self.conn, keine, True)
         geloescht = self._teilnehmer("Muster", "Anna", "Rex", 3, self.T)
         db.delete_teilnehmer(self.conn, geloescht)
         with app_web.app.test_request_context():
             app_web.session["schema_name"] = "termin_a"
-            app_web._auch_dq_merken([geloescht, keine])
+            app_web._auch_dq_merken([geloescht])
             self.assertEqual(app_web._mit_auch_dq_hinweis(self.conn, "Gespeichert."), "Gespeichert.")
             self.assertNotIn(app_web._AUCH_DQ_SCHLUESSEL, app_web.session)
-            app_web._auch_dq_merken([geloescht, keine, self.ed])
-            self.assertEqual(app_web._mit_auch_dq_hinweis(self.conn, None),
-                             "Auch disqualifiziert (gleicher Hund): Start-Nr. 1, Muster, Anna (Fläche LK 1).")
+            app_web._auch_dq_merken([geloescht, keine])
+            self.assertEqual(
+                app_web._mit_auch_dq_hinweis(self.conn, None),
+                "Auch disqualifiziert: Start-Nr. 2, Muster, Anna mit Rex (Trümmer LK 1, keine Teilnahme).")
 
-    def test_einzelseite_kaputtes_geladen_status_gilt_als_unbekannt(self):
+    def test_einzelseite_kaputtes_geladen_status_passt_zu_keinem_stand(self):
         for roh in ("kaputt|", "0", "1|gibtsnicht"):
             status = app_web._einzelseite_status_lesen({"geladen_status": roh, "dq": "1"})
-            self.assertIsNone(status["geladen"], roh)
+            self.assertEqual(status["geladen"], (None, "", ""), roh)
             self.assertTrue(status["dq"])
         self.assertEqual(app_web._einzelseite_status_lesen({"geladen_status": "fehlverhalten_hf|krankheit"})["geladen"],
                          (True, "krankheit", "fehlverhalten_hf"))
@@ -4256,45 +5194,34 @@ class TestNeuePoWeb(_AppWebTestBasis):
         self.assertEqual(app_web._einheit_entscheiden(False, False, True, False), app_web._KONFLIKT)
         self.assertEqual(app_web._einheit_entscheiden(False, False, True, True), app_web._SCHREIBEN)
 
-    def test_status_einheit_und_aenderung_committen_standardmaessig(self):
+    def test_status_einheiten_und_aenderung_committen_standardmaessig(self):
         self.assertFalse(self.conn.in_transaction)
         with app_web.app.test_request_context():
             app_web.session["benutzername"] = "richter"
             app_web._aenderung_merken(self.conn, self.ed, db.BEREICH_STATUS)
             self.assertFalse(self.conn.in_transaction)
-            self.assertEqual(
-                app_web._status_einheit_schreiben(self.conn, self.ed, (False, "krankheit", ""), (False, "", ""), {}),
-                (True, None, []))
+            freigabe = app_web._DqFreigabe(frozenset(), app_web._dq_pruefwert(
+                db.dq_vorschau(self.conn, {self.ed: None})))
+            geschrieben, konflikte, _plan = app_web._status_einheiten_schreiben(
+                self.conn, {self.ed: ((False, "krankheit", ""), (False, "", ""))}, {}, freigabe)
+            self.assertEqual((geschrieben, konflikte), ({self.ed}, {}))
             self.assertFalse(self.conn.in_transaction)
         self.assertEqual(db.get_ergebnis(self.conn, self.ed)["abbruch"], 1)
 
-    def test_status_einheit_meldet_konflikt_als_nicht_geschrieben(self):
+    def test_status_einheiten_melden_konflikt_als_nicht_geschrieben(self):
         db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")  # jemand anderes
         with app_web.app.test_request_context():
-            geschrieben, text, weitere = app_web._status_einheit_schreiben(
-                self.conn, self.ed, (True, "", ""), (False, "", ""), db.get_ergebnis(self.conn, self.ed))
-        self.assertIs(geschrieben, False)
-        self.assertIn("inzwischen von jemand anderem geändert", text)
-        self.assertEqual(weitere, [])
+            geschrieben, konflikte, plan = app_web._status_einheiten_schreiben(
+                self.conn, {self.ed: ((True, "", ""), (False, "", ""))},
+                {self.ed: db.get_ergebnis(self.conn, self.ed)}, app_web._DqFreigabe(frozenset(), ""))
+        self.assertEqual((geschrieben, plan), (set(), None))
+        self.assertIn("inzwischen von jemand anderem geändert", konflikte[self.ed])
         self.assertFalse(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"])
-
-    def test_dq_im_bogen_mit_naechster_start_zeigt_hinweis(self):
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
-        self._anmelden()
-        pfad = f"/bewertungsbogen/{self.ed}/Fl%C3%A4chensuche"
-        daten = self._formular(pfad)
-        daten.update({f"dq_{self.ed}": "1", "weiter": "bogen"})
-        antwort = self.client.post(pfad, data=daten)
-        self.assertEqual(antwort.status_code, 302)
-        self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-        self.assertIn("Auch disqualifiziert (gleicher Hund): Start-Nr. 2",
-                      self.client.get(antwort.headers["Location"]).data.decode())
 
 
 class TestFunktionstestRichterWeb(_AppWebTestBasis):
     """Funktionstest 12/2026, Leistungsrichter am Tablet (berichte/Funktionstest-2026-12/richter-web.md):
-    F1 Konflikttext bei fremder Sperre, F2 Abbruchgrund passend zur PO, B1 Hinweis nach Rücknahme einer
-    DQ, B2 Punktefelder der Einzelseite, B3 Fehlerzeile mit Startnummer, B4 „Gespeichert: 0“, B5
+    F1 Konflikttext bei fremder Sperre, F2 Abbruchgrund passend zur PO, B2 Punktefelder der Einzelseite, B3 Fehlerzeile mit Startnummer, B4 „Gespeichert: 0“, B5
     Teilbewertung im Dreikampf-Bogen. Nur erfundene Daten."""
 
     F, T, B = "Flächensuche", "Trümmerfeld", "Behältnisstrecke"
@@ -4383,108 +5310,6 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
         self.assertEqual(self.client.post("/ergebnisse", data=daten).status_code, 302)
         self.assertEqual(db.get_ergebnis(self.conn, self.ed)["dq_grund"], "fehlverhalten_hf")
 
-    # --- B1: Hinweis nach Rücknahme einer DQ -----------------------------------------------------
-
-    _NOCH_DQ = "Nach der Rücknahme bleiben weitere Starts desselben Hundes disqualifiziert: Trümmer LK 1 (Start-Nr. 2, Rex). " \
-               "Bei Bedarf dort einzeln zurücknehmen."
-
-    @staticmethod
-    def _ohne_tags(html: str) -> str:
-        """Seitentext ohne HTML-Tags: seit W14 (12/2026) ist die Start-Nr. im Hinweis ein Link."""
-        return re.sub(r"<[^>]+>", "", html)
-
-    def _beide_disqualifiziert(self):
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
-        self.assertEqual(db.setze_ergebnis_status(self.conn, self.ed, True, False), [zweiter])
-        return zweiter
-
-    def test_b1_hinweis_nach_ruecknahme_auf_allen_wegen(self):
-        for pfad, feld in ((f"/teilnehmer/{self.ed}", "dq"), ("/ergebnisse", f"dq_{self.ed}"),
-                           (self._bogen(self.ed, self.F), f"dq_{self.ed}")):
-            with self.subTest(pfad=pfad):
-                self.tearDown()
-                self.setUp()
-                zweiter = self._beide_disqualifiziert()
-                self._anmelden()
-                daten = self._formular(pfad)
-                del daten[feld]  # Häkchen entfernt
-                if "bogen" in pfad:
-                    daten["weiter"] = "bogen"
-                seite = self._seite_nach(self.client.post(pfad, data=daten))
-                self.assertFalse(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"])
-                self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-                self.assertIn(self._NOCH_DQ, self._ohne_tags(seite))
-                # Nur einmal: die nächste Seite zeigt den Hinweis nicht mehr.
-                self.assertNotIn("bleiben disqualifiziert", self.client.get("/ergebnisse").data.decode())
-
-    def test_b1_kein_hinweis_wenn_beide_zurueckgenommen(self):
-        zweiter = self._beide_disqualifiziert()
-        self._anmelden()
-        daten = self._formular("/ergebnisse")
-        del daten[f"dq_{self.ed}"], daten[f"dq_{zweiter}"]
-        seite = self._seite_nach(self.client.post("/ergebnisse", data=daten))
-        self.assertFalse(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-        self.assertNotIn("bleiben disqualifiziert", seite)
-
-    def test_b1_kein_hinweis_ohne_ruecknahme_oder_nach_alter_po(self):
-        zweiter = self._beide_disqualifiziert()
-        self._anmelden()
-        daten = self._formular("/ergebnisse")
-        daten[f"dq_grund_{self.ed}"] = "sozialvertraeglichkeit"  # nur Grund geändert, DQ bleibt
-        self.assertNotIn("bleiben disqualifiziert", self._seite_nach(self.client.post("/ergebnisse", data=daten)))
-        self._datum(self.ALT)  # alte PO: die DQs sind unabhängig, kein Hinweis
-        daten = self._formular("/ergebnisse")
-        del daten[f"dq_{self.ed}"]
-        self.assertNotIn("bleiben disqualifiziert", self._seite_nach(self.client.post("/ergebnisse", data=daten)))
-        self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-
-    def test_b1_hinweis_beim_sammelspeichern_nach_dem_commit(self):
-        zweiter = self._beide_disqualifiziert()
-        for i in range(205):
-            self._teilnehmer(f"Fuell{i}", "X", f"Hund{i}", 100 + i, self.F)
-        self._anmelden()
-        daten = self._formular("/ergebnisse")
-        del daten[f"dq_{self.ed}"]
-        seite = self._seite_nach(self.client.post("/ergebnisse", data=daten))
-        self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-        self.assertIn(self._NOCH_DQ, self._ohne_tags(seite))
-
-    def test_b1_nennt_auch_zurueckgezogenen_start(self):
-        """Verifikation 16.12.2026: Die DQ geht seit N2 auch auf einen Start mit „keine Teilnahme“ über. Nach der
-        Rücknahme bliebe sie dort unbemerkt hängen; der Hinweis nennt ihn deshalb mit „keine Teilnahme“."""
-        zweiter = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
-        zurueckgezogen = self._teilnehmer("Muster", "Anna", "Rex", 3, self.B)
-        db.setze_keine_teilnahme(self.conn, zurueckgezogen, True)
-        self.assertEqual(db.setze_ergebnis_status(self.conn, self.ed, True, False), [zweiter, zurueckgezogen])
-        self._anmelden()
-        daten = self._formular("/ergebnisse")
-        del daten[f"dq_{self.ed}"]
-        seite = self._seite_nach(self.client.post("/ergebnisse", data=daten))
-        self.assertTrue(db.get_ergebnis(self.conn, zurueckgezogen)["disqualifiziert"])
-        self.assertIn("(Start-Nr. 3, Rex, keine Teilnahme)", seite)
-        self.assertIn("(Start-Nr. 2, Rex)", self._ohne_tags(seite))
-
-    def test_b1_kein_hinweis_nach_gescheitertem_sammelspeichern(self):
-        """Scheitert das Sammelspeichern, ist auch die Rücknahme nicht gespeichert: kein B1-Hinweis."""
-        zweiter = self._beide_disqualifiziert()
-        letzter = [self._teilnehmer(f"Fuell{i}", "X", f"Hund{i}", 100 + i, self.F) for i in range(205)][-1]
-        self._anmelden()
-        daten = self._formular("/ergebnisse")
-        del daten[f"dq_{self.ed}"]
-        daten.update({f"suche_{self.F}_{letzter}": "20", f"anzeige_{self.F}_{letzter}": "7"})
-        alt = app_web.app.config.get("PROPAGATE_EXCEPTIONS")
-        app_web.app.config["PROPAGATE_EXCEPTIONS"] = False
-        try:
-            with patch.object(app_web.db, "eintragen_ergebnis", side_effect=sqlite3.OperationalError("disk I/O error")):
-                antwort = self.client.post("/ergebnisse", data=daten)
-        finally:
-            app_web.app.config["PROPAGATE_EXCEPTIONS"] = alt
-        self.conn.rollback()
-        self.assertEqual(antwort.status_code, 500)
-        self.assertTrue(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"])
-        self.assertTrue(db.get_ergebnis(self.conn, zweiter)["disqualifiziert"])
-        self.assertNotIn("bleiben disqualifiziert", self.client.get("/ergebnisse").data.decode())
-
     # --- F1: Konflikttext bei fremder Sperre -----------------------------------------------------
 
     def test_f1_tabelle_und_bogen_nennen_den_neuen_status(self):
@@ -4501,7 +5326,7 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
                     daten.update({f"suche_{self.T}_{dk}": "50", f"anzeige_{self.T}_{dk}": "30"})
                 seite = self.client.post(pfad, data=daten).data.decode()
                 self.assertIn("Dieser Start wurde inzwischen von jemand anderem geändert "
-                              f"(aktuell: disqualifiziert ({db.DQ_GRUENDE['fehlverhalten_hf'][0]})) - Ihre Punkte (",
+                              f"(aktuell: disqualifiziert ({db.DQ_GRUENDE['fehlverhalten_hf'][0]})) - deine Punkte (",
                               seite)
                 self.assertIn("Behältnisstrecke 36/30", seite)
                 self.assertNotIn("Behältnisstrecke wurde inzwischen von jemand anderem geändert", seite)
@@ -4552,25 +5377,20 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
             self.assertEqual('option[value=ohne_grund]:checked' in seite, mit_ohne_grund, datum)
             self.assertIn('class="punktefeld" id="suche_Flächensuche"', seite)
             self.assertNotRegex(seite, r"<input[^>]*\sreadonly")
-            self.assertIn("Zum Eintragen von Punkten das Häkchen bei „Disqualifiziert“ entfernen", seite)
+            self.assertIn("Zum Ändern der Punkte das Häkchen bei „Disqualifiziert“ entfernen", seite)
 
-    def test_b2_punkte_bei_bleibender_dq_nicht_still_verworfen(self):
+    def test_b2_punkte_bei_bleibender_dq_werden_gespeichert(self):
         db.setze_ergebnis_status(self.conn, self.ed, True, False)
         self._anmelden()
         daten = self._formular(f"/teilnehmer/{self.ed}")
         daten.update({"suche_Flächensuche": "50", "anzeige_Flächensuche": "30"})
         antwort = self.client.post(f"/teilnehmer/{self.ed}", data=daten)
-        self.assertEqual(antwort.status_code, 200)  # bleibt auf der Seite, keine „Keine Änderungen“-Meldung
-        seite = antwort.data.decode()
-        self.assertIn("Die eingetragenen Punkte (Flächensuche) wurden nicht gespeichert, weil der Start "
-                      "disqualifiziert ist.", seite)
-        self.assertIn('value="50"', seite)  # die Eingabe bleibt stehen
-        self.assertIn('name="geladen_suche_Flächensuche" value=""', seite)
-        self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"])
-        # Danach Häkchen entfernen und speichern: Rücknahme und Punkte zusammen.
-        leser = _FormularLeser()
-        leser.feed(seite)
-        daten = leser.daten
+        self.assertEqual(antwort.status_code, 302)
+        self.assertIn("aenderung=1", antwort.headers["Location"])
+        ergebnis = db.get_ergebnis(self.conn, self.ed)
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (1, 50))
+        # Danach Häkchen entfernen und speichern: die Punkte sind noch da.
+        daten = self._formular(f"/teilnehmer/{self.ed}")
         del daten["dq"]
         self.assertEqual(self.client.post(f"/teilnehmer/{self.ed}", data=daten).status_code, 302)
         ergebnis = db.get_ergebnis(self.conn, self.ed)
@@ -4584,9 +5404,10 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
         daten.update({"dq": "1", "suche_Flächensuche": "50", "anzeige_Flächensuche": "30"})
         seite = self.client.post(f"/teilnehmer/{self.ed}", data=daten).data.decode()
         self.assertIn("Disqualifiziert/Abbruch wurde inzwischen von jemand anderem geändert", seite)
-        self.assertIn("wurden nicht gespeichert, weil Sie „Disqualifiziert“ gewählt hatten", seite)
-        self.assertNotIn("weil der Start disqualifiziert ist", seite)
-        self.assertFalse(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"])
+        # Gespeichert würden die Punkte sofort als Teilbewertung zählen.
+        self.assertIn("wurden nicht gespeichert, weil im Formular „Disqualifiziert“ angehakt war", seite)
+        ergebnis = db.get_ergebnis(self.conn, self.ed)
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (0, None))
 
     def test_b2_ruecknahme_und_punkte_in_einem_schritt(self):
         db.setze_ergebnis_status(self.conn, self.ed, True, False)
@@ -4607,9 +5428,9 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
         # Unverändert speichern: kein Hinweis.
         self.assertEqual(self.client.post(f"/teilnehmer/{self.ed}", data=daten).status_code, 302)
         daten.update({"suche_Flächensuche": "45"})
-        seite = self.client.post(f"/teilnehmer/{self.ed}", data=daten).data.decode()
-        self.assertIn("wurden nicht gespeichert, weil ein Abbruch ohne Grund die Punkte sperrt", seite)
-        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 40)
+        self.assertEqual(self.client.post(f"/teilnehmer/{self.ed}", data=daten).status_code, 302)
+        ergebnis = db.get_ergebnis(self.conn, self.ed)
+        self.assertEqual((ergebnis["abbruch"], ergebnis["suche_flaechensuche"]), (1, 45))  # Marco 23.12.2026
 
     # --- B5: Teilbewertung im Dreikampf-Bogen ----------------------------------------------------
 
@@ -4733,6 +5554,19 @@ class TestCsrfSchutz(_AppWebTestBasis):
         # eigentlichen Angriff (unerwünschte SCHREIBENDE Aktionen) und würde nur ganz
         # normales Navigieren/Verlinken behindern.
         self.assertEqual(self.client.get("/").status_code, 200)
+
+
+class TestKennungDesHochladens(_AppWebTestBasis):
+    def test_steht_auf_keiner_seite(self):
+        """Sie ist nur für die Schnittstelle des Desktop-Programms da, die Administratoren vorbehalten ist."""
+        self.termine = [_termin_info(_TEST_SCHEMA, verein="Testverein", datum="2026-09-19", upload_kennung="0a" * 32),
+                        _termin_info("termin_9", verein="Zweitverein", datum="2026-09-20", upload_kennung="0a" * 32)]
+        self._anmelden()
+        for seite in ("/termin-waehlen", "/admin/termine"):
+            antwort = self.client.get(seite)
+            self.assertEqual(antwort.status_code, 200, seite)
+            self.assertIn("Testverein", antwort.get_data(as_text=True))
+            self.assertNotIn("0a" * 32, antwort.get_data(as_text=True))
 
 
 class TestApiDesktop(_AppWebTestBasis):
@@ -4876,6 +5710,28 @@ class TestApiDesktop(_AppWebTestBasis):
         )
         self.assertEqual(self.client.get("/api/termine", headers=self._kopf(fremd)).status_code, 401)
 
+    def test_version_ohne_anmeldung_und_ohne_datenbank(self):
+        self.conn.execute("DELETE FROM web_benutzer")  # auch vor der Ersteinrichtung
+        self.conn.commit()
+        with patch.object(app_web, "_postgres_verbindung", side_effect=AssertionError("ohne Datenbank")):
+            antwort = self.client.get("/api/version")
+        self.assertEqual((antwort.status_code, antwort.get_json()), (200, {"version": app_web.VERSION}))
+        self.assertNotIn("Set-Cookie", antwort.headers)
+
+    def test_neues_passwort_beendet_sitzung_und_token(self):
+        db.benutzer_anlegen(self.conn, "zweiter", "zweiterpasswort", ist_admin=True)
+        kopf, anderer = self._kopf(), self._kopf(self._login("zweiter", "zweiterpasswort").get_json()["token"])
+        konto = db.benutzer_stand(self.conn, self._API_ADMIN)
+        with self.client.session_transaction() as sitzung:
+            sitzung.update(benutzername=konto["benutzername"], ist_admin=True, konto_kennung=konto["kennung"])
+        self.assertEqual(self.client.get("/admin/benutzer").status_code, 200)
+        self.assertTrue(db.admin_passwort_setzen(self.conn, self._API_ADMIN, "ganz-neues-passwort"))
+        self.assertEqual(self.client.get("/admin/benutzer").status_code, 302)
+        self.assertEqual(self.client.get("/api/termine", headers=kopf).status_code, 401)
+        self.assertEqual(self.client.get("/api/termine", headers=anderer).status_code, 200)
+        self.assertEqual(self._login().status_code, 401)
+        self.assertEqual(self._login(passwort="ganz-neues-passwort").status_code, 200)
+
     def test_abgelaufenes_token_ergibt_401(self):
         kopf = self._kopf()
         with patch.object(app_web, "_API_TOKEN_GUELTIGKEIT_SEKUNDEN", -1):
@@ -4933,16 +5789,35 @@ class TestApiDesktop(_AppWebTestBasis):
 
     def test_termine_liste(self):
         self.termine = [
-            _termin_info("termin_1", verein="Verein A", ort="Ort A", datum="2026-09-19", anzahl_teilnehmer=4),
+            _termin_info("termin_1", verein="Verein A", ort="Ort A", datum="2026-09-19", anzahl_teilnehmer=4,
+                         upload_kennung="ab" * 32),
             _termin_info("termin_2"),
         ]
         antwort = self.client.get("/api/termine", headers=self._kopf())
         self.assertEqual(antwort.status_code, 200)
+        kennungen = [db.termin_kennung(t) for t in self.termine]
+        self.assertEqual(len(set(kennungen)), 2)
         self.assertEqual(antwort.get_json(), {"termine": [
             {"schema_name": "termin_1", "verein": "Verein A", "ort": "Ort A", "datum": "2026-09-19",
-             "anzahl_teilnehmer": 4},
-            {"schema_name": "termin_2", "verein": None, "ort": None, "datum": None, "anzahl_teilnehmer": 0},
+             "anzahl_teilnehmer": 4, "lesbar": True, "kennung": kennungen[0],
+             "veroeffentlicht": "2026-09-19T00:00:00+00:00", "upload_kennung": "ab" * 32},
+            {"schema_name": "termin_2", "verein": None, "ort": None, "datum": None, "anzahl_teilnehmer": 0, "lesbar": True,
+             "kennung": kennungen[1], "veroeffentlicht": "2026-09-19T00:00:00+00:00", "upload_kennung": None},
         ]})
+        self.termine = [_termin_info("termin_3", lesbar=False)]
+        eintrag, = self.client.get("/api/termine", headers=self._kopf()).get_json()["termine"]
+        self.assertEqual((eintrag["schema_name"], eintrag["lesbar"]), ("termin_3", False))
+
+    def test_ergebnisse_eines_nicht_lesbaren_termins(self):
+        self.termine = [_termin_info("termin_3", lesbar=False), _termin_info("termin_4")]
+        antwort = self.client.get("/api/termine/termin_3/ergebnisse", headers=self._kopf())
+        self.assertEqual(antwort.status_code, 409)
+        self.assertIn("nicht lesbar", antwort.get_json()["fehler"])
+        with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=RuntimeError("geheim")), \
+                self.assertLogs(app_web.app.logger, "ERROR"):
+            antwort = self.client.get("/api/termine/termin_4/ergebnisse", headers=self._kopf())
+        self.assertEqual((antwort.status_code, antwort.get_json()),
+                         (500, {"fehler": "Dieser Termin ließ sich auf dem Server nicht öffnen."}))
 
     def test_nicht_admin_token_gibt_es_nicht(self):
         # Ein Helfer bekommt gar kein Token (403 beim Login) - siehe oben; hier zusätzlich:
@@ -4965,18 +5840,34 @@ class TestApiDesktop(_AppWebTestBasis):
         antwort = self._veroeffentlichen(TestAppWeb._echte_sqlite_datei_mit_veranstaltung("Testverein", "2026-09-19"))
         self.assertEqual(antwort.status_code, 201)
         daten = antwort.get_json()
+        self.assertRegex(daten["termin"].pop("kennung"), "^[0-9a-f]{64}$")
+        self.assertTrue(daten["termin"].pop("veroeffentlicht"))
         self.assertEqual(daten["termin"], {
             "schema_name": _TEST_SCHEMA, "verein": "Testverein", "ort": None, "datum": None,
-            "anzahl_teilnehmer": 3,
+            "anzahl_teilnehmer": 3, "lesbar": True, "upload_kennung": None,  # ältere Desktop-Version: schickt keine mit
         })
         self.assertIsNone(daten["dublette_hinweis"])
         self.assertEqual(len(self.export_aufrufe), 1)
+
+    def test_veroeffentlichen_mit_kennung_des_hochladens(self):
+        def hochladen(kennung):
+            return self.client.post("/api/termine", headers=self._kopf(), content_type="multipart/form-data", data={
+                "sqlite_datei": TestAppWeb._echte_sqlite_datei_mit_veranstaltung("Testverein", "2026-09-19"),
+                "upload_kennung": kennung})
+
+        self.assertEqual(hochladen("0a" * 32).get_json()["termin"]["upload_kennung"], "0a" * 32)
+        self.export_aufrufe.clear()
+        for ungueltig in ("", "0a" * 31, "0A" * 32, "0a" * 32 + "\n", "x" * 64):
+            antwort = hochladen(ungueltig)
+            self.assertEqual((antwort.status_code, antwort.get_json()), (400, {"fehler": "Die Angabe upload_kennung ist ungültig."}))
+        self.assertEqual(self.export_aufrufe, [])
 
     def test_veroeffentlichen_meldet_dublette_ohne_zu_blockieren(self):
         self.termine = [_termin_info("termin_9", verein="Testverein", datum="2026-09-19")]
         antwort = self._veroeffentlichen(TestAppWeb._echte_sqlite_datei_mit_veranstaltung("Testverein", "2026-09-19"))
         self.assertEqual(antwort.status_code, 201)
-        self.assertIn("bereits einen veröffentlichten Termin", antwort.get_json()["dublette_hinweis"])
+        self.assertIn("ein weiterer Termin im Web", antwort.get_json()["dublette_hinweis"])
+        self.assertNotIn("löschen", antwort.get_json()["dublette_hinweis"])
         self.assertEqual(len(self.export_aufrufe), 1)
 
     def test_veroeffentlichen_loescht_die_temp_datei(self):
@@ -5025,7 +5916,7 @@ class TestApiDesktop(_AppWebTestBasis):
         self.assertIsNone(app_web.app.config.get("MAX_CONTENT_LENGTH"))
 
     def test_veroeffentlichen_serverfehler_ergibt_500_json_und_loescht_temp(self):
-        def kaputt(sqlite_conn, postgres_conn):
+        def kaputt(*_a):
             raise RuntimeError("interner Fehler mit Details")
 
         with patch_db("exportiere_termin_nach_postgres", kaputt), self.assertLogs(app_web.app.logger, "ERROR"):
@@ -5072,6 +5963,59 @@ class TestApiDesktop(_AppWebTestBasis):
         self.assertIsNone(teilnehmer["Muster"]["startnummer"])
         # Keine Kontaktdaten o. Ä. in der Antwort.
         self.assertNotIn("email", anna)
+
+    def test_pruefwert_steht_fuer_alles_was_geholt_wird(self):
+        """Jede Änderung, die der Import übernehmen würde, ändert den Prüfwert; ohne Änderung bleibt er gleich."""
+        self.termine = [_termin_info("termin_7")]
+        tid = db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname="Beispiel", vorname="Anna", rufname_hund="Rex", art="DK", stufe=1))
+        kopf = self._kopf()
+
+        def stand():
+            return self.client.get("/api/termine/termin_7/ergebnisse", headers=kopf).get_json()["pruefwert"]
+
+        # Dieselbe Kennung wie in der Terminliste: Darunter merkt sich die Termin-Datei, was sie gesehen hat.
+        self.assertEqual(self.client.get("/api/termine/termin_7/ergebnisse", headers=kopf).get_json()["kennung"],
+                         self.client.get("/api/termine", headers=kopf).get_json()["termine"][0]["kennung"])
+        werte = [stand()]
+        self.assertEqual(stand(), werte[0])
+        spalten = [s for s in db.get_ergebnis(self.conn, tid) if s != "teilnehmer_id"]
+        for spalte in spalten:
+            wert = {"abbruch_grund": "krankheit", "abbruch_grund_neu": "fehlverhalten", "dq_grund": "sozialvertraeglichkeit"}.get(
+                spalte, "x" if spalte.startswith("notiz") else 1)
+            self.conn.execute(f"UPDATE ergebnisse SET {spalte} = ? WHERE teilnehmer_id = ?", (wert, tid))
+            self.conn.commit()
+            werte.append(stand())
+            self.conn.execute(f"UPDATE ergebnisse SET {spalte} = ? WHERE teilnehmer_id = ?",
+                              (0 if spalte in ("disqualifiziert", "abbruch", "stechen_sieger") else None, tid))
+            self.conn.commit()
+        self.assertEqual(len(set(werte)), len(spalten) + 1)
+        self.assertEqual(stand(), werte[0])
+
+    def test_loeschen_nur_mit_pruefwert_und_nur_als_administrator(self):
+        self.termine = [_termin_info("termin_7"), _termin_info("termin_8", lesbar=False)]
+        pfad, kopf = "/api/termine/termin_7/loeschen", self._kopf()
+        self.assertEqual(self.client.post(pfad, json={"pruefwert": "x"}).status_code, 401)
+        self.client.post("/", data={"benutzername": self._API_ADMIN, "passwort": self._API_PASSWORT})
+        self.assertEqual(self.client.post(pfad, json={"pruefwert": "x"}).status_code, 401)  # Cookie zählt hier nie
+        konto = db.benutzer_stand(self.conn, "helfer")
+        helfer = self._kopf(app_web._api_token_erzeugen(konto))
+        self.assertEqual(self.client.post(pfad, json={"pruefwert": "x"}, headers=helfer).status_code, 403)
+        for koerper in ({}, {"pruefwert": None}, {"pruefwert": ""}, {"pruefwert": 1}, []):
+            self.assertEqual(self.client.post(pfad, json=koerper, headers=kopf).status_code, 400, koerper)
+        for schema in ("termin_9", "public", "termin_7; DROP SCHEMA public"):
+            self.assertEqual(self.client.post(f"/api/termine/{schema}/loeschen", json={"pruefwert": "x"},
+                                              headers=kopf).status_code, 404, schema)
+        self.assertEqual(self.client.post("/api/termine/termin_8/loeschen", json={"pruefwert": "x"}, headers=kopf).status_code, 409)
+        self.assertEqual(self.client.get(pfad, headers=kopf).status_code, 405)
+        for ausgang, status in (("geloescht", 200), ("weg", 404), ("geaendert", 409), ("belegt", 503)):
+            with patch.object(app_web.db, "loesche_termin_wenn_unveraendert", return_value=ausgang):
+                self.assertEqual(self.client.post(pfad, json={"pruefwert": "x"}, headers=kopf).status_code, status)
+        with patch.object(app_web.db, "loesche_termin_wenn_unveraendert", side_effect=RuntimeError("geheim")), \
+                self.assertLogs(app_web.app.logger, "ERROR"):
+            antwort = self.client.post(pfad, json={"pruefwert": "x"}, headers=kopf)
+        self.assertEqual(antwort.status_code, 500)
+        self.assertNotIn("geheim", antwort.get_json()["fehler"])
 
     def test_ergebnisse_fuer_unbekanntes_schema_ergibt_404(self):
         self.termine = [_termin_info("termin_7")]
@@ -5193,6 +6137,31 @@ class TestAppWebPostgres(unittest.TestCase):
         teilnehmer = db.list_teilnehmer(self.pg)[0]
         self.pg.commit()
         return teilnehmer
+
+    def test_api_holen_und_geprueft_loeschen(self):
+        """Beide Wege laufen nach der Kontoprüfung auf derselben Verbindung: fester Lesestand und Löschsperre müssen dort gehen."""
+        schema = self._veroeffentlichen(self._termin_datei("VereinA")).schema_name
+        db.admin_einrichten(self.pg, "apiadmin", "api_passwort_123")
+        self.pg.commit()
+        app_web._login_fehlversuche.clear()
+        client = FlaskClient(app_web.app, app_web.app.response_class)
+        token = client.post("/api/login", json={"benutzername": "apiadmin", "passwort": "api_passwort_123"}).get_json()["token"]
+        kopf, pfad = {"Authorization": f"Bearer {token}"}, f"/api/termine/{schema}"
+
+        def pruefwert():
+            antwort = client.get(f"{pfad}/ergebnisse", headers=kopf)
+            self.assertEqual(antwort.status_code, 200, antwort.data)
+            return antwort.get_json()["pruefwert"]
+
+        stand = pruefwert()
+        self.assertEqual(pruefwert(), stand)
+        teilnehmer = self._pg_teilnehmer(schema)
+        db.eintragen_ergebnis(self.pg, teilnehmer["id"], "Trümmerfeld", 40, 20)
+        self.pg.commit()
+        self.assertEqual(client.post(f"{pfad}/loeschen", json={"pruefwert": stand}, headers=kopf).status_code, 409)
+        antwort = client.post(f"{pfad}/loeschen", json={"pruefwert": pruefwert()}, headers=kopf)
+        self.assertEqual((antwort.status_code, antwort.get_json()), (200, {"geloescht": True}))
+        self.assertEqual(client.post(f"{pfad}/loeschen", json={"pruefwert": stand}, headers=kopf).status_code, 404)
 
     def test_ersteinrichtung_abmelden_und_erneut_anmelden(self):
         self._veroeffentlichen(self._termin_datei("VereinA"))
@@ -5424,17 +6393,21 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         html = antwort.data.decode()
         meldung = re.search(r'<div class="fehler" role="alert">(.*?)</div>', html, re.S).group(1)
         self.assertIn("Es wurde nichts gespeichert: 2 Zeilen mit Fehlern", meldung)
-        self.assertIn(f'<a href="#zeile-{self.ed}">Start-Nr. 5</a>', meldung)
+        self.assertIn(f'<a href="#feld-{self.ed}">Start-Nr. 5</a>', meldung)
         # ohne Startnummer: der Name, maskiert
-        self.assertIn(f'<a href="#zeile-{ohne_nr}">&lt;b&gt;Fett&lt;/b&gt;, Ida</a>', meldung)
+        self.assertIn(f'<a href="#feld-{ohne_nr}">&lt;b&gt;Fett&lt;/b&gt;, Ida</a>', meldung)
+        # Ziel ist das betroffene Feld: Suche (84 Punkte) bzw. die fehlende Anzeige
+        for feld, tid in ((f"suche_{self.F}_{self.ed}", self.ed), (f"anzeige_{self.B}_{ohne_nr}", ohne_nr)):
+            self.assertRegex(html, rf'<input[^>]*name="{feld}"[^>]*id="feld-{tid}" aria-invalid="true">')
+        self.assertEqual(html.count('aria-invalid="true"'), 2)
         self.assertNotIn("<b>Fett", html)
         self.assertIn(f'id="zeile-{self.ed}" class="zeile-fehler"', html)
         self.assertIn("Suchleistung Flächensuche: nur Werte von 0 bis 60 möglich.", html)
         self.assertIsNone(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"])
 
-    # --- W4: am Handy nur die Start-Nr. in der festen Spalte --------------------------------------
+    # --- W4: am Handy Start-Nr. und gekürzter Name in der festen Spalte ---------------------------
 
-    def test_w4_feste_spalte_am_handy_nur_start_nr(self):
+    def test_w4_feste_spalte_am_handy_start_nr_und_gekuerzter_name(self):
         ohne_nr = self._teilnehmer("Ohne", "Nummer", "Kim", "ED", 1, None, self.B)
         self._anmelden()
         html = self._html("/ergebnisse")
@@ -5443,7 +6416,7 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         self.assertRegex(html, r'<span class="startnummer">–</span>Ohne, Nummer<br>')
         stil = re.search(r"@media \(max-width: 700px\) \{(.*?)\n  \}", html, re.S).group(1)
         self.assertIn(".name-teil", stil)
-        self.assertNotIn("display: none", re.search(r"\.name-teil \{[^}]*\}", stil).group(0))  # Zeilenkopf bleibt lesbar
+        self.assertIn("text-overflow: ellipsis", re.search(r"\.name-teil \{[^}]*\}", stil).group(0))
         self.assertIn(f'id="zeile-{ohne_nr}"', html)
 
     # --- W8: Dreikampf-Bogen mit den anderen Disziplinen, „Danach:“ mit Kennzeichnung --------------
@@ -5477,14 +6450,37 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
 
     def test_w8_danach_kennzeichnet_bewertete_starts(self):
         self._anmelden()
-        html = _leerraum_einfach(self._html(self._bogen_pfad(self.ed, self.F)))
-        self.assertIn("Danach: Start-Nr. 18, Probe, Paul (Bello)</p>", html)  # noch offen
+
+        def hinweis(teilnehmer_id):  # ohne die <span>, die den Namen am Handy kürzen
+            html = _leerraum_einfach(self._html(self._bogen_pfad(teilnehmer_id, self.F)))
+            return re.sub(r"<[^>]*>", "", re.search(r'id="naechster-hinweis">(.*?)</p>', html).group(1))
+
+        self.assertEqual(hinweis(self.ed), "Danach: Start-Nr. 18, Probe, Paul (Bello)")  # noch offen
         db.eintragen_ergebnis(self.conn, self.dk, self.F, 40, 30)
-        html = _leerraum_einfach(self._html(self._bogen_pfad(self.ed, self.F)))
-        self.assertIn("Danach: Start-Nr. 18, Probe, Paul (Bello) – bereits bewertet</p>", html)
+        # Der Dreikampf ist damit erst teilweise bewertet, deshalb nicht „bereits bewertet“ (25.12.2026).
+        self.assertEqual(hinweis(self.ed), f"Danach: Start-Nr. 18, Probe, Paul (Bello) – {self.F} schon eingetragen")
         db.setze_ergebnis_status(self.conn, self.ed3, True, False)
-        html = _leerraum_einfach(self._html(self._bogen_pfad(self.dk, self.F)))
-        self.assertIn("Danach: Start-Nr. 25, Rotdorn, Falk (Nika) – disqualifiziert</p>", html)
+        self.assertEqual(hinweis(self.dk), "Danach: Start-Nr. 25, Rotdorn, Falk (Nika) – disqualifiziert")
+
+    def test_tabelle_status_in_den_worten_der_desktop_version(self):
+        dk = {"art": "DK", "disziplin": None}
+        s, a = db.DISZIPLIN_SPALTEN[self.T]
+        voll = {spalte: 10 for spalten in db.DISZIPLIN_SPALTEN.values() for spalte in spalten}
+        self.assertEqual(app_web._tabellen_stand(dk, {}), "offen")
+        self.assertEqual(app_web._tabellen_stand(dk, {s: 0, a: 0}), "4 Felder fehlen")  # 0 ist ein Wert
+        self.assertEqual(app_web._tabellen_stand(dk, {**voll, s: None}), "1 Feld fehlt")
+        self.assertEqual(app_web._tabellen_stand(dk, voll), "gespeichert")
+        self.assertEqual(app_web._tabellen_stand({"art": "ED", "disziplin": self.T}, {s: 40, a: 30}), "gespeichert")
+        self.assertEqual(app_web._tabellen_stand(dk, {s: 40, "disqualifiziert": 1}), "disqualifiziert")
+        self.assertEqual(app_web._tabellen_stand(dk, {s: 40, a: 1, "abbruch": 1, "abbruch_grund": "krankheit"}),
+                         "Abbruch: " + db.abbruch_statustext("krankheit"))
+        # Farbe wie am PC (desktop_ergebnis_zellen._status_malen): „n Felder fehlen“ im selben neutralen Schild wie „offen“.
+        with app_web.app.test_request_context():
+            schild = app_web.app.jinja_env.get_template("_bausteine.html").module.tabellen_status
+            for text, art in (("offen", "offen"), ("1 Feld fehlt", "offen"), ("4 Felder fehlen", "offen"), ("gespeichert", "fertig"),
+                              ("Trümmerfeld gespeichert", "fertig"), ("Trümmerfeld noch offen", "offen"),
+                              ("disqualifiziert", "dq"), ("Abbruch: Krankheit", "abbruch")):
+                self.assertIn(f'<span class="status status-{art}">', schild(text), text)
 
     # --- W13/W14: Herkunft einer übertragenen DQ, Start-Nr. als Link --------------------------------
 
@@ -5493,13 +6489,13 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         self.assertTrue(db.get_ergebnis(self.conn, self.zweit)["disqualifiziert"])
         self._anmelden()
         html = _leerraum_einfach(self._html(self._bogen_pfad(self.zweit, self.T)))
-        self.assertIn(f'Gleicher Hund auch disqualifiziert in <a href="/bewertungsbogen/{self.ed}/{quote(self.F)}">'
+        self.assertIn(f'Diese Disqualifikation gilt auch für <a href="/bewertungsbogen/{self.ed}/{quote(self.F)}">'
                       "Start-Nr. 5</a>.", html)
         html = _leerraum_einfach(self._html(self._bogen_pfad(self.ed, self.F)))
         self.assertIn(f'<a href="/bewertungsbogen/{self.zweit}/{quote(self.T)}">Start-Nr. 37</a>', html)
         db.setze_ergebnis_status(self.conn, self.zweit, False, False)
-        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.ed, self.F)))
-        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.ed3, self.F)))
+        self.assertNotIn("Diese Disqualifikation gilt auch für", self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertNotIn("Diese Disqualifikation gilt auch für", self._html(self._bogen_pfad(self.ed3, self.F)))
 
     def test_w13_hinweis_nur_nach_der_neuen_po(self):
         # Marco 16.12.2026: nach der alten PO wird nichts übertragen - zwei getrennt disqualifizierte
@@ -5508,33 +6504,16 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         db.setze_ergebnis_status(self.conn, self.ed, True, False)
         db.setze_ergebnis_status(self.conn, self.zweit, True, False)
         self._anmelden()
-        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.ed, self.F)))
-        self.assertNotIn("Gleicher Hund auch disqualifiziert", self._html(self._bogen_pfad(self.zweit, self.T)))
+        self.assertNotIn("Diese Disqualifikation gilt auch für", self._html(self._bogen_pfad(self.ed, self.F)))
+        self.assertNotIn("Diese Disqualifikation gilt auch für", self._html(self._bogen_pfad(self.zweit, self.T)))
 
-    def test_w14_ruecknahme_meldung_verlinkt_den_weiteren_start(self):
-        db.setze_ergebnis_status(self.conn, self.ed, True, False)
+    def test_w13_unsportliches_verhalten_nennt_den_zweiten_hund(self):
+        bea = self._teilnehmer("Muster", "Anna", "Bea", "ED", 1, 38, self.T)
+        db.setze_ergebnis_status(self.conn, self.ed, True, False, dq_grund="fehlverhalten_hf")
         self._anmelden()
-        daten = self._formular(self._bogen_pfad(self.ed, self.F))
-        del daten[f"dq_{self.ed}"]
-        daten["weiter"] = "bogen"
-        seite = self._seite_nach(self.client.post(self._bogen_pfad(self.ed, self.F), data=daten))
-        self.assertIn("Nach der Rücknahme bleiben weitere Starts desselben Hundes disqualifiziert", seite)
-        self.assertIn(f'(<a href="/bewertungsbogen/{self.zweit}/{quote(self.T)}">Start-Nr. 37</a>, Rex)', seite)
-
-    def test_w14_ohne_link_bei_zurueckgezogenem_start_und_maskiert(self):
-        boese = self._teilnehmer("Muster", "Anna", "<i>Rex</i>", "ED", 1, 7, self.F)
-        boese2 = self._teilnehmer("Muster", "Anna", "<i>Rex</i>", "ED", 1, 8, self.T)
-        db.setze_keine_teilnahme(self.conn, boese2, True)
-        db.setze_ergebnis_status(self.conn, boese, True, False)
-        self.assertTrue(db.get_ergebnis(self.conn, boese2)["disqualifiziert"])
-        self._anmelden()
-        daten = self._formular(self._bogen_pfad(boese, self.F))
-        del daten[f"dq_{boese}"]
-        daten["weiter"] = "bogen"
-        seite = self._seite_nach(self.client.post(self._bogen_pfad(boese, self.F), data=daten))
-        self.assertIn("(Start-Nr. 8, &lt;i&gt;Rex&lt;/i&gt;, keine Teilnahme)", seite)
-        self.assertNotIn(f"/bewertungsbogen/{boese2}/", seite)
-        self.assertNotIn("<i>Rex", seite)
+        html = _leerraum_einfach(self._html(self._bogen_pfad(bea, self.T)))
+        self.assertIn("Diese Disqualifikation gilt auch für", html)
+        self.assertIn(f'<a href="/bewertungsbogen/{self.ed}/{quote(self.F)}">Start-Nr. 5</a>', html)
 
     # --- W18/W19/W20/W22: Teilnehmerliste ------------------------------------------------------------
 
@@ -5565,7 +6544,7 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         self.assertNotIn("Probe, Paul", self._html("/teilnehmer?offen=1&q=rex"))
         # Ein Abbruch zählt weder als bewertet noch als offen.
         db.setze_ergebnis_status(self.conn, self.zweit, False, True, abbruch_grund="krankheit")
-        self.assertIn("1 von 4 bewertet, 1 offen", self._html("/teilnehmer"))
+        self.assertIn("1 von 4 bewertet, 1 offen, 1 Abbruch, 1 disqualifiziert", self._html("/teilnehmer"))
 
     def test_w20_status_zeigt_summe_und_teilbewertung(self):
         db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 30)
@@ -5581,11 +6560,10 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         db.setze_ergebnis_status(self.conn, self.ed3, True, False)
         self._anmelden()
         html = self._html("/teilnehmer")
-        self.assertIn('<td class="status-zelle">', html)
-        stil = re.search(r"@media \(max-width: 700px\) \{([^}]*\{[^}]*\}[^}]*)\}", html, re.S)
-        self.assertIsNotNone(stil)
-        self.assertIn(".teilnehmer-zeile td", stil.group(1))
-        self.assertIn("display: block", stil.group(1))
+        self.assertIn('<span class="status-zelle"><span class="status status-dq">', html)
+        # am Handy und Tablet unter dem Namen, erst ab 1200 px in einer eigenen Spalte daneben
+        self.assertIn(".teilnehmer-zeile { display: block;", html)  # läuft mit Hund und Prüfung unter dem Namen
+        self.assertIn(".status-zelle { grid-column: 3; }", html)
 
     # --- Kleinigkeiten ---------------------------------------------------------------------------------
 
@@ -5605,8 +6583,7 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
 
     def test_w11_dq_ruecknahme_und_punkte_in_einem_schritt(self):
         db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 20)
-        db.setze_ergebnis_status(self.conn, self.ed, True, False)
-        db.setze_ergebnis_status(self.conn, self.zweit, False, False)
+        db.setze_ergebnis_status(self.conn, self.ed, True, False, weitergeben=False)  # nur dieser Start
         self._anmelden()
         html = self._html(self._bogen_pfad(self.ed, self.F))
         self.assertNotRegex(html, r'<input[^>]*class="punktefeld"[^>]*readonly')
@@ -5620,26 +6597,22 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         ergebnis = db.get_ergebnis(self.conn, self.ed)
         self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (0, 55))
 
-    def test_w11_punkte_bei_gesetztem_haekchen_nicht_still_verworfen(self):
+    def test_w11_punkte_bei_gesetztem_haekchen_werden_gespeichert(self):
         db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 20)
         self._anmelden()
         daten = self._formular(self._bogen_pfad(self.ed, self.F))
         daten[f"dq_{self.ed}"] = "1"
         daten[f"suche_{self.F}_{self.ed}"] = "45"
+        db.delete_teilnehmer(self.conn, self.zweit)  # kein weiterer Start: keine Rückfrage zur Disqualifikation
         antwort = self.client.post(self._bogen_pfad(self.ed, self.F), data=daten)
-        self.assertEqual(antwort.status_code, 200)
-        html = antwort.data.decode()
-        self.assertIn("Die eingetragenen Punkte (Flächensuche) wurden nicht gespeichert, weil der Start "
-                      "disqualifiziert ist", html)
+        self.assertEqual(antwort.status_code, 302)
         ergebnis = db.get_ergebnis(self.conn, self.ed)
-        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (1, 40))
-        # Die Eingabe bleibt stehen, damit sie nach dem Entfernen des Häkchens nicht neu getippt werden muss.
-        self.assertEqual(_FormularLeser_daten(html)[f"suche_{self.F}_{self.ed}"], "45")
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"]), (1, 45))
 
-    def test_w11_stehengebliebene_punkte_ueberschreiben_keine_fremde_eingabe(self):
+    def test_w11_punkte_mit_dq_ueberschreiben_keine_fremde_eingabe(self):
         # Verifikation W11: A lädt den Bogen leer, B speichert inzwischen 50/30, A hakt DQ an und tippt
-        # 40/20 (nicht gespeichert), nimmt das Häkchen heraus und speichert erneut - das darf B's
-        # Punkte nicht still überschreiben, sondern muss einen Konflikt melden.
+        # 40/20 - das darf B's Punkte nicht still überschreiben, sondern muss einen Konflikt melden. A's
+        # Eingabe bleibt im Feld (Marco 25.12.2026); erst das erneute Speichern ersetzt den genannten Stand.
         self._anmelden()
         pfad = self._bogen_pfad(self.ed3, self.F)
         daten = self._formular(pfad)
@@ -5649,15 +6622,17 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         daten["weiter"] = "bogen"
         erste = self.client.post(pfad, data=daten)
         self.assertEqual(erste.status_code, 200)
+        self.assertIn("(aktuell Suche/Anzeige: 50/30) - deine Eingabe 40/20 wurde nicht gespeichert", erste.data.decode())
         daten2 = _FormularLeser_daten(erste.data.decode())
         self.assertEqual((daten2[f"suche_{self.F}_{self.ed3}"], daten2[f"anzeige_{self.F}_{self.ed3}"]), ("40", "20"))
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed3)["suche_flaechensuche"], 50)
         daten2.pop(f"dq_{self.ed3}", None)
         daten2["weiter"] = "bogen"
         zweite = self.client.post(pfad, data=daten2)
-        self.assertEqual(zweite.status_code, 200)
+        self.assertEqual(zweite.status_code, 302)
         ergebnis = db.get_ergebnis(self.conn, self.ed3)
-        self.assertEqual((ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]), (50, 30))
-        self.assertIn("inzwischen", zweite.data.decode())
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["suche_flaechensuche"], ergebnis["anzeige_flaechensuche"]),
+                         (0, 40, 20))
 
     def test_w12_dq_gesamtpunkte_werden_nicht_gewertet(self):
         db.eintragen_ergebnis(self.conn, self.ed3, self.F, 50, 32)
@@ -5676,15 +6651,40 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         daten[f"suche_{self.F}_{self.ed}"], daten[f"anzeige_{self.F}_{self.ed}"] = "55", "37"
         html = self.client.post(self._bogen_pfad(self.ed, self.F), data=daten).data.decode()
         self.assertIn("Flächensuche wurde inzwischen von jemand anderem geändert (aktuell Suche/Anzeige: 52/34) - "
-                      "Ihre Eingabe 55/37 wurde nicht gespeichert. Zuletzt geändert: helfer, gerade eben.", html)
+                      "deine Eingabe 55/37 wurde nicht gespeichert. Zuletzt geändert: helfer, gerade eben.", html)
         # Wer es war, sehen wie in der Tabelle (B6) nur Administratoren; die Zeit sehen alle.
         db.benutzer_anlegen(self.conn, "richter", "richterpasswort")
         self.client.post("/logout")
         self.client.post("/", data={"benutzername": "richter", "passwort": "richterpasswort"}, follow_redirects=True)
         del daten["csrf_token"]  # neue Sitzung, der Test-Client setzt das passende Token
         html = self.client.post(self._bogen_pfad(self.ed, self.F), data=daten).data.decode()
-        self.assertIn("Ihre Eingabe 55/37 wurde nicht gespeichert. Zuletzt geändert: gerade eben.", html)
+        self.assertIn("deine Eingabe 55/37 wurde nicht gespeichert. Zuletzt geändert: gerade eben.", html)
         self.assertNotIn("helfer", html)
+
+    def test_bogen_zeigt_den_stand_dieser_disziplin(self):
+        """Unter „Gespeicherter Stand“ steht der Stand der Disziplin des Bogens, nicht der des ganzen Starts."""
+        dk = db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname="Testuser1", vorname="Kim", rufname_hund="Rex", art="DK", stufe=1, startnummer=77))
+        self._anmelden()
+
+        def stand(tid, disziplin):
+            karte = self._html(self._bogen_pfad(tid, disziplin)).split("Gespeicherter Stand</h2>")[1].split("</div>")[0]
+            text = " ".join(re.sub(r"<svg.*?</svg>|<[^>]+>", " ", karte, flags=re.S).split())
+            return re.search(r"Status: (.*?)(?= Die Wertnote| Wertnote| Teilbewertung|$)", text).group(1)
+
+        T, F, B = db.ALLE_DISZIPLINEN
+        self.assertEqual(stand(dk, T), f"{T} noch offen 0 von 3 Disziplinen")
+        db.eintragen_ergebnis(self.conn, dk, T, 50, 30)
+        self.assertEqual(stand(dk, T), f"{T} gespeichert 1 von 3 Disziplinen")
+        self.assertEqual(stand(dk, F), f"{F} noch offen 1 von 3 Disziplinen")
+        self.conn.execute("UPDATE ergebnisse SET suche_behaeltnis = 40 WHERE teilnehmer_id = ?", (dk,))
+        self.conn.commit()
+        self.assertEqual(stand(dk, B), f"{B}: 1 Feld fehlt 1 von 3 Disziplinen")
+        self.assertEqual(stand(self.ed, self.F), f"{self.F} noch offen")  # Einzelstarter ohne Zählung
+        db.setze_ergebnis_status(self.conn, dk, True, False, dq_grund="fehlverhalten_hf")
+        self.assertRegex(stand(dk, F), r"^disqualifiziert \([^)]+\)$")
+        db.setze_ergebnis_status(self.conn, dk, False, True, abbruch_grund="krankheit")
+        self.assertRegex(stand(dk, F), "^Abbruch: ")
 
     def test_w17_w21_bestaetigung_mit_start_nr_gesamt_und_status(self):
         self._anmelden()
@@ -5700,22 +6700,31 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         seite = self._seite_nach(self.client.post(f"/teilnehmer/{self.ed3}", data=daten))
         self.assertIn('role="status">Gespeichert: Start-Nr. 25, Rotdorn, Falk.', seite)
 
-    def test_w23_abmelde_bestaetigung_und_anrede_sie(self):
+    def test_w23_abmelde_bestaetigung_und_anrede_du(self):
         self._anmelden()
         seite = self._seite_nach(self.client.post("/logout"))
-        self.assertIn("Sie sind abgemeldet.", seite)
-        self.assertIn("Bitte mit Ihrem Benutzernamen", seite)
-        self.assertNotIn("Sie sind abgemeldet.", self._html("/"))
-        self.assertNotIn("Sie sind abgemeldet.", self._html("/?abgemeldet=<b>"))
+        self.assertIn("Du bist abgemeldet.", seite)
+        self.assertIn("Bitte mit deinem Benutzernamen", seite)
+        self.assertNotIn("Du bist abgemeldet.", self._html("/"))
+        self.assertNotIn("Du bist abgemeldet.", self._html("/?abgemeldet=<b>"))
 
-    def test_anrede_ueberall_sie(self):
-        """W23: keine Du-Anrede in den Texten der Weboberfläche."""
-        ordner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-        muster = re.compile(r"\b(du|dein|deine|deinem|deinen|deiner|dich|dir)\b", re.I)
-        for name in sorted(os.listdir(ordner)):
-            with open(os.path.join(ordner, name), encoding="utf-8") as datei:
-                text = re.sub(r"\{#.*?#\}", "", datei.read(), flags=re.S)  # Kommentare zählen nicht
-            self.assertIsNone(muster.search(text), name)
+    def test_anrede_in_vorlagen_und_meldungen_du(self):
+        """Marco 25.12.2026: „du“ statt „Sie“ (vorher W23: „Sie“). Hier alle Texte in Vorlagen und Programm, auch
+        solche, die auf keiner Testseite vorkommen; die fertigen Seiten prüft test_web_oberflaeche."""
+        wurzel = os.path.dirname(os.path.abspath(__file__))
+        muster = re.compile(r"\b(Sie|Ihr|Ihre|Ihrem|Ihren|Ihrer|Ihres|Ihnen)\b")
+        for name in sorted(os.listdir(os.path.join(wurzel, "templates"))):
+            with open(os.path.join(wurzel, "templates", name), encoding="utf-8") as datei:
+                text = re.sub(r"\{#.*?#\}|/\*.*?\*/", "", datei.read(), flags=re.S)  # Kommentare zählen nicht
+            self.assertIsNone(muster.search(" ".join(text.split())), name)
+        for name in ("app_web.py", "db_web.py", "web_sync.py"):
+            with open(os.path.join(wurzel, name), encoding="utf-8") as datei:
+                baum = ast.parse(datei.read())
+            ohne = {id(k.body[0].value) for k in ast.walk(baum)  # Docstrings zählen nicht
+                    if isinstance(k, (ast.Module, ast.FunctionDef, ast.ClassDef)) and k.body and isinstance(k.body[0], ast.Expr)}
+            for k in ast.walk(baum):
+                if isinstance(k, ast.Constant) and isinstance(k.value, str) and id(k) not in ohne:
+                    self.assertIsNone(muster.search(k.value), f"{name}:{k.lineno}: {k.value}")
 
     def test_w24_mindestlaenge_am_passwortfeld(self):
         self._anmelden()
@@ -5731,9 +6740,2251 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         self.assertNotIn("Es ist nur ein Termin veröffentlicht.", self._html("/teilnehmer?termin=<x>"))
 
 
+class TestEinzelseiteKonflikt(_AppWebTestBasis):
+    """C7 (Marco 24.12.2026): Die Einzelseite meldet fremde Änderungen wie Tabelle und Bogen, statt sie zu
+    überschreiben. Die eigenen Eingaben bleiben stehen, ein erneutes Speichern ersetzt den genannten Stand."""
+
+    T, F, B = db.ALLE_DISZIPLINEN
+    OFFEN = "Deine nicht gespeicherten Eingaben stehen noch im Formular."
+
+    def setUp(self):
+        super().setUp()
+        self.dk = db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname="Probe", vorname="Paul", rufname_hund="Bello", art="DK", stufe=2, startnummer=7))
+        self.pfad = f"/teilnehmer/{self.dk}"
+        self._anmelden()
+
+    def _formular(self) -> dict:
+        antwort = self.client.get(self.pfad)
+        self.assertEqual(antwort.status_code, 200)
+        return _FormularLeser_daten(antwort.data.decode())
+
+    def _konflikt(self, daten) -> tuple[str, dict]:
+        antwort = self.client.post(self.pfad, data=daten)
+        self.assertEqual(antwort.status_code, 200)
+        html = antwort.data.decode()
+        return html, _FormularLeser_daten(html)
+
+    def _punkte(self, disziplin):
+        ergebnis = db.get_ergebnis(self.conn, self.dk) or {}
+        return tuple(ergebnis.get(s) for s in db.DISZIPLIN_SPALTEN[disziplin])
+
+    def _eintragen(self, daten, disziplin, suche, anzeige):
+        daten.update({f"suche_{disziplin}": suche, f"anzeige_{disziplin}": anzeige})
+
+    def _felder(self, daten, disziplin, art=""):
+        return daten[f"{art}suche_{disziplin}"], daten[f"{art}anzeige_{disziplin}"]
+
+    def test_fremde_punkte_werden_gemeldet_und_erst_bewusst_ersetzt(self):
+        daten = self._formular()
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 33, 32)  # jemand anderes: Konflikt
+        db.eintragen_ergebnis(self.conn, self.dk, self.B, 22, 21)  # hier nicht angefasst: kein Konflikt
+        self._eintragen(daten, self.T, "50", "30")
+        self._eintragen(daten, self.F, "40", "20")
+        daten["bogen"] = self.F  # auch „Bewertungsbogen … öffnen“ speichert zuerst
+        html, neu = self._konflikt(daten)
+        self.assertIn("Flächensuche wurde inzwischen von jemand anderem geändert (aktuell Suche/Anzeige: 33/32) - "
+                      "deine Eingabe 40/20 wurde nicht gespeichert.", html)
+        self.assertEqual(html.count("wurde inzwischen von jemand anderem"), 1)
+        self.assertIn(self.OFFEN, html)
+        self.assertIn("Die übrigen Eingaben wurden gespeichert.", html)
+        self.assertEqual([self._punkte(d) for d in (self.T, self.F, self.B)], [(50, 30), (33, 32), (22, 21)])
+        self.assertEqual([self._felder(neu, d) for d in (self.T, self.F, self.B)],
+                         [("50", "30"), ("40", "20"), ("22", "21")])
+        self.assertEqual(neu[f"gezeigt_{self.F}"], "33,32")
+        # Bewusst noch einmal gespeichert: Die eigene Eingabe ersetzt den genannten Stand.
+        self.assertEqual(self.client.post(self.pfad, data=neu).status_code, 302)
+        self.assertEqual([self._punkte(d) for d in (self.T, self.F, self.B)], [(50, 30), (40, 20), (22, 21)])
+
+    def test_erneute_fremde_aenderung_ist_wieder_ein_konflikt(self):
+        daten = self._formular()
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 33, 32)
+        self._eintragen(daten, self.F, "40", "20")
+        _html, neu = self._konflikt(daten)
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 11, 12)
+        html, _neu = self._konflikt(neu)
+        self.assertIn("(aktuell Suche/Anzeige: 11/12) - deine Eingabe 40/20", html)
+        self.assertEqual(self._punkte(self.F), (11, 12))
+
+    def test_fremd_geloeschte_punkte_sind_ein_konflikt(self):
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 33, 32)
+        daten = self._formular()
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, None, None)
+        self._eintragen(daten, self.F, "40", "20")
+        html, _neu = self._konflikt(daten)
+        self.assertIn("(aktuell Suche/Anzeige: –/–)", html)
+        self.assertEqual(self._punkte(self.F), (None, None))
+
+    def test_gleiche_oder_unveraenderte_eingabe_ist_kein_konflikt(self):
+        daten = self._formular()
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 40, 20)
+        db.eintragen_ergebnis(self.conn, self.dk, self.T, 10, 10)
+        db.setze_ergebnis_status(self.conn, self.dk, False, True, abbruch_grund="krankheit")
+        self._eintragen(daten, self.F, "40", "20")
+        antwort = self.client.post(self.pfad, data=daten)
+        self.assertEqual(antwort.status_code, 302)
+        self.assertIn("aenderung=0", antwort.headers["Location"])
+        self.assertEqual((self._punkte(self.T), db.abbruch_code(db.get_ergebnis(self.conn, self.dk))),
+                         ((10, 10), "krankheit"))
+
+    def test_fremde_dq_bleibt_angehakt_und_punkte_bleiben_stehen(self):
+        """Fremde Disqualifikation samt Punkten: Beides wird genannt. Das nächste Speichern trägt nur die Punkte ein,
+        es nimmt die Disqualifikation nicht nebenbei zurück."""
+        daten = self._formular()
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 33, 32)
+        db.setze_ergebnis_status(self.conn, self.dk, True, False)
+        self._eintragen(daten, self.F, "40", "20")
+        daten["abbruch"] = "krankheit"
+        html, neu = self._konflikt(daten)
+        self.assertIn("Dieser Start wurde inzwischen von jemand anderem geändert (aktuell: disqualifiziert)", html)
+        self.assertIn("(aktuell Suche/Anzeige: 33/32) - deine Eingabe 40/20", html)
+        self.assertEqual((neu.get("dq"), neu["abbruch"], neu["geladen_status"]), ("1", "", "1|"))
+        self.assertEqual(self._felder(neu, self.F), ("40", "20"))
+        self.assertNotIn("pointer-events: none", html)  # nicht gespeicherte Punkte lassen sich berichtigen
+        self.assertEqual(self._punkte(self.F), (33, 32))
+        self.assertEqual(self.client.post(self.pfad, data=neu).status_code, 302)
+        self.assertEqual((self._punkte(self.F), db.get_ergebnis(self.conn, self.dk)["disqualifiziert"]), ((40, 20), 1))
+
+    def test_eigener_status_bleibt_nach_einem_konflikt_stehen(self):
+        daten = self._formular()
+        db.setze_ergebnis_status(self.conn, self.dk, False, True, abbruch_grund="krankheit")
+        daten.update({"dq": "1", "dq_grund": "fehlverhalten_hf"})
+        self._eintragen(daten, self.F, "40", "20")
+        html, neu = self._konflikt(daten)
+        self.assertIn("Disqualifiziert/Abbruch wurde inzwischen von jemand anderem geändert (aktuell: Abbruch: ", html)
+        self.assertIn(self.OFFEN, html)
+        self.assertEqual((neu.get("dq"), neu["dq_grund"], neu["gezeigt_status"]), ("1", "fehlverhalten_hf", "0|krankheit"))
+        self.assertEqual(self._punkte(self.F), (None, None))
+        self.assertFalse(db.get_ergebnis(self.conn, self.dk)["disqualifiziert"])
+        self.assertEqual(self.client.post(self.pfad, data=neu).status_code, 302)
+        ergebnis = db.get_ergebnis(self.conn, self.dk)
+        self.assertEqual((ergebnis["disqualifiziert"], ergebnis["dq_grund"], self._punkte(self.F)),
+                         (1, "fehlverhalten_hf", (40, 20)))
+
+    def test_nur_ein_status_konflikt_laesst_die_punktefelder_gesperrt(self):
+        daten = self._formular()
+        db.setze_ergebnis_status(self.conn, self.dk, True, False)
+        daten["abbruch"] = "krankheit"
+        html, neu = self._konflikt(daten)
+        self.assertNotIn(self.OFFEN, html)  # die fremde Disqualifikation steht da, nichts Eigenes ist offen
+        self.assertEqual(neu.get("dq"), "1")
+        self.assertIn("pointer-events: none", html)
+        self.assertIn("Deine Wahl „Abbruch: ", html)
+
+    WEG = " steht nicht mehr im Formular, weil dort die gespeicherte Disqualifikation angehakt bleibt."
+
+    def test_weggefallene_statuswahl_wird_genannt(self):
+        krank = f"Deine Wahl „Abbruch: {db.abbruch_statustext('krankheit')}“"
+        zurueck, ab_zurueck = "Deine Rücknahme der Disqualifikation", "Deine Rücknahme des Abbruchs"
+        # (geladen, eigene Wahl, inzwischen gespeichert) je als (dq, dq_grund, abbruch)
+        for geladen, eigene, fremd, text in (
+                ((0, "", ""), (0, "", "krankheit"), (1, "", ""), krank),
+                ((1, "", ""), (0, "", ""), (1, "fehlverhalten_hf", ""), zurueck),
+                ((0, "", "krankheit"), (0, "", ""), (1, "", "krankheit"), ab_zurueck),
+                ((0, "", ""), (0, "", "krankheit"), (1, "", "krankheit"), None)):  # die Wahl steht noch da
+            with self.subTest(geladen=geladen, eigene=eigene, fremd=fremd):
+                def setzen(stand):
+                    db.setze_ergebnis_status(self.conn, self.dk, bool(stand[0]), bool(stand[2]),
+                                             abbruch_grund=stand[2] or None, dq_grund=stand[1] or None)
+                setzen(geladen)
+                db.eintragen_ergebnis(self.conn, self.dk, self.F, None, None)
+                daten = self._formular()
+                setzen(fremd)
+                daten.pop("dq", None)
+                daten.update({"dq_grund": eigene[1], "abbruch": eigene[2]})
+                self._eintragen(daten, self.F, "40", "20")
+                html, neu = self._konflikt(daten)
+                self.assertEqual((neu.get("dq"), neu["abbruch"], self._felder(neu, self.F)),
+                                 ("1", fremd[2], ("40", "20")))
+                if text:
+                    self.assertIn(text + self.WEG, html)
+                    self.assertNotIn(self.OFFEN, html)
+                    # War der Start schon beim Laden disqualifiziert, sind die Punkte gespeichert: nichts mehr offen.
+                    self.assertEqual("Deine übrigen nicht gespeicherten Eingaben stehen noch im Formular." in html,
+                                     not geladen[0])
+                else:
+                    self.assertNotIn(self.WEG, html)
+                    self.assertIn(self.OFFEN, html)
+
+    def test_zurueckgenommene_fremde_dq_wird_nicht_als_eigene_wahl_genannt(self):
+        daten = self._formular()
+        db.setze_ergebnis_status(self.conn, self.dk, True, False)
+        self._eintragen(daten, self.F, "40", "20")
+        _html, neu = self._konflikt(daten)
+        self.assertEqual(neu.get("dq"), "1")
+        db.setze_ergebnis_status(self.conn, self.dk, False, False)
+        html, _neu = self._konflikt(neu)
+        self.assertNotIn("„Disqualifiziert“ gewählt", html)
+        self.assertIn("Die eingetragenen Punkte (Flächensuche) wurden nicht gespeichert, weil im Formular "
+                      "„Disqualifiziert“ angehakt war.", html)
+        self.assertEqual(self._punkte(self.F), (None, None))
+
+    def test_abbruch_ohne_grund_nach_konflikt_verlangt_einen_grund(self):
+        db.setze_ergebnis_status(self.conn, self.dk, False, True)  # Altdaten
+        daten = self._formular()
+        db.setze_ergebnis_status(self.conn, self.dk, False, True, abbruch_grund="krankheit")
+        daten["dq"] = "1"
+        html, neu = self._konflikt(daten)
+        self.assertEqual(neu["abbruch"], "ohne_grund")
+        self.assertIn("Wähle beim Abbruch zuerst einen anderen Grund („ohne Grund“ lässt sich nicht mehr "
+                      "speichern). Erneutes Speichern ersetzt dann den aktuellen Stand.", html)
+        self.assertNotIn("Erneutes Speichern ersetzt damit", html)
+        self.assertIn("Ein Abbruch braucht einen Grund", self.client.post(self.pfad, data=neu).data.decode())
+        neu["abbruch"] = "krankheit"  # wie verlangt: jetzt klappt es
+        self.assertEqual(self.client.post(self.pfad, data=neu).status_code, 302)
+        self.assertEqual(db.get_ergebnis(self.conn, self.dk)["disqualifiziert"], 1)
+
+
 def _leerraum_einfach(text: str) -> str:
     """Jeder Leerraum (Zeilenumbrüche der Templates) als ein Leerzeichen, für Vergleiche ganzer Sätze."""
     return re.sub(r"\s+", " ", text)
+
+
+class _WebUxBasis(_AppWebTestBasis):
+    """UX-Test Web 25.12.2026, zweite Runde: ein Dreikampf (LK 2), ein Einzelstart und ein zweiter Hund ab der neuen PO."""
+
+    T, F, B = db.ALLE_DISZIPLINEN
+    HF, SOZIAL = "fehlverhalten_hf", "sozialvertraeglichkeit"
+
+    def setUp(self):
+        super().setUp()
+        db.set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        self.dk = self._start("Probe", "Bello", 7, stufe=2)
+        self.ed = self._start("Muster", "Rex", 8, self.F)
+        self.ed_zweit = self._start("Muster", "Rex", 9, self.T)
+        self.zweithund = self._start("Muster", "Bea", 10, self.F)
+        self._anmelden()
+
+    def _start(self, name, hund, nr, disziplin=None, stufe=1) -> int:
+        return db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname=name, vorname="Kim", rufname_hund=hund, art="ED" if disziplin else "DK", stufe=stufe,
+            disziplin=disziplin, startnummer=nr))
+
+    def _html(self, pfad, client=None) -> str:
+        antwort = (client or self.client).get(pfad, follow_redirects=True)
+        self.assertEqual(antwort.status_code, 200)
+        return antwort.data.decode()
+
+    def _senden(self, pfad, **eingaben) -> str:
+        """Schickt das Formular der Seite mit geänderten Eingaben ab und liefert die Folgeseite."""
+        daten = {**_FormularLeser_daten(self._html(pfad)), **eingaben}
+        return self.client.post(pfad, data=daten, follow_redirects=True).data.decode()
+
+    def _bogen(self, tid, disziplin) -> str:
+        return f"/bewertungsbogen/{tid}/{quote(disziplin)}"
+
+    def _stand(self) -> str:
+        """Alles, was Speichern ändern könnte."""
+        return "\n".join(str([tuple(z) for z in self.conn.execute(f"SELECT * FROM {tabelle}").fetchall()])
+                         for tabelle in ("teilnehmer", "ergebnisse", "web_aenderungen"))
+
+
+class TestAbgelaufeneAnmeldung(_WebUxBasis):
+    """Speichern mit abgelaufener Anmeldung: Die Anmeldeseite nennt die eigenen Eingaben und führt nach der Anmeldung
+    zu ihnen zurück; gespeichert wird dabei nichts."""
+
+    NOTIZ = "Hund <b>zeigt</b> ruhig an.\nZweite Zeile"
+
+    def _abgelaufen(self, pfad, kopf=None, **eingaben):
+        """(neuer Client, Antwort): das vorher geladene Formular ohne gültige Anmeldung abgeschickt."""
+        daten = {**_FormularLeser_daten(self._html(pfad)), **eingaben}
+        client = app_web.app.test_client()
+        return client, client.post(pfad, data=daten, headers={"Origin": "http://localhost"} if kopf is None else kopf)
+
+    def _anmelden_mit(self, client, html, passwort=_ADMIN_PASSWORT):
+        return client.post("/", data={**_FormularLeser_daten(html), "benutzername": _ADMIN_NAME, "passwort": passwort})
+
+    def _faelle(self):
+        einzel, bogen = f"/teilnehmer/{self.dk}", self._bogen(self.dk, self.T)
+        return [
+            (einzel, {f"suche_{self.T}": "51", f"anzeige_{self.T}": "0", "abbruch": "krankheit"},
+             ("Trümmerfeld, Suche", "51", "Abbruch")),
+            (bogen + "?von=teilnehmer", {f"suche_{self.T}_{self.dk}": "52", f"anzeige_{self.T}_{self.dk}": "30",
+                                          f"notiz_{self.dk}": self.NOTIZ,f"position_{self.dk}": "9"},
+             ("Trümmerfeld, Suche", "52", "Hund &lt;b&gt;zeigt&lt;/b&gt; ruhig an.\nZweite Zeile", "Position des Gegenstands")),
+            ("/ergebnisse?q=probe", {f"suche_{self.F}_{self.dk}": "53", f"anzeige_{self.F}_{self.dk}": "30", f"dq_{self.dk}": "1", f"dq_grund_{self.dk}": self.SOZIAL},
+             ("Zeile 1: Flächensuche, Suche", "53", "Zeile 1: Disqualifiziert", "ja, ")),
+        ]
+
+    def test_eingaben_ueberstehen_die_anmeldung(self):
+        for pfad, eingaben, texte in self._faelle():
+            with self.subTest(pfad):
+                vorher = self._stand()
+                client, antwort = self._abgelaufen(pfad, **eingaben)
+                html = antwort.data.decode()
+                self.assertEqual(antwort.status_code, 403)
+                self.assertIn("Deine Anmeldung ist abgelaufen. Es wurde nichts gespeichert.", html)
+                for text in texte:
+                    self.assertIn(text, html)
+                for fremd in ("Probe", "Bello", "Testverein", "06.03.2027"):  # nichts aus der Datenbank
+                    self.assertNotIn(fremd, html)
+                # Nichts davon im Sitzungs-Cookie.
+                with client.session_transaction() as sitzung:
+                    self.assertLessEqual(set(sitzung), {"csrf_token"})
+                # Falsches Passwort: die Eingaben sind weiter da.
+                html = self._anmelden_mit(client, html, "falsch").data.decode()
+                self.assertIn("Benutzername oder Passwort falsch.", html)
+                self.assertIn(texte[1], html)
+                self.assertEqual(self._stand(), vorher)
+
+                antwort = self._anmelden_mit(client, html)
+                self.assertEqual(antwort.status_code, 200)
+                html = antwort.data.decode()
+                self.assertIn("Eingaben von vor der Anmeldung", html)
+                self.assertIn("Nicht deine?", html)
+                self.assertLess(html.index(">Ohne diese Eingaben weiter</a>"), html.index(texte[0]))  # vor der langen Liste
+                ziel = re.search(r'<form method="post" action="(/(?:teilnehmer|bewertungsbogen|ergebnisse)[^"]*)"', html).group(1)
+                self.assertEqual(unquote(ziel), unquote(pfad))  # mit Suchfilter, auch nach dem falschen Passwort
+                antwort = client.post(ziel, data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"})
+                self.assertEqual(antwort.status_code, 200)
+                html = antwort.data.decode()
+                self.assertIn("Die Eingaben von vor der Anmeldung stehen wieder da. Es ist noch nichts gespeichert", html)
+                self.assertEqual(self._stand(), vorher)  # auch die Rückkehr speichert nichts
+                felder = _FormularLeser_daten(html)
+                self.assertEqual({k: felder.get(k) for k in eingaben}, eingaben)
+
+    def test_suchfilter_geht_neben_den_signierten_eingaben_mit(self):
+        filter_ = {"lk": "LK 1 <ED>", "nr": "7", "q": "Probe & Co"}
+        client, antwort = self._abgelaufen("/ergebnisse", **{f"suche_{self.F}_{self.dk}": "53"})
+        self.assertNotIn('name="filter_', antwort.data.decode())
+        daten = {**_FormularLeser_daten(self._html("/ergebnisse")), f"suche_{self.F}_{self.dk}": "53"}
+        client = app_web.app.test_client()
+        antwort = client.post("/ergebnisse", query_string={**filter_, "fremd": "x"}, data=daten, headers={"Origin": "http://localhost"})
+        felder = _FormularLeser_daten(antwort.data.decode())
+        self.assertEqual({k: v for k, v in felder.items() if k.startswith("filter_")},
+                         {f"filter_{k}": v for k, v in filter_.items()})
+        self.assertEqual(self._verpackt(antwort.data.decode())["filter"], {})
+        html = client.post("/", data={**felder, "filter_q": "Probe & Co" + "x" * 500, "filter_ansicht": "x",
+                                      "benutzername": _ADMIN_NAME, "passwort": _ADMIN_PASSWORT}).data.decode()
+        ziel = urlsplit(unescape(re.search(r'<form method="post" action="(/ergebnisse[^"]*)"', html)[1]))
+        self.assertEqual((ziel.netloc, ziel.path), ("", "/ergebnisse"))
+        self.assertEqual(parse_qs(ziel.query), {"lk": [filter_["lk"]], "nr": ["7"], "q": [("Probe & Co" + "x" * 500)[:80]]})
+
+    def test_danach_speichert_erst_der_knopf(self):
+        pfad = self._bogen(self.dk, self.T)
+        client, antwort = self._abgelaufen(pfad, **{f"suche_{self.T}_{self.dk}": "52", f"anzeige_{self.T}_{self.dk}": "31"})
+        html = self._anmelden_mit(client, antwort.data.decode()).data.decode()
+        html = client.post(pfad, data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"}).data.decode()
+        self.assertIsNone((db.get_ergebnis(self.conn, self.dk) or {}).get("suche_truemmerfeld"))
+        self.assertEqual(client.post(pfad, data=_FormularLeser_daten(html)).status_code, 302)
+        self.assertEqual(db.get_ergebnis(self.conn, self.dk)["suche_truemmerfeld"], 52)
+
+    def test_fremde_aenderung_in_der_zwischenzeit_bleibt_ein_konflikt(self):
+        pfad = f"/teilnehmer/{self.ed}"
+        client, antwort = self._abgelaufen(pfad, **{f"suche_{self.F}": "52", f"anzeige_{self.F}": "31"})
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 40, 20)
+        html = self._anmelden_mit(client, antwort.data.decode()).data.decode()
+        html = client.post(pfad, data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"}).data.decode()
+        html = client.post(pfad, data=_FormularLeser_daten(html)).data.decode()
+        self.assertIn("wurde inzwischen von jemand anderem geändert", html)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 40)
+
+    def test_termin_der_eingaben_gilt_weiter(self):
+        """Zurück führt es nur zum Termin der Eingaben; gibt es ihn nicht mehr, stehen sie zum Abschreiben da."""
+        pfad = f"/teilnehmer/{self.ed}"
+        faelle = [([_termin_info("termin_zwei", id=2)], self._abgelaufen(pfad, **{f"suche_{self.F}": "52"})),
+                  ([_termin_info(_TEST_SCHEMA, lesbar=False)], self._abgelaufen(pfad, **{f"suche_{self.F}": "52"}))]
+        for self.termine, (client, antwort) in faelle:
+            html = self._anmelden_mit(client, antwort.data.decode()).data.decode()
+            self.assertIn("nicht mehr veröffentlicht", html)
+            self.assertIn("52", html)
+            self.assertNotIn(f'action="{pfad}"', html)
+
+    def test_ohne_gueltige_angaben_normale_anmeldung(self):
+        pfad = f"/teilnehmer/{self.ed}"
+        client, antwort = self._abgelaufen(pfad, **{f"suche_{self.F}": "52"})
+        gueltig = _FormularLeser_daten(antwort.data.decode())["eingaben"]
+        for eingaben in ("", "kaputt", gueltig[:-3] + "abc", "x" * 300_000):
+            antwort = client.post("/", data={"benutzername": _ADMIN_NAME, "passwort": _ADMIN_PASSWORT, "eingaben": eingaben})
+            self.assertEqual((antwort.status_code, antwort.headers["Location"]), (302, "/termin-waehlen"), eingaben[:10])
+            client.post("/logout")
+        with patch("time.time", return_value=time.time() + 13 * 3600):  # älter als eine Sitzung
+            antwort = client.post("/", data={"benutzername": _ADMIN_NAME, "passwort": _ADMIN_PASSWORT, "eingaben": gueltig})
+        self.assertEqual(antwort.status_code, 302)
+
+    def test_nur_eigene_seiten_zeigen_die_werte(self):
+        for kopf in ({}, {"Origin": "https://example.org"}, {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site", "Origin": "http://localhost"}):
+            with self.subTest(kopf):
+                _client, antwort = self._abgelaufen(f"/teilnehmer/{self.ed}", kopf, **{f"suche_{self.F}": "5277"})
+                self.assertEqual(antwort.status_code, 403)
+                self.assertNotIn("5277", antwort.data.decode())
+                self.assertNotIn('name="eingaben"', antwort.data.decode())
+
+    def test_menge_ist_begrenzt(self):
+        for nr in range(11, 71):
+            self._start(f"Weitere{nr}", "Hund", nr, self.F)
+        eingaben = {f"suche_{self.F}_{t['id']}": "41" for t in db.list_teilnehmer(self.conn) if t["disziplin"] == self.F}
+        _client, antwort = self._abgelaufen("/ergebnisse", **eingaben)
+        html = antwort.data.decode()
+        self.assertEqual(html.count("<dd>41</dd>"), 40)
+        self.assertIn(f"… und {len(eingaben) - 40} weitere Angaben.", html)
+        with patch.object(app_web, "_EINGABEN_MAX_ZEICHEN", 100):  # zu viel: nur die Liste
+            _client, antwort = self._abgelaufen("/ergebnisse", **eingaben)
+        self.assertIn("Notiere dir die Eingaben", antwort.data.decode())
+        self.assertNotIn('name="eingaben"', antwort.data.decode())
+
+    def test_ohne_geaenderte_werte_und_auf_anderen_seiten_nur_der_hinweis(self):
+        for pfad, daten in ((f"/teilnehmer/{self.ed}", {}), ("/admin/benutzer", {"benutzername": "geheim", "passwort": "geheim123"})):
+            _client, antwort = self._abgelaufen(pfad, **daten)
+            self.assertEqual(antwort.status_code, 403)
+            self.assertNotIn('name="eingaben"', antwort.data.decode())
+            self.assertNotIn("geheim", antwort.data.decode())
+
+    def test_veraltete_seite_nennt_die_eingaben(self):
+        """Noch angemeldet, aber das Formular stammt aus einer früheren Sitzung."""
+        daten = {**_FormularLeser_daten(self._html(f"/teilnehmer/{self.ed}")), f"suche_{self.F}": "52", "csrf_token": "alt"}
+        antwort = self.client.post(f"/teilnehmer/{self.ed}", data=daten, headers={"Origin": "http://localhost"})
+        html = antwort.data.decode()
+        self.assertEqual(antwort.status_code, 403)
+        self.assertIn("Diese Seite war veraltet. Es wurde nichts gespeichert.", html)
+        self.assertIn("Flächensuche, Suche", html)
+        self.assertIn("<dd>52</dd>", html)
+
+    def test_grosse_tabelle_uebersteht_die_anmeldung(self):
+        """150 Starts, über 1000 Felder: Das versteckte Feld der Anmeldeseite reicht dafür."""
+        for nr in range(11, 161):
+            self._start(f"Weitere{nr}", "Hund", nr)
+        eingaben = {f"{art}_{d}_{t['id']}": "33" for t in db.list_teilnehmer(self.conn) if t["art"] == "DK"
+                    for d in db.ALLE_DISZIPLINEN for art in ("suche", "anzeige")}
+        client, antwort = self._abgelaufen("/ergebnisse", **eingaben)
+        felder = _FormularLeser_daten(antwort.data.decode())
+        self.assertGreater(len(eingaben), 900)
+        self.assertLess(len(felder["eingaben"]), 50_000)
+        html = self._anmelden_mit(client, antwort.data.decode()).data.decode()
+        zurueck = _FormularLeser_daten(html)
+        self.assertEqual({k: zurueck.get(k) for k in eingaben}, eingaben)
+
+
+    # --- Robuster bei großen und fehlerhaften Anfragen --------------------------------------------------
+
+    def _verpackt(self, html) -> dict:
+        return app_web._eingaben_auspacken(_FormularLeser_daten(html)["eingaben"])
+
+    def test_nur_geaenderte_felder_gehen_mit(self):
+        db.setze_notiz(self.conn, self.dk, self.T, "Gespeicherte Notiz")
+        db.setze_skizze(self.conn, self.dk, self.T, 4)
+        pfad = self._bogen(self.dk, self.T)
+        client, antwort = self._abgelaufen(pfad + "?von=liste&q=probe&nr=7", unbekannt="x" * 1000, weiter="naechster",
+                                           **{f"suche_{self.T}_{self.dk}": "52"})
+        daten = self._verpackt(antwort.data.decode())
+        self.assertEqual({name for name, _ in daten["felder"]}, {
+            "termin", f"geladen_{self.dk}", f"suche_{self.T}_{self.dk}", f"anzeige_{self.T}_{self.dk}", f"dq_grund_{self.dk}",
+            f"abbruch_{self.dk}"})
+        self.assertEqual(daten["filter"], {"von": "liste"})
+        html = self._anmelden_mit(client, antwort.data.decode()).data.decode()
+        html = client.post(pfad, data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"}).data.decode()
+        # Was nicht mitging, zeigt der Bogen aus dem Gespeicherten; Speichern lässt es stehen.
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu[f"notiz_{self.dk}"], neu[f"geladen_notiz_{self.dk}"], neu[f"position_{self.dk}"]),
+                         ("Gespeicherte Notiz", "Gespeicherte Notiz", "4"))
+        self.assertEqual(client.post(pfad, data={**neu, f"anzeige_{self.T}_{self.dk}": "31"}).status_code, 302)
+        ergebnis = db.get_ergebnis(self.conn, self.dk)
+        self.assertEqual((ergebnis["suche_truemmerfeld"], ergebnis[db.NOTIZ_SPALTEN[self.T]], ergebnis["position_truemmerfeld"]),
+                         (52, "Gespeicherte Notiz", 4))
+
+    def test_tabelle_nimmt_nur_geaenderte_zeilen_mit_und_behaelt_ihre_nummer(self):
+        db.setze_ergebnis_status(self.conn, self.ed_zweit, True, False, dq_grund=self.HF, weitergeben=False)
+        client, antwort = self._abgelaufen("/ergebnisse", **{f"suche_{self.T}_{self.ed_zweit}": "53"})
+        self.assertIn("Zeile 3: Trümmerfeld, Suche", antwort.data.decode())
+        self.assertEqual({n.rpartition("_")[2] for n, _ in self._verpackt(antwort.data.decode())["felder"]}, {"termin", str(self.ed_zweit)})
+        html = self._anmelden_mit(client, antwort.data.decode()).data.decode()
+        self.assertIn("Zeile 3: Trümmerfeld, Suche", html)
+        neu = _FormularLeser_daten(client.post("/ergebnisse", data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"}).data.decode())
+        self.assertEqual((neu[f"dq_{self.ed_zweit}"], neu[f"suche_{self.T}_{self.ed_zweit}"]), ("1", "53"))  # DQ bleibt angehakt
+        self.assertIn(f"geladen_{self.ed}", neu)
+
+    def test_zahl_der_weiteren_angaben_steht_auch_nach_der_anmeldung(self):
+        for nr in range(11, 71):
+            self._start(f"Weitere{nr}", "Hund", nr, self.F)
+        eingaben = {f"suche_{self.F}_{t['id']}": "41" for t in db.list_teilnehmer(self.conn) if t["disziplin"] == self.F}
+        client, antwort = self._abgelaufen("/ergebnisse", **eingaben)
+        html = self._anmelden_mit(client, antwort.data.decode()).data.decode()
+        self.assertIn(f"… und {len(eingaben) - 40} weitere Angaben.", html)
+        # Auch angemeldet mit einem Formular aus einer früheren Sitzung.
+        daten = {**_FormularLeser_daten(self._html("/ergebnisse")), **eingaben, "csrf_token": "alt"}
+        html = self.client.post("/ergebnisse", data=daten, headers={"Origin": "http://localhost"}).data.decode()
+        self.assertIn(f"… und {len(eingaben) - 40} weitere Angaben.", html)
+
+    def test_viele_felder(self):
+        vergleiche = Counter()
+
+        class Zahl(int):
+            __hash__ = int.__hash__
+
+            def __eq__(self, anderes):
+                vergleiche["eq"] += 1
+                return int(self) == int(anderes)
+
+        formular = app_web.MultiDict([(f"geladen_{nr}", "") for nr in range(30_000)] + [("geladen_007", "")])
+        with patch.object(app_web, "int", Zahl, create=True):
+            ids = app_web._zeilen_ids_aus_formular(formular)
+        self.assertEqual((len(ids), ids[:3]), (30_000, [0, 1, 2]))
+        self.assertLess(vergleiche["eq"], 100_000)
+
+    def test_zu_grosses_formular_ohne_anmeldung_wird_nicht_ausgewertet(self):
+        def senden(koerper):
+            with patch.object(app_web, "_eingaben_lesen", wraps=app_web._eingaben_lesen) as lesen:
+                antwort = app_web.app.test_client().post("/ergebnisse", data=koerper, headers={"Origin": "http://localhost"},
+                                                         content_type="application/x-www-form-urlencoded")
+            self.assertEqual(antwort.status_code, 403)
+            self.assertIn("Deine Anmeldung ist abgelaufen. Es wurde nichts gespeichert.", antwort.data.decode())
+            return lesen.call_count, 'name="eingaben"' in antwort.data.decode()
+
+        zeile = f"geladen_{self.ed}=,|0|&suche_{quote(self.F)}_{self.ed}=52"
+        self.assertEqual(senden(zeile), (1, True))
+        self.assertEqual(senden(zeile + "".join(f"&geladen_{nr}=" for nr in range(1000, 31_000))), (0, False))  # zu viele Felder
+        self.assertEqual(senden(zeile + "&x=1" * 10_001), (0, False))  # auch gleichnamige zählen
+        with patch.object(app_web, "_felder_weiterreichen", side_effect=AssertionError):
+            self.assertEqual(senden(zeile + "&x=" + "A" * 600_000), (0, False))  # zu groß
+
+    def test_grosse_unbekannte_felder_gehen_nicht_mit(self):
+        client, antwort = self._abgelaufen(f"/teilnehmer/{self.ed}", **{f"suche_{self.F}": "52", "x": "A" * 400_000})
+        self.assertLess(len(antwort.data), 60_000)
+        with patch.object(app_web, "URLSafeTimedSerializer", side_effect=AssertionError):  # vor dem Verpacken gemessen
+            _client, antwort = self._abgelaufen(f"/teilnehmer/{self.ed}", **{f"suche_{self.F}": "5" * 300_000})
+        self.assertEqual(antwort.status_code, 403)
+        self.assertNotIn('name="eingaben"', antwort.data.decode())
+
+    def test_ungueltige_herkunft_ist_keine_eigene_seite(self):
+        for herkunft in ("http://[x", "http://[::1", "//[", "http://[::1]:x"):
+            with self.subTest(herkunft):
+                _client, antwort = self._abgelaufen(f"/teilnehmer/{self.ed}", {"Origin": herkunft}, **{f"suche_{self.F}": "5277"})
+                self.assertEqual(antwort.status_code, 403)
+                self.assertNotIn("5277", antwort.data.decode())
+
+    def test_fehlerseite_scheitert_nie(self):
+        daten = {**_FormularLeser_daten(self._html(f"/teilnehmer/{self.ed}")), f"suche_{self.F}": "52", "csrf_token": "alt"}
+        with patch.object(app_web, "render_template", side_effect=RuntimeError("intern")), self.assertLogs(app_web.app.logger, "ERROR"):
+            for antwort, code, text in (
+                    (self.client.get("/gibt-es-nicht"), 404, "Diese Seite gibt es nicht"),
+                    (self.client.post(f"/teilnehmer/{self.ed}", data=daten, headers={"Origin": "http://localhost"}), 403, "Kein Zugriff")):
+                self.assertEqual(antwort.status_code, code)
+                self.assertIn(text, antwort.data.decode())
+                self.assertNotIn("intern", antwort.data.decode())
+        with patch.dict(app_web.app.config, {"PROPAGATE_EXCEPTIONS": False, "TESTING": False}), \
+                patch.object(app_web, "render_template", side_effect=RuntimeError("intern")), self.assertLogs(app_web.app.logger, "ERROR"):
+            antwort = self.client.get("/teilnehmer")
+        self.assertEqual(antwort.status_code, 500)
+        self.assertIn("Fehler im Programm", antwort.data.decode())
+        # Die Liste der Eingaben gehört nur zur Seite mit Code 403.
+        with patch.dict(app_web.app.config, {"PROPAGATE_EXCEPTIONS": False, "TESTING": False}), \
+                patch.object(app_web, "_anfrage_von_eigener_seite", side_effect=RuntimeError) as pruefen, \
+                self.assertLogs(app_web.app.logger, "ERROR"):
+            antwort = self.client.post(f"/teilnehmer/{self.ed}", data=daten)
+        self.assertEqual((antwort.status_code, pruefen.call_count), (403, 1))
+
+
+class TestWebUxRunde2(_WebUxBasis):
+    # --- Bogen: abgelehnte Notiz und Skizze -----------------------------------------------------------
+
+    def test_eigene_notiz_bleibt_nach_konflikt_im_feld(self):
+        pfad, feld = self._bogen(self.ed, self.F), f"notiz_{self.ed}"
+        daten = _FormularLeser_daten(self._html(pfad))
+        fremd = "Text <von> A\n" + "und " * 60
+        db.setze_notiz(self.conn, self.ed, self.F, fremd)
+        eigene = "Eigener Text <mit> Zeichen\n" + "lang " * 60
+        html = self.client.post(pfad, data={**daten, feld: eigene, "weiter": "naechster"}).data.decode()
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu[feld], neu[f"gezeigt_{feld}"]), (eigene.strip(), fremd.strip()))
+        kasten = html.split('id="gespeicherte-notiz"')[1].split("<textarea")[0]
+        self.assertIn(fremd.strip().replace("<", "&lt;").replace(">", "&gt;"), kasten)
+        self.assertIn('<a href="#gespeicherte-notiz">', html)
+        self.assertIn("(aktuell: „Text &lt;von&gt; A und ", html)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)[db.NOTIZ_SPALTEN[self.F]], fremd.strip())
+        # Erst das bewusste erneute Speichern ersetzt sie.
+        self.assertEqual(self.client.post(pfad, data=neu).status_code, 302)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)[db.NOTIZ_SPALTEN[self.F]], eigene.strip())
+
+    def test_fremd_geloeschte_notiz_ist_ein_konflikt(self):
+        db.setze_notiz(self.conn, self.ed, self.F, "alt")
+        pfad, feld = self._bogen(self.ed, self.F), f"notiz_{self.ed}"
+        daten = _FormularLeser_daten(self._html(pfad))
+        db.setze_notiz(self.conn, self.ed, self.F, "")
+        html = self.client.post(pfad, data={**daten, feld: "alt und neu"}).data.decode()
+        self.assertIn("(aktuell: leer) - deine Notiz wurde nicht gespeichert.", html)
+        self.assertIn("Gespeichert: keine Notiz.", html)
+        self.assertNotIn('"gespeicherte-notiz"', html)
+        self.assertEqual(_FormularLeser_daten(html)[feld], "alt und neu")
+
+    def test_tabelle_behaelt_nur_die_eingaben_mit_konflikt(self):
+        daten = _FormularLeser_daten(self._html("/ergebnisse?q=Muster"))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+        db.setze_ergebnis_status(self.conn, self.zweithund, False, True, abbruch_grund="krankheit")
+        s, a = f"suche_{self.F}_", f"anzeige_{self.F}_"
+        daten.update({f"{s}{self.ed}": "50", f"{a}{self.ed}": "30", f"{s}{self.zweithund}": "52", f"{a}{self.zweithund}": "32",
+                      f"abbruch_{self.zweithund}": "ungehorsam", f"suche_{self.T}_{self.ed_zweit}": "53",
+                      f"anzeige_{self.T}_{self.ed_zweit}": "33"})
+        html = self.client.post("/ergebnisse?q=Muster", data=daten).data.decode()
+        zeile = {tid: html.split(f'id="zeile-{tid}"')[1].split("</tr>")[0] for tid in (self.ed, self.ed_zweit, self.zweithund)}
+        self.assertEqual([zeile[t].count("Eingabe nicht gespeichert") for t in zeile], [1, 0, 1])
+        self.assertEqual([len(re.findall(r'<td class="[^"]*offen"', zeile[t])) for t in zeile], [2, 0, 2])
+        self.assertIn(">gespeichert</span>", zeile[self.ed])  # der Status ist der gespeicherte Stand
+        self.assertIn("Muster, Rex (nicht gespeichert)", zeile[self.ed])
+        self.assertIn('Eingaben verwerfen: <a href="/ergebnisse?q=Muster">', html)
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu[f"{s}{self.ed}"], neu[f"gezeigt_{self.ed}"]), ("50", "41,21||"))
+        self.assertEqual((neu[f"abbruch_{self.zweithund}"], neu[f"geladen_{self.zweithund}"], neu[f"gezeigt_{self.zweithund}"]),
+                         ("ungehorsam", "52,32|0|", "|0|krankheit"))
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed_zweit)["suche_truemmerfeld"], 53)
+        self.assertEqual(db.get_ergebnis(self.conn, self.zweithund)["suche_flaechensuche"], 52)
+        # Verlassen ohne Speichern lässt den anderen Stand, erneutes Speichern ersetzt ihn nur mit Haken je Zeile.
+        self.assertEqual(_FormularLeser_daten(self._html("/ergebnisse"))[f"{s}{self.ed}"], "41")
+        self.assertEqual(self.client.post("/ergebnisse?q=Muster", data=neu).status_code, 200)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 41)
+        self.assertEqual(db.abbruch_code(db.get_ergebnis(self.conn, self.zweithund)), "krankheit")
+        haken = {f"uebernehmen_{tid}": "1" for tid in (self.ed, self.zweithund)}
+        self.assertEqual(self.client.post("/ergebnisse?q=Muster", data={**neu, **haken}).status_code, 302)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["suche_flaechensuche"], 50)
+        self.assertEqual(db.abbruch_code(db.get_ergebnis(self.conn, self.zweithund)), "ungehorsam")
+
+    def test_tabelle_zeigt_die_konfliktzeile_auch_ausserhalb_des_filters(self):
+        daten = _FormularLeser_daten(self._html("/ergebnisse?nr=8"))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+        self.conn.execute("UPDATE teilnehmer SET startnummer = 88 WHERE id = ?", (self.ed,))
+        self.conn.commit()
+        daten.update({f"suche_{self.F}_{self.ed}": "50", f"anzeige_{self.F}_{self.ed}": "30"})
+        html = self.client.post("/ergebnisse?nr=8", data=daten).data.decode()
+        self.assertEqual(_FormularLeser_daten(html)[f"suche_{self.F}_{self.ed}"], "50")
+        self.assertIn(f'<a href="#zeile-{self.ed}">Start-Nr. 88</a>', html)
+
+    def _status(self, tid) -> tuple:
+        ergebnis = db.get_ergebnis(self.conn, tid)
+        return bool(ergebnis["disqualifiziert"]), db.dq_code(ergebnis) or "", app_web._abbruch_code(ergebnis)
+
+    def test_fremd_geaenderte_disqualifikation_endet_nur_angekuendigt(self):
+        """Die eigene Rücknahme ersetzt eine fremde Änderung nicht. Fällt sie als Folge der Rücknahme an einem anderen
+        Start weg, nennt die Bestätigungsseite den Start vorher."""
+        for auch_zweithund in (False, True):
+            with self.subTest(auch_zweithund=auch_zweithund):
+                db.setze_ergebnis_status(self.conn, self.zweithund, True, False, dq_grund=self.HF, weitergeben=False)
+                db.setze_ergebnis_status(self.conn, self.ed_zweit, True, False, weitergeben=False)
+                daten = _FormularLeser_daten(self._html("/ergebnisse"))
+                frei = [self.ed_zweit] + [self.zweithund] * auch_zweithund
+                for tid in frei:
+                    del daten[f"dq_{tid}"]
+                    daten[f"dq_grund_{tid}"] = ""
+                daten[f"abbruch_{self.ed_zweit}"] = "krankheit"
+                fremd = (True, self.HF, "krankheit")
+                db.setze_ergebnis_status(self.conn, self.ed_zweit, True, True, abbruch_grund="krankheit", dq_grund=self.HF, weitergeben=False)
+                html = self.client.post("/ergebnisse", data=daten).data.decode()
+                self.assertEqual(self._status(self.ed_zweit), fremd)
+                if not auch_zweithund:
+                    self.assertIn("(aktuell: ", html)
+                    self.assertNotIn('name="dq_kennung"', html)
+                    continue
+                self.assertRegex(html, r"wird zurückgenommen</h2>\s*<ul>\s*<li>Start-Nr\. 9,")
+                self.client.post("/ergebnisse", data=_FormularLeser_daten(html))
+                self.assertEqual((self._status(self.ed_zweit), self._status(self.zweithund)),
+                                 ((False, "", "krankheit"), (False, "", "")))
+
+    def test_angekuendigtes_ende_ist_kein_konflikt_anderes_schon(self):
+        """Rücknahme, die laut Bestätigungsseite als „Unsportliches Verhalten“ endet: Steht inzwischen genau das da, ist
+        nichts mehr zu melden, sonst ist es ein Konflikt."""
+        pfad = self._bogen(self.ed, self.F)
+        for grund, code in ((self.HF, 302), (self.SOZIAL, 200)):
+            with self.subTest(grund):
+                db.setze_ergebnis_status(self.conn, self.zweithund, True, False, dq_grund=self.HF, weitergeben=False)
+                db.setze_ergebnis_status(self.conn, self.ed, True, False, weitergeben=False)
+                daten = _FormularLeser_daten(self._html(pfad))
+                del daten[f"dq_{self.ed}"]
+                html = self.client.post(pfad, data=daten).data.decode()
+                self.assertIn("Unsportliches Verhalten des Hundeführers – <strong>anders als eingegeben</strong>", html)
+                db.setze_ergebnis_status(self.conn, self.ed, True, False, dq_grund=grund, weitergeben=False)
+                antwort = self.client.post(pfad, data=_FormularLeser_daten(html))
+                self.assertEqual((antwort.status_code, self._status(self.ed)), (code, (True, grund, "")))
+                if code == 200:
+                    self.assertIn("Disqualifiziert/Abbruch wurde inzwischen von jemand anderem geändert", antwort.data.decode())
+
+    def test_konfliktmeldung_auf_allen_drei_seiten_gleich_aufgebaut(self):
+        """Wer und was, Wert des anderen, eigene Eingabe, was zu tun ist."""
+        zurueck = "Erneutes Speichern ersetzt damit den aktuellen Stand. Soll er bleiben: ohne Speichern zurück zur "
+        for pfad, zusatz, weiter in ((f"/teilnehmer/{self.ed}", "", zurueck + "Teilnehmerliste."),
+                                     (self._bogen(self.ed, self.F), f"_{self.ed}", zurueck + "Tabelle."),
+                                     (self._bogen(self.ed, self.F) + "?von=liste", f"_{self.ed}", zurueck + "Teilnehmerliste."),
+                                     ("/ergebnisse", f"_{self.ed}", "Haken „Meinen Wert übernehmen“ setzen und speichern ersetzt "
+                                      "den aktuellen Stand; ohne Haken bleibt er. Eingaben verwerfen: Tabelle neu öffnen.")):
+            with self.subTest(pfad):
+                db.eintragen_ergebnis(self.conn, self.ed, self.F, None, None)
+                daten = _FormularLeser_daten(self._html(pfad))
+                db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+                html = self.client.post(pfad, data={**daten, f"suche_{self.F}{zusatz}": "50",
+                                                    f"anzeige_{self.F}{zusatz}": "30"}).data.decode()
+                text = " ".join(re.sub(r"<[^>]+>", "", html).split())
+                for satz in ("Flächensuche wurde inzwischen von jemand anderem geändert (aktuell Suche/Anzeige: 41/21) - deine "
+                             "Eingabe 50/30 wurde nicht gespeichert.", "Deine nicht gespeicherten Eingaben stehen noch",
+                             weiter):
+                    self.assertIn(satz, text)
+
+    def test_neben_nicht_gespeicherten_eingaben_steht_nicht_dass_punkte_gespeichert_werden(self):
+        for pfad, zusatz in ((f"/teilnehmer/{self.ed}", ""), (self._bogen(self.ed, self.F), f"_{self.ed}")):
+            with self.subTest(pfad):
+                db.setze_ergebnis_status(self.conn, self.ed, False, False)
+                daten = {**_FormularLeser_daten(self._html(pfad)), f"dq{zusatz}": "1", f"dq_grund{zusatz}": self.SOZIAL}
+                db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+                html = self.client.post(pfad, data=daten).data.decode()
+                self.assertIn("Gespeichert: Abbruch: Krankheit", html)
+                self.assertNotIn("aber zurzeit nicht gewertet", html)
+
+    def test_abgelehnte_notiz_bleibt_lesbar(self):
+        pfad = self._bogen(self.ed, self.F)
+        text = "a" * (db.NOTIZ_MAX + 50)
+        html = self._senden(pfad, **{f"notiz_{self.ed}": text})
+        self.assertIn(text[:db.NOTIZ_MAX], html)
+        self.assertIsNone((db.get_ergebnis(self.conn, self.ed) or {}).get(db.NOTIZ_SPALTEN[self.F]))
+
+    def test_konflikt_der_skizze_nennt_die_eigene_angabe(self):
+        pfad = self._bogen(self.ed, self.F)
+        daten = _FormularLeser_daten(self._html(pfad))
+        db.setze_skizze(self.conn, self.ed, self.F, 2)
+        html = self.client.post(pfad, data={**daten, f"position_{self.ed}": "9"}).data.decode()
+        self.assertIn("deine Angabe (Feld 9, unten rechts) wurde nicht gespeichert", html)
+        self.assertIn("(aktuell: Feld 2, oben Mitte)", html)
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu[f"position_{self.ed}"], neu[f"gezeigt_skizze_{self.ed}"]), ("9", "2,"))
+        self.assertEqual(self.client.post(pfad, data=neu).status_code, 302)
+        self.assertEqual(db.get_ergebnis(self.conn, self.ed)["position_flaechensuche"], 9)
+
+    # --- Bogen: Wege nach dem Speichern ----------------------------------------------------------------
+
+    def test_naechste_disziplin_in_der_festen_leiste(self):
+        def leiste(tid, disziplin):
+            return re.search(r'<div class="daumenleiste.*?</div>', self._html(self._bogen(tid, disziplin)), re.S).group()
+
+        html = leiste(self.dk, self.T)
+        self.assertLess(html.index('value="naechster"'), html.index(f'value="disziplin:{self.F}"'))  # Hauptknopf zuerst
+        self.assertNotIn(f'value="disziplin:{self.B}"', html)
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 50, 30)  # schon fertig: die nächste offene
+        self.assertIn(f'value="disziplin:{self.B}"', leiste(self.dk, self.T))
+        self.assertNotIn("disziplin:", leiste(self.ed, self.F))
+        for disziplin in (self.F, self.B):  # jede andere Disziplin genau einmal auf der Seite
+            self.assertEqual(self._html(self._bogen(self.dk, self.T)).count(f'value="disziplin:{disziplin}"'), 1)
+
+    def test_letzter_start_nennt_offene_ohne_nummer(self):
+        self._start("Ohne", "Ajax", None, self.F)
+        letzter = self._start("Zuletzt", "Zora", None, self.F)
+        self.assertIn("offen (Start-Nr. 7, 8, 10, ohne Nummer).", self._senden(self._bogen(letzter, self.F), weiter="naechster"))
+        db.delete_teilnehmer(self.conn, self.dk)
+        for tid in (self.ed, self.zweithund):
+            db.eintragen_ergebnis(self.conn, tid, self.F, 40, 20)
+        self.assertIn("noch 1 Start offen (ohne Nummer).", self._senden(self._bogen(letzter, self.F), weiter="naechster"))
+
+    def test_letzter_start_nennt_offene_davor(self):
+        werte = {f"suche_{self.F}_{self.zweithund}": "50", f"anzeige_{self.F}_{self.zweithund}": "30", "weiter": "naechster"}
+        pfad = self._bogen(self.zweithund, self.F)
+        html = self._senden(pfad, **werte)
+        self.assertIn("Das war der letzte Start in dieser Disziplin. Davor sind noch 2 Starts offen (Start-Nr. 7, 8).", html)
+        self.assertNotIn("Davor", self._html("/teilnehmer?letzter=1&gespeichert=1"))  # nur einmal
+        db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")  # Abbruch ist erledigt
+        self.assertIn("Davor ist noch 1 Start offen (Start-Nr. 7).", self._senden(pfad, weiter="naechster"))
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 50, 30)
+        html = self._senden(pfad, weiter="naechster")
+        self.assertIn("Das war der letzte Start in dieser Disziplin.", html)
+        self.assertNotIn("Davor", html)
+
+    def test_verweis_auf_den_amtlichen_bogen(self):
+        pfad = self._bogen(self.ed, self.F)
+        self.assertIn("sobald für den Start etwas gespeichert ist", self._html(pfad))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 50, 30)
+        ziel = re.search(r'<a href="([^"]+)">Amtlicher Bewertungsbogen als PDF', self._html(pfad)).group(1)
+        antwort = self.client.get(ziel.replace("&amp;", "&"))
+        self.assertEqual((antwort.status_code, antwort.mimetype), (200, "application/pdf"))
+        db.benutzer_anlegen(self.conn, "helfer", "helferpasswort")
+        helfer = app_web.app.test_client()
+        helfer.post("/", data={"benutzername": "helfer", "passwort": "helferpasswort"}, follow_redirects=True)
+        self.assertEqual(helfer.get(ziel.replace("&amp;", "&")).status_code, 200)
+
+    # --- Bestätigungsseite -----------------------------------------------------------------------------
+
+    def _abschnitte(self, html) -> dict[str, str]:
+        return dict(re.findall(r'<h2 class="abschnitt">(.*?)</h2>\s*<ul>(.*?)</ul>', html, re.S))
+
+    def _ueberschrift(self, html) -> str:
+        return re.search(r"<h1>(.*?)</h1>", html).group(1)
+
+    def test_liste_trennt_sichere_starts_von_der_wahl(self):
+        html = self._senden(f"/teilnehmer/{self.ed}", dq="1", dq_grund=self.HF)
+        teile = self._abschnitte(html)
+        self.assertEqual(set(teile), {"Wird disqualifiziert", "Nur bei „Alle disqualifizieren“ auch"})
+        self.assertIn("Start-Nr. 9", teile["Wird disqualifiziert"])
+        self.assertNotIn("Bea", teile["Wird disqualifiziert"])
+        self.assertIn("Start-Nr. 10", teile["Nur bei „Alle disqualifizieren“ auch"])
+        self.assertEqual(self._ueberschrift(html), "Disqualifikation bestätigen")
+
+    def test_ueberschrift_und_knopf_nach_der_eingabe(self):
+        # Ein Hund zu zwei Starts und eine Hundeführerin mit zwei Hunden, dazu eine Rücknahme bei einer weiteren Person.
+        dritte, dritte_2 = self._start("Dritte", "Max", 11, self.F), self._start("Dritte", "Max", 12, self.T)
+        db.setze_status_mehrere(self.conn, {dritte: self.SOZIAL, dritte_2: self.SOZIAL}, weitergeben=False)
+        ruecknahme = {f"dq_{dritte}": None, f"dq_grund_{dritte}": ""}
+        html = self._senden("/ergebnisse", **ruecknahme)
+        self.assertEqual(self._ueberschrift(html), "Rücknahme bestätigen")
+        self.assertIn("Alle zurücknehmen", html)
+        self.assertNotIn("Wird disqualifiziert", html)
+        beides = {**ruecknahme, f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.HF}
+        html = self._senden("/ergebnisse", **beides)
+        self.assertEqual(self._ueberschrift(html), "Änderungen bestätigen")
+        # Auswahl und Rücknahme zusammen: Der Knopf speichert mehr als die Auswahl.
+        self.assertIn(f'name="dq_umfang_{self.ed}" value="alle"', html)
+        self.assertIn('<button type="submit">Alles so speichern</button>', html)
+        self.assertNotIn("Auswahl übernehmen", html)
+
+    # --- Meldungen und Markierungen --------------------------------------------------------------------
+
+    def test_kurzer_konflikt_auf_der_einzelseite(self):
+        pfad = f"/teilnehmer/{self.dk}"
+        daten = _FormularLeser_daten(self._html(pfad))
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 33, 32)
+        html = self.client.post(pfad, data={**daten, f"suche_{self.F}": "40", f"anzeige_{self.F}": "20",
+                                            f"suche_{self.T}": "50", f"anzeige_{self.T}": "30"}).data.decode()
+        kasten = html.split('<div class="fehler warnung" role="alert">')[1].split("</div>")[0]
+        fett = " ".join(re.sub(r"<[^>]+>", " ", kasten.split('<p class="weiter">')[0]).split())
+        self.assertTrue(fett.startswith("Flächensuche wurde inzwischen von jemand anderem geändert"), fett)
+        self.assertLess(len(fett), 200)
+        self.assertNotIn("karte-erfolg", html.split("<main")[1])
+        self.assertNotIn('class="status gespeichert', html.split("<main")[1].split("fehler warnung")[0])
+
+    def test_betroffenes_feld_ist_markiert(self):
+        def markiert(html):
+            return re.findall(r'<(?:input|select|textarea|fieldset)[^>]*?\bid="([^"]+)"[^>]*aria-invalid="true"', html)
+
+        html = self._senden(f"/teilnehmer/{self.ed}", **{f"suche_{self.F}": "45"})
+        ziel, = markiert(html)
+        self.assertIn("anzeige", ziel)
+        self.assertIn(f'<a href="#{ziel}">', html)
+        html = self._senden(f"/teilnehmer/{self.ed}", dq_grund=self.HF)
+        self.assertEqual(markiert(html), ["dq"])
+        self.assertIn('<a href="#dq">', html)
+        self.assertEqual(markiert(self._senden(self._bogen(self.ed, self.F), **{f"suche_{self.F}_{self.ed}": "45"})), ["anzeige"])
+        self.assertEqual(markiert(self._senden(self._bogen(self.ed, self.F), **{f"dq_grund_{self.ed}": self.HF})), ["dq"])
+        html = self._senden("/ergebnisse", **{f"dq_grund_{self.ed}": self.HF})
+        self.assertRegex(html, rf'name="dq_{self.ed}"[^>]*id="feld-{self.ed}"[^>]*aria-invalid="true"')
+        self.assertIn(f'<a href="#feld-{self.ed}">', html)
+        self.assertEqual(markiert(self._html(f"/teilnehmer/{self.ed}")), [])
+
+    def test_konflikt_der_tabelle_verlinkt_die_zeilen(self):
+        daten = _FormularLeser_daten(self._html("/ergebnisse"))
+        for tid in (self.ed, self.zweithund):
+            db.eintragen_ergebnis(self.conn, tid, self.F, 33, 32)
+            daten.update({f"suche_{self.F}_{tid}": "40", f"anzeige_{self.F}_{tid}": "20"})
+        html = self.client.post("/ergebnisse", data=daten).data.decode()
+        kasten = html.split('id="meldung"')[1].split("</form>")[0].split("<table")[0]
+        for tid in (self.ed, self.zweithund):
+            self.assertIn(f'href="#zeile-{tid}"', kasten)
+            self.assertIn(f'id="zeile-{tid}"', html)
+
+    def test_benutzername_bleibt_nach_einem_fehler_stehen(self):
+        client = app_web.app.test_client()
+        seiten = []
+        for name in (_ADMIN_NAME, "gibt<es>nicht"):
+            html = client.post("/", data={"benutzername": name, "passwort": "falsch"}).data.decode()
+            self.assertEqual(_FormularLeser_daten(html)["benutzername"], name)
+            self.assertEqual(_FormularLeser_daten(html).get("passwort", ""), "")
+            seiten.append(html.replace(name.replace("<", "&lt;").replace(">", "&gt;"), "NAME"))
+        self.assertEqual(*seiten)  # die Antwort verrät nicht, ob es den Namen gibt
+        html = self.client.post("/admin/benutzer", data={
+            "benutzername": "neue.leitung", "passwort": "passwort1", "passwort_wiederholung": "passwort2", "rolle": "admin"}).data.decode()
+        self.assertEqual({k: _FormularLeser_daten(html).get(k, "") for k in ("benutzername", "rolle", "passwort")},
+                         {"benutzername": "neue.leitung", "rolle": "admin", "passwort": ""})
+        html = self.client.post("/admin/benutzer", data={
+            "benutzername": "neue.leitung", "passwort": "passwort1", "passwort_wiederholung": "passwort1", "rolle": "eintragen"},
+            follow_redirects=True).data.decode()
+        self.assertEqual(_FormularLeser_daten(html)["benutzername"], "")  # nach dem Anlegen wieder leer
+
+    # --- Termine verwalten -----------------------------------------------------------------------------
+
+    def _zurueckholen(self, verein, datum) -> str:
+        return self.client.post(f"/admin/termine/{_TEST_SCHEMA}/zurueckholen", content_type="multipart/form-data",
+                                data={"sqlite_datei": TestAppWeb._echte_sqlite_datei_mit_veranstaltung(verein, datum)}).data.decode()
+
+    def test_zurueckholen_ohne_ergebnisse_ist_kein_erfolg(self):
+        self.termine = [_termin_info(_TEST_SCHEMA, verein="Testverein", datum="2027-03-06")]
+        html = self._zurueckholen(" testverein ", "2027-03-06")
+        self.assertRegex(html, r'karte-warnung" role="status">\s*<h2>Keine Ergebnisse übernommen</h2>')
+        self.assertNotIn("karte-erfolg", html.split("<main")[1])
+        self.assertNotIn("passen nicht zusammen", html)  # Schreibweise zählt nicht
+        self.import_bericht = db.ImportBericht(aktualisiert=2, ohne_startnummer_uebersprungen=[], nicht_gefunden=[])
+        html = self._zurueckholen("Anderer Verein", "2026-09-19")
+        self.assertRegex(html, r'karte-erfolg" role="status">\s*<h2>Ergebnisse zurückgeholt</h2>')
+        self.assertIn("Verein in der Datei „Anderer Verein“, im Web „Testverein“; Datum in der Datei „19.09.2026“, im Web „06.03.2027“", html)
+        self.assertEqual(len(self.import_aufrufe), 2)  # nur ein Hinweis, keine Sperre
+        self.assertNotIn("passen nicht zusammen", self._zurueckholen("", ""))
+
+    def test_zurueckholen_mit_fremder_oder_ungewoehnlicher_datei(self):
+        def datei(*befehle, neu=True) -> bytes:
+            with tempfile.TemporaryDirectory() as ordner:
+                pfad = os.path.join(ordner, "t.sqlite")
+                conn = db.init_db(pfad) if neu else sqlite3.connect(pfad)
+                if neu:
+                    db.set_veranstaltung(conn, verein="Testverein", datum="2027-03-06")
+                for befehl, werte in befehle:
+                    conn.execute(befehl, werte)
+                conn.commit()
+                conn.close()
+                with open(pfad, "rb") as f:
+                    return f.read()
+
+        def senden(ziel, inhalt):
+            gemerkt = []
+            speichern = app_web._hochgeladene_termin_datei_speichern
+            with patch.object(app_web, "_hochgeladene_termin_datei_speichern",
+                              side_effect=lambda d: gemerkt.append(speichern(d)) or gemerkt[-1]):
+                antwort = self.client.post(ziel, content_type="multipart/form-data",
+                                           data={"sqlite_datei": (io.BytesIO(inhalt), "t.sqlite")})
+            return antwort, os.path.exists(gemerkt[0])
+
+        self.termine = [_termin_info(_TEST_SCHEMA, verein="Testverein", datum="2027-03-06")]
+        holen = f"/admin/termine/{_TEST_SCHEMA}/zurueckholen"
+        for tabelle in ("veranstaltung", "teilnehmer", "ergebnisse"):
+            fremd = datei((f"CREATE TABLE {tabelle} (a TEXT)", ()), neu=False)
+            for ziel in (holen, "/admin/termine/veroeffentlichen"):
+                with self.subTest(tabelle=tabelle, ziel=ziel):
+                    antwort, noch_da = senden(ziel, fremd)
+                    self.assertEqual((antwort.status_code, noch_da), (200, False))
+                    self.assertIn("Diese Datei ist keine gültige SHS-Termin-Datei.", antwort.data.decode())
+        self.assertEqual(self.import_aufrufe, [])
+        for spalte in ("datum", "verein"):
+            for wert in (5, 2.5, b"\xff\x00"):
+                with self.subTest(spalte=spalte, wert=wert):
+                    antwort, noch_da = senden(holen, datei((f"UPDATE veranstaltung SET {spalte} = ?", (wert,))))
+                    html = antwort.data.decode()
+                    self.assertEqual((antwort.status_code, noch_da), (200, True))  # wartet auf den Download
+                    if isinstance(wert, bytes):  # Zahlen macht SQLite in einer Textspalte zu Text
+                        self.assertNotIn("passen nicht zusammen", html)
+                    self.client.get(re.search(r"/admin/termine/download/[\w-]+", html).group())
+        with patch.object(db, "importiere_ergebnisse_aus_postgres", side_effect=RuntimeError), \
+                patch.object(app_web.os, "remove", wraps=os.remove) as entfernen, self.assertRaises(RuntimeError):
+            senden(holen, datei())
+        self.assertFalse(os.path.exists(entfernen.call_args[0][0]))
+
+    def test_nicht_lesbarer_termin(self):
+        """Er steht als nicht lesbar in der Verwaltung, lässt sich nach Rückfrage löschen und sonst nirgends auswählen."""
+        self.termine = [_termin_info(_TEST_SCHEMA, verein="Testverein"), _termin_info("termin_9", id=9, lesbar=False)]
+        html = self._html("/admin/termine")
+        self.assertIn("Testverein", html)
+        self.assertIn("Nicht lesbar", html)
+        self.assertNotIn("/admin/termine/termin_9/zurueckholen", html)
+        self.assertNotIn("termin_9", self._html("/termin-waehlen"))
+        antwort = self.client.post("/admin/termine/termin_9/zurueckholen", content_type="multipart/form-data",
+                                   data={"sqlite_datei": TestAppWeb._echte_sqlite_datei_mit_veranstaltung("Testverein", "2027-03-06")})
+        self.assertIn("Dieser Termin ist nicht lesbar.", antwort.data.decode())
+        self.assertEqual(self.import_aufrufe, [])
+        seite = self.client.post("/admin/termine/termin_9/loeschen").data.decode()
+        self.assertIn("Nicht lesbarer Termin", seite)
+        self.assertEqual(self.geloeschte_termine, [])
+        html = self.client.post("/admin/termine/termin_9/loeschen", data={**_FormularLeser_daten(seite), "bestaetigt": "1"},
+                                follow_redirects=True).data.decode()
+        self.assertIn("Der Termin „termin_9“ wurde gelöscht.", html)
+        self.assertEqual(self.geloeschte_termine, ["termin_9"])
+
+    def test_loeschen_geht_auch_wenn_die_terminliste_scheitert(self):
+        """Dann genügt der Registry-Eintrag; gelöscht wird auch hier erst nach der Rückfrage."""
+        eintraege = {"termin_9": _termin_info("termin_9", id=9, lesbar=False)}
+        with patch.object(db, "liste_termine_postgres", side_effect=RuntimeError("gestört")), \
+                patch.object(db, "termin_aus_registry", side_effect=lambda conn, name: eintraege.get(name)), \
+                self.assertLogs(app_web.app.logger, "ERROR"):
+            seite = self.client.post("/admin/termine/termin_9/loeschen").data.decode()
+            self.assertIn("Nicht lesbarer Termin", seite)
+            self.assertEqual(self.geloeschte_termine, [])
+            antwort = self.client.post("/admin/termine/termin_9/loeschen", data={**_FormularLeser_daten(seite), "bestaetigt": "1"})
+            self.assertEqual((antwort.status_code, self.geloeschte_termine), (302, ["termin_9"]))
+            self.assertEqual(self.client.post("/admin/termine/unbekannt/loeschen").status_code, 400)
+            self.assertEqual(self.geloeschte_termine, ["termin_9"])
+
+    def test_loeschen_fragt_nach_dq_abbruch_und_notiz_neu(self):
+        """Der Prüfwert der Rückfrage umfasst auch, was keine Punkte sind."""
+        pfad = f"/admin/termine/{_TEST_SCHEMA}/loeschen"
+        for name, aendern in (
+                ("DQ", lambda: db.setze_ergebnis_status(self.conn, self.ed, True, False, dq_grund=self.HF)),
+                ("Grund", lambda: db.setze_ergebnis_status(self.conn, self.ed, True, False, dq_grund=self.SOZIAL)),
+                ("Abbruch", lambda: db.setze_ergebnis_status(self.conn, self.dk, False, True, abbruch_grund="krankheit")),
+                ("Notiz", lambda: db.setze_notiz(self.conn, self.ed_zweit, self.T, "Notiz"))):
+            with self.subTest(name):
+                seite = self.client.post(pfad).data.decode()
+                aendern()
+                html = self.client.post(pfad, data={**_FormularLeser_daten(seite), "bestaetigt": "1"}).data.decode()
+                self.assertIn("inzwischen Ergebnisse dazugekommen", " ".join(html.split()))
+                self.assertEqual(self.geloeschte_termine, [])
+
+    def test_loeschen_beendet_vorher_die_lesende_transaktion(self):
+        """Das Lesen des Stands hält Sperren; ohne rollback warteten zwei gleichzeitig Löschende aufeinander."""
+        pfad, ablauf = f"/admin/termine/{_TEST_SCHEMA}/loeschen", []
+        seite = self.client.post(pfad).data.decode()
+        lesen_echt = app_web._listen_zeilen
+
+        class Verbindung(_NichtSchliessendeVerbindung):
+            def rollback(self):
+                ablauf.append("rollback")
+                self._conn.rollback()
+
+        def lesen(conn):
+            ablauf.append("lesen")
+            return lesen_echt(conn)
+
+        def loeschen(_conn, _schema):
+            ablauf.append("löschen")
+            return True
+
+        with patch.object(db, "verbinde_postgres_server", lambda *_a, **_k: Verbindung(self.conn)), \
+                patch.object(app_web, "_listen_zeilen", lesen), patch.object(db, "loesche_termin_postgres", loeschen):
+            self.client.post(pfad, data={**_FormularLeser_daten(seite), "bestaetigt": "1"})
+        self.assertEqual(ablauf[:ablauf.index("löschen") + 1][-3:], ["lesen", "rollback", "löschen"])
+
+
+class TestHakenJeKonfliktzeile(_WebUxBasis):
+    """Marco 25.12.2026: In der Ergebnistabelle ersetzt nur der Haken „Meinen Wert übernehmen“ den Stand des anderen."""
+
+    PFAD = "/ergebnisse"
+
+    def _punkte(self, tid, suche, anzeige, disziplin=None) -> dict:
+        disziplin = disziplin or self.F
+        return {f"suche_{disziplin}_{tid}": str(suche), f"anzeige_{disziplin}_{tid}": str(anzeige)}
+
+    def _gespeichert(self, tid, disziplin=None) -> tuple:
+        ergebnis = db.get_ergebnis(self.conn, tid) or {}
+        return tuple(ergebnis.get(s) for s in db.DISZIPLIN_SPALTEN[disziplin or self.F])
+
+    def _status(self, tid) -> tuple:
+        ergebnis = db.get_ergebnis(self.conn, tid) or {}
+        return bool(ergebnis.get("disqualifiziert")), db.dq_code(ergebnis) or "", app_web._abbruch_code(ergebnis)
+
+    def _post(self, daten, **eingaben):
+        return self.client.post(self.PFAD, data={k: v for k, v in {**daten, **eingaben}.items() if v is not None})
+
+    def _haken(self, html) -> dict:
+        """{Teilnehmer-ID: angehakt} aller Haken der Seite."""
+        return {int(tid): "checked" in rest for tid, rest in re.findall(r'<input type="checkbox" name="uebernehmen_(\d+)"([^>]*)>', html)}
+
+    def _text(self, html) -> str:
+        return " ".join(re.sub(r"<[^>]+>", " ", html.split("<main")[1]).split())
+
+    def _punktekonflikt(self) -> str:
+        """Seite mit Punktekonflikt beim Einzelstart: fremd 41/21, eigene Eingabe 50/30."""
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+        return self._post({**daten, **self._punkte(self.ed, 50, 30)}).data.decode()
+
+    def _statuskonflikt(self) -> str:
+        """Dazu ein Statuskonflikt in derselben Zeile: fremd Abbruch „Krankheit“, eigene Eingabe „Ungehorsam“."""
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+        db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+        return self._post({**daten, **self._punkte(self.ed, 50, 30), f"abbruch_{self.ed}": "ungehorsam"}).data.decode()
+
+    def test_nur_die_konfliktzeile_hat_einen_leeren_haken(self):
+        self.assertEqual(self._haken(self._html(self.PFAD)), {})
+        html = self._punktekonflikt()
+        self.assertEqual(self._haken(html), {self.ed: False})
+        beschriftung = re.search(rf'<label><input type="checkbox" name="uebernehmen_{self.ed}".*?</label>', html, re.S).group()
+        self.assertEqual(" ".join(re.sub(r"<[^>]+>", "", beschriftung).split()), "Meinen Wert übernehmen, Start-Nr. 8, Muster, Kim")
+        for pfad in (f"/teilnehmer/{self.ed}", self._bogen(self.ed, self.F)):  # dort bleibt es beim erneuten Speichern
+            self.assertNotIn("uebernehmen_", self._html(pfad))
+
+    def test_ohne_haken_bleibt_der_andere_stand_und_der_rest_wird_gespeichert(self):
+        for knopf in ({}, {"bogen": f"{self.zweithund}:{self.F}"}):
+            with self.subTest(knopf):
+                db.eintragen_ergebnis(self.conn, self.ed, self.F, None, None)
+                daten = _FormularLeser_daten(self._punktekonflikt())
+                antwort = self._post(daten, **self._punkte(self.zweithund, 33 + len(knopf), 20), **knopf)
+                html = antwort.data.decode()
+                self.assertEqual((antwort.status_code, self._gespeichert(self.ed)), (200, (41, 21)))
+                self.assertEqual(self._gespeichert(self.zweithund), (33 + len(knopf), 20))
+                self.assertEqual(_FormularLeser_daten(html)[f"suche_{self.F}_{self.ed}"], "50")
+                self.assertEqual(self._haken(html), {self.ed: False})
+                self.assertIn("Bei 1 Teilnehmer fehlt der Haken „Meinen Wert übernehmen“", self._text(html))
+                self.assertIn("Flächensuche: Deine Eingabe 50/30 ist nicht gespeichert, der Haken „Meinen Wert übernehmen“ fehlt "
+                              "(aktuell Suche/Anzeige: 41/21).", self._text(html))
+                self.assertNotIn("jemand anderem", self._text(html))
+                self.assertEqual("Der Bewertungsbogen wurde deshalb nicht geöffnet" in html, bool(knopf))
+
+    def test_neuer_eigener_wert_ohne_haken_wird_nicht_gespeichert(self):
+        daten = _FormularLeser_daten(self._punktekonflikt())
+        html = self._post(daten, **self._punkte(self.ed, 55, 35)).data.decode()
+        self.assertEqual(self._gespeichert(self.ed), (41, 21))
+        self.assertIn("Deine Eingabe 55/35 ist nicht gespeichert, der Haken", self._text(html))
+        self.assertEqual(_FormularLeser_daten(html)[f"suche_{self.F}_{self.ed}"], "55")
+
+    def test_mit_haken_wird_die_ganze_zeile_uebernommen(self):
+        daten = _FormularLeser_daten(self._statuskonflikt())
+        self.assertEqual(self._post(daten, **{f"uebernehmen_{self.ed}": "1"}).status_code, 302)
+        self.assertEqual((self._gespeichert(self.ed), self._status(self.ed)), ((50, 30), (False, "", "ungehorsam")))
+
+    def test_mit_haken_nur_beim_genannten_stand(self):
+        daten = _FormularLeser_daten(self._punktekonflikt())
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 42, 22)
+        html = self._post(daten, **{f"uebernehmen_{self.ed}": "1"}).data.decode()
+        self.assertEqual((self._gespeichert(self.ed), self._haken(html)), ((42, 22), {self.ed: False}))
+        self.assertIn("(aktuell Suche/Anzeige: 42/22)", html)
+
+    def test_wert_des_anderen_erledigt_den_konflikt(self):
+        daten = _FormularLeser_daten(self._statuskonflikt())
+        html = self._post(daten, **self._punkte(self.ed, 41, 21)).data.decode()  # nur die Punkte
+        self.assertEqual(self._haken(html), {self.ed: False})
+        self.assertNotIn("Flächensuche: Deine Eingabe", self._text(html))
+        antwort = self._post(_FormularLeser_daten(html), **{f"abbruch_{self.ed}": "krankheit"})
+        self.assertEqual((antwort.status_code, self._status(self.ed)), (302, (False, "", "krankheit")))
+
+    def test_feld_ohne_konflikt_in_derselben_zeile_wird_gespeichert(self):
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 41, 21)
+        html = self._post({**daten, **self._punkte(self.dk, 50, 30)}).data.decode()
+        html = self._post(_FormularLeser_daten(html), **self._punkte(self.dk, 44, 24, self.T),
+                          **{f"abbruch_{self.dk}": "krankheit"}).data.decode()
+        self.assertEqual((self._gespeichert(self.dk), self._gespeichert(self.dk, self.T), self._status(self.dk)),
+                         ((41, 21), (44, 24), (False, "", "krankheit")))
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu[f"geladen_{self.dk}"], neu[f"gezeigt_{self.dk}"]), ("44,24|,|,|0|krankheit", "|41,21|||"))
+
+    def test_punkte_neben_offener_disqualifikation_werden_genannt(self):
+        """Die eigene Disqualifikation ist noch nicht gespeichert: Neue Punkte würden sofort gewertet und bleiben auch offen."""
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.setze_ergebnis_status(self.conn, self.dk, False, True, abbruch_grund="krankheit")
+        html = self._post({**daten, f"dq_{self.dk}": "1", f"dq_grund_{self.dk}": self.SOZIAL}).data.decode()
+        html = self._post(_FormularLeser_daten(html), **self._punkte(self.dk, 44, 24)).data.decode()
+        self.assertEqual((self._gespeichert(self.dk), self._status(self.dk)), ((None, None), (False, "", "krankheit")))
+        self.assertIn("Die eingetragenen Punkte (Flächensuche) wurden nicht gespeichert", self._text(html))
+        self.assertEqual(self._post(_FormularLeser_daten(html), **{f"uebernehmen_{self.dk}": "1"}).status_code, 302)
+        self.assertEqual((self._gespeichert(self.dk), self._status(self.dk)), ((44, 24), (True, self.SOZIAL, "")))
+
+    def test_haken_ohne_konflikt_ist_wirkungslos(self):
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+        for wert in ("1", "0", "ja"):  # alte Seite mit untergeschobenem Haken: normaler Konflikt
+            html = self._post({**daten, **self._punkte(self.ed, 50, 30)}, **{f"uebernehmen_{self.ed}": wert}).data.decode()
+            self.assertEqual((self._gespeichert(self.ed), self._haken(html)), ((41, 21), {self.ed: False}))
+            self.assertIn("inzwischen von jemand anderem geändert", html)
+        for wert in ("0", "ja", ""):  # nur „1“ zählt
+            self._post(_FormularLeser_daten(html), **{f"uebernehmen_{self.ed}": wert})
+            self.assertEqual(self._gespeichert(self.ed), (41, 21))
+        self.assertEqual(self._post(_FormularLeser_daten(self._html(self.PFAD)), **{f"uebernehmen_{self.zweithund}": "1"}).status_code, 302)
+
+    def test_zeile_bleibt_nach_einem_fehler_in_einer_anderen_offen(self):
+        daten = _FormularLeser_daten(self._statuskonflikt())
+        html = self._post(daten, **{f"uebernehmen_{self.ed}": "1"}, **self._punkte(self.zweithund, 99, 20)).data.decode()
+        self.assertIn("Es wurde nichts gespeichert", html)
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((self._haken(html), neu[f"gezeigt_{self.ed}"]), ({self.ed: False}, "41,21|0|krankheit"))
+        self.assertEqual((neu[f"suche_{self.F}_{self.ed}"], neu[f"abbruch_{self.ed}"]), ("50", "ungehorsam"))
+        self.assertIn("Deine Eingabe 50/30 ist nicht gespeichert (aktuell Suche/Anzeige: 41/21).", self._text(html))
+        self.assertIn("Deine Änderung ist nicht gespeichert (aktuell: Abbruch: ", self._text(html))
+        self.assertIn("Den Haken „Meinen Wert übernehmen“ bitte neu setzen.", self._text(html))
+        self._post(neu, **self._punkte(self.zweithund, 33, 20))
+        self.assertEqual((self._gespeichert(self.zweithund), self._gespeichert(self.ed)), ((33, 20), (41, 21)))
+
+    def test_disqualifikation_nur_mit_haken_und_bestaetigung(self):
+        db.setze_ergebnis_status(self.conn, self.ed, False, False)
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+        daten.update({f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.SOZIAL})
+        html = self._post(daten).data.decode()
+        self.assertNotIn('name="dq_kennung"', html)
+        html = self._post(_FormularLeser_daten(html)).data.decode()  # ohne Haken: keine Rückfrage, nichts geändert
+        self.assertNotIn('name="dq_kennung"', html)
+        self.assertEqual(self._status(self.ed), (False, "", "krankheit"))
+        haken = {f"uebernehmen_{self.ed}": "1"}
+        rueckfrage = self._post(_FormularLeser_daten(html), **haken).data.decode()
+        self.assertIn('name="dq_kennung"', rueckfrage)
+        self.assertEqual(self._status(self.ed), (False, "", "krankheit"))
+        abgebrochen = self._post(_FormularLeser_daten(rueckfrage), dq_abbrechen="1").data.decode()
+        self.assertEqual((self._haken(abgebrochen), self._status(self.ed)), ({self.ed: True}, (False, "", "krankheit")))
+        self.assertIn("Deine Änderung ist nicht gespeichert (aktuell: Abbruch: ", self._text(abgebrochen))
+        rueckfrage = self._post(_FormularLeser_daten(abgebrochen)).data.decode()
+        self.assertEqual(self._post(_FormularLeser_daten(rueckfrage)).status_code, 302)
+        self.assertEqual((self._status(self.ed), self._status(self.ed_zweit)[:2]), ((True, self.SOZIAL, ""), (True, self.SOZIAL)))
+
+    def test_offener_status_ohne_haken_wird_auch_neben_einer_bestaetigung_nicht_geschrieben(self):
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.setze_ergebnis_status(self.conn, self.dk, False, True, abbruch_grund="krankheit")
+        html = self._post({**daten, f"dq_{self.dk}": "1", f"dq_grund_{self.dk}": self.SOZIAL}).data.decode()
+        rueckfrage = self._post(_FormularLeser_daten(html), **{f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.SOZIAL}).data.decode()
+        listen, offene = rueckfrage.split("Offene Konflikte")
+        self.assertIn("Start-Nr. 9", listen)
+        self.assertNotIn("Start-Nr. 7", listen)
+        self.assertIn("Start-Nr. 7", offene)
+        self.assertIn("bleibt, der Haken „Meinen Wert übernehmen“ fehlt", offene)
+        html = self._post(_FormularLeser_daten(rueckfrage)).data.decode()
+        self.assertEqual((self._status(self.ed)[0], self._status(self.ed_zweit)[0]), (True, True))
+        self.assertEqual((self._status(self.dk), self._haken(html)), ((False, "", "krankheit"), {self.dk: False}))
+
+    def test_fremde_disqualifikation_nimmt_nur_der_haken_zurueck(self):
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        db.setze_ergebnis_status(self.conn, self.dk, True, False, dq_grund=self.SOZIAL)
+        html = self._post({**daten, f"abbruch_{self.dk}": "krankheit"}).data.decode()
+        self.assertIn("Der Haken nimmt die Disqualifikation zurück.", self._text(html))
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu.get(f"dq_{self.dk}"), neu[f"abbruch_{self.dk}"]), (None, "krankheit"))
+        html = self._post(neu).data.decode()
+        self.assertEqual(self._status(self.dk), (True, self.SOZIAL, ""))
+        self.assertEqual(self._post(_FormularLeser_daten(html), **{f"uebernehmen_{self.dk}": "1"}).status_code, 302)
+        self.assertEqual(self._status(self.dk), (False, "", "krankheit"))
+
+    def test_nach_abgelaufener_anmeldung_ist_der_haken_leer(self):
+        daten = {**_FormularLeser_daten(self._statuskonflikt()), f"uebernehmen_{self.ed}": "1"}
+        client = app_web.app.test_client()
+        html = client.post(self.PFAD, data=daten, headers={"Origin": "http://localhost"}).data.decode()
+        html = client.post("/", data={**_FormularLeser_daten(html), "benutzername": _ADMIN_NAME, "passwort": _ADMIN_PASSWORT}).data.decode()
+        html = client.post(self.PFAD, data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"}).data.decode()
+        self.assertEqual((self._haken(html), self._gespeichert(self.ed)), ({self.ed: False}, (41, 21)))
+        neu = _FormularLeser_daten(html)
+        self.assertEqual((neu[f"suche_{self.F}_{self.ed}"], neu[f"gezeigt_{self.ed}"]), ("50", "41,21|0|krankheit"))
+        self.assertIn("Deine Eingabe 50/30 ist nicht gespeichert (aktuell Suche/Anzeige: 41/21).", self._text(html))
+
+    def test_folge_der_eigenen_ruecknahme_nennt_niemand_anderen(self):
+        """Die Rücknahme an Start 8 nimmt auch Start 9 zurück; dessen Punkte bleiben liegen, geändert hat ihn aber
+        niemand anderes."""
+        db.setze_status_mehrere(self.conn, {self.ed: self.SOZIAL}, {})
+        self.assertTrue(self._status(self.ed_zweit)[0])
+        daten = _FormularLeser_daten(self._html(self.PFAD))
+        rueckfrage = self._post(daten, **{f"dq_{self.ed}": None, f"dq_grund_{self.ed}": ""},
+                                **self._punkte(self.ed_zweit, 44, 24, self.T)).data.decode()
+        html = self._post(_FormularLeser_daten(rueckfrage)).data.decode()
+        self.assertEqual((self._status(self.ed_zweit)[0], self._gespeichert(self.ed_zweit, self.T)), (False, (None, None)))
+        self.assertIn("Bei 1 Teilnehmer wurde inzwischen etwas geändert", self._text(html))
+        self.assertNotIn("jemand anderem", self._text(html))
+
+
+class TestOffeneKonflikteBleiben(_WebUxBasis):
+    """Ein offener Konflikt bleibt über Eingabefehler, „Abbrechen“ und eine neue Anmeldung hinweg gekennzeichnet, mit dem
+    Stand von jetzt; ersetzt wird nur, was auf der abgeschickten Seite stand (Marco 25.12.2026)."""
+
+    def _seiten(self) -> dict:
+        """{Pfad: Zusatz der Feldnamen}"""
+        return {f"/teilnehmer/{self.ed}": "", self._bogen(self.ed, self.F): f"_{self.ed}", "/ergebnisse": f"_{self.ed}"}
+
+    def _punkte(self) -> tuple:
+        ergebnis = db.get_ergebnis(self.conn, self.ed)
+        return tuple(ergebnis[s] for s in db.DISZIPLIN_SPALTEN[self.F])
+
+    def _konflikt(self, pfad, zusatz) -> dict:
+        """Formular nach dem Konflikt: gespeichert 41/21, eigene Eingabe 50/30."""
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, None, None)
+        db.setze_ergebnis_status(self.conn, self.ed, False, False)
+        daten = _FormularLeser_daten(self._html(pfad))
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+        daten.update({f"suche_{self.F}{zusatz}": "50", f"anzeige_{self.F}{zusatz}": "30"})
+        html = self.client.post(pfad, data=daten).data.decode()
+        self._offen(html, pfad, "41", "21")
+        return _FormularLeser_daten(html)
+
+    def _offen(self, html, pfad, suche, anzeige):
+        """Markierung, Meldung und der Stand des anderen stehen da."""
+        self.assertIn(f"Suche/Anzeige: {suche}/{anzeige})", html)
+        if pfad == "/ergebnisse":
+            zeile = html.split(f'id="zeile-{self.ed}"')[1]
+            self.assertIn("Eingabe nicht gespeichert", zeile.split("</tr>")[0])
+            self.assertIn("konflikt-zeile", zeile.split('<tr id="zeile-')[0])
+            self.assertIn(f'<a class="offene-zeilen" href="#zeile-{self.ed}">1 Zeile mit offenem Konflikt</a>', html)
+            self.assertIn(f'<a href="#zeile-{self.ed}">Start-Nr. 8</a>', html)
+        else:
+            self.assertIn(f"Deine Eingabe ist nicht gespeichert. Gespeichert: Suche {suche}, Anzeige {anzeige}.", html)
+            self.assertIn("Erneutes Speichern ersetzt damit den aktuellen Stand.", html)
+
+    def _zwischenschritte(self, pfad, zusatz, daten):
+        """(Name, Seite danach); zwischendurch ändert jemand anderes auf 42/22."""
+        db.eintragen_ergebnis(self.conn, self.ed, self.F, 42, 22)
+        fehler = {f"abbruch{zusatz}": "gibt es nicht"} if pfad != "/ergebnisse" else {f"suche_{self.F}_{self.zweithund}": "99"}
+        yield "Eingabefehler", self.client.post(pfad, data={**daten, **fehler}).data.decode()
+        html = self.client.post(pfad, data={**daten, f"dq{zusatz}": "1", f"dq_grund{zusatz}": self.HF}).data.decode()
+        self.assertRegex(" ".join(html.split()), "Start-Nr. 8, [^<]*Flächensuche: gespeichert ist 42/22 – bleibt")
+        yield "Abbrechen", self.client.post(pfad, data={**_FormularLeser_daten(html), "dq_abbrechen": "1"}).data.decode()
+        yield "Anmeldung", self._neu_anmelden(pfad, daten)
+
+    def _neu_anmelden(self, pfad, daten) -> str:
+        self.client = client = app_web.app.test_client()
+        html = client.post(pfad, data=daten, headers={"Origin": "http://localhost"}).data.decode()
+        html = client.post("/", data={**_FormularLeser_daten(html), "benutzername": _ADMIN_NAME, "passwort": _ADMIN_PASSWORT}).data.decode()
+        return client.post(pfad, data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"}).data.decode()
+
+    def test_bestaetigen_wenn_die_ruecknahme_eines_anderen_starts_keine_wirkung_hat(self):
+        """Ein Start wird wegen des Hundeführers disqualifiziert und im selben Schritt der ebenso disqualifizierte zweite Hund
+        zurückgenommen: Eine Bestätigung genügt, und doppelt abgeschickt ändert sie nichts mehr."""
+        for umfang, zweithund in (("alle", (1, self.HF)), ("hund", (0, None))):
+            with self.subTest(umfang):
+                for tid in (self.ed, self.ed_zweit, self.zweithund):
+                    db.setze_ergebnis_status(self.conn, tid, False, False)
+                db.setze_ergebnis_status(self.conn, self.zweithund, True, False, dq_grund=self.HF, nur_hund=True)
+                daten = _FormularLeser_daten(self._html("/ergebnisse"))
+                daten.pop(f"dq_{self.zweithund}")
+                html = self.client.post("/ergebnisse", data={
+                    **daten, f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.HF, f"dq_grund_{self.zweithund}": ""}).data.decode()
+                self.assertIn("anders als eingegeben", html)
+                bestaetigung = {**_FormularLeser_daten(html), f"dq_umfang_{self.ed}": umfang}
+                self.assertEqual(self.client.post("/ergebnisse", data=bestaetigung).status_code, 302)
+                stand = [tuple(db.get_ergebnis(self.conn, tid)[s] for s in ("disqualifiziert", "dq_grund"))
+                         for tid in (self.ed, self.ed_zweit, self.zweithund)]
+                self.assertEqual(stand, [(1, self.HF), (1, self.HF), zweithund])
+                vorher = self._stand()
+                self.client.post("/ergebnisse", data=bestaetigung)
+                self.assertEqual(self._stand(), vorher)
+
+    def test_fremde_disqualifikation_ist_wieder_weg(self):
+        """Neben der offenen Eingabe steht der Status, nicht, ob Punkte gespeichert sind."""
+        for pfad, zusatz in self._seiten().items():
+            for punkte in ((None, None), (41, 21)):
+                with self.subTest(pfad, punkte=punkte):
+                    db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+                    db.eintragen_ergebnis(self.conn, self.ed, self.F, *punkte)
+                    daten = _FormularLeser_daten(self._html(pfad))
+                    db.setze_ergebnis_status(self.conn, self.ed, False, False)
+                    html = self.client.post(pfad, data={**daten, f"abbruch{zusatz}": "ungehorsam"}).data.decode()
+                    self.assertIn("(aktuell: kein Abbruch, nicht disqualifiziert)", html)
+                    if pfad != "/ergebnisse":
+                        self.assertIn("Gespeichert: kein Abbruch, nicht disqualifiziert.", html)
+
+    def test_bestaetigungsseite_nennt_die_folge_fuer_eine_offene_zeile(self):
+        """Ohne Haken wird die eigene Eingabe nicht geschrieben; die Folge der Rücknahme am anderen Start gilt trotzdem, und die
+        Seite sagt nicht zugleich, der Stand bleibe."""
+        db.setze_status_mehrere(self.conn, {self.ed: self.SOZIAL})
+        daten = _FormularLeser_daten(self._html("/ergebnisse"))
+        db.setze_ergebnis_status(self.conn, self.ed_zweit, True, True, abbruch_grund="krankheit", dq_grund=self.SOZIAL)
+        daten[f"abbruch_{self.ed_zweit}"] = "ungehorsam"
+        daten = _FormularLeser_daten(self.client.post("/ergebnisse", data=daten).data.decode())
+        daten.pop(f"dq_{self.ed}")
+        html = self.client.post("/ergebnisse", data={**daten, f"dq_grund_{self.ed}": ""}).data.decode()
+        text = " ".join(html.split())
+        self.assertIn("Rücknahme bestätigen", text)
+        self.assertRegex(text, "Start-Nr. 9, [^<]*der Haken „Meinen Wert übernehmen“ fehlt; die Änderung oben gilt trotzdem")
+        self.assertNotIn("– bleibt, ", text)
+        self.client.post("/ergebnisse", data=_FormularLeser_daten(html))
+        ergebnis = db.get_ergebnis(self.conn, self.ed_zweit)
+        self.assertFalse(ergebnis["disqualifiziert"])
+        self.assertEqual(app_web._abbruch_code(ergebnis), "krankheit")
+
+    def test_konflikt_bleibt_ueber_zwischenschritte_offen(self):
+        for pfad, zusatz in self._seiten().items():
+            daten = self._konflikt(pfad, zusatz)
+            for name, html in self._zwischenschritte(pfad, zusatz, daten):
+                with self.subTest(pfad=pfad, schritt=name):
+                    self._offen(html, pfad, "42", "22")
+                    self.assertEqual(_FormularLeser_daten(html)[f"suche_{self.F}{zusatz}"], "50")
+                    self.assertEqual(self._punkte(), (42, 22))
+
+    def test_danach_ersetzt_speichern_nur_den_gezeigten_stand(self):
+        for pfad, zusatz in self._seiten().items():
+            with self.subTest(pfad):
+                daten = _FormularLeser_daten(self._neu_anmelden(pfad, self._konflikt(pfad, zusatz)))
+                haken = {f"uebernehmen_{self.ed}": "1"} if pfad == "/ergebnisse" else {}
+                db.eintragen_ergebnis(self.conn, self.ed, self.F, 43, 23)
+                html = self.client.post(pfad, data={**daten, **haken}).data.decode()
+                self._offen(html, pfad, "43", "23")
+                self.assertEqual(self._punkte(), (43, 23))
+                self.assertEqual(self.client.post(pfad, data={**_FormularLeser_daten(html), **haken}).status_code, 302)
+                self.assertEqual(self._punkte(), (50, 30))
+
+    def test_fehlende_oder_falsche_konfliktfelder_ersetzen_nichts(self):
+        for pfad, zusatz in self._seiten().items():
+            for falsch in (None, "", "kaputt", "41", "41,21|0", "40,20", "|".join(["41,21"] * 9)):
+                with self.subTest(pfad=pfad, wert=falsch):
+                    daten = self._konflikt(pfad, zusatz)
+                    felder = [name for name in daten if name.startswith("gezeigt_")]
+                    self.assertTrue(felder)
+                    for name in felder:
+                        daten.pop(name)
+                        if falsch is not None:
+                            daten[name] = falsch
+                    html = self.client.post(pfad, data={**daten, f"uebernehmen_{self.ed}": "1"}).data.decode()
+                    self.assertEqual(self._punkte(), (41, 21))
+                    self._offen(html, pfad, "41", "21")
+
+    def test_nur_der_geladene_stand_ist_kaputt(self):
+        """Der gezeigte Stand gilt weiter; in der Tabelle ersetzt ihn trotzdem nur der Haken."""
+        daten = self._konflikt("/ergebnisse", f"_{self.ed}")
+        html = self.client.post("/ergebnisse", data={**daten, f"geladen_{self.ed}": "kaputt"}).data.decode()
+        self.assertEqual(self._punkte(), (41, 21))
+        self._offen(html, "/ergebnisse", "41", "21")
+
+    def _wieder_zeigen(self, schritt, pfad, zusatz, daten) -> dict:
+        """Das Formular nach dem Zwischenschritt, ein ungültiger Wert ist danach berichtigt."""
+        if schritt == "Anmeldung":
+            return _FormularLeser_daten(self._neu_anmelden(pfad, daten))
+        if schritt == "Eingabefehler":  # in einem anderen Feld: Tabelle anderer Start, sonst Status bzw. Punkte
+            feld = f"suche_{self.F}_{self.zweithund}" if pfad == "/ergebnisse" else f"abbruch{zusatz}"
+            html = self.client.post(pfad, data={**daten, feld: "99"}).data.decode()
+            self.assertIn("Es wurde nichts gespeichert", html)
+            return {**_FormularLeser_daten(html), feld: daten.get(feld, "")}
+        # Den eigenen Start mit seinem Status in Ruhe lassen: in der Tabelle an einem anderen Start disqualifizieren.
+        ziel = f"_{self.zweithund}" if pfad == "/ergebnisse" else zusatz
+        html = self.client.post(pfad, data={**daten, f"dq{ziel}": "1", f"dq_grund{ziel}": self.HF}).data.decode()
+        self.assertIn('name="dq_kennung"', html)
+        html = self.client.post(pfad, data={**_FormularLeser_daten(html), "dq_abbrechen": "1"}).data.decode()
+        neu = _FormularLeser_daten(html)
+        neu.pop(f"dq{ziel}")
+        return {**neu, f"dq_grund{ziel}": daten.get(f"dq_grund{ziel}", "")}
+
+    def _einst_offen(self, setzen, lesen, eigene, werte, seiten, schritte=("Eingabefehler", "Abbrechen", "Anmeldung")):
+        """leer geladen, `eigene` Eingabe, dann gespeichert fremd (Konflikt) -> genau die eigene -> Zwischenschritt -> wieder
+        anders: Das nächste Speichern ersetzt das nicht still, sondern nennt es; erst danach gilt die eigene Eingabe."""
+        leer, eigener_wert, fremd = werte
+        for pfad, zusatz in seiten.items():
+            for schritt in schritte:
+                for danach in (fremd, leer):  # `leer` war beim Laden der Stand
+                    with self.subTest(pfad=pfad, schritt=schritt, danach=danach):
+                        for start in (self.ed, self.ed_zweit, self.zweithund):
+                            db.setze_ergebnis_status(self.conn, start, False, False)
+                        setzen(leer)
+                        daten = {**_FormularLeser_daten(self._html(pfad)), **eigene(zusatz)}
+                        setzen(fremd)
+                        daten = _FormularLeser_daten(self.client.post(pfad, data=daten).data.decode())
+                        self.assertEqual(lesen(), fremd)
+                        setzen(eigener_wert)
+                        for _ in range(2):  # auch zweimal hintereinander
+                            daten = self._wieder_zeigen(schritt, pfad, zusatz, daten)
+                        setzen(danach)
+                        antwort = self.client.post(pfad, data=daten)
+                        self.assertEqual((antwort.status_code, lesen()), (200, danach))
+                        self.assertIn("icht gespeichert", antwort.data.decode())
+                        daten = _FormularLeser_daten(antwort.data.decode())
+                        self.assertEqual({k: daten[k] for k in eigene(zusatz)}, eigene(zusatz))
+                        haken = {f"uebernehmen_{self.ed}": "1"} if pfad == "/ergebnisse" else {}
+                        self.assertEqual(self.client.post(pfad, data={**daten, **haken}).status_code, 302)
+                        self.assertEqual(lesen(), eigener_wert)
+
+    def test_gleicher_wert_zwischendurch_hebt_den_schutz_nicht_auf_punkte(self):
+        self._einst_offen(lambda werte: db.eintragen_ergebnis(self.conn, self.ed, self.F, *werte), self._punkte,
+                          lambda zusatz: {f"suche_{self.F}{zusatz}": "30", f"anzeige_{self.F}{zusatz}": "30"},
+                          ((None, None), (30, 30), (20, 20)), self._seiten())
+
+    def test_gleicher_wert_zwischendurch_hebt_den_schutz_nicht_auf_status(self):
+        self._einst_offen(
+            lambda grund: db.setze_ergebnis_status(self.conn, self.ed, False, bool(grund), abbruch_grund=grund or None),
+            lambda: app_web._abbruch_code(db.get_ergebnis(self.conn, self.ed)), lambda zusatz: {f"abbruch{zusatz}": "ungehorsam"},
+            ("", "ungehorsam", "krankheit"), {"/ergebnisse": f"_{self.ed}"})
+        # Einzelseite und Bogen: Der Eingabefehler steht bei den Punkten, die Rückfrage zur Disqualifikation träfe den Status.
+        with patch.object(self, "_wieder_zeigen", self._punktfehler):
+            self._einst_offen(
+                lambda grund: db.setze_ergebnis_status(self.conn, self.ed, False, bool(grund), abbruch_grund=grund or None),
+                lambda: app_web._abbruch_code(db.get_ergebnis(self.conn, self.ed)), lambda zusatz: {f"abbruch{zusatz}": "ungehorsam"},
+                ("", "ungehorsam", "krankheit"), dict(list(self._seiten().items())[:2]), ("Eingabefehler", "Anmeldung"))
+
+    def _punktfehler(self, schritt, pfad, zusatz, daten) -> dict:
+        if schritt == "Anmeldung":
+            return _FormularLeser_daten(self._neu_anmelden(pfad, daten))
+        feld = f"suche_{self.F}{zusatz}"
+        return {**_FormularLeser_daten(self.client.post(pfad, data={**daten, feld: "99"}).data.decode()), feld: ""}
+
+    def test_gleicher_wert_zwischendurch_hebt_den_schutz_nicht_auf_notiz_und_skizze(self):
+        bogen = {self._bogen(self.ed, self.F): f"_{self.ed}"}
+        self._einst_offen(lambda text: db.setze_notiz(self.conn, self.ed, self.F, text),
+                          lambda: db.get_ergebnis(self.conn, self.ed)[db.NOTIZ_SPALTEN[self.F]] or "",
+                          lambda zusatz: {f"notiz{zusatz}": "Eigene"}, ("", "Eigene", "Fremde"), bogen)
+        self._einst_offen(lambda feld: db.setze_skizze(self.conn, self.ed, self.F, feld),
+                          lambda: db.get_ergebnis(self.conn, self.ed)["position_flaechensuche"],
+                          lambda zusatz: {f"position{zusatz}": "9"}, (None, 9, 3), bogen)
+
+    def test_wert_des_anderen_erledigt_den_konflikt_auch_beim_wiederanzeigen(self):
+        for pfad, zusatz in self._seiten().items():
+            with self.subTest(pfad):
+                daten = {**self._konflikt(pfad, zusatz), f"suche_{self.F}{zusatz}": "041", f"anzeige_{self.F}{zusatz}": "21"}
+                html = next(iter(self._zwischenschritte(pfad, zusatz, daten)))[1]
+                self.assertNotIn("offen-hinweis\"", html.split("</style>")[-1])
+                self.assertNotIn("konflikt-zeile\"", html)
+                db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
+                html = self.client.post(pfad, data={**daten, f"suche_{self.F}{zusatz}": "41",
+                                                    f"abbruch{zusatz}": "gibt es nicht"}).data.decode()
+                self.assertNotIn("Deine Eingabe", html)
+
+    def test_fremde_disqualifikation_bleibt_auch_nach_einem_eingabefehler(self):
+        """Neben einem offenen Abbruch wird inzwischen disqualifiziert: Auf Einzelseite und Bogen nimmt das nächste Speichern
+        sie nicht zurück."""
+        for pfad, zusatz in list(self._seiten().items())[:2]:
+            with self.subTest(pfad):
+                db.setze_ergebnis_status(self.conn, self.ed, False, False)
+                daten = _FormularLeser_daten(self._html(pfad))
+                db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")
+                neu = _FormularLeser_daten(self.client.post(pfad, data={**daten, f"abbruch{zusatz}": "ungehorsam"}).data.decode())
+                db.setze_ergebnis_status(self.conn, self.ed, True, False, dq_grund=self.SOZIAL)
+                html = self.client.post(pfad, data={**neu, f"suche_{self.F}{zusatz}": "99"}).data.decode()
+                self.assertIn("Deine Änderung ist nicht gespeichert (aktuell: disqualifiziert", html)
+                self.assertIn("Erneutes Speichern behält die gespeicherte Disqualifikation.", html)
+                html = self.client.post(pfad, data={**_FormularLeser_daten(html), f"suche_{self.F}{zusatz}": ""}).data.decode()
+                self.assertIn("steht nicht mehr im Formular", html)
+                self.assertEqual(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"], 1)
+
+    def test_notiz_und_skizze_bleiben_offen(self):
+        pfad = self._bogen(self.ed, self.F)
+        for fremde_notiz, text in (("Fremde <Notiz>", "Fremde &lt;Notiz&gt;"), ("", "Gespeichert: keine Notiz.")):
+            db.setze_notiz(self.conn, self.ed, self.F, "Anfang")
+            db.setze_skizze(self.conn, self.ed, self.F, 1)
+            daten = {**_FormularLeser_daten(self._html(pfad)), f"notiz_{self.ed}": "Eigene", f"position_{self.ed}": "9"}
+            db.setze_notiz(self.conn, self.ed, self.F, "Zwischenstand")
+            db.setze_skizze(self.conn, self.ed, self.F, 3)
+            neu = _FormularLeser_daten(self.client.post(pfad, data=daten).data.decode())
+            db.setze_notiz(self.conn, self.ed, self.F, fremde_notiz)
+            db.setze_skizze(self.conn, self.ed, self.F, 2)
+            rueckfrage = self.client.post(pfad, data={**neu, f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": self.HF}).data.decode()
+            self.assertEqual(rueckfrage.count("bleibt, deine Eingabe wird nicht gespeichert"), 2)
+            for name, html in (
+                    ("Eingabefehler", self.client.post(pfad, data={**neu, f"suche_{self.F}_{self.ed}": "99"}).data.decode()),
+                    ("Abbrechen", self.client.post(pfad, data={**_FormularLeser_daten(rueckfrage), "dq_abbrechen": "1"}).data.decode()),
+                    ("Anmeldung", self._neu_anmelden(pfad, neu))):
+                with self.subTest(schritt=name, notiz=fremde_notiz):
+                    self.assertIn(text, html)
+                    self.assertIn("Gespeichert: Feld 2, oben Mitte.", html)
+                    felder = _FormularLeser_daten(html)
+                    self.assertEqual((felder[f"notiz_{self.ed}"], felder[f"position_{self.ed}"]), ("Eigene", "9"))
+                    ohne = {k: v for k, v in felder.items() if not k.startswith("gezeigt_")}
+                    self.client.post(pfad, data={**ohne, f"suche_{self.F}_{self.ed}": ""})
+                    ergebnis = db.get_ergebnis(self.conn, self.ed)
+                    self.assertEqual((ergebnis[db.NOTIZ_SPALTEN[self.F]] or "", ergebnis["position_flaechensuche"]), (fremde_notiz, 2))
+            self.assertEqual(self.client.post(pfad, data=felder).status_code, 302)
+            ergebnis = db.get_ergebnis(self.conn, self.ed)
+            self.assertEqual((ergebnis[db.NOTIZ_SPALTEN[self.F]], ergebnis["position_flaechensuche"]), ("Eigene", 9))
+
+    def test_haken_nach_abbrechen_nur_beim_genannten_stand(self):
+        for fremd, gesetzt in (((41, 21), True), ((42, 22), False)):
+            daten = {**self._konflikt("/ergebnisse", f"_{self.ed}"), f"uebernehmen_{self.ed}": "1",
+                     f"dq_{self.dk}": "1", f"dq_grund_{self.dk}": self.HF}
+            if not gesetzt:
+                daten[f"abbruch_{self.ed}"] = ""
+            db.setze_ergebnis_status(self.conn, self.ed, False, False)
+            self.conn.execute("UPDATE teilnehmer SET nachname = 'Muster', rufname_hund = 'Rex' WHERE id = ?", (self.dk,))
+            self.conn.commit()
+            rueckfrage = self.client.post("/ergebnisse", data=daten).data.decode()
+            self.assertIn("gespeichert ist 41/21 – wird durch deine Eingabe ersetzt", " ".join(rueckfrage.split()))
+            db.eintragen_ergebnis(self.conn, self.ed, self.F, *fremd)
+            html = self.client.post("/ergebnisse", data={**_FormularLeser_daten(rueckfrage), "dq_abbrechen": "1"}).data.decode()
+            kaestchen = re.search(rf'name="uebernehmen_{self.ed}"([^>]*)>', html)[1]
+            self.assertEqual("checked" in kaestchen, gesetzt)
+            self.assertEqual("bitte neu setzen" in html, not gesetzt)
+            self._offen(html, "/ergebnisse", *map(str, fremd))
+
+
+class TestKonflikteZufaellig(_WebUxBasis):
+    """C7 (Marco 25.12.2026): Zwei Benutzer, zufällige Eingaben und Konflikte auf Einzelseite, Bogen und Tabelle gegen ein
+    Sollmodell: Nichts wird still überschrieben, nichts Getipptes geht verloren. Ein fremder Wert wird nur ersetzt, wenn er
+    auf der abgeschickten Seite zu lesen war (self.gesehen, aus dem sichtbaren Text), in der Tabelle nur mit Haken - auch
+    nach einem Eingabefehler, „Abbrechen“ oder einer neuen Anmeldung dazwischen. SHS_KONFLIKT_LAEUFE und SHS_KONFLIKT_SAAT
+    für längere Läufe."""
+
+    LAEUFE = int(os.environ.get("SHS_KONFLIKT_LAEUFE", "150"))
+    SAAT = int(os.environ.get("SHS_KONFLIKT_SAAT", "1"))
+    ABBRUECHE = ("", "krankheit", "ungehorsam")
+    PASST_NIE = ("passt nie", "", "")  # Vergleichsstand einer einst offenen Eingabe, siehe app_web._PASST_NIE
+
+    # Eine Einheit ist (Start, Art, Disziplin): Punkte, Status, Notiz und Skizze werden je für sich gespeichert.
+
+    def _einheiten(self, seite) -> list[tuple]:
+        art, tid, disziplin = seite
+        if art == "bogen":
+            return [(tid, "punkte", disziplin), (tid, "status", ""), (tid, "notiz", disziplin), (tid, "skizze", disziplin)]
+        starts = [tid] if art == "einzelseite" else list(self.disziplinen)
+        return [(t, "punkte", d) for t in starts for d in self.disziplinen[t]] + [(t, "status", "") for t in starts]
+
+    def _gespeichert(self, einheiten) -> dict:
+        werte = {}
+        for tid, art, disziplin in einheiten:
+            ergebnis = db.get_ergebnis(self.conn, tid) or {}
+            if art == "status":
+                wert = (bool(ergebnis.get("disqualifiziert")), db.dq_code(ergebnis) or "", app_web._abbruch_code(ergebnis))
+            elif art == "notiz":
+                wert = ergebnis.get(db.NOTIZ_SPALTEN[disziplin]) or ""
+            else:
+                spalten = db.DISZIPLIN_SPALTEN[disziplin] if art == "punkte" else db.skizzen_spalten(disziplin)
+                wert = tuple("" if ergebnis.get(s) is None else str(ergebnis[s]) for s in spalten)
+            werte[tid, art, disziplin] = wert
+        return werte
+
+    def _feldnamen(self, seite, einheit) -> list[str]:
+        tid, art, disziplin = einheit
+        zusatz = "" if seite[0] == "einzelseite" else f"_{tid}"
+        if art == "status":
+            return [f"dq{zusatz}", f"dq_grund{zusatz}", f"abbruch{zusatz}"]
+        if art == "notiz":
+            return [f"notiz_{tid}"]
+        if art == "skizze":
+            return [f"position_{tid}"] + ([f"kammer_{tid}"] if disziplin == self.B else [])
+        return [f"suche_{disziplin}{zusatz}", f"anzeige_{disziplin}{zusatz}"]
+
+    def _eingegeben(self, seite, daten) -> dict:
+        werte = {}
+        for einheit in self._einheiten(seite):
+            felder = [daten.get(name, "") for name in self._feldnamen(seite, einheit)]
+            if einheit[1] == "status":
+                werte[einheit] = (felder[0] == "1", felder[1] if felder[0] == "1" else "", felder[2])
+            else:
+                werte[einheit] = " ".join(felder).strip() if einheit[1] == "notiz" else tuple(felder)
+        return werte
+
+    def _geladen(self, seite, daten) -> dict:
+        """Vergleichsstand je Einheit: der neben einer offenen Eingabe gezeigte (gezeigt_*), sonst der geladene."""
+        werte = self._geladen_felder(seite, daten, "geladen_")
+        gezeigt = {k: v for k, v in daten.items() if k.startswith("gezeigt_")}
+        return {**werte, **(self._geladen_felder(seite, gezeigt, "gezeigt_") if gezeigt else {})}
+
+    def _geladen_felder(self, seite, daten, vorsatz) -> dict:
+        werte = {}
+        if vorsatz == "gezeigt_":  # nur offene Einheiten sind da
+            for tid, art, disziplin in self._einheiten(seite):
+                u, einzeln = (tid, art, disziplin), seite[0] == "einzelseite"
+                if art == "notiz" and f"gezeigt_notiz_{tid}" in daten:
+                    werte[u] = daten[f"gezeigt_notiz_{tid}"]
+                elif art == "skizze" and daten.get(f"gezeigt_skizze_{tid}"):
+                    werte[u] = tuple(daten[f"gezeigt_skizze_{tid}"].split(","))[:2 if disziplin == self.B else 1]
+                elif art == "punkte":
+                    reihe = [disziplin] if seite[0] == "bogen" else self.disziplinen[tid]
+                    teil = (daten.get(f"gezeigt_{disziplin}", "") if einzeln
+                            else daten.get(f"gezeigt_{tid}", "|" * 9).split("|")[reihe.index(disziplin)])
+                    if teil:
+                        werte[u] = tuple(teil.split(","))
+                elif art == "status":
+                    teile = daten.get("gezeigt_status" if einzeln else f"gezeigt_{tid}", "|").split("|")
+                    if teile[-2]:
+                        werte[u] = (teile[-2] != "0", teile[-2] if teile[-2] not in ("0", "1") else "", teile[-1])
+            return {u: self.PASST_NIE if app_web._PASST_NIE in wert or wert == app_web._NOTIZ_PASST_NIE else wert
+                    for u, wert in werte.items()}
+        for tid, art, disziplin in self._einheiten(seite):
+            if art == "notiz":
+                wert = daten[f"geladen_notiz_{tid}"]
+            elif art == "skizze":
+                wert = tuple(daten[f"geladen_skizze_{tid}"].split(","))[:2 if disziplin == self.B else 1]
+            elif seite[0] == "einzelseite" and art == "punkte":
+                wert = daten[f"geladen_suche_{disziplin}"], daten[f"geladen_anzeige_{disziplin}"]
+            else:
+                teile = (daten["geladen_status"] if seite[0] == "einzelseite" else daten[f"geladen_{tid}"]).split("|")
+                reihe = [disziplin] if seite[0] == "bogen" else self.disziplinen[tid]
+                wert = (tuple(teile[reihe.index(disziplin)].split(",")) if art == "punkte"
+                        else (teile[-2] != "0", teile[-2] if teile[-2] not in ("0", "1") else "", teile[-1]))
+            werte[tid, art, disziplin] = wert
+        return werte
+
+    def _zufallswert(self, wuerfel, einheit):
+        _tid, art, disziplin = einheit
+        if art == "punkte":
+            # Kleiner Vorrat: Derselbe Wert soll oft von beiden kommen und wiederkehren.
+            return wuerfel.choice((("", ""), ("20", "10"), ("30", "15"), ("41", "0"), (str(wuerfel.randint(0, 60)), "7")))
+        if art == "notiz":
+            return wuerfel.choice(("", "Wind", "Hund <b>müde</b>"))
+        if art == "skizze":
+            position = str(wuerfel.randint(1, 3))
+            return (position, wuerfel.choice(("", "1", "2"))) if disziplin == self.B else (wuerfel.choice(("", position)),)
+        dq = wuerfel.random() < 0.4
+        return dq, wuerfel.choice(("", self.HF, self.SOZIAL)) if dq else "", wuerfel.choice(self.ABBRUECHE)
+
+    def _tippen(self, wuerfel, seite, daten):
+        for einheit in self._einheiten(seite):
+            if wuerfel.random() < (0.15 if seite[0] == "tabelle" else 0.4):
+                wert = self._zufallswert(wuerfel, einheit)
+                werte = ["1" if wert[0] else "", *wert[1:]] if einheit[1] == "status" else [wert] if einheit[1] == "notiz" else wert
+                daten.update(zip(self._feldnamen(seite, einheit), werte))
+                if not werte[0] and einheit[1] == "status":
+                    del daten[self._feldnamen(seite, einheit)[0]]  # nicht angehakt
+
+    def _anderer(self, wuerfel, seite, daten):
+        """Jemand anderes speichert, oft gerade das, was auf der Seite schon geändert, aber nicht gespeichert ist."""
+        geladen, getippt = self._geladen(seite, daten), self._eingegeben(seite, daten)
+        for einheit in self._einheiten(seite):
+            if wuerfel.random() < (0.6 if getippt[einheit] != geladen[einheit] else 0.1):
+                (tid, art, disziplin), wert = einheit, self._zufallswert(wuerfel, einheit)
+                if art == "status":
+                    ohne_grund = wuerfel.random() < 0.1  # Altdaten: Abbruch ohne Grund
+                    db.setze_ergebnis_status(self.conn, tid, wert[0], bool(wert[2]) or ohne_grund,
+                                             abbruch_grund=None if ohne_grund else wert[2] or None, dq_grund=wert[1] or None)
+                elif art == "notiz":
+                    db.setze_notiz(self.conn, tid, disziplin, wert)
+                else:
+                    zahlen = [int(w) if w else None for w in wert]
+                    (db.eintragen_ergebnis if art == "punkte" else db.setze_skizze)(self.conn, tid, disziplin, *zahlen)
+
+    def _pruefen(self, seite, geladen, getippt, vorher, nachher, antwort, bestaetigt, haken) -> dict | None:
+        """Vergleicht einen Speicherschritt mit dem Sollmodell; liefert das neue Formular, None nach einer Weiterleitung.
+        `haken`: Zeilen der Tabelle mit „Meinen Wert übernehmen“."""
+        html = antwort.data.decode()
+        neu = _FormularLeser_daten(html) if antwort.status_code == 200 else None
+        fehler = neu is not None and "Es wurde nichts gespeichert" in html
+        steht, stand = (self._eingegeben(seite, neu), self._geladen(seite, neu)) if neu is not None else ({}, {})
+        for u, wert in getippt.items():
+            fall = (u, "geladen", geladen[u], "getippt", wert, "vorher", vorher[u], "nachher", nachher[u], "Formular", steht.get(u))
+            ohne_haken = seite[0] == "tabelle" and u in self.offen and u[0] not in haken
+            if u[1] == "status" and bestaetigt is not None and (wert != nachher[u] or vorher[u] != geladen[u] or ohne_haken):
+                folge = self._bestaetigte_folge(u, bestaetigt, geladen, getippt, vorher, nachher, ohne_haken)
+                if folge:
+                    self.zaehler[folge] += 1
+                    if nachher[u][2] != wert[2] != geladen[u][2]:  # der eigene Abbruch kam nicht an: genannt
+                        self.assertIsNotNone(neu, ("Abbruch verloren", fall))
+                        self.assertIn("Disqualifiziert/Abbruch wurde inzwischen", html)
+                    continue
+            if fehler:
+                self.assertEqual((nachher[u], steht[u], stand[u]), (vorher[u], wert, geladen[u]), fall)
+            elif wert in (geladen[u], vorher[u]):  # nicht angefasst oder schon so gespeichert
+                self.assertEqual(nachher[u], vorher[u], fall)
+                if neu is not None:
+                    self.assertEqual((steht[u], stand[u]), (nachher[u], nachher[u]), fall)
+            elif nachher[u] == wert:
+                self.assertEqual(self.gesehen[u], vorher[u], ("ersetzt, ohne dass es auf der Seite stand", fall))
+                self.assertEqual(vorher[u], geladen[u], ("still überschrieben", fall))
+                if u in self.offen and seite[0] == "tabelle":
+                    self.assertIn(u[0], haken, ("ohne Haken ersetzt", fall))
+                    self.assertEqual(vorher[u], self.offen[u], ("anderer Stand als genannt", fall))
+                    self.zaehler["mit Haken"] += 1
+            else:
+                self.zaehler["konflikt" if vorher[u] != geladen[u] else "nicht gespeichert"] += 1
+                self.assertEqual(nachher[u], vorher[u], fall)
+                self.assertIsNotNone(neu, ("verloren", fall, bestaetigt))
+                self.zaehler["ohne Haken"] += ohne_haken
+                if seite[0] != "tabelle" and u[1] == "status" and vorher[u][0] and not wert[0]:  # fremde Disqualifikation bleibt angehakt
+                    self.assertEqual((steht[u], stand[u]), (nachher[u], nachher[u]), fall)
+                    # Genannt wird sie, außer die gewählte Angabe zum Abbruch steht ohnehin da.
+                    weg = geladen[u][0] or wert[2] != vorher[u][2]
+                    self.assertEqual("steht nicht mehr im Formular" in html, weg or "steht nicht mehr" in html, fall)
+                    self.zaehler["weggefallen"] += weg
+                else:
+                    self.assertEqual((steht[u], stand[u]), (wert, vorher[u]), fall)
+                    self.assertIn("icht gespeichert", html)
+        if neu is not None:
+            self.assertFalse(fehler)
+            self.offen = {u: nachher[u] for u, wert in getippt.items() if steht[u] == wert != nachher[u]}
+            self._offene_stehen_da(seite, html, steht, stand, nachher)
+            if seite[0] == "tabelle":
+                self.assertEqual(self._haken(html), ({u[0] for u in self.offen}, set()))
+        return neu
+
+    @staticmethod
+    def _status_text(ergebnis) -> str:
+        return (app_web._tabellen_status_text(ergebnis) if ergebnis.get("disqualifiziert") or ergebnis.get("abbruch")
+                else "kein Abbruch, nicht disqualifiziert")
+
+    def _zu_lesen(self, seite, html, u) -> bool:
+        """Steht der gespeicherte Stand neben der offenen Eingabe im sichtbaren Text der Seite?"""
+        tid, art, disziplin = u
+        html = html.split("</style>")[-1]
+        ergebnis = db.get_ergebnis(self.conn, tid) or {}
+        paar = [ergebnis.get(s) for s in db.DISZIPLIN_SPALTEN[disziplin]] if art == "punkte" else []
+        if seite[0] == "tabelle":
+            zeile = html.split(f'id="zeile-{tid}"')[1].split('<tr id="zeile-')[0]
+            meldung = zeile.split("konflikt-zeile")[-1] if "konflikt-zeile" in zeile else ""
+            if art == "status":
+                return f"(aktuell: {self._status_text(ergebnis)})" in meldung
+            text = app_web._paar_text(*paar)
+            return any(disziplin in satz and f"Suche/Anzeige: {text})" in satz or "Gespeichert sind weiter" in satz
+                       and f"{disziplin} {text}" in satz for satz in meldung.split("<br>"))
+        if art == "notiz":
+            notiz = ergebnis.get(db.NOTIZ_SPALTEN[disziplin])
+            return (f"<div>{escape(notiz)}</div>" if notiz else "Gespeichert: keine Notiz.") in html
+        if art == "skizze":
+            teil = html.split('class="skizze', 1)[1]
+            text = app_web._skizze_beschreiben(disziplin, app_web._skizze_gespeichert(ergebnis, disziplin))
+        elif art == "status":
+            teil = html.split('class="status-auswahl')[1].split('class="skizze')[0]
+            text = self._status_text(ergebnis)
+        else:
+            teil = (html if seite[0] == "bogen" else html.split(f"<h2>{disziplin}</h2>")[1]).split('class="bogen-punkte')[1]
+            teil = teil.split('class="status-auswahl')[0].split("</section>")[0]
+            text = "keine Punkte" if paar == [None, None] else "Suche {}, Anzeige {}".format(*("–" if w is None else w for w in paar))
+        return f"Deine Eingabe ist nicht gespeichert. Gespeichert: {text}." in teil
+
+    def _offene_stehen_da(self, seite, html, steht, stand, jetzt):
+        """Nach jeder Seite: Jede offene Eingabe steht neben dem Stand von jetzt; führt self.gesehen nach."""
+        for u, wert in steht.items():
+            if u in self.offen:
+                gelesen = self._zu_lesen(seite, html, u)
+                if gelesen:
+                    self.gesehen[u] = jetzt[u]
+                elif self.gesehen[u] != jetzt[u] or u in self.genannt and any(jetzt[u]):  # Leeres geht nicht verloren
+                    self.gesehen[u] = "nicht (mehr) genannt"
+                if gelesen:
+                    self.genannt.add(u)
+            elif wert == jetzt[u] == stand[u]:  # nur wieder angezeigte eigene Eingaben sagen nichts über den Stand
+                self.gesehen[u] = wert
+            elif stand[u] == self.PASST_NIE:  # war offen, der Stand gleicht gerade der Eingabe: genannt ist nichts mehr
+                self.gesehen[u] = "nicht (mehr) genannt"
+
+    def _wieder_angezeigt(self, seite, geladen, getippt, html, schritt) -> dict:
+        """Das Formular kam nur mit den Eingaben zurück: Nichts gespeichert, alles steht noch da, Konflikte bleiben offen."""
+        neu = _FormularLeser_daten(html)
+        jetzt, steht, stand = self._gespeichert(self._einheiten(seite)), self._eingegeben(seite, neu), self._geladen(seite, neu)
+        einst = {u for u in getippt if u in self.offen or geladen[u] == self.PASST_NIE}
+        self.offen = {u: jetzt[u] for u in einst if getippt[u] not in (geladen[u], jetzt[u])}
+        einst = {u for u in einst - set(self.offen) if getippt[u] != geladen[u]}
+        self.zaehler["einst offen"] += bool(einst)
+        for u, wert in getippt.items():
+            fall = (schritt, u, "geladen", geladen[u], "getippt", wert, "gespeichert", jetzt[u], "Formular", steht[u], stand[u])
+            if wert != geladen[u]:
+                self.assertEqual(steht[u], wert, fall)
+                if u not in self.offen:
+                    self.assertEqual(stand[u], self.PASST_NIE if u in einst else geladen[u], fall)
+        self._offene_stehen_da(seite, html, steht, stand, jetzt)
+        self.zaehler[f"offen nach {schritt}"] += bool(self.offen)
+        return neu
+
+    def _eingabefehler(self, wuerfel, seite, pfad, daten) -> dict:
+        """Ein ungültiger Wert, oft in einem anderen Feld; danach berichtigt."""
+        u = wuerfel.choice([u for u in self._einheiten(seite) if u[1] == "punkte"])
+        feld = self._feldnamen(seite, u)[0]
+        richtig, geladen = daten.get(feld, ""), self._geladen(seite, daten)
+        falsch = {**{k: v for k, v in daten.items() if not k.startswith("uebernehmen_")}, feld: "99"}
+        vorher = self._gespeichert(self._einheiten(seite))
+        html = self.client.post(pfad, data=falsch).data.decode()
+        self.assertIn("Es wurde nichts gespeichert", html)
+        self.assertEqual(self._gespeichert(self._einheiten(seite)), vorher)
+        neu = self._wieder_angezeigt(seite, geladen, self._eingegeben(seite, falsch), html, "Eingabefehler")
+        if seite[0] == "tabelle":
+            self.assertEqual(self._haken(html), ({v[0] for v in self.offen}, set()))
+        return {**neu, feld: richtig}
+
+    def _neu_angemeldet(self, seite, pfad, daten) -> dict:
+        """Die Anmeldung ist abgelaufen: neu angemeldet und zurück zu den Eingaben (None, wenn nichts geändert war)."""
+        geladen, getippt = self._geladen(seite, daten), self._eingegeben(seite, daten)
+        vorher = self._gespeichert(self._einheiten(seite))
+        client = app_web.app.test_client()
+        html = client.post(pfad, data=daten, headers={"Origin": "http://localhost"}).data.decode()
+        html = client.post("/", data={**_FormularLeser_daten(html), "benutzername": _ADMIN_NAME, "passwort": _ADMIN_PASSWORT}).data.decode()
+        if "termin_wechseln" not in html:
+            self.assertEqual(geladen, getippt)
+            return daten
+        self.client = client
+        html = client.post(pfad, data={**_FormularLeser_daten(html), "termin_wechseln": "anmeldung"}).data.decode()
+        self.assertEqual(self._gespeichert(self._einheiten(seite)), vorher)
+        neu = self._wieder_angezeigt(seite, geladen, getippt, html, "Anmeldung")
+        if seite[0] == "tabelle":
+            self.assertEqual(self._haken(html), ({v[0] for v in self.offen}, set()))
+        return neu
+
+    @staticmethod
+    def _haken(html) -> tuple[set, set]:
+        """(Zeilen mit Haken, davon angehakt)"""
+        alle = re.findall(r'name="uebernehmen_(\d+)"([^>]*)', html)
+        return {int(tid) for tid, _ in alle}, {int(tid) for tid, rest in alle if "checked" in rest}
+
+    def _angekuendigt(self, html) -> set[tuple]:
+        """Was die Bestätigungsseite ankündigt: {(ID, disqualifiziert, Text des Grundes)}."""
+        nummern = {db.get_teilnehmer(self.conn, tid)["startnummer"]: tid for tid in self.disziplinen}
+        ende = set()
+        for titel, liste in re.findall(r'<h2 class="abschnitt">([^<]*)</h2>\s*<ul>(.*?)</ul>', html, re.S):
+            for nummer, rest in re.findall(r"<li>Start-Nr\. (\d+),(.*?)</li>", liste, re.S):
+                grund = re.search(r", Grund: (.*?)\s*(?:–|$)", rest)
+                ende.add((nummern[int(nummer)], "zurückgenommen" not in titel, grund[1] if grund else ""))
+        return ende
+
+    def _bestaetigte_folge(self, u, bestaetigt, geladen, getippt, vorher, nachher, ohne_haken) -> str | None:
+        """Endet der Status dieses Starts so, wie es die letzte Bestätigungsseite für ihn angekündigt hat, obwohl er anders
+        eingegeben oder inzwischen fremd geändert ist? „schon so“: Er stand vorher schon so da. „mitbetroffen“: Er
+        wurde geändert. Hatte ihn jemand anderes geändert oder fehlt der Haken (`ohne_haken`), muss das von der Änderung an einem ANDEREN Start kommen, der ohne
+        Konflikt gespeichert ist; die eigene Eingabe darf den fremden Stand nicht ersetzt haben."""
+        dq, grund, _abbruch = nachher[u]
+        # Weiter gilt eine Disqualifikation nur für die Starts desselben Hundes, bei unsportlichem Verhalten des Hundeführers.
+        person = {t: db.get_teilnehmer(self.conn, t) for t in self.disziplinen}
+        verwandt = {t for t in person if person[t]["nachname"] == person[u[0]]["nachname"] and (
+            person[t]["rufname_hund"] == person[u[0]]["rufname_hund"]
+            or self.HF in (getippt.get((t, "status", ""), [""] * 2)[1], vorher.get((t, "status", ""), [""] * 2)[1]))}
+        if (u[0], dq, db.dq_wert_text(grund or db.DQ_OHNE_GRUND) if dq else "") not in bestaetigt:
+            return None
+        if nachher[u] == vorher[u]:
+            return "schon so" if nachher[u][2] == getippt[u][2] else None
+        return "mitbetroffen" if nachher[u][2] in (vorher[u][2], getippt[u][2]) and (vorher[u] == geladen[u] and not ohne_haken or any(
+            a != u and a[1] == "status" and a[0] in verwandt and getippt[a][:2] != geladen[a][:2] and vorher[a] == geladen[a]
+            and nachher[a] != vorher[a] and nachher[a][0] == getippt[a][0] for a in getippt)) else None
+
+    def _schicken(self, wuerfel, seite, pfad, daten, stoeren) -> dict | None:
+        einheiten = self._einheiten(seite)
+        geladen, getippt = self._geladen(seite, daten), self._eingegeben(seite, daten)
+        vorher, bestaetigt = self._gespeichert(einheiten), None
+        haken: set = set()
+        if seite[0] == "tabelle":  # auch für Zeilen ohne Konflikt: wirkungslos
+            haken = {tid for tid in self.disziplinen if not stoeren or wuerfel.random() < 0.3}
+            daten = {**{k: v for k, v in daten.items() if not k.startswith("uebernehmen_")},
+                     **{f"uebernehmen_{tid}": "1" for tid in haken}}
+        antwort, gefragt = self.client.post(pfad, data=daten), 0
+        while 'name="dq_kennung"' in antwort.data.decode():
+            gefragt += 1
+            self.assertLess(gefragt, 20, "Die Bestätigungsseite kommt immer wieder")
+            self.assertEqual(self._gespeichert(einheiten), vorher)  # die Rückfrage speichert nichts
+            if stoeren and wuerfel.random() < 0.4:
+                self._anderer(wuerfel, seite, daten)
+                vorher = self._gespeichert(einheiten)
+            html = antwort.data.decode()
+            umfang = {name: wuerfel.choice(("alle", "hund")) for name in re.findall(r'name="(dq_umfang_\d+)"', html)}
+            abbrechen = stoeren and wuerfel.random() < 0.3
+            antwort = self.client.post(pfad, data={**_FormularLeser_daten(html), **(
+                {"dq_abbrechen": "1"} if abbrechen else umfang)})
+            self.zaehler["abgebrochen" if abbrechen else "bestätigt"] += 1
+            if abbrechen:
+                self.assertEqual(self._gespeichert(einheiten), vorher)
+                neu = self._wieder_angezeigt(seite, geladen, getippt, antwort.data.decode(), "Abbrechen")
+                self.assertEqual(self._eingegeben(seite, neu), getippt)
+                if seite[0] == "tabelle":  # der Haken bleibt nur, wenn er noch genau den genannten Stand ersetzt
+                    zeilen = {u[0] for u in self.offen}
+                    self.assertEqual(self._haken(antwort.data.decode()), (zeilen, {
+                        tid for tid in zeilen & haken if all(geladen[u] == stand for u, stand in self.offen.items() if u[0] == tid)}))
+                return neu
+            bestaetigt = self._angekuendigt(html)
+        return self._pruefen(seite, geladen, getippt, vorher, self._gespeichert(einheiten), antwort, bestaetigt, haken)
+
+    def test_nichts_ueberschrieben_und_nichts_verloren(self):
+        self.zaehler = Counter()
+        self.disziplinen = {self.dk: [self.T, self.F, self.B], self.ed: [self.F], self.ed_zweit: [self.T], self.zweithund: [self.F]}
+        for lauf in range(self.LAEUFE):
+            wuerfel = random.Random(f"{self.SAAT}-{lauf}")
+            with self.subTest(saat=self.SAAT, lauf=lauf):
+                db.set_veranstaltung(self.conn, verein="Testverein", datum=wuerfel.choice(("2026-12-05", "2027-03-06")))
+                tid = wuerfel.choice(list(self.disziplinen))
+                seite = (wuerfel.choice(("einzelseite", "bogen", "tabelle")), tid, wuerfel.choice(self.disziplinen[tid]))
+                pfad = {"einzelseite": f"/teilnehmer/{tid}", "bogen": self._bogen(tid, seite[2]), "tabelle": "/ergebnisse"}[seite[0]]
+                daten, self.offen, self.genannt = _FormularLeser_daten(self._html(pfad)), {}, set()
+                self.gesehen = self._eingegeben(seite, daten)
+                for runde in range(4):
+                    if runde == 0 or wuerfel.random() < 0.3:
+                        self._tippen(wuerfel, seite, daten)
+                    if wuerfel.random() < 0.7:
+                        self._anderer(wuerfel, seite, daten)
+                    if wuerfel.random() < 0.25:
+                        daten = self._eingabefehler(wuerfel, seite, pfad, daten)
+                    if wuerfel.random() < 0.15:
+                        daten = self._neu_angemeldet(seite, pfad, daten)
+                    daten = self._schicken(wuerfel, seite, pfad, daten, stoeren=True)
+                    if daten is None:
+                        break
+                # Bewusst weiter gespeichert, ohne dass jemand dazwischenkommt: Jede Eingabe kommt an.
+                for _ in range(4):
+                    if daten is None:
+                        break
+                    for name in [n for n, wert in daten.items() if n.startswith("abbruch") and wert == "ohne_grund"]:
+                        daten[name] = "krankheit"  # „ohne Grund“ lässt sich nicht neu wählen
+                    daten = self._schicken(wuerfel, seite, pfad, daten, stoeren=False)
+                self.assertIsNone(daten)
+        for fall in ("konflikt", "nicht gespeichert", "weggefallen", "abgebrochen", "bestätigt", "mitbetroffen", "mit Haken", "ohne Haken",
+                     "offen nach Eingabefehler", "offen nach Abbrechen", "offen nach Anmeldung", "einst offen"):
+            self.assertGreater(self.zaehler[fall], 0, self.zaehler)
+
+
+    def test_allein_nennt_die_tabelle_niemand_anderen(self):
+        """Speichert sonst niemand, kommt jede Änderung eines anderen Starts von der eigenen Eingabe."""
+        self.zaehler, neutral = Counter(), 0
+        self.disziplinen = {self.dk: [self.T, self.F, self.B], self.ed: [self.F], self.ed_zweit: [self.T], self.zweithund: [self.F]}
+        for lauf in range(self.LAEUFE):
+            wuerfel = random.Random(f"allein-{self.SAAT}-{lauf}")
+            with self.subTest(saat=self.SAAT, lauf=lauf):
+                seite = ("tabelle", self.ed, self.F)
+                daten = _FormularLeser_daten(self._html("/ergebnisse"))
+                for _ in range(4):
+                    self._tippen(wuerfel, seite, daten)
+                    antwort, gefragt = self.client.post("/ergebnisse", data=daten), 0
+                    while 'name="dq_kennung"' in antwort.data.decode():
+                        gefragt += 1
+                        self.assertLess(gefragt, 3, "Die Bestätigungsseite kommt immer wieder")
+                        html = antwort.data.decode()
+                        umfang = {n: wuerfel.choice(("alle", "hund")) for n in re.findall(r'name="(dq_umfang_\d+)"', html)}
+                        antwort = self.client.post("/ergebnisse", data={**_FormularLeser_daten(html), **umfang})
+                    html = antwort.data.decode()
+                    self.assertNotIn("jemand anderem", html)
+                    neutral += "wurde inzwischen etwas geändert" in html
+                    daten = _FormularLeser_daten(html if antwort.status_code == 200 else self._html("/ergebnisse"))
+        self.assertGreater(neutral, 0)
+
+
+class TestDisziplinwahl(_AppWebTestBasis):
+    """Disziplinwahl in der Teilnehmerliste (Marco 29.12.2026): Liste, „offen“, Zählstand und der Link zum nächsten
+    offenen Start richten sich nach dem, was der Richter richtet. Nur erfundene Daten."""
+
+    T, F, B = db.ALLE_DISZIPLINEN
+
+    def setUp(self):
+        super().setUp()
+        db.set_veranstaltung(self.conn, verein="Testverein", datum="2027-03-06")
+        self.dk = self._start("Probe", "Bello", 1)
+        self.f1 = self._start("Muster", "Rex", 2, self.F)
+        self.t1 = self._start("Muster", "Rex", 3, self.T)
+        self.b1 = self._start("Beispiel", "Luna", 4, self.B)
+        self.dk2 = self._start("Rotdorn", "Nika", 5)
+        self.t2 = self._start("Weissdorn", "Emma", 6, self.T)
+        self._anmelden()
+
+    def _start(self, name, hund, nr, disziplin=None) -> int:
+        return db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
+            nachname=name, vorname="Kim", rufname_hund=hund, art="ED" if disziplin else "DK", stufe=1,
+            disziplin=disziplin, startnummer=nr))
+
+    def _html(self, pfad="/teilnehmer") -> str:
+        antwort = self.client.get(pfad, follow_redirects=True)
+        self.assertEqual(antwort.status_code, 200)
+        return _leerraum_einfach(antwort.data.decode())
+
+    def _waehlen(self, *disziplinen, **weitere) -> str:
+        antwort = self.client.post("/disziplinwahl", data={"disziplinen": ",".join(disziplinen), **weitere}, follow_redirects=True)
+        self.assertEqual(antwort.status_code, 200)
+        return _leerraum_einfach(antwort.data.decode())
+
+    @staticmethod
+    def _gezeigt(html: str) -> list[int]:
+        return [int(i) for i in re.findall(r'<a class="teilnehmer-zeile" href="/teilnehmer/(\d+)"', html)]
+
+    @staticmethod
+    def _naechster(html: str) -> int | None:
+        treffer = re.search(r'<a class="knopf" href="/teilnehmer/(\d+)">Nächster offener Start', html)
+        return int(treffer.group(1)) if treffer else None
+
+    @staticmethod
+    def _knoepfe(html: str) -> dict[str, tuple[str, bool]]:
+        """Beschriftung -> (Wert, gedrückt) der Knöpfe zur Disziplinwahl."""
+        return {re.sub(r"<[^>]+>", "", text).strip(): (wert, gedrueckt == "true") for wert, gedrueckt, text in re.findall(
+            r'<button type="submit" name="disziplinen" value="([^"]*)" aria-pressed="(true|false)"[^>]*>(.*?)</button>', html)}
+
+    def _status(self, html: str, tid: int) -> str:
+        return re.search(rf'href="/teilnehmer/{tid}">.*?<span class="status status-(\w+)">(?:<svg.*?</svg>)?(.*?)</span>', html).group(1, 2)
+
+    # --- ohne Wahl ---
+
+    def test_ohne_wahl_wie_bisher(self):
+        db.eintragen_ergebnis(self.conn, self.dk, self.T, 40, 30)
+        html = self._html()
+        self.assertEqual(self._gezeigt(html), [self.dk, self.f1, self.t1, self.b1, self.dk2, self.t2])
+        self.assertIn("0 von 6 bewertet, 6 offen", html)
+        self.assertEqual(self._status(html, self.dk), ("teilweise", "teilweise (1 von 3)"))
+        self.assertEqual(self._naechster(html), self.dk)
+        self.assertIn(">Alle 6</a>", html)
+        self.assertIn(">Nur offene 6</a>", html)
+        for text in ("Du siehst nur", "Alle zeigen", ">Auswahl "):
+            self.assertNotIn(text, html)
+        self.assertIn("Kein Teilnehmer passt zu „gibtesnicht“.", self._html("/teilnehmer?q=gibtesnicht"))
+
+    # --- mit Wahl ---
+
+    def test_knoepfe_waehlen_eine_und_mehrere(self):
+        knoepfe = self._knoepfe(self._html())
+        self.assertEqual(knoepfe, {"Trümmer": (self.T, False), "Fläche": (self.F, False), "Behältnisse": (self.B, False)})
+        html = self._waehlen(knoepfe["Trümmer"][0])
+        self.assertEqual(self._gezeigt(html), [self.dk, self.t1, self.dk2, self.t2])
+        self.assertIn("Trümmerfeld: 4 von 4 offen", html)
+        self.assertIn("Du siehst nur 4 von 6 Starts.", html)
+        self.assertIn("Alle zeigen", html)
+        knoepfe = self._knoepfe(html)
+        self.assertEqual(knoepfe, {"Trümmer": ("", True), "Fläche": (f"{self.T},{self.F}", False),
+                                   "Behältnisse": (f"{self.T},{self.B}", False)})
+        html = self._waehlen(knoepfe["Behältnisse"][0])
+        self.assertEqual(self._gezeigt(html), [self.dk, self.t1, self.b1, self.dk2, self.t2])
+        self.assertIn("Trümmerfeld und Behältnisstrecke: 5 von 5 offen", html)
+        self.assertIn("Du siehst nur 5 von 6 Starts.", html)
+        knoepfe = self._knoepfe(html)
+        self.assertEqual(knoepfe["Trümmer"], (self.B, True))
+        # Die Wahl bleibt beim Blättern bestehen; „Alle zeigen“ hebt sie auf.
+        self.assertEqual(self._gezeigt(self._html()), [self.dk, self.t1, self.b1, self.dk2, self.t2])
+        self.assertEqual(len(self._gezeigt(self._waehlen())), 6)
+        self.assertNotIn("Du siehst nur", self._html())
+
+    def test_alle_disziplinen_sind_keine_einschraenkung(self):
+        html = self._waehlen(self.T, self.F, self.B)
+        self.assertEqual(len(self._gezeigt(html)), 6)
+        self.assertIn("0 von 6 bewertet, 6 offen", html)
+        self.assertNotIn("Du siehst nur", html)
+        self.assertFalse(any(gedrueckt for _, gedrueckt in self._knoepfe(html).values()))
+
+    def test_dreikampf_ist_fertig_wenn_die_gewaehlte_disziplin_fertig_ist(self):
+        db.eintragen_ergebnis(self.conn, self.dk, self.T, 40, 30)
+        html = self._waehlen(self.T)
+        self.assertIn("Trümmerfeld: 3 von 4 offen", html)
+        self.assertEqual(self._status(html, self.dk), ("fertig", "Trümmerfeld gespeichert"))
+        self.assertEqual(self._status(html, self.dk2), ("offen", "offen"))
+        self.assertEqual(self._naechster(html), self.t1)
+        self.assertEqual(self._gezeigt(self._html("/teilnehmer?offen=1")), [self.t1, self.dk2, self.t2])
+        # Für die Fläche ist derselbe Start noch gar nicht angefangen, für beide zusammen teilweise.
+        html = self._waehlen(self.F)
+        self.assertEqual(self._status(html, self.dk), ("offen", "offen"))
+        self.assertEqual(self._naechster(html), self.dk)
+        html = self._waehlen(self.T, self.F)
+        self.assertEqual(self._status(html, self.dk), ("teilweise", "teilweise (1 von 2)"))
+        self.assertIn("Trümmerfeld und Flächensuche: 5 von 5 offen", html)
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 40, 30)
+        html = self._html()
+        self.assertEqual(self._status(html, self.dk), ("fertig", "Trümmerfeld und Flächensuche gespeichert"))
+        self.assertIn("4 von 5 offen", html)
+
+    def test_nur_die_suche_eingetragen_ist_noch_offen(self):
+        db.eintragen_ergebnis(self.conn, self.dk, self.T, 40, None)
+        html = self._waehlen(self.T)
+        self.assertEqual(self._status(html, self.dk), ("teilweise", "teilweise"))
+        self.assertIn("Trümmerfeld: 4 von 4 offen", html)
+
+    def test_einzelstart_zeigt_weiter_die_punkte(self):
+        db.eintragen_ergebnis(self.conn, self.t1, self.T, 40, 30)
+        self.assertEqual(self._status(self._waehlen(self.T), self.t1), ("fertig", "bewertet: 70 Punkte"))
+
+    def test_abbruch_und_disqualifikation_sind_erledigt(self):
+        db.eintragen_ergebnis(self.conn, self.dk, self.F, 30, 10)
+        db.setze_ergebnis_status(self.conn, self.dk, False, True, abbruch_grund="krankheit")
+        db.setze_ergebnis_status(self.conn, self.dk2, True, False)
+        html = self._waehlen(self.T)
+        self.assertIn("Trümmerfeld: 2 von 4 offen, 1 Abbruch, 1 disqualifiziert", html)
+        self.assertEqual(self._status(html, self.dk), ("abbruch", "Abbruch: Teilbewertung 40 Punkte"))
+        self.assertEqual(self._status(html, self.dk2)[0], "dq")
+        self.assertEqual(self._gezeigt(self._html("/teilnehmer?offen=1")), [self.t1, self.t2])
+
+    def test_alles_erledigt(self):
+        for tid in (self.dk, self.dk2, self.t1, self.t2):
+            db.eintragen_ergebnis(self.conn, tid, self.T, 40, 30)
+        html = self._waehlen(self.T, offen="1")
+        self.assertEqual(self._gezeigt(html), [])
+        self.assertIn("In deiner Auswahl (Trümmerfeld) ist kein Start mehr offen.", html)
+        self.assertIsNone(self._naechster(html))
+        self.assertIn("Alle zeigen", html)
+
+    # --- Suche ---
+
+    def test_suche_sagt_wenn_treffer_ausserhalb_der_wahl_liegen(self):
+        self._waehlen(self.T)
+        html = self._html("/teilnehmer?q=luna")
+        self.assertEqual(self._gezeigt(html), [])
+        self.assertIn("In der ganzen Liste gibt es zu „luna“ 1 Treffer.", html)
+        self.assertIn("Kein Teilnehmer in deiner Auswahl (Trümmerfeld) passt zu „luna“.", html)
+        # „Alle zeigen“ behält die Suche
+        self.assertEqual(self._gezeigt(self._waehlen(q="luna")), [self.b1])
+        self._waehlen(self.T)
+        self.assertNotIn("In der ganzen Liste", self._html("/teilnehmer?q=gibtesnicht"))
+        self.assertIn("In der ganzen Liste gibt es zu „4“ 1 Treffer.", self._html("/teilnehmer?q=4"))
+        # nur ein Teil der Treffer gehört zur Wahl
+        html = self._html("/teilnehmer?q=rex")
+        self.assertEqual(self._gezeigt(html), [self.t1])
+        self.assertIn("Wegen deiner Auswahl fehlt hier 1 Treffer.", html)
+        self.assertIn("Du siehst nur 4 von 6 Starts.", self._html("/teilnehmer?q=emma"))
+
+    def test_suche_mit_nur_offene_findet_den_fertigen_dreikampf(self):
+        db.eintragen_ergebnis(self.conn, self.dk, self.T, 40, 30)
+        self._waehlen(self.T)
+        html = self._html("/teilnehmer?q=1&offen=1")
+        self.assertIn("(Trümmerfeld, nur offene) passt zu „1“", html)
+        hinweis = re.search(r'<form class="wahl-hinweis".*?</form>', html).group()
+        self.assertIn("In der ganzen Liste gibt es zu „1“ 1 offenen Treffer.", hinweis)
+        self.assertIn('name="offen"', hinweis)
+        self.assertEqual(self._gezeigt(self._waehlen(q="1", offen="1")), [self.dk])  # „Alle zeigen“: ohne Wahl noch offen
+        # Steht schon ein Treffer da, zählen nur die, die „Alle zeigen“ mit „Nur offene“ dazubringt.
+        self._waehlen(self.T)
+        self.assertIn("Wegen deiner Auswahl fehlt hier 1 Treffer.", self._html("/teilnehmer?q=rex&offen=1"))
+        db.eintragen_ergebnis(self.conn, self.f1, self.F, 40, 30)
+        self.assertIn("Du siehst nur 4 von 6 Starts.", self._html("/teilnehmer?q=rex&offen=1"))
+        # Fertig und nicht in der Wahl: den blendet schon „Nur offene“ aus, „Alle zeigen“ brächte ihn nicht.
+        self.assertNotIn("In der ganzen Liste", self._html("/teilnehmer?q=2&offen=1"))
+
+    def test_suche_wird_maskiert(self):
+        self._start("<b>Muster", "Rex", 9, self.F)
+        self._waehlen(self.T)
+        html = self._html("/teilnehmer?q=" + quote("<b>"))
+        self.assertIn("In der ganzen Liste gibt es zu „&lt;b&gt;“ 1 Treffer.", html)
+        self.assertNotIn("„<b>", html)
+
+    # --- Link zum nächsten offenen Start ---
+
+    def test_naechster_nach_einzelseite(self):
+        self._waehlen(self.T)
+        daten = {**_FormularLeser_daten(self.client.get(f"/teilnehmer/{self.dk}").data.decode()),
+                 f"suche_{self.T}": "40", f"anzeige_{self.T}": "30"}
+        html = _leerraum_einfach(self.client.post(f"/teilnehmer/{self.dk}", data=daten, follow_redirects=True).data.decode())
+        self.assertIn("Gespeichert: Start-Nr. 1", html)
+        self.assertIn("Trümmerfeld: 3 von 4 offen", html)
+        self.assertEqual(self._naechster(html), self.t1)
+        # ab einem Start, der nicht zur Wahl gehört, geht es nach dessen Nummer weiter
+        self.assertEqual(self._naechster(self._html(f"/teilnehmer?gespeichert={self.b1}&aenderung=1")), self.dk2)
+        self.assertEqual(self._naechster(self._html(f"/teilnehmer?gespeichert={self.t2}&aenderung=1")), self.t1)
+
+    def test_naechster_nach_dem_bogen(self):
+        self._waehlen(self.T)
+        for von, pfad in (("teilnehmer", f"/teilnehmer/{self.dk}"), ("liste", "/teilnehmer")):
+            with self.subTest(von=von):
+                bogen = f"/bewertungsbogen/{self.dk}/{quote(self.T)}?von={von}"
+                daten = {**_FormularLeser_daten(self.client.get(bogen).data.decode()), "weiter": "tabelle",
+                         f"suche_{self.T}_{self.dk}": "41" if von == "liste" else "40", f"anzeige_{self.T}_{self.dk}": "30"}
+                antwort = self.client.post(bogen, data=daten)
+                self.assertEqual(urlsplit(antwort.headers["Location"]).path, pfad)
+                self.assertEqual(self._naechster(self._html(antwort.headers["Location"])), self.t1)
+        # Ohne Wahl ist der nächste offene Start der Flächensuche an der Reihe.
+        self._waehlen()
+        self.assertEqual(self._naechster(self._html(f"/teilnehmer/{self.dk}?gespeichert=1")), self.f1)
+
+    # --- wie lange die Wahl gilt ---
+
+    def test_abmelden_hebt_die_wahl_auf(self):
+        self._waehlen(self.T)
+        self.client.post("/logout")
+        self._anmelden()
+        self.assertEqual(len(self._gezeigt(self._html())), 6)
+
+    def test_terminwechsel_hebt_die_wahl_auf(self):
+        self.termine.append(_termin_info("termin_zwei"))
+        self._waehlen(self.T)
+        self.client.post("/termin-waehlen", data={"schema_name": _TEST_SCHEMA})  # derselbe Termin: kein Wechsel
+        self.assertEqual(len(self._gezeigt(self._html())), 4)
+        self.client.post("/termin-waehlen", data={"schema_name": "termin_zwei"})
+        self.assertEqual(len(self._gezeigt(self._html())), 6)
+        self.client.post("/termin-waehlen", data={"schema_name": _TEST_SCHEMA})  # und kommt nicht wieder
+        self.assertEqual(len(self._gezeigt(self._html())), 6)
+
+    def test_wechsel_zum_termin_eines_formulars_hebt_die_wahl_auf(self):
+        self.termine.append(_termin_info("termin_zwei"))
+        self._waehlen(self.T)
+        daten = {**_FormularLeser_daten(self.client.get(f"/teilnehmer/{self.dk}").data.decode()),
+                 "termin": "termin_zwei", "termin_wechseln": "1"}
+        self.assertEqual(self.client.post(f"/teilnehmer/{self.dk}", data=daten).status_code, 200)
+        self.assertEqual(len(self._gezeigt(self._html())), 6)
+
+    def test_einziger_neuer_termin_hebt_die_wahl_auf(self):
+        self._waehlen(self.T)
+        self._html("/termin-waehlen")  # „Termin wechseln“ bei nur einem Termin: kein Wechsel
+        self.assertEqual(len(self._gezeigt(self._html())), 4)
+        self.termine = [_termin_info("termin_zwei")]
+        self._html("/termin-waehlen")
+        self.assertEqual(len(self._gezeigt(self._html())), 6)
+
+    def test_geloeschter_termin_hebt_die_wahl_auf(self):
+        self._waehlen(self.T)
+        pfad = f"/admin/termine/{_TEST_SCHEMA}/loeschen"
+        seite = self.client.post(pfad).data.decode()
+        self.assertIn("6 Starts", _leerraum_einfach(seite))  # die Rückfrage zählt immer alle
+        self.client.post(pfad, data={**_FormularLeser_daten(seite), "bestaetigt": "1"})
+        self.assertEqual(self.geloeschte_termine, [_TEST_SCHEMA])
+        with self.client.session_transaction() as sitzung:
+            self.assertNotIn("disziplinwahl", sitzung)
+
+    def test_nicht_mehr_vorhandener_termin_hebt_die_wahl_auf(self):
+        self._waehlen(self.T)
+        with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=RuntimeError("weg")), \
+                self.assertLogs(app_web.app.logger, "ERROR"):
+            self.client.get("/teilnehmer")
+        with self.client.session_transaction() as sitzung:
+            self.assertNotIn("disziplinwahl", sitzung)
+
+    # --- ungültige Anfragen ---
+
+    def test_ungueltige_werte_werden_ignoriert(self):
+        self._waehlen(self.T)
+        for wert in ("Quatsch", "<script>", ",,", "Trümmer", "\x00"):
+            with self.subTest(wert=wert):
+                self.assertEqual(len(self._gezeigt(self._waehlen(wert))), 4)  # die bisherige Wahl bleibt
+        self.assertEqual(self.client.post("/disziplinwahl").status_code, 302)
+        self.assertEqual(len(self._gezeigt(self._html())), 4)
+        self.assertEqual(self._gezeigt(self._waehlen("Quatsch", self.B, self.B)), [self.dk, self.b1, self.dk2])
+        self.assertEqual(self.client.get("/disziplinwahl").status_code, 405)
+        for gemerkt in ("kaputt", {"termin": _TEST_SCHEMA}, {"termin": _TEST_SCHEMA, "disziplinen": ["Quatsch", 5]},
+                        {"termin": _TEST_SCHEMA, "disziplinen": 7}, {"termin": "termin_zwei", "disziplinen": [self.T]}):
+            with self.client.session_transaction() as sitzung:
+                sitzung["disziplinwahl"] = gemerkt
+            self.assertEqual(len(self._gezeigt(self._html())), 6, gemerkt)
+
+    def test_seite_eines_anderen_termins_aendert_nichts(self):
+        self._waehlen(self.T)
+        html = self._waehlen(self.B, termin="termin_zwei")
+        self.assertIn("Die Seite gehörte zu einem anderen Termin.", html)
+        self.assertEqual(self._gezeigt(html), [self.dk, self.t1, self.dk2, self.t2])
+
+    def test_ohne_csrf_token_oder_anmeldung(self):
+        self._waehlen(self.T)
+        antwort = FlaskClient.post(self.client, "/disziplinwahl", data={"disziplinen": self.B, "termin": _TEST_SCHEMA})
+        self.assertEqual(antwort.status_code, 403)
+        self.assertEqual(self._gezeigt(self._html()), [self.dk, self.t1, self.dk2, self.t2])
+        fremd = app_web.app.test_client()
+        antwort = fremd.post("/disziplinwahl", data={"disziplinen": self.T})
+        self.assertEqual((antwort.status_code, antwort.headers["Location"]), (302, "/"))
+        with fremd.session_transaction() as sitzung:
+            self.assertNotIn("disziplinwahl", sitzung)
+
+    # --- Angebot ---
+
+    def test_nur_angebotene_disziplinen(self):
+        for tid in (self.dk, self.dk2, self.b1):
+            db.delete_teilnehmer(self.conn, tid)
+        self.assertEqual(set(self._knoepfe(self._html())), {"Trümmer", "Fläche"})
+        self.assertEqual(len(self._gezeigt(self._waehlen(self.B))), 3)  # nicht (mehr) angeboten: keine Einschränkung
+        self.assertEqual(len(self._gezeigt(self._waehlen(self.F))), 1)
+        db.delete_teilnehmer(self.conn, self.f1)  # nur noch das Trümmerfeld
+        html = self._html()
+        self.assertEqual(self._knoepfe(html), {})
+        self.assertNotIn("Was richtest du?", html)
+        self.assertEqual(self._gezeigt(html), [self.t1, self.t2])
+        self.assertIn("0 von 2 bewertet, 2 offen", html)
 
 
 def _FormularLeser_daten(html: str) -> dict:

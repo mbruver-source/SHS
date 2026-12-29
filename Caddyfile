@@ -9,11 +9,18 @@
 {
 	auto_https off
 	admin off
+
+	# Wer am Handy die Adresse ohne „https://“ eintippt, landete sonst bei „Client sent an HTTP request to an HTTPS
+	# server“ (Marcos Abnahme, 29.12.2026). Beantwortet wird so ein Aufruf nur mit der Umleitung auf https, am selben Port.
+	servers {
+		listener_wrappers {
+			http_redirect
+			tls
+		}
+	}
 }
 
-# Im Container auf 8443 (kein Port unter 1024 nötig, daher keine Linux-Capability);
-# compose.yaml veröffentlicht ihn als 5443.
-https://:8443 {
+(shs_web) {
 	tls /run/secrets/tls_zertifikat /run/secrets/tls_schluessel
 
 	# Termin-Dateien sind sonst deutlich kleiner als 1 MB; die API begrenzt selbst auf
@@ -25,7 +32,20 @@ https://:8443 {
 	reverse_proxy web:5000 {
 		# Kopfzeilen des Clients überschreiben statt anhängen: waitress übernimmt
 		# X-Forwarded-For für die Ratenbegrenzung der API (siehe Containerfile).
-		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-For {args[0]}
 		header_up X-Forwarded-Proto https
 	}
+}
+
+# Im Container auf 8443 (kein Port unter 1024 nötig, daher keine Linux-Capability);
+# compose.yaml veröffentlicht ihn als 5443.
+https://:8443 {
+	import shs_web {remote_host}
+}
+
+# Zweiter Eingang für die Weiterleitung der Handys unter Windows, mit eigener, fester Adresse
+# (192.0.2.0/24 ist für Beispiele reserviert): Die Ratenbegrenzung zählt beide Eingänge
+# getrennt. compose.yaml veröffentlicht diesen Port nicht.
+https://:8444 {
+	import shs_web 192.0.2.1
 }

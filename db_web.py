@@ -8,6 +8,7 @@ Namen weiter. Code unverändert. Siehe Architektur.md.
 from __future__ import annotations
 import datetime
 import hashlib
+import logging
 import re
 import secrets
 from dataclasses import dataclass
@@ -80,8 +81,8 @@ def _setze_termin_suchpfad(conn, schema_name: str) -> None:
 @dataclass
 class TerminInfoPostgres:
     """Eintrag für die Terminübersicht der PostgreSQL/Web-Version - das Pendant zu
-    TerminInfo (SQLite) oben, ohne die dort dateibezogenen Felder (pfad/dateiname/
-    lesbar), dafür mit der registrierten ID und dem Schema-Namen. Der Login läuft nicht
+    TerminInfo (SQLite) oben, ohne die dort dateibezogenen Felder (pfad/dateiname),
+    dafür mit der registrierten ID und dem Schema-Namen. Der Login läuft nicht
     mehr über einen Zugangscode je Termin (siehe Abschnitt "Benutzerkonten der
     Web-Version" weiter unten) - diese Klasse trägt deshalb keinen Zugangscode mehr."""
     id: int
@@ -91,6 +92,8 @@ class TerminInfoPostgres:
     datum: str | None
     anzahl_teilnehmer: int
     erstellt_am: object  # datetime, vom psycopg2-Treiber geliefert
+    lesbar: bool = True  # False: die Tabellen des Termins lassen sich nicht lesen, die übrigen Angaben fehlen dann
+    upload_kennung: str | None = None  # zufälliger Wert, den das Desktop-Programm beim Hochladen mitgeschickt hat
 
 # --- Benutzerkonten der Web-Version (Login) -----------------------------------------
 #
@@ -167,6 +170,14 @@ _WEB_AENDERUNGEN_SCHEMA = (
 )
 BEREICH_STATUS = "Status"
 
+# Wie web_aenderungen nur im Termin-Schema der Web-Version.
+_WEB_BESTAETIGUNGEN_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS web_bestaetigungen ("
+    "kennung TEXT PRIMARY KEY, "
+    "zeitpunkt TEXT NOT NULL)"
+)
+_WEB_TABELLEN = {"web_aenderungen": _WEB_AENDERUNGEN_SCHEMA, "web_bestaetigungen": _WEB_BESTAETIGUNGEN_SCHEMA}
+
 
 def aenderung_merken(conn, teilnehmer_id: int, bereich: str, benutzername: str, commit: bool = True) -> None:
     """Merkt Konto und Zeitpunkt (UTC) der letzten Web-Änderung eines Teilnehmers in einem Bereich."""
@@ -189,12 +200,46 @@ def aenderungen_lesen(conn) -> dict[int, dict[str, tuple[str, str]]]:
     return ergebnis
 
 
-def _web_aenderungen_sicherstellen(conn) -> None:
-    """Legt web_aenderungen im aktuellen Termin-Schema an, falls sie fehlt (ältere Web-Termine). Erst
+def ergebnisse_sperren(conn) -> None:
+    """Sperrt bei PostgreSQL bis zum Commit alle Ergebniszeilen des Termins in fester Reihenfolge. Aufrufen, bevor
+    eine Transaktion mehrere Zeilen in anderer Reihenfolge schreibt: Zwei solche Anfragen warten dann aufeinander,
+    statt sich gegenseitig zu blockieren (vgl. db_disqualifikation.setze_status_mehrere). SQLite braucht das nicht."""
+    if isinstance(conn, _PostgresConnection):
+        conn.execute("SELECT teilnehmer_id FROM ergebnisse ORDER BY teilnehmer_id FOR UPDATE").fetchall()
+
+
+def lesestand_festhalten(conn) -> None:
+    """Alle folgenden Abfragen bis zum nächsten commit()/rollback() sehen denselben Stand, ohne die Richter beim Speichern
+    aufzuhalten. Nur direkt nach commit() oder rollback(). SQLite (Tests) braucht das nicht."""
+    if isinstance(conn, _PostgresConnection):
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+
+def bestaetigung_verbrauchen(conn, kennung: str, aufbewahren: datetime.timedelta) -> bool:
+    """Trägt `kennung` ein und liefert True, wenn sie noch nicht eingetragen war. Ohne Commit: Der Eintrag gilt
+    zusammen mit dem, was der Aufrufer danach in derselben Transaktion schreibt. Einträge, die älter als
+    `aufbewahren` sind, werden dabei gelöscht."""
+    neu = conn.execute(
+        "INSERT INTO web_bestaetigungen (kennung, zeitpunkt) VALUES (?, ?) ON CONFLICT (kennung) DO NOTHING "
+        "RETURNING kennung", (kennung, _jetzt_iso())).fetchall()
+    if not neu:
+        return False
+    ergebnisse_sperren(conn)
+    grenze = (datetime.datetime.now(datetime.timezone.utc) - aufbewahren).isoformat()
+    conn.execute("DELETE FROM web_bestaetigungen WHERE zeitpunkt < ?", (grenze,))
+    return True
+
+
+def _web_tabellen_sicherstellen(conn) -> None:
+    """Legt die Web-eigenen Tabellen im aktuellen Termin-Schema an, falls eine fehlt (ältere Web-Termine). Erst
     nachsehen (to_regclass), dann anlegen und committen - wie bei web_benutzer keine DDL bei jeder
-    Anfrage."""
-    if conn.execute("SELECT to_regclass('web_aenderungen') AS t").fetchone()["t"] is None:
-        conn.execute(_WEB_AENDERUNGEN_SCHEMA)
+    Anfrage. Die Sperre bis zum Commit gilt für mehrere Prozesse, die das gleichzeitig tun."""
+    fehlend = [schema for name, schema in _WEB_TABELLEN.items()
+               if conn.execute(f"SELECT to_regclass('{name}') AS t").fetchone()["t"] is None]
+    if fehlend:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('shs_web_tabellen'))").fetchall()
+        for schema in fehlend:
+            conn.execute(schema)
         conn.commit()
 
 
@@ -254,6 +299,28 @@ def benutzer_anlegen(conn, benutzername: str, passwort: str, ist_admin: bool = F
         (benutzername.strip(), generate_password_hash(passwort), 1 if ist_admin else 0, _jetzt_iso()),
     )
     conn.commit()
+
+#: Mindestlänge für Passwörter der Web-Version (Formulare in app_web.py, Fenster im Desktop-Programm).
+PASSWORT_MINDESTLAENGE = 8
+
+def admin_passwort_setzen(conn, benutzername: str, passwort: str) -> bool:
+    """Setzt ein neues Passwort für ein VORHANDENES Administrator-Konto (Container-Verwaltung im
+    Desktop-Programm, Marco 25.12.2026: Passwort vergessen). False, wenn es kein solches Konto gibt;
+    legt nie eines an und macht keines zum Administrator. Mit dem neuen Hash ändert sich die
+    Kontokennung (_konto_kennung): Bestehende Sitzungen und API-Token des Kontos gelten nicht mehr."""
+    from werkzeug.security import generate_password_hash
+
+    if len(passwort) < PASSWORT_MINDESTLAENGE:
+        raise ValueError(f"Das Passwort muss mindestens {PASSWORT_MINDESTLAENGE} Zeichen lang sein.")
+    _setze_termin_suchpfad(conn, "public")
+    # benutzername ist der Primärschlüssel: höchstens eine Zeile. RETURNING statt rowcount, das der
+    # PostgreSQL-Wrapper nicht kennt.
+    geaendert = conn.execute(
+        "UPDATE web_benutzer SET passwort_hash = ? WHERE benutzername = ? AND ist_admin = 1 RETURNING benutzername",
+        (generate_password_hash(passwort), benutzername),
+    ).fetchall()
+    conn.commit()
+    return len(geaendert) == 1
 
 def benutzer_loeschen(conn, benutzername: str) -> None:
     """Löscht ein Web-Benutzerkonto. Verhindert dabei, dass der LETZTE verbleibende
@@ -436,6 +503,8 @@ def verbinde_postgres_server(dsn: str, password: str | None = None) -> _Postgres
         "SELECT to_regclass('public.termin_registry') IS NOT NULL AS registry, "
         "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' "
         "AND table_name = 'termin_registry' AND column_name = 'zugangscode') AS zugangscode, "
+        "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' "
+        "AND table_name = 'termin_registry' AND column_name = 'upload_kennung') AS upload_kennung, "
         "to_regclass('public.web_benutzer') IS NOT NULL AS benutzer, "
         "to_regclass('public.ix_web_benutzer_benutzername_lower') IS NOT NULL AS benutzer_index"
     ).fetchone()
@@ -443,7 +512,7 @@ def verbinde_postgres_server(dsn: str, password: str | None = None) -> _Postgres
         conn.execute(
             "CREATE TABLE IF NOT EXISTS public.termin_registry ("
             "id INTEGER PRIMARY KEY, schema_name TEXT NOT NULL UNIQUE, "
-            "zugangscode TEXT, "
+            "zugangscode TEXT, upload_kennung TEXT, "
             "erstellt_am TIMESTAMPTZ NOT NULL DEFAULT now())"
         )
     elif not stand["zugangscode"]:
@@ -452,6 +521,8 @@ def verbinde_postgres_server(dsn: str, password: str | None = None) -> _Postgres
         # für einzelne Termine, hier aber genügt eine einzelne feste ALTER-Anweisung, da es
         # nur um eine einzige, unabhängige Spalte ohne Constraints geht.
         conn.execute("ALTER TABLE public.termin_registry ADD COLUMN IF NOT EXISTS zugangscode TEXT")
+    if stand["registry"] and not stand["upload_kennung"]:
+        conn.execute("ALTER TABLE public.termin_registry ADD COLUMN IF NOT EXISTS upload_kennung TEXT")
     if not stand["benutzer"]:
         conn.execute(_WEB_BENUTZER_SCHEMA)
     if not stand["benutzer_index"]:
@@ -459,7 +530,7 @@ def verbinde_postgres_server(dsn: str, password: str | None = None) -> _Postgres
     conn.commit()
     return conn
 
-def erstelle_termin_postgres(conn) -> TerminInfoPostgres:
+def erstelle_termin_postgres(conn, upload_kennung: str | None = None) -> TerminInfoPostgres:
     """Legt einen neuen, leeren Termin als eigenes PostgreSQL-Schema an (Postgres-Pendant
     zu einer neuen, leeren Termin-Datei bei der SQLite-Desktop-Version) - Isolation und
     spätere gezielte Löschbarkeit bleiben dadurch erhalten (siehe loesche_termin_postgres
@@ -483,20 +554,21 @@ def erstelle_termin_postgres(conn) -> TerminInfoPostgres:
     neue_id = conn.execute("SELECT nextval('termin_registry_id_seq') AS id").fetchone()["id"]
     schema_name = f"termin_{neue_id}"
     conn.execute(
-        "INSERT INTO termin_registry (id, schema_name) VALUES (?, ?)",
-        (neue_id, schema_name),
+        "INSERT INTO termin_registry (id, schema_name, upload_kennung) VALUES (?, ?, ?)",
+        (neue_id, schema_name, upload_kennung),
     )
     conn.execute(f"CREATE SCHEMA {schema_name}")
     _setze_termin_suchpfad(conn, schema_name)
     _richte_schema_im_aktuellen_suchpfad_ein(conn)
-    conn.execute(_WEB_AENDERUNGEN_SCHEMA)  # nur im Web (B6), nicht Teil von SCHEMA
+    for schema in _WEB_TABELLEN.values():  # nur im Web (B6), nicht Teil von SCHEMA
+        conn.execute(schema)
     zeile = conn.execute(
         "SELECT erstellt_am FROM public.termin_registry WHERE id = ?", (neue_id,)
     ).fetchone()
     _setze_termin_suchpfad(conn, "public")
     return TerminInfoPostgres(
         id=neue_id, schema_name=schema_name, verein=None, ort=None, datum=None,
-        anzahl_teilnehmer=0, erstellt_am=zeile["erstellt_am"],
+        anzahl_teilnehmer=0, erstellt_am=zeile["erstellt_am"], upload_kennung=upload_kennung,
     )
 
 def oeffne_termin_postgres(conn, schema_name: str) -> None:
@@ -512,48 +584,133 @@ def oeffne_termin_postgres(conn, schema_name: str) -> None:
     _migriere_teilnehmer_spalten(conn)
     _migriere_ergebnisse_spalten(conn)
     _migriere_zeitplan_spalten(conn)
-    _web_aenderungen_sicherstellen(conn)
+    _web_tabellen_sicherstellen(conn)
 
 def liste_termine_postgres(conn) -> list[TerminInfoPostgres]:
     """Postgres-Pendant zu liste_termine() (SQLite) - ein Registry-Eintrag entspricht
     dabei einer Datei im Termine-Ordner. Für jeden registrierten Termin wird kurz auf
     dessen Schema gewechselt, um Verein/Ort/Datum/Teilnehmerzahl zu lesen - genau die
     gleiche Vorgehensweise wie bei liste_termine(), das jede Datei kurz öffnet. Neueste
-    zuerst (nach Datum, wie liste_termine())."""
+    zuerst (nach Datum, wie liste_termine(); am selben Datum der zuletzt hochgeladene, nach der
+    Nummer statt nach dem Schema-Namen, sonst stünde termin_9 vor termin_10)."""
     _setze_termin_suchpfad(conn, "public")
     eintraege = conn.execute(
-        "SELECT id, schema_name, erstellt_am FROM termin_registry ORDER BY erstellt_am"
+        "SELECT id, schema_name, erstellt_am, upload_kennung FROM termin_registry ORDER BY erstellt_am"
     ).fetchall()
     ergebnisse: list[TerminInfoPostgres] = []
     for eintrag in eintraege:
-        schema_name = eintrag["schema_name"]
-        _setze_termin_suchpfad(conn, schema_name)
-        v = conn.execute("SELECT * FROM veranstaltung WHERE id = 1").fetchone()
-        # UX-Test 2026-11, T14: nur Teilnehmende wie am Desktop (TerminInfo.teilnehmend). Der
-        # Web-Export überträgt „keine Teilnahme“ ohnehin nicht, gezählt wird trotzdem ausdrücklich.
-        # Ein seit dem 02.10.2026 nie geöffnetes Schema hat die Spalte noch nicht (migriert wird
-        # erst in oeffne_termin_postgres) - dann wie bisher alle (Verifikation B7).
-        bedingung = (" WHERE COALESCE(keine_teilnahme, 0) = 0"
-                     if "keine_teilnahme" in _vorhandene_spalten(conn, "teilnehmer") else "")
-        anzahl = conn.execute(f"SELECT COUNT(*) AS anzahl FROM teilnehmer{bedingung}").fetchone()["anzahl"]
-        ergebnisse.append(TerminInfoPostgres(
-            id=eintrag["id"], schema_name=schema_name,
-            verein=v["verein"] if v else None, ort=v["ort"] if v else None,
-            datum=v["datum"] if v else None, anzahl_teilnehmer=anzahl,
-            erstellt_am=eintrag["erstellt_am"],
-        ))
+        conn.execute("SAVEPOINT termin_lesen")
+        try:
+            ergebnisse.append(_termin_postgres_lesen(conn, eintrag))
+        except Exception as fehler:
+            if not _termin_tabellen_unlesbar(fehler):
+                raise  # vorübergehend (Sperre, Verbindung weg) oder ein Programmfehler: sagt nichts über den Termin
+            # Löscht gerade jemand anderes diesen Termin, sind seine Tabellen beim Lesen weg: dann auslassen. Sonst
+            # steht er als nicht lesbar in der Liste und nimmt die übrigen Termine nicht mit.
+            conn.execute("ROLLBACK TO SAVEPOINT termin_lesen")
+            if conn.execute("SELECT 1 AS vorhanden FROM public.termin_registry WHERE schema_name = ?",
+                            (eintrag["schema_name"],)).fetchone() is not None:
+                logging.getLogger(__name__).exception("Termin %s ist nicht lesbar", eintrag["schema_name"])
+                ergebnisse.append(TerminInfoPostgres(
+                    id=eintrag["id"], schema_name=eintrag["schema_name"], verein=None, ort=None, datum=None,
+                    anzahl_teilnehmer=0, erstellt_am=eintrag["erstellt_am"], lesbar=False,
+                    upload_kennung=eintrag["upload_kennung"]))
+        conn.execute("RELEASE SAVEPOINT termin_lesen")
     _setze_termin_suchpfad(conn, "public")
-    ergebnisse.sort(key=lambda t: (t.datum or "", t.schema_name), reverse=True)
+    ergebnisse.sort(key=lambda t: (t.datum or "", t.id), reverse=True)
     return ergebnisse
 
-def loesche_termin_postgres(conn, schema_name: str) -> None:
+def _termin_tabellen_unlesbar(fehler: Exception) -> bool:
+    """Heißt der Fehler, dass Tabellen des Termins fehlen oder nicht lesbar sind? Nach SQLSTATE: 42 (Tabelle oder Spalte
+    fehlt, keine Rechte), 3F (Schema fehlt), 58 (Datei der Tabelle fehlt oder ist nicht lesbar), XX001/XX002 (beschädigt).
+    KeyError: Spalte der Veranstaltung fehlt; ValueError: ungültiger Schema-Name in der Registry."""
+    code = getattr(fehler, "pgcode", None) or ""
+    return code.startswith(("42", "3F", "58")) or code in ("XX001", "XX002") or (
+        not code and isinstance(fehler, (KeyError, ValueError)))
+
+def termin_aus_registry(conn, schema_name: str) -> TerminInfoPostgres | None:
+    """Ein registrierter Termin, ohne seine Tabellen zu lesen (deshalb ohne Angaben und lesbar=False), oder None. Zum
+    Löschen, wenn liste_termine_postgres scheitert."""
+    _setze_termin_suchpfad(conn, "public")
+    eintrag = conn.execute(
+        "SELECT id, schema_name, erstellt_am FROM termin_registry WHERE schema_name = ?", (schema_name,)).fetchone()
+    return None if eintrag is None else TerminInfoPostgres(
+        id=eintrag["id"], schema_name=eintrag["schema_name"], verein=None, ort=None, datum=None, anzahl_teilnehmer=0,
+        erstellt_am=eintrag["erstellt_am"], lesbar=False)
+
+def _termin_postgres_lesen(conn, eintrag) -> TerminInfoPostgres:
+    """Angaben zu einem Registry-Eintrag aus dessen Schema (für liste_termine_postgres)."""
+    schema_name = eintrag["schema_name"]
+    _setze_termin_suchpfad(conn, schema_name)
+    v = conn.execute("SELECT * FROM veranstaltung WHERE id = 1").fetchone()
+    # UX-Test 2026-11, T14: nur Teilnehmende wie am Desktop (TerminInfo.teilnehmend). Der
+    # Web-Export überträgt „keine Teilnahme“ ohnehin nicht, gezählt wird trotzdem ausdrücklich.
+    # Ein seit dem 02.10.2026 nie geöffnetes Schema hat die Spalte noch nicht (migriert wird
+    # erst in oeffne_termin_postgres) - dann wie bisher alle (Verifikation B7).
+    bedingung = (" WHERE COALESCE(keine_teilnahme, 0) = 0"
+                 if "keine_teilnahme" in _vorhandene_spalten(conn, "teilnehmer") else "")
+    anzahl = conn.execute(f"SELECT COUNT(*) AS anzahl FROM teilnehmer{bedingung}").fetchone()["anzahl"]
+    conn.execute("SELECT teilnehmer_id FROM ergebnisse LIMIT 1").fetchall()  # fehlt sie, ist der Termin nicht lesbar
+    return TerminInfoPostgres(
+        id=eintrag["id"], schema_name=schema_name,
+        verein=v["verein"] if v else None, ort=v["ort"] if v else None,
+        datum=v["datum"] if v else None, anzahl_teilnehmer=anzahl,
+        erstellt_am=eintrag["erstellt_am"], upload_kennung=eintrag["upload_kennung"],
+    )
+
+def loesche_termin_postgres(conn, schema_name: str) -> bool:
     """Löscht einen Termin vollständig und gezielt (Postgres-Pendant zum Löschen einer
     Termin-Datei bei der SQLite-Desktop-Version - siehe Grobkonzept: aus
     Datenschutzgründen ausdrücklich geforderte, gezielte Löschmöglichkeit, ohne andere
     Termine zu berühren). DROP SCHEMA ... CASCADE entfernt dabei alle Tabellen/Daten
-    dieses einen Termins auf einen Schlag."""
+    dieses einen Termins auf einen Schlag.
+
+    Liefert False, wenn der Termin schon weg war. Der Registry-Eintrag geht zuerst: Seine Zeilensperre lässt einen
+    zweiten, der gleichzeitig löscht, warten; er findet danach nichts mehr vor. Die Verbindung darf vorher keine
+    Tabellen des Termins gelesen haben (sonst vorher rollback()), zwei Löschende könnten sich sonst gegenseitig sperren."""
     _pruefe_schema_name(schema_name)
     _setze_termin_suchpfad(conn, "public")
-    conn.execute(f"DROP SCHEMA {schema_name} CASCADE")
-    conn.execute("DELETE FROM termin_registry WHERE schema_name = ?", (schema_name,))
+    geloescht = conn.execute(
+        "DELETE FROM termin_registry WHERE schema_name = ? RETURNING schema_name", (schema_name,)
+    ).fetchone() is not None
+    conn.execute(f"DROP SCHEMA IF EXISTS {schema_name} CASCADE")
     conn.commit()
+    return geloescht
+
+def _termin_exklusiv_sperren(conn, schema_name: str) -> bool:
+    """Sperrt den Termin bis zum Ende der Transaktion für alle anderen und wechselt auf sein Schema; False, wenn er nicht
+    (mehr) registriert ist. Zuerst die Zeile der Registry wie in loesche_termin_postgres, dann die Tabellen. Wartet nur
+    kurz: Speichert gerade ein Richter, gibt die Sperre nach, bevor PostgreSQL einen von beiden abbricht."""
+    # Nach dem Warten auf die Sperre müssen die folgenden Abfragen sehen, was andere inzwischen gespeichert haben. Das ist die
+    # Vorgabe von PostgreSQL, hängt so aber nicht von der Einstellung des Servers ab. Muss die erste Anweisung sein.
+    conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    _setze_termin_suchpfad(conn, "public")
+    conn.execute("SET LOCAL lock_timeout = '500ms'")
+    if not conn.execute("SELECT schema_name FROM termin_registry WHERE schema_name = ? FOR UPDATE",
+                        (schema_name,)).fetchall():
+        return False
+    _setze_termin_suchpfad(conn, schema_name)
+    conn.execute("LOCK TABLE teilnehmer, ergebnisse IN ACCESS EXCLUSIVE MODE")
+    return True
+
+def loesche_termin_wenn_unveraendert(conn, schema_name: str, pruefwert: str, berechnen) -> str:
+    """Löscht den Termin nur, wenn `berechnen(conn)` unter der Sperre noch `pruefwert` liefert. Prüfen und Löschen stehen in
+    einer Transaktion: Was ein Richter bis dahin gespeichert hat, zählt mit, danach kann er nichts mehr eintragen.
+
+    Liefert „geloescht“, „geaendert“, „weg“ (gibt es nicht mehr) oder „belegt“ (jemand speichert gerade); außer bei
+    „geloescht“ ist nichts verändert. `berechnen` darf nicht committen, sonst wäre die Sperre weg."""
+    _pruefe_schema_name(schema_name)
+    conn.rollback()  # Lesesperren aus früheren Abfragen freigeben
+    try:
+        if not _termin_exklusiv_sperren(conn, schema_name):
+            conn.rollback()
+            return "weg"
+        if berechnen(conn) != pruefwert:
+            conn.rollback()
+            return "geaendert"
+        return "geloescht" if loesche_termin_postgres(conn, schema_name) else "weg"
+    except Exception as fehler:
+        conn.rollback()
+        if getattr(fehler, "pgcode", None) in ("55P03", "40P01"):  # Sperre nicht bekommen, gegenseitige Sperre
+            return "belegt"
+        raise

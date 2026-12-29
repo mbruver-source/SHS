@@ -117,7 +117,7 @@ STECHEN_SIEGER = "Albers"
 #: einem Freitag erschiene der Hinweis zur Freitagsprüfung.
 NEUE_PO_DATUM = PO_2027_STICHTAG + datetime.timedelta(days=(5 - PO_2027_STICHTAG.weekday()) % 7)
 
-#: Zusätzlich angebotene Prüfung nach der neuen PO (PO6: Verleitungen und Behältnis-Bedarf LK 3).
+#: Zusätzlich angebotene Prüfung nach der neuen PO (PO6: Verleitungen und vorgeschlagene Anzahl Behältnisse in LK 3).
 PRUEFUNGEN_NUR_NEUE_PO: dict[str, tuple[int, int]] = {
     "ED3-Behältnisstrecke": (81, 100),
 }
@@ -127,8 +127,16 @@ PRUEFUNGEN_NUR_NEUE_PO: dict[str, tuple[int, int]] = {
 #: "grund" der Code aus shs_core.DQ_GRUENDE bzw. ABBRUCH_GRUENDE_2027.
 TEILNEHMER_NUR_NEUE_PO: list[dict] = [
     {
+        # Marco 23.12.2026: Felix Fischer startet auch mit einem zweiten Hund. Friedas Disqualifikation wegen
+        # unsportlichen Verhaltens (TEILNEHMER) gilt für die Person und damit auch für Fiete (Schritt 9).
+        "schluessel": "Fischer Fiete",
+        "daten": dict(nachname="Fischer", vorname="Felix", rufname_hund="Fiete", art="ED", stufe=1,
+                      disziplin="Flächensuche", gegenstand_1_disziplin="Flächensuche",
+                      verein="Hundefreunde Probedorf", chip_nr="999000000000113", gegenstand_1="Schal"),
+    },
+    {
         # PO2/PO3: derselbe Hund (gleiche Chip-Nr.) in zwei Einzeldisziplinen; die Disqualifikation im
-        # Trümmerfeld gilt beim Speichern auch für die Flächensuche.
+        # Trümmerfeld gilt auch für die Flächensuche.
         "schluessel": "Iversen Trümmerfeld",
         "daten": dict(nachname="Iversen", vorname="Ilka", rufname_hund="Ida", art="ED", stufe=1,
                       disziplin="Trümmerfeld", gegenstand_1_disziplin="Trümmerfeld", verein="SV Musterstadt",

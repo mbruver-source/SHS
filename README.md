@@ -15,7 +15,7 @@ richtet sich dabei nach dem Prüfungsdatum des Termins.
 
 🌐 **Website mit Handbuch:** [shs-pruefungsprogramm.de](https://shs-pruefungsprogramm.de/)
 
-![Ergebniserfassung: Punkte je Disziplin eintragen, ungespeicherte Zeilen sind gelb markiert](docs/bilder/ergebniserfassung.png)
+![Ansicht „Ergebnisse eintragen“: Punkte je Disziplin eintragen, ungespeicherte Zeilen sind gelb markiert](docs/bilder/ergebniserfassung.png)
 
 ## Download
 
@@ -42,9 +42,9 @@ erprobt; Rückmeldungen sind willkommen. Die Mac-Version ist nicht bei Apple reg
 den ersten Start musst du deshalb einmal erlauben – Schritt für Schritt im
 [Handbuch, Kapitel 2](docs/HANDBUCH.md#2-installation-und-updates).
 
-**Updates:** Im Programm im Menü **„Hilfe“** auf **„Nach Updates suchen…“** klicken (geht
-schon im Startbildschirm); bei geöffnetem Termin führt auch der Knopf **„Version …“** oben rechts
-dorthin. Die neue Version einfach
+**Updates:** Im Programm unter **„Einstellungen“** auf **„Nach Updates suchen…“** klicken (geht
+schon im Startbildschirm; bei geöffnetem Termin stehen die Einstellungen unten in der Seitenleiste).
+Die neue Version einfach
 über die alte installieren – deine Termine bleiben erhalten.
 
 **Ausprobieren:** Der Button **„Demoprüfung“** spielt einmal einen kompletten Prüfungstag
@@ -56,22 +56,30 @@ Programm danach gefahrlos selbst testen – Anleitung im Handbuch unter
 
 ## Was das Programm kann
 
+Links im Fenster steht eine Seitenleiste mit allen Ansichten in der Reihenfolge eines Prüfungstermins:
+vorbereiten, Prüfungstag, Abschluss.
+
 | Bereich | Was du damit machst |
 |---|---|
+| **Überblick** | Startansicht mit den wichtigsten Zahlen des Termins, dem, was als Nächstes ansteht, und den nächsten Punkten der Checkliste. |
 | **Termine** | Jeder Prüfungstermin ist eine eigene Datei. Anlegen, öffnen, zwischen Terminen wechseln, abgeschlossene Termine vollständig löschen. |
 | **Teilnehmer** | Hundeführer, Hund, Art (ED/DK), Leistungsklasse, Disziplin und bis zu drei Suchgegenstände erfassen. Startnummern kommen aus festen Bereichen je Prüfung (auf Wunsch automatisch aus einer Größe je Prüfung festgelegt) und lassen sich gesammelt vergeben oder zurücksetzen, auch nur für eine Prüfung; Zahlungsstatus und „keine Teilnahme“ setzt ein Klick, auch für mehrere markierte Teilnehmer. Nicht erschienene Teilnehmer fallen damit aus Zeitplan, Wertung und Ausdrucken heraus. Stammdaten lassen sich aus einem früheren Termin übernehmen. |
 | **Anmeldeformular** | Ausfüllbares Anmeldeformular (PDF) je Termin mit eingedruckten Termindaten und nur den angebotenen Prüfungen. Zurückgeschickte Formulare liest das Programm direkt ein – ohne Abtippen. |
-| **Formular-Import** | Andere Meldeformulare (Word, Foto, Scan) per KI-Assistent in eine CSV umwandeln und importieren; der passende Prompt ist dabei. Außerdem Import einer Excel-Teilnehmerliste (CSV, mit leerer Vorlage) und des OMA-Meldungs-Exports. |
-| **Zeitplan** | Tagesablauf je Leistungsrichter mit Prüfungsblöcken und Pausen. Automatischer Verteilungsvorschlag oder Planung von Hand, Zeiten werden mitgerechnet. Dreikampf-Teams stehen nie gleichzeitig bei zwei Richtern; Überschneidungen werden rot markiert. Eine Pause lässt sich bei allen Richtern auf einmal einfügen. |
-| **Ergebniserfassung** | Such- und Anzeigeleistung je Disziplin eintragen, auch Disqualifikation und Abbruch. Ungespeicherte Zeilen sind markiert. |
-| **Auswertung** | Wertnote und Rangliste je Leistungsklasse, automatisch berechnet, inklusive „nicht bestanden“ (unter 70 Punkten in einer Disziplin). |
-| **Übersicht** | Teilnehmerzahlen je Art/Leistungsklasse und die Zahl der benötigten Leistungsrichter. |
-| **Abrechnung Leistungsrichter** | Fahrtkosten (Kilometer × Satz, Standard 0,35 €) und Tagespauschale (Standard 50 €) je Leistungsrichter, Sätze je Termin und je Richter änderbar. Übersicht als PDF, Quittung je Richter zum Unterschreiben, CSV für ein Vereinstool. |
-| **Checkliste** | Im Reiter „Verwaltung“: der Ablauf eines Prüfungstermins zum Abhaken, in aufklappbaren Abschnitten, mit eigenen Abschnitten und Punkten. |
-| **Druck / PDF** | Bewertungsbögen (alle 12 Varianten ED/DK × LK 1–3), Ergebnisliste mit Hund (auch leer zum Ausfüllen), Etiketten, Statistik, Übersicht für die Prüfungsleitung, Richter-Bedarf, Zeitplan. Teilnehmerliste als CSV für Excel. |
+| **Meldungen einlesen** | Andere Meldeformulare (Word, Foto, Scan) per KI-Assistent in eine CSV umwandeln und importieren; der passende Prompt ist dabei. Außerdem Import einer Teilnehmerliste als CSV-Datei (mit leerer Vorlage und Erklärung aller Spalten) und des OMA-Meldungs-Exports. |
+| **Zeitplan** | Tagesablauf je Leistungsrichter mit Prüfungsblöcken und Pausen. Automatischer Verteilungsvorschlag oder Planung von Hand, Zeiten werden mitgerechnet. Dreikampf-Teams stehen nie gleichzeitig bei zwei Richtern; Überschneidungen werden rot markiert. Eine Pause lässt sich bei allen Richtern auf einmal einfügen, mit fester Uhrzeit auch mitten in einem Prüfungsblock zwischen zwei Teams. Auf Wunsch läuft jede Disziplin nur bei einem Richter gleichzeitig. |
+| **Ergebnisse eintragen** | Such- und Anzeigeleistung je Disziplin eintragen, auch Disqualifikation und Abbruch: Startnummer, Enter, Punkte, Enter. Ungespeicherte Zeilen sind markiert. |
+| **Rangliste** | Wertnote und Platz je Prüfung, automatisch berechnet, inklusive „nicht bestanden“ (unter 70 Punkten in einer Disziplin). |
+| **Richter & Behältnisse** | Starts je Prüfung und die Zahl der mindestens nötigen Leistungsrichter, dazu die vorgeschlagene Anzahl Behältnisse je Klasse. |
+| **Richter abrechnen** | Fahrtkosten (Kilometer × Satz, Standard 0,35 €) und Tagespauschale (Standard 50,00 €) je Leistungsrichter, Sätze je Termin und je Richter änderbar. Übersicht als PDF, Quittung je Richter zum Unterschreiben, CSV für ein Vereinstool. |
+| **Checkliste** | Der Ablauf eines Prüfungstermins zum Abhaken, in aufklappbaren Abschnitten, mit eigenen Abschnitten und Punkten. |
+| **Ausdrucke** | Bewertungsbögen (alle 12 Varianten ED/DK × LK 1–3), Ergebnisliste mit Hund (auch leer zum Ausfüllen), Etiketten, Statistik, Übersicht für die Prüfungsleitung, Richter-Bedarf, Zeitplan. Teilnehmerliste als CSV. |
 | **Datensicherung** | Alle Termine in einer Sicherungsdatei (ZIP) sichern und wiederherstellen, auf Wunsch mit Passwort verschlüsselt (AES-256). |
-| **Web-Version aus dem Desktop** | Im Reiter „Datensicherung“: Termin per Knopfdruck auf den Web-Server veröffentlichen und die Ergebnisse nach der Prüfung zurückholen („Ins Web veröffentlichen…“, „Ergebnisse aus Web holen…“). Nur verschlüsselt (HTTPS) mit Prüfung des Server-Fingerabdrucks, Passwort im Windows-Tresor. Disqualifikation und Abbruch (mit Grund) werden mit übertragen; der Web-Stand ersetzt beim Zurückholen die Werte der Datei. |
+| **Richter am Handy** | Optional, unter Windows auf dem eigenen Rechner (einmal vorbereiten, am Prüfungstag nur starten) oder mit eigenem Web-Server: Termin per Knopfdruck veröffentlichen und die Ergebnisse nach der Prüfung zurückholen („Für die Richter veröffentlichen…“, „Ergebnisse der Richter holen…“). Nur verschlüsselt (HTTPS) mit Prüfung des Server-Fingerabdrucks, Passwort im Windows-Tresor. Disqualifikation und Abbruch (mit Grund) werden mit übertragen. Hat nur einer geändert, Web oder PC, gilt dessen Wert; haben beide geändert, gilt das Web, und der Bericht nennt beide Werte. |
 | **Demoprüfung** | Führt einen ganzen Prüfungstag mit erfundenen Daten vor – vom Termin bis zur Ergebnisliste. Das Programm klickt selbst, ein Fenster erklärt jeden Schritt. Der Demo-Termin wird danach gelöscht. |
+
+![Ansicht „Überblick“ zwei Wochen vor der Prüfung: vier Zahlen, „Das steht an“ mit Knöpfen und die nächsten Punkte der Checkliste, links die Seitenleiste](docs/bilder/handbuch_ueberblick.png)
+
+*Der Überblick zeigt nach dem Öffnen eines Termins, was als Nächstes ansteht.*
 
 <table>
 <tr>
@@ -85,8 +93,8 @@ Programm danach gefahrlos selbst testen – Anleitung im Handbuch unter
 </table>
 
 📖 **[Benutzerhandbuch](docs/HANDBUCH.md)** – Schritt für Schritt durch einen Prüfungstermin,
-mit Screenshots (auch als [PDF zum Ausdrucken](docs/HANDBUCH.pdf)). Eine Kurzhilfe zu jedem
-Reiter steht im Programm unter **„Hilfe“**.
+mit Screenshots (auch als [PDF zum Ausdrucken](docs/HANDBUCH.pdf)). Eine Kurzhilfe zu jeder
+Ansicht steht im Programm unter **„Hilfe“**.
 
 ## Optional: Ergebniserfassung im Browser für mehrere Richter
 
@@ -94,9 +102,10 @@ Für größere Prüfungen gibt es zusätzlich eine Web-Version: Mehrere Richter 
 Prüfungstag gleichzeitig Ergebnisse über den Browser ein (Tablet, Handy, Laptop), jeder mit
 eigenem Benutzerkonto. Termin, Teilnehmer, Zeitplan und Druck bleiben in der Desktop-App,
 die Ergebnisse werden anschließend zurückgeholt - wahlweise im Browser (Admin-Seite) oder
-direkt aus der Desktop-App (Reiter „Datensicherung“, Gruppe „Web-Version“).
+direkt aus der Desktop-App (Ansicht „Richter am Handy“).
 
-Die Web-Version läuft als Container und braucht etwas technische Einrichtung.
+Die Web-Version läuft als Container. Unter Windows richtet das Programm sie auf deinem Rechner ein (Ansicht „Richter am
+Handy“); für Linux oder einen eigenen Server braucht es etwas technische Einrichtung.
 Für die meisten Vereine reicht die Desktop-App allein. Details: [README_CONTAINER.md](README_CONTAINER.md)
 
 ## Deine Daten
@@ -106,7 +115,7 @@ Für die meisten Vereine reicht die Desktop-App allein. Details: [README_CONTAIN
   Updates suchen“ fragt auf deinen Klick hin bei GitHub nach der neuesten Versionsnummer.
 - Ein Termin lässt sich nach Abschluss vollständig löschen. Das ist gut für den Datenschutz,
   weil Teilnehmerdaten nicht länger als nötig aufbewahrt werden.
-- Sichere deine Termine regelmäßig über den Reiter **„Datensicherung“**, zum Beispiel auf
+- Sichere deine Termine regelmäßig über die Ansicht **„Datensicherung“**, zum Beispiel auf
   einen USB-Stick. Ein vergessenes Sicherungs-Passwort lässt sich nicht wiederherstellen.
 
 ## Fragen, Fehler, Wünsche
@@ -115,7 +124,7 @@ Fehler gefunden oder eine Idee? Bitte unter
 [Issues](https://github.com/mbruver-source/SHS/issues/new/choose) mit der Vorlage
 **„Fehler melden“** bzw. **„Idee / Wunsch“** melden. Die Formulare fragen die wichtigen Angaben
 (Programmversion, Schritte, Screenshot) direkt ab. Im Desktop-Programm liefert **„Diagnose
-kopieren“** (Menü „Hilfe“ → „Version und Lizenzen“ oder bei geöffnetem Termin der Knopf „Version …“)
+kopieren“** („Einstellungen“ → „Version, Lizenzen und Diagnose…“)
 die technischen Angaben zum Einfügen. **Bitte keine echten
 Teilnehmerdaten** in Meldungen oder Screenshots.
 

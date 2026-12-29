@@ -1,12 +1,15 @@
 """Tests der Leistungsrichter-Abrechnung (lr_abrechnung.py, Marco 09.11.2026): Rechnen,
 Eingaben lesen, Betrag in Worten, Speicherung in der Termin-Datei und die beiden PDFs."""
 
+import datetime
 import json
 import os
 import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
+
+import testumgebung  # vor allen Programm-Modulen: nie in die echten Einstellungen schreiben
 
 import db
 import lr_abrechnung as lr
@@ -25,7 +28,7 @@ class TestZahlen(unittest.TestCase):
         self.assertEqual(lr.dezimal_lesen("12.5"), Decimal("12.5"))
         self.assertEqual(lr.dezimal_lesen("1.234,5"), Decimal("1234.5"))
         self.assertEqual(lr.dezimal_lesen(" 50 "), Decimal("50"))
-        for ungueltig in (None, "", "  ", "abc", "-1", "1,2,3", "NaN", "Infinity", "1e999999"):
+        for ungueltig in (None, "", "  ", "abc", "-1", "1,2,3", "1,200.50", "NaN", "Infinity", "1e999999"):
             self.assertIsNone(lr.dezimal_lesen(ungueltig), ungueltig)
 
     def test_km_satz_mit_punkt_und_drei_nachkommastellen_bleibt_ein_satz(self):
@@ -61,6 +64,21 @@ class TestZahlen(unittest.TestCase):
         self.assertEqual(lr.eingabe_text(Decimal("0.35"), 2), "0,35")
         self.assertEqual(lr.eingabe_text(Decimal("123.5"), 1), "123,5")
         self.assertEqual(lr.eingabe_text(None, 1), "")
+
+    def test_saetze_zwei_stellen_und_ungerundet(self):
+        """UX-Test 12/2026 (H8): „0,30“ statt „0,3“, 0,355 bleibt 0,355."""
+        for wert, gezeigt, gespeichert in (("0.3", "0,30", "0,3"), ("0.35", "0,35", "0,35"), ("50", "50,00", "50"),
+                                           ("0", "0,00", "0"), ("0.355", "0,355", "0,355"),
+                                           ("0.3550", "0,355", "0,355"), ("1234.5", "1.234,50", "1234,5")):
+            self.assertEqual(lr.satz_text(Decimal(wert)), gezeigt)
+            self.assertEqual(lr.satz_eingabe(Decimal(wert)), gespeichert)
+        self.assertEqual(lr.satz_eingabe(None), "")
+
+    def test_ueberlanger_satz_aus_einer_fremden_datei(self):
+        for text in ("0," + "1" * 500, "5," + "7" * 500, "0," + "0" * 500 + "1"):
+            satz = lr.km_satz_des_termins({"lr_km_satz": text})
+            self.assertLessEqual(len(lr.satz_text(satz)), 20)
+            self.assertLessEqual(len(lr.satz_eingabe(satz)), 20)
 
 
 class TestRechnung(unittest.TestCase):
@@ -236,6 +254,7 @@ class TestSpeicherung(unittest.TestCase):
             self.assertIsNone(v[spalte])
         self.assertEqual(lr.abrechnungszeilen(v), [])
 
+    @unittest.skipUnless(testumgebung.QSettings, "PySide6 fehlt")
     def test_aktualisiere_veranstaltung_feld_behaelt_abrechnung(self):
         from desktop_gemeinsam import _aktualisiere_veranstaltung_feld  # noqa: PLC0415
         eingaben = lr.richter_eingaben_als_text({1: {"km": "10"}})
@@ -337,6 +356,28 @@ class TestPdf(unittest.TestCase):
                          "Musterstadt", "HSV <Test> & Co", "Unterschrift des Empfängers", "120,0 km"):
             self.assertIn(erwartet, text)
 
+    def test_genauer_satz_steht_ungerundet_auf_uebersicht_quittung_und_csv(self):
+        """UX-Test 12/2026 (H8): Mit 0,36 € gedruckt ergäben 100 km nicht die gedruckten 35,50 €."""
+        import pdf_export  # noqa: PLC0415
+        from db_import import exportiere_abrechnung_csv  # noqa: PLC0415
+        db.set_veranstaltung(
+            self.conn, verein="SGV Muster", datum="2027-01-09", lr_km_satz="0,355", wertungsrichter_1="Anna Alt",
+            wertungsrichter_2="Bernd Braun",
+            lr_abrechnung=lr.richter_eingaben_als_text({1: {"km": "100"}, 2: {"km": "10", "km_satz": "0,3"}}))
+        pfad = os.path.join(self.ordner.name, "a.pdf")
+        pdf_export.erstelle_abrechnung_pdf(self.conn, pfad)
+        text, _ = self._text(pfad)
+        for erwartet in ("Vergütung 0,355 € je Kilometer", "35,50 €", "0,30 €"):
+            self.assertIn(erwartet, text)
+        self.assertNotIn("0,36", text)
+        pdf_export.erstelle_quittungen_pdf(self.conn, pfad)
+        text, _ = self._text(pfad)
+        self.assertIn("100,0 km × 0,355 € = 35,50 €", " ".join(text.split()))
+        csv_pfad = os.path.join(self.ordner.name, "a.csv")
+        exportiere_abrechnung_csv(self.conn, csv_pfad)
+        with open(csv_pfad, encoding="utf-8-sig") as datei:
+            self.assertIn(";100,0;0,355;35,50;", datei.read())
+
     def test_quittung_nur_eines_richters(self):
         import pdf_export  # noqa: PLC0415
         self._termin()
@@ -362,6 +403,22 @@ class TestPdf(unittest.TestCase):
         pdf_export.erstelle_abrechnung_pdf(self.conn, pfad)
         pdf_export.erstelle_quittungen_pdf(self.conn, pfad)
         self.assertTrue(os.path.exists(pfad))
+
+
+class TestGebuehrBetrag(unittest.TestCase):
+    def test_liest_uebliche_schreibweisen_und_raet_nicht(self):
+        from decimal import Decimal
+
+        from lr_abrechnung import gebuehr_betrag
+
+        for text, betrag in (("12", "12"), ("12,5", "12.50"), ("12.50 €", "12.50"), ("12,-", "12"), ("1.200,00", "1200"),
+                             ("1 200", "1200"), ("12 50", None), ("1 200.50", "1200.50"), ("1 200,50 €", "1200.50"),
+                             ("1.200", "1200"), ("1.200,-", "1200"), ("1.234.567,5", "1234567.50"), ("1200.5", "1200.50"),
+                             ("12, 50", "12.50"), (",50", "0.50"), ("0", "0"), ("1,200.50", None), ("1,200", None),
+                             ("1,200.50 €", None), ("12.50,00", None), ("1.2.3,5", None), ("0,500", "0.50"), ("1200,505", "1200.51"), ("12 ,-", "12"),
+                             ("12,500", None),
+                             ("1.200.50", None), ("1 200 50", None), (",", None), ("nach Absprache", None), ("", None), (None, None)):
+            self.assertEqual(gebuehr_betrag(text), None if betrag is None else Decimal(betrag), text)
 
 
 if __name__ == "__main__":
@@ -401,6 +458,45 @@ class TestCheckliste(unittest.TestCase):
             conn = db.init_db(pfad)  # alte Datei ohne die Spalte: wird ergänzt
             self.assertIsNone(db.get_veranstaltung(conn)["checkliste"])
             conn.close()
+
+
+class TestChecklisteAusdrucke(unittest.TestCase):
+    def test_lesen_ist_tolerant(self):
+        import checkliste  # noqa: PLC0415
+        tag = datetime.date(2027, 3, 6)
+        text = checkliste.ausdrucke_als_text({"statistik": tag, "sicherung": tag})
+        self.assertEqual(checkliste.ausdrucke_lesen({"ausdrucke": text}), {"statistik": tag, "sicherung": tag})
+        for roh in (None, "", "kaputt", "[]", "5", '{"statistik": 5}', '{"statistik": "31.02.2027"}',
+                    '{"unbekannt": "2027-03-06"}', "[" * 100000):
+            self.assertEqual(checkliste.ausdrucke_lesen({"ausdrucke": roh}), {}, str(roh)[:20])
+        self.assertEqual(checkliste.ausdrucke_lesen(None), {})
+
+    def test_hinweistext(self):
+        import checkliste  # noqa: PLC0415
+        tag = datetime.date(2027, 3, 6)
+        self.assertEqual(checkliste.erstellt_text(tag, tag), "heute erstellt, bitte abhaken")
+        self.assertEqual(checkliste.erstellt_text(tag, datetime.date(2027, 3, 7)),
+                         "am 06.03.2027 erstellt, bitte abhaken")
+
+    def test_andere_schreiber_lassen_den_vermerk_stehen(self):
+        """So bleibt er auch erhalten, wenn eine ältere Programmversion die Datei bearbeitet: Sie schreibt ihre
+        eigene Spaltenliste und kennt `ausdrucke` nicht. In den Web-Stand wandert er nicht."""
+        import inspect  # noqa: PLC0415
+
+        import checkliste  # noqa: PLC0415
+        conn, ziel = db.init_db(":memory:"), db.init_db(":memory:")
+        text = checkliste.ausdrucke_als_text({"statistik": datetime.date(2027, 3, 6)})
+        db.speichere_ausdrucke(conn, text)  # ohne Veranstaltung: nichts
+        self.assertIsNone(db.get_veranstaltung(conn))
+        db.set_veranstaltung(conn, verein="HSV", datum="2027-03-06")
+        db.speichere_ausdrucke(conn, text)
+        db.set_veranstaltung(conn, verein="Neu", datum="2027-03-07")
+        self.assertEqual(db.get_veranstaltung(conn)["ausdrucke"], text)
+        self.assertNotIn("ausdrucke", inspect.signature(db.set_veranstaltung).parameters)
+        db.kopiere_termin_daten(conn, ziel)
+        self.assertIsNone(db.get_veranstaltung(ziel)["ausdrucke"])
+        conn.close()
+        ziel.close()
 
 
 class TestChecklisteEigene(unittest.TestCase):

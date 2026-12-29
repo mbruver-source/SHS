@@ -1,5 +1,5 @@
 """
-Reiter Formular-Import (ausgefüllte Anmeldeformulare und KI-Listen einlesen), seit 11.11.2026
+Ansicht „Meldungen einlesen“ (ausgefüllte Anmeldeformulare und KI-Listen einlesen), seit 11.11.2026
 aus app.py ausgelagert. Bewusst KEIN `import app` (siehe desktop_programm.py).
 """
 from __future__ import annotations
@@ -13,8 +13,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -25,20 +25,28 @@ from PySide6.QtWidgets import (
 )
 
 from db import (
+    add_teilnehmer,
+    dq_hinweis_neue_starts,
     termine_ordner,
 )
 from db_import import (
     CSV_IMPORT_SPALTEN,
+    LISTEN_ENDUNGEN,
     importiere_anmeldeformular_pdf,
     importiere_teilnehmer_aus_oma,
     schreibe_csv_vorlage,
 )
+from desktop_bausteine import AnsichtsKopf, Karte, Schild, UmbruchLabel, als_hauptknopf
+from desktop_csv_aufbau import CsvAufbauDialog
+from desktop_dialoge import TeilnehmerDialog, erfassen_argumente
 from desktop_gemeinsam import zugaengliche_namen_setzen
 from desktop_gemeinsam import (
+    UmbruchReihe,
     _wartecursor,
     _klartext_fehler,
     _Ablageort,
     _anmeldeformular_pdf_speichern,
+    _ausfuehren,
     _datei_gespeichert_melden,
     _import_ordner_merken,
     _import_startordner,
@@ -48,14 +56,13 @@ from desktop_import_meldungen import (
     _import_db_fehler_melden,
     _import_ergebnis_melden,
     _ohne_startnummer_ids,
-    _startnummern_nach_import_anbieten,
     _teilnehmerliste_importieren,
     _teilnehmerzahl,
 )
 
 
 def _formular_import_prompt() -> str:
-    """Baut den Kopier-Prompt für den Reiter 'Formular-Import' (siehe FormularImportTab)
+    """Baut den Kopier-Prompt für die Ansicht „Meldungen einlesen“ (siehe FormularImportTab)
     aus CSV_IMPORT_SPALTEN (db_import.py) - so können Prompt-Text und CSV-Parser
     (importiere_teilnehmer_aus_csv) nie auseinanderlaufen. Gedacht für ein beliebiges
     externes KI-System (z.B. Claude oder ChatGPT), dem der Nutzer diesen Text zusammen
@@ -112,9 +119,11 @@ class FormularImportTab(QWidget):
     erzeugt - diese CSV lässt sich anschließend direkt importieren. Läuft bewusst über
     einen Kopier-Prompt statt einer eingebauten KI-Anbindung, da die Desktop-Anwendung
     offline arbeitet und keinen eigenen KI-Zugriff hat.
-    Nutzerwunsch 28.09.2026: Das vom Programm erzeugte, ausfüllbare Anmeldeformular (Reiter
-    "Ausdrucke/Export") lässt sich ausgefüllt direkt einlesen - ganz ohne KI (siehe
+    Nutzerwunsch 28.09.2026: Das vom Programm erzeugte, ausfüllbare Anmeldeformular (Ansicht
+    „Ausdrucke“) lässt sich ausgefüllt direkt einlesen - ganz ohne KI (siehe
     _anmeldeformulare_importieren)."""
+
+    eigener_titel = True  # siehe AnsichtenRahmen
 
     _KI_UMSCHALTER_TEXT = "Andere Meldeformulare (Foto, Scan, Word) über ein KI-System einlesen"
 
@@ -124,37 +133,35 @@ class FormularImportTab(QWidget):
         self._ablageort = ablageort if ablageort is not None else _Ablageort(str(termine_ordner()))
 
         # UX-Test 02.10.2026, U10: drei Wege als eigene, kurz erklärte Abschnitte statt eines
-        # langen Textes über einem dominanten KI-Prompt; der KI-Weg ist eingeklappt.
-        def abschnitt(titel: str, erklaerung: str, *knoepfe: QPushButton) -> QGroupBox:
-            box = QGroupBox(titel)
-            text = QLabel(erklaerung)
-            text.setWordWrap(True)
-            zeile = QHBoxLayout()
-            for knopf in knoepfe:
-                zeile.addWidget(knopf)
-            zeile.addStretch()
-            inhalt = QVBoxLayout(box)
-            inhalt.addWidget(text)
-            inhalt.addLayout(zeile)
-            return box
+        # langen Textes über einem dominanten KI-Prompt; der KI-Weg ist eingeklappt. Seit 23.12.2026 als Karten;
+        # die CSV-Karte bleibt sichtbar und offen (Marco).
+        def karte(titel: str, erklaerung: str, *knoepfe: QPushButton, schild: Schild | None = None,
+                  wichtig: str = "") -> Karte:
+            flaeche = Karte(titel, *([schild] if schild else []))
+            flaeche.inhalt.addWidget(UmbruchLabel(erklaerung, name="leise"))
+            if wichtig:
+                flaeche.inhalt.addWidget(UmbruchLabel(wichtig, name="zeilenTitel"))
+            flaeche.inhalt.addWidget(UmbruchReihe(*knoepfe, abstand=8))
+            return flaeche
 
-        anmeldeformular_btn = QPushButton("Anmeldeformulare (PDF) importieren…")
-        anmeldeformular_btn.setObjectName("primaerButton")
+        anmeldeformular_btn = als_hauptknopf(QPushButton("Anmeldeformulare (PDF) importieren…"))
         anmeldeformular_btn.clicked.connect(self._anmeldeformulare_importieren)
         # Marco 10.11.2026 (UI-Abgleich): das leere Formular lässt sich auch hier erzeugen,
-        # nicht nur im Reiter „Ausdrucke/Export“.
+        # nicht nur unter „Ausdrucke“.
         self.leeres_formular_btn = QPushButton("Leeres Anmeldeformular (PDF)…")
         self.leeres_formular_btn.setToolTip(
-            "Das ausfüllbare Formular zum Verschicken an die Teilnehmer (wie im Reiter „Ausdrucke/Export“)")
+            "Das ausfüllbare Formular zum Verschicken an die Teilnehmer (wie unter „Ausdrucke“)")
         self.leeres_formular_btn.clicked.connect(self._leeres_formular_speichern)
-        self.formular_status_label = QLabel("")
-        self.formular_status_label.setTextFormat(Qt.PlainText)  # enthält Pfade
-        self.formular_status_label.setWordWrap(True)
+        self.formular_status_label = UmbruchLabel()  # reiner Text, enthält Pfade
+        self.formular_status_label.hide()
 
-        import_btn = QPushButton("Teilnehmerliste einlesen (Excel/CSV)…")
+        import_btn = QPushButton("CSV-Datei einlesen…")
         import_btn.clicked.connect(self._csv_importieren)
-        vorlage_btn = QPushButton("Leere Vorlage (CSV) speichern…")
-        vorlage_btn.clicked.connect(self._vorlage_speichern)
+        vorlage_btn = QPushButton("Leere CSV-Vorlage speichern…")
+        vorlage_btn.clicked.connect(lambda: self._vorlage_speichern())
+        self.csv_aufbau_btn = QPushButton("Aufbau der Datei ansehen…")
+        self.csv_aufbau_btn.clicked.connect(self._csv_aufbau_zeigen)
+        self._csv_aufbau: CsvAufbauDialog | None = None
 
         oma_btn = QPushButton("OMA-Export importieren…")
         oma_btn.clicked.connect(self._oma_importieren)
@@ -166,29 +173,34 @@ class FormularImportTab(QWidget):
             "letzter_import_text": "Ergebnis des letzten Imports",
         })
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(abschnitt(
-            "1. Ausgefüllte Anmeldeformulare (PDF) – empfohlen",
-            "Das Anmeldeformular erzeugst du im Reiter „Ausdrucke/Export“ und verschickst es an die "
+        self.kopf = AnsichtsKopf(
+            "Meldungen einlesen", "Schon vorhandene Meldungen werden erkannt und übersprungen.")
+        formular_karte = karte(
+            "Ausgefüllte Anmeldeformulare (PDF)",
+            "Das Anmeldeformular erzeugst du hier oder unter „Ausdrucke“ und verschickst es an die "
             "Teilnehmer. Die ausgefüllt zurückgeschickten PDF-Dateien hier einlesen – mehrere "
-            "auf einmal möglich, bereits vorhandene Meldungen werden übersprungen.",
-            anmeldeformular_btn, self.leeres_formular_btn,
+            "auf einmal möglich.",
+            anmeldeformular_btn, self.leeres_formular_btn, schild=Schild("empfohlen", "fertig"),
+        )
+        formular_karte.inhalt.addWidget(self.formular_status_label)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addWidget(self.kopf)
+        layout.addWidget(self.letzter_import)  # oben: das Ergebnis steht im Blick, ohne zu rollen
+        layout.addWidget(formular_karte)
+        layout.addWidget(karte(
+            "Teilnehmerliste (CSV-Datei)",
+            "Eine Liste mit einer Zeile je Teilnehmer, z. B. vom Schriftführer. CSV ist eine einfache "
+            "Tabelle als Textdatei; Excel und LibreOffice können sie öffnen und speichern. Die leere "
+            "Vorlage enthält schon die passenden Spaltennamen.",
+            import_btn, vorlage_btn, self.csv_aufbau_btn,
+            wichtig="Excel-Dateien (.xlsx) gehen hier nicht. Speichere sie vorher als CSV.",
         ))
-        layout.addWidget(self.formular_status_label)
-        layout.addWidget(abschnitt(
-            "2. Teilnehmerliste aus Excel (CSV-Datei)",
-            "Eine Liste mit einer Zeile je Teilnehmer, z. B. vom Schriftführer. Die leere "
-            "Vorlage enthält die passenden Spaltenüberschriften: in Excel ausfüllen, als "
-            "„CSV“ speichern und hier einlesen.",
-            import_btn, vorlage_btn,
-        ))
-        layout.addWidget(abschnitt(
-            "3. Meldungen aus der OMA (Online-Meldeannahme)",
-            "Den Meldungs-Export der OMA direkt einlesen – bereits vorhandene Meldungen werden "
-            "übersprungen.",
+        layout.addWidget(karte(
+            "Meldungen aus der OMA (Online-Meldeannahme)",
+            "Den Meldungs-Export der OMA direkt einlesen.",
             oma_btn,
         ))
-        layout.addWidget(self.letzter_import)
         layout.addWidget(self._ki_umschalter)
         layout.addWidget(self._ki_bereich, 1)
         layout.addStretch()
@@ -207,8 +219,8 @@ class FormularImportTab(QWidget):
             "1. „Prompt kopieren“ klicken und den Text zusammen mit dem ausgefüllten "
             "Meldeformular (PDF, Word-Dokument oder Foto/Scan) einem KI-System übergeben "
             "(z. B. Claude oder ChatGPT).\n"
-            "2. Die dabei erzeugte CSV-Datei oben unter „Teilnehmerliste aus Excel“ mit "
-            "„Teilnehmerliste einlesen (Excel/CSV)…“ einlesen.\n"
+            "2. Die dabei erzeugte CSV-Datei oben unter „Teilnehmerliste (CSV-Datei)“ mit "
+            "„CSV-Datei einlesen…“ einlesen.\n"
             "Datenschutz: Die Formulare gehen dabei an den gewählten KI-Anbieter."
         )
         ki_anleitung.setWordWrap(True)
@@ -238,10 +250,10 @@ class FormularImportTab(QWidget):
     def _letzter_import_aufbauen(self) -> None:
         # UX-Test 2026-11, T2: Ergebnis des letzten Imports (bis zum nächsten bzw. bis zum
         # Terminwechsel, nur im Speicher), siehe _letzten_import_zeigen.
-        self.letzter_import = QGroupBox("Letzter Import")
+        self.letzter_import = Karte("Letzter Import")
         self.letzter_import_text = QPlainTextEdit()
         self.letzter_import_text.setReadOnly(True)
-        self.letzter_import_text.setMaximumHeight(160)
+        self.letzter_import_text.setFixedHeight(140)
         letzter_kopieren_btn = QPushButton("Kopieren")
         letzter_kopieren_btn.setToolTip("Den ganzen Text z. B. in eine E-Mail an die Teilnehmer einfügen.")
         letzter_kopieren_btn.clicked.connect(self._letzten_import_kopieren)
@@ -250,9 +262,8 @@ class FormularImportTab(QWidget):
         letzter_zeile.addWidget(letzter_kopieren_btn)
         letzter_zeile.addWidget(self.letzter_import_status)
         letzter_zeile.addStretch()
-        letzter_layout = QVBoxLayout(self.letzter_import)
-        letzter_layout.addWidget(self.letzter_import_text)
-        letzter_layout.addLayout(letzter_zeile)
+        self.letzter_import.inhalt.addWidget(self.letzter_import_text)
+        self.letzter_import.inhalt.addLayout(letzter_zeile)
         self.letzter_import.setVisible(False)
 
     def _prompt_kopieren(self) -> None:
@@ -261,7 +272,7 @@ class FormularImportTab(QWidget):
 
     def letzten_import_zeigen(self, text: str) -> None:
         uhrzeit = datetime.datetime.now().strftime("%H:%M")
-        self.letzter_import.setTitle(f"Letzter Import ({uhrzeit} Uhr)")
+        self.letzter_import.titel_label.setText(f"Letzter Import ({uhrzeit} Uhr)")
         self.letzter_import_text.setPlainText(text)
         self.letzter_import_status.setText("")
         self.letzter_import.setVisible(True)
@@ -275,20 +286,32 @@ class FormularImportTab(QWidget):
 
     def _leeres_formular_speichern(self) -> None:
         _anmeldeformular_pdf_speichern(self, self.conn, self._ablageort, self.formular_status_label)
+        self.formular_status_label.setVisible(bool(self.formular_status_label.text()))
 
-    def _vorlage_speichern(self) -> None:
-        """UX-Test 02.10.2026, U10: leere Excel-Vorlage mit den passenden Spalten."""
+    def _csv_aufbau_zeigen(self) -> None:
+        """Öffnet das Fenster „Aufbau der CSV-Datei“ bzw. holt das schon offene nach vorn. Es sperrt
+        das Programm nicht, damit man es neben der Tabelle liegen lassen kann."""
+        if self._csv_aufbau is None:
+            self._csv_aufbau = CsvAufbauDialog(self._vorlage_speichern, self)
+        self._csv_aufbau.show()
+        self._csv_aufbau.raise_()
+        self._csv_aufbau.activateWindow()
+
+    def _vorlage_speichern(self, fenster: QWidget | None = None) -> None:
+        """UX-Test 02.10.2026, U10: leere Vorlage mit den passenden Spalten. `fenster` ist das Fenster,
+        über dem Dialog und Meldung stehen (Vorgabe: diese Ansicht)."""
+        fenster = fenster or self
         vorschlag = os.path.join(_import_startordner(), "Teilnehmerliste_Vorlage.csv")
-        pfad, _ = QFileDialog.getSaveFileName(self, "Vorlage speichern", vorschlag, "CSV-Datei (*.csv)")
+        pfad, _ = QFileDialog.getSaveFileName(fenster, "Vorlage speichern", vorschlag, "CSV-Datei (*.csv)")
         if not pfad:
             return
         try:
             schreibe_csv_vorlage(pfad)
         except OSError as exc:
-            QMessageBox.warning(self, "Speichern fehlgeschlagen",
+            QMessageBox.warning(fenster, "Speichern fehlgeschlagen",
                                 f"Die Vorlage konnte nicht gespeichert werden.\n\n{_klartext_fehler(exc)}")
             return
-        _datei_gespeichert_melden(self, pfad, "Vorlage gespeichert", datei_oeffnen_text="Datei öffnen")
+        _datei_gespeichert_melden(fenster, pfad, "Vorlage gespeichert", datei_oeffnen_text="Datei öffnen")
 
     def _ki_bereich_umschalten(self, sichtbar: bool) -> None:
         self._ki_bereich.setVisible(sichtbar)
@@ -298,7 +321,8 @@ class FormularImportTab(QWidget):
         """Übernimmt Meldungen aus einem OMA-Export (siehe importiere_teilnehmer_aus_oma in
         db_import.py) - ohne Umweg über den KI-Prompt."""
         pfad, _ = QFileDialog.getOpenFileName(
-            self, "OMA-Export importieren", _import_startordner(), "OMA-Export (*.csv *.txt);;Alle Dateien (*)"
+            self, "OMA-Export importieren", _import_startordner(),
+            f"OMA-Export ({LISTEN_ENDUNGEN});;Alle Dateien (*)"
         )
         if not pfad:
             return
@@ -315,11 +339,10 @@ class FormularImportTab(QWidget):
         except sqlite3.Error as exc:
             _import_db_fehler_melden(self, exc, self.conn, vorher)
             return
-        # A2 (UX-Test 12/2026): nach gemeldeten Doppel- oder Mehrfachmeldungen desselben Hundes fragt die Vergabe
-        # mit Vorgabe „Nein“.
-        doppelmeldung_offen = _import_ergebnis_melden(self, ergebnis)
-        if ergebnis.importiert:
-            _startnummern_nach_import_anbieten(self, self.conn, vorher_ohne, doppelmeldung_offen)
+        if ergebnis.abbruch:
+            QMessageBox.warning(self, "Import nicht möglich", ergebnis.abbruch)
+            return
+        _import_ergebnis_melden(self, ergebnis, vorher_ohne=vorher_ohne)
 
     def _anmeldeformulare_importieren(self) -> None:
         """Liest ausgefüllte Anmeldeformulare (siehe pdf_export.erstelle_anmeldeformular_pdf)
@@ -345,7 +368,27 @@ class FormularImportTab(QWidget):
         except sqlite3.Error as exc:
             _import_db_fehler_melden(self, exc, self.conn, vorher)
             return
-        doppelmeldung_offen = _import_ergebnis_melden(self, ergebnis, "Datei(en) nicht importiert:",
-                                                  gelesen_einheit=("Formular", "Formulare"))
-        if ergebnis.importiert:
-            _startnummern_nach_import_anbieten(self, self.conn, vorher_ohne, doppelmeldung_offen)
+        _import_ergebnis_melden(self, ergebnis, "Datei(en) nicht importiert:", gelesen_einheit=("Formular", "Formulare"),
+                                ergaenzen=self._anmeldungen_ergaenzen, vorher_ohne=vorher_ohne)
+
+    def _anmeldungen_ergaenzen(self, anmeldungen: list) -> tuple[list, list[int]]:
+        """Marco 24.12.2026 (Frage 70): Öffnet zu jedem Formular ohne angekreuzte Prüfung das Teilnehmerfenster mit allem,
+        was darin steht; „Abbrechen“ überspringt nur dieses. Liefert (nicht ergänzte Anmeldungen, IDs der angelegten
+        Meldungen)."""
+        uebrig, ids = list(anmeldungen), []
+        try:
+            for nummer, anmeldung in enumerate(anmeldungen, start=1):
+                stand = f" ({nummer} von {len(anmeldungen)})" if len(anmeldungen) > 1 else ""
+                dialog = TeilnehmerDialog(
+                    self, **erfassen_argumente(self.conn), anmeldung=anmeldung, titel=f"Angaben ergänzen{stand}",
+                    zuletzt=f"Aus „{anmeldung.datei}“: Im Formular ist keine Prüfung angekreuzt",
+                    speichern=lambda d: ids.append(add_teilnehmer(self.conn, d.ergebnis())))
+                if _ausfuehren(dialog) == QDialog.Accepted:
+                    uebrig.remove(anmeldung)
+            hinweis = dq_hinweis_neue_starts(self.conn, ids) if ids else None
+        except sqlite3.Error as exc:
+            _import_db_fehler_melden(self, exc)
+            hinweis = None
+        if hinweis is not None:
+            QMessageBox.warning(self, "Schon disqualifiziert", hinweis)
+        return uebrig, ids

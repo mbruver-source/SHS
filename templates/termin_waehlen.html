@@ -1,32 +1,47 @@
 {% extends "base.html" %}
+{% import "_symbole.html" as s %}
 {% block titel %}Termin wählen – SHS Prüfung{% endblock %}
+{% block stil %}
+<style>
+  .termin-knopf { width: 100%; justify-content: space-between; gap: 12px; padding: 12px 16px; border: 0; border-radius: 12px;
+                  text-align: left; font-weight: 400; }
+  .termin-knopf span { min-width: 0; overflow-wrap: anywhere; }
+  .termin-knopf:focus-visible { outline-offset: -4px; }
+</style>
+{% endblock %}
 {% block inhalt %}
-<div class="karte">
-  <h1>Termin wählen</h1>
-  <p>Mit welchem veröffentlichten Termin möchten Sie weiterarbeiten?</p>
+<div class="seitenkopf">
+  <div>
+    <h1>Termin wählen</h1>
+    <p>Mit welchem veröffentlichten Termin möchtest du weiterarbeiten?</p>
+  </div>
 </div>
 
-<div class="karte" style="padding: 0;">
+{% if nicht_geoeffnet %}<div class="fehler" role="alert">Der Termin „{{ nicht_geoeffnet.verein or "(ohne Vereinsnamen)" }}, {{ nicht_geoeffnet.datum | datum or "ohne Datum" }}“ ließ sich nicht öffnen. Versuche es noch einmal; klappt es wieder nicht, sag der Prüfungsleitung Bescheid.</div>{% endif %}
+<div class="karte ohne-rand">
   {% for termin in termine %}
-    <form method="post" style="margin: 0;">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <input type="hidden" name="schema_name" value="{{ termin.schema_name }}">
-      <button type="submit" class="knopf-sekundaer" style="width: 100%; text-align: left; border-radius: 0;
-              border: none; border-bottom: {% if not loop.last %}1px solid var(--grau-rand){% else %}none{% endif %};
-              padding: 1em;">
-        <strong>{{ termin.verein or "(ohne Vereinsnamen)" }}</strong>{% if termin.ort %}, {{ termin.ort }}{% endif %}<br>
-        <small>{{ termin.datum | datum or "ohne Datum" }} · {{ termin.anzahl_teilnehmer }} Teilnehmer</small>
-      </button>
-    </form>
+  <form class="zeile" style="padding: 0;" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="schema_name" value="{{ termin.schema_name }}">
+    <button type="submit" class="knopf-sekundaer termin-knopf"><span>
+      <strong>{{ termin.verein or "(ohne Vereinsnamen)" }}</strong>{% if termin.ort %}, {{ termin.ort }}{% endif %}<br>
+      <small>{{ termin.datum | datum or "ohne Datum" }} · {{ termin.anzahl_teilnehmer }} Teilnehmer
+        {%- if termin.erstellt_am | hochgeladen %}<br>{{ termin.erstellt_am | hochgeladen }}{% endif %}</small></span>
+      {{ s.symbol('chevron-right') }}
+    </button>
+  </form>
   {% else %}
-    <p style="padding: 1em;">
-      Aktuell ist kein Termin veröffentlicht. Die Prüfungsleitung veröffentlicht den Termin vor der
-      Prüfung im Desktop-Programm (Reiter „Datensicherung“, „Ins Web veröffentlichen…“) oder hier unter
-      „Termine verwalten“ (alternativ per <code>sync_termin.py export</code>, siehe README_CONTAINER.md).
-    </p>
+  <div class="zeile">
     {% if session.get('ist_admin') %}
-      <p style="padding: 0 1em 1em;"><a class="knopf" href="{{ url_for('admin_termine') }}">Termine verwalten</a></p>
+    <p>Aktuell ist kein Termin veröffentlicht. Am einfachsten geht das vor der Prüfung am PC im Programm: „Richter am Handy“ →
+      „Für die Richter veröffentlichen…“. Hier geht es auch: Unter „Termine verwalten“ lädst du die Termin-Datei hoch.</p>
+    {% else %}
+    <p>Aktuell ist kein Termin veröffentlicht. Das macht die Prüfungsleitung vor der Prüfung am PC. Lade diese Seite danach neu.</p>
     {% endif %}
+    {% if session.get('ist_admin') %}
+    <p class="knopfreihe"><a class="knopf" href="{{ url_for('admin_termine') }}">Termine verwalten</a></p>
+    {% endif %}
+  </div>
   {% endfor %}
 </div>
 {% endblock %}

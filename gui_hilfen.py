@@ -22,14 +22,29 @@ if _WINDOWS_SCHRIFTEN.is_dir():
 
 import pytest
 from contextlib import closing
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QPalette
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QMessageBox, QPushButton
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtGui import QFont, QFontMetrics, QPalette
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractScrollArea,
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QTableWidget,
+    QWidget,
+)
 import db as _db_modul
 from app import HauptFenster, StartDialog
 from desktop_dialoge import TeilnehmerDialog, VeranstaltungsDialog
 import desktop_ergebnis_speichern
 from desktop_ergebnis import ErgebnisTab
+from desktop_ergebnis_aufbau import ErgebnisKopf
 from desktop_gemeinsam import _ERGEBNIS_SPALTEN_JE_DISZIPLIN
 from db import (
     NeuerTeilnehmer,
@@ -40,7 +55,7 @@ from db import (
     init_db,
     set_veranstaltung,
 )
-from desktop_verwaltung import VerwaltungTab
+from desktop_checkliste import ChecklisteAnsicht
 from desktop_zeitplan import ZeitplanTab
 from desktop_gemeinsam import _ABBRUCH_SPALTE
 
@@ -64,8 +79,8 @@ def gespeichert_meldungen(monkeypatch):
     # In jedem Modul, das die Meldung selbst importiert (app, desktop_gemeinsam,
     # desktop_verwaltung ...), siehe ueberall_ersetzen.
     ueberall_ersetzen(monkeypatch, "_datei_gespeichert_melden", _aufzeichnen)
-    # UX-Test U1: nach Importen wird die Sammelvergabe per Rückfrage angeboten - in den
-    # Tests nur aufzeichnen (eigener Test unten nutzt die echte Funktion).
+    # UX-Test U1: nach Importen bietet die Abschlussmeldung die Sammelvergabe an - in den
+    # Tests nur aufzeichnen, ohne Frage (eigene Tests nutzen die echte Funktion).
     ueberall_ersetzen(
         monkeypatch, "_startnummern_nach_import_anbieten",
         lambda parent, conn, *_vorher: meldungen.append(("import", None, None)),
@@ -129,9 +144,11 @@ def meldungen_sammeln(monkeypatch, art, merke="text"):
     return gesammelt
 
 
-def verteilen_dialog_bestaetigen(monkeypatch, pause: tuple[str, int] | None = None, abbrechen: bool = False):
+def verteilen_dialog_bestaetigen(monkeypatch, pause: tuple[str, int] | None = None, abbrechen: bool = False,
+                                 genau: bool | None = None):
     """Ersetzt das Anzeigen des Dialogs „Automatisch verteilen“ (UX-Test 2026-11, T1): setzt
-    auf Wunsch die Mittagspause und bestätigt; liefert die Liste der gezeigten Dialoge."""
+    auf Wunsch die Mittagspause und bestätigt; liefert die Liste der gezeigten Dialoge.
+    `genau`: Haken „genau um diese Uhrzeit“, None = wie vorbelegt."""
     from desktop_dialoge import VerteilenDialog
 
     gezeigt = []
@@ -144,6 +161,8 @@ def verteilen_dialog_bestaetigen(monkeypatch, pause: tuple[str, int] | None = No
         if pause is not None:
             dialog.uhrzeit.setText(pause[0])
             dialog.dauer_minuten.setValue(pause[1])
+        if genau is not None:
+            dialog.pause_genau.setChecked(genau)
         return QDialog.Accepted
 
     monkeypatch.setattr(VerteilenDialog, "exec", _exec)
@@ -152,21 +171,43 @@ def verteilen_dialog_bestaetigen(monkeypatch, pause: tuple[str, int] | None = No
 
 def import_meldungen_sammeln(monkeypatch):
     """Wie meldungen_sammeln(..., "information"), fängt aber auch die Importmeldung mit Knopf
-    „Meldung kopieren und schließen“ und Warnsymbol ab (UX-Test 03.11.2026, X10: eigenes QMessageBox-Fenster)."""
+    „Meldung kopieren und schließen“ und Warnsymbol ab (seit 24.12.2026 eine RollMeldung)."""
+    from desktop_dialoge_basis import RollMeldung
+
     gesammelt = meldungen_sammeln(monkeypatch, "information")
     monkeypatch.setattr(QMessageBox, "exec", lambda box: gesammelt.append(box.text()) or 0)
+    monkeypatch.setattr(RollMeldung, "exec", lambda meldung: gesammelt.append(meldung.text()) or 0)
     return gesammelt
+
+
+def rollmeldung_beantworten(monkeypatch, *antworten):
+    """Klickt in jeder RollMeldung den Knopf mit der nächsten Kennung aus `antworten` (die letzte gilt weiter) und
+    merkt sich (Titel, Text, Kennungen der Knöpfe, Vorgabe)."""
+    from desktop_dialoge_basis import RollMeldung
+
+    gezeigt = []
+
+    def _exec(meldung):
+        gezeigt.append((meldung.windowTitle(), meldung.text(), list(meldung._knoepfe), meldung.vorgabe))
+        meldung.knopf(antworten[min(len(gezeigt), len(antworten)) - 1]).click()
+        return meldung.result()
+
+    monkeypatch.setattr(RollMeldung, "exec", _exec)
+    return gezeigt
 
 
 #: Module der Desktop-Oberfläche, die gemeinsame Namen (z. B. termine_ordner) jeweils selbst
 #: importieren - siehe ueberall_ersetzen.
-DESKTOP_MODULE = ("app", "desktop_abrechnung", "desktop_auswertung", "desktop_darstellung", "desktop_demo", "desktop_dialoge",
+DESKTOP_MODULE = ("app", "desktop_abrechnung", "desktop_auswertung", "desktop_bausteine", "desktop_behaeltnisse",
+                  "desktop_bedarf", "desktop_csv_aufbau", "desktop_darstellung", "desktop_demo", "desktop_dialoge",
+                  "desktop_checkliste", "desktop_einstellungen", "desktop_richter_handy", "desktop_richterabgleich",
+                  "desktop_seitenleiste", "desktop_start", "desktop_startnummern", "desktop_termindaten", "desktop_ueberblick",
                   "desktop_dialoge_basis", "desktop_dialoge_planung", "desktop_dialoge_teilnehmer",
                   "desktop_dialoge_termin", "desktop_hilfe",
                   "desktop_demo_panel", "desktop_demo_schritte",
-                  "desktop_ergebnis", "desktop_ergebnis_speichern", "desktop_ergebnis_zellen",
+                  "desktop_ergebnis", "desktop_ergebnis_dq", "desktop_ergebnis_speichern", "desktop_ergebnis_zellen",
                   "desktop_formular", "desktop_gemeinsam",
-                  "desktop_import_meldungen", "desktop_programm", "desktop_teilnehmer", "desktop_verwaltung",
+                  "desktop_import_meldungen", "desktop_programm", "desktop_rangliste", "desktop_teilnehmer", "desktop_verwaltung",
                   "desktop_web", "desktop_zeitplan")
 
 
@@ -195,21 +236,88 @@ def _termine_ordner_schuetzen(monkeypatch, tmp_path_factory):
     Tests mit einem bestimmten Ordner setzen ihn mit ueberall_ersetzen. db_sicherung nutzt
     termine_ordner als Vorgabe für Sicherung und Wiederherstellung."""
     import db_sicherung
-    ordner = tmp_path_factory.mktemp("termine")
+    ordner = tmp_path_factory.mktemp("programm") / "Termine"  # „Auto-Sicherung“ liegt daneben, je Test eine eigene
+    ordner.mkdir()
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: ordner)
     for modul in (_db_modul, db_sicherung):
         monkeypatch.setattr(modul, "termine_ordner", lambda: ordner)
     return ordner
 
 
+@pytest.fixture(scope="session")
+def _bilder_ordner(tmp_path_factory):
+    """Ein Bilder-Ordner für den ganzen Lauf, damit das Stylesheet in jedem Test gleich lautet."""
+    return tmp_path_factory.mktemp("bilder")
+
+
 @pytest.fixture(autouse=True)
-def _bilder_ordner_schuetzen(monkeypatch, tmp_path_factory):
+def _bilder_ordner_schuetzen(monkeypatch, _bilder_ordner):
     """Häkchen, Pfeile und Symbol-PNGs (desktop_darstellung/desktop_gemeinsam.symbol_png)
     landen in einem Temp-Ordner statt im echten Benutzerprofil (Marco 01.11.2026). Tests
     mit eigenem Pfad (darstellung_speicher) ersetzen _haken_pfad danach noch einmal."""
     import desktop_darstellung as darstellung
-    ordner = tmp_path_factory.mktemp("bilder")
-    monkeypatch.setattr(darstellung, "_haken_pfad", lambda: f"{ordner}/haken.png".replace("\\", "/"))
+    monkeypatch.setattr(darstellung, "_haken_pfad", lambda: f"{_bilder_ordner}/haken.png".replace("\\", "/"))
+
+
+def _geschlossene_fenster_loeschen() -> None:
+    """Räumt Fenster früherer Tests weg. qtbot merkt sie mit deleteLater() vor, das wirkt aber erst, wenn eine
+    Ereignisschleife läuft: Ohne qtbot.wait() sammelten sich bis zu 160 Fenster mit 3500 Widgets an, und jeder
+    Wechsel von Design oder Schrift rechnete sie alle neu."""
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _fenster_bis_testende_halten(request, monkeypatch):
+    """Hält jedes mit qtbot.addWidget angemeldete Fenster bis zum Testende (Marco 24.12.2026). qtbot merkt es sich nur
+    schwach: Gab eine Hilfsfunktion bloß eine Ansicht zurück, räumte die Speicherbereinigung das Fenster irgendwann
+    mitten im Test ab („_PunkteItem already deleted“). Ein Hauptfenster schließt am Testende ohne Rückfrage zu dem,
+    was der Test ungespeichert stehen ließ; nur eine laufende Demo räumt es noch ab."""
+    if "qtbot" not in request.fixturenames:
+        yield
+        return
+    qtbot = request.getfixturevalue("qtbot")
+    gehalten, anmelden = [], qtbot.addWidget
+
+    def ohne_rueckfrage(fenster):
+        if fenster._demo_tour is None:
+            fenster._beenden_freigegeben = False
+            fenster._beenden_vorbereiten = lambda **_k: True
+
+    def addWidget(fenster, **kwargs):  # noqa: N802
+        gehalten.append(fenster)
+        if hasattr(fenster, "_beenden_vorbereiten"):
+            kwargs.setdefault("before_close_func", ohne_rueckfrage)
+        anmelden(fenster, **kwargs)
+
+    monkeypatch.setattr(qtbot, "addWidget", addWidget)
+    yield
+    gehalten.clear()
+
+
+@pytest.fixture(autouse=True)
+def _darstellung_wie_im_programm(request, _bilder_ordner_schuetzen):
+    """Jeder GUI-Test beginnt mit der Darstellung des Programms: Programmschrift 11 pt, Stufe „Normal“,
+    Design „Schiefer“ samt Stylesheet. Bis 23.12.2026 liefen die Tests mit der Systemschrift, bis ein Selbsttest
+    die Darstellung anwendete und stehen ließ - Maße und Umbrüche hingen dadurch an der Reihenfolge der Tests."""
+    if "qtbot" not in request.fixturenames:
+        return
+    import desktop_darstellung as darstellung
+    qapp = request.getfixturevalue("qapp")
+    _geschlossene_fenster_loeschen()
+    if qapp.keyboardModifiers() != Qt.NoModifier:
+        # Nach einem Tastendruck mit Strg oder Umschalt hält Qt im Test die Taste für weiter gedrückt; selectRow()
+        # hob die Auswahl dann wieder auf (test_bezahlt_… nach dem Test zu Strg+Umschalt+Tab).
+        QTest.keyClick(QWidget(), Qt.Key_F35)
+        assert qapp.keyboardModifiers() == Qt.NoModifier
+    schrift = qapp.font()
+    if (schrift.families() == [darstellung.PROGRAMMSCHRIFT] and schrift.pointSizeF() == darstellung.GRUNDSCHRIFT_PT
+            and darstellung._schrift_faktor == 1.0 and not darstellung.zeilen_kompakt()
+            and darstellung._aktives_design == darstellung._DESIGN_DEFAULT
+            and darstellung._basis_schrift_pt == darstellung.GRUNDSCHRIFT_PT
+            and qapp.styleSheet() == darstellung._erzeuge_qss()):
+        return  # Neu setzen kostet: Qt zeichnet dabei alle Fenster neu, die frühere Tests übrig gelassen haben.
+    darstellung._basis_schrift_pt = None  # Familie und Grundgröße neu setzen, auch nach fremden Änderungen
+    darstellung._darstellung_anwenden(qapp)  # die gespeicherten Einstellungen sind leer (conftest.py)
 
 
 def meldungen_stumm(monkeypatch, *arten):
@@ -335,13 +443,13 @@ def _fenster_auf_ergebnis_tab(qtbot, conn, pfad):
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     return fenster, fenster.ergebnis_tab
 
 
 def _hin_und_zurueck(fenster):
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
+    fenster.rahmen.oeffnen("ergebnisse")
 
 
 def _zwei_eingaben_mit_fehler_beim_zweiten(qtbot, termin, monkeypatch, sammeln_ab):
@@ -451,6 +559,7 @@ class _FakeSitzungsManager:
 
 
 _STATUS_SPALTE_PRUEFUNG = """
+import testumgebung  # ein eigener Prozess: sonst die echten Einstellungen
 import os, sys, tempfile
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
@@ -470,7 +579,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     fenster.resize(1400, 820)
     fenster.show()
     QTest.qWait(150)
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     QTest.qWait(250)
     fenster.resize(1917, 651)
     QTest.qWait(300)
@@ -597,28 +706,110 @@ def _startdialog_mit_terminen(qtbot, tmp_path, monkeypatch):
         termine.append(SimpleNamespace(pfad=str(tmp_path / name), dateiname=name, datum="2026-11-14",
                                        verein=verein, ort="", anzahl_teilnehmer=0, lesbar=True,
                                        teilnehmer_anzeige="0"))
-    monkeypatch.setattr("app.liste_termine", lambda: [t for t in termine if os.path.exists(t.pfad)])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [t for t in termine if os.path.exists(t.pfad)])
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)
     start = StartDialog()
     qtbot.addWidget(start)
     return start
 
 
+# --- Nichts abgeschnitten (für die Tests jeder Ansicht) ---------------------------------------
+
+
+def _im_rollbereich(widget: QWidget) -> bool:
+    eltern = widget.parentWidget()
+    return isinstance(eltern, QAbstractScrollArea) or isinstance(eltern.parentWidget(), QAbstractScrollArea)
+
+
+def _tab_folge(wurzel: QWidget) -> list[QWidget]:
+    """Sichtbare Tab-Halte unterhalb von `wurzel` in der Reihenfolge der Tab-Taste."""
+    folge, widget = [], wurzel.nextInFocusChain()
+    while widget is not wurzel:
+        if (wurzel.isAncestorOf(widget) and widget.isVisibleTo(wurzel) and widget.isEnabled()
+                and widget.focusPolicy() & Qt.TabFocus):
+            folge.append(widget)
+        widget = widget.nextInFocusChain()
+    return folge
+
+
+def _lesefolge(wurzel: QWidget, widgets) -> list[QWidget]:
+    """Dieselben Widgets, wie man sie liest: zeilenweise von oben nach unten, in der Zeile von links nach rechts."""
+    zeilen: list[list] = []
+    for w in sorted(widgets, key=lambda w: w.mapTo(wurzel, w.rect().center()).y()):
+        mitte = w.mapTo(wurzel, w.rect().center()).y()
+        if zeilen and mitte - zeilen[-1][0] <= 12:
+            zeilen[-1][1].append(w)
+        else:
+            zeilen.append([mitte, [w]])
+    return [w for _y, zeile in zeilen for w in sorted(zeile, key=lambda w: w.mapTo(wurzel, w.rect().center()).x())]
+
+
+def _gezeichnete_kopfschrift(tabelle: QTableWidget) -> QFont:
+    """Schrift, mit der die Spaltenköpfe wirklich gezeichnet werden: Das Stylesheet setzt sie halbfett, was
+    `header.font()` nicht kennt; die Ergebnistabelle malt ihren Kopf selbst."""
+    kopf = tabelle.horizontalHeader()
+    if isinstance(kopf, ErgebnisKopf):
+        return kopf.gezeichnete_schrift()
+    schrift = QFont(kopf.font())
+    schrift.setWeight(QFont.Weight.DemiBold)
+    return schrift
+
+
+def _abgeschnitten(wurzel: QWidget) -> list[str]:
+    """Sichtbare Texte, die weniger Platz haben, als sie brauchen, und Teile außerhalb ihres Elternteils.
+    Rollen ist erlaubt: Der Inhalt eines Rollbereichs darf größer sein als sein Ausschnitt."""
+    maengel = []
+    for w in wurzel.findChildren(QWidget):
+        if not w.isVisible() or w.objectName().startswith("qt_"):
+            continue
+        name = f"{type(w).__name__} „{getattr(w, 'text', lambda: w.objectName())()[:40]}“" if isinstance(
+            w, (QLabel, QAbstractButton)) else type(w).__name__
+        if hasattr(w, "gekuerzt"):  # kürzt selbst auf zwei Zeilen (desktop_bausteine), der Rest steht im Hinweis
+            if w.height() < 2 * w.fontMetrics().height() or (w.gekuerzt() and not w.toolTip()):
+                maengel.append(f"{name}: gekürzt ohne Hinweis oder zu niedrig ({w.height()})")
+        elif isinstance(w, QPushButton) and w.hasHeightForWidth():  # Kachel: der Text darin bricht um
+            if w.width() < w.minimumSizeHint().width() or w.height() < w.heightForWidth(w.width()) - 1:
+                maengel.append(f"{name}: {w.size().toTuple()} statt Höhe {w.heightForWidth(w.width())}")
+        elif isinstance(w, (QPushButton, QCheckBox, QRadioButton)):
+            hoehe = w.fontMetrics().height() if w.text() else w.sizeHint().height() - 1  # Kästchen ohne eigenen Text
+            if w.width() < w.sizeHint().width() - 1 or w.height() < hoehe:
+                maengel.append(f"{name}: {w.size().toTuple()} statt {w.sizeHint().toTuple()}")
+        elif isinstance(w, QLabel) and w.text():
+            if w.wordWrap():
+                if w.height() < w.heightForWidth(w.width()) - 1:
+                    maengel.append(f"{name}: Höhe {w.height()} statt {w.heightForWidth(w.width())}")
+            elif w.width() < w.sizeHint().width() - 1 or w.height() < w.sizeHint().height() - 1:
+                maengel.append(f"{name}: {w.size().toTuple()} statt {w.sizeHint().toTuple()}")
+        if isinstance(w, QTableWidget) and not w.horizontalHeader().isHidden():
+            kopf = w.horizontalHeader()
+            metrik = QFontMetrics(_gezeichnete_kopfschrift(w))
+            for spalte in range(w.columnCount()):
+                eintrag = w.horizontalHeaderItem(spalte)
+                if eintrag is None or w.isColumnHidden(spalte):
+                    continue
+                breite = max(metrik.horizontalAdvance(z) for z in eintrag.text().split("\n"))
+                if kopf.sectionSize(spalte) < breite:
+                    maengel.append(f"Spaltenkopf „{eintrag.text()}“: {kopf.sectionSize(spalte)} statt {breite}")
+        if not w.isWindow() and not _im_rollbereich(w) and not isinstance(w.parentWidget(), QAbstractScrollArea):
+            if not w.parentWidget().rect().adjusted(-1, -1, 1, 1).contains(w.geometry()):
+                maengel.append(f"{name}: ragt aus {type(w.parentWidget()).__name__} heraus")
+    return maengel
+
+
 # --- Darstellung: Design und Schriftgröße (23.09., Akzentfarbe entfallen 21.11.2026) -------
 
 
 @pytest.fixture
-def darstellung_speicher(monkeypatch, tmp_path_factory):
+def darstellung_speicher(qapp, monkeypatch, tmp_path_factory):
     """Ersetzt die QSettings-Zugriffe durch einen Speicher im Arbeitsspeicher (keine
     Schreibzugriffe in Registry/~/.config) und stellt danach den Zustand der
     QApplication (Stil, Palette, Stylesheet, Schrift) sowie die Modul-Zustände von app.py wieder
     her, damit nachfolgende Tests nicht im dunklen Design laufen. Die Einstellungs-
-    Funktionen werden in BEIDEN Modulen ersetzt: HauptFenster (app.py) ruft sie direkt
-    auf, _darstellung_anwenden() in desktop_darstellung.py ebenfalls."""
-    import app as app_modul
+    Funktionen werden in BEIDEN Modulen ersetzt: Die Einstellungen (desktop_einstellungen.py)
+    rufen sie direkt auf, _darstellung_anwenden() in desktop_darstellung.py ebenfalls."""
     import desktop_darstellung as darstellung
+    import desktop_einstellungen
 
-    qapp = QApplication.instance()
     vorher_stylesheet = qapp.styleSheet()
     qapp.setStyleSheet("")
     vorher_stil = qapp.style().name()
@@ -626,7 +817,7 @@ def darstellung_speicher(monkeypatch, tmp_path_factory):
     vorher_palette = QPalette(qapp.palette())
     hinweise = qapp.styleHints()
     for name in ("_aktives_design", "_ursprung_stil", "_aktueller_stil",
-                 "_schrift_faktor", "_basis_schrift_pt"):
+                 "_schrift_faktor", "_basis_schrift_pt", "_zeilen_kompakt"):
         monkeypatch.setattr(darstellung, name, getattr(darstellung, name))
     vorher_schrift = QFont(qapp.font())
     monkeypatch.setattr(darstellung, "_pfeile_geschrieben", set())
@@ -635,13 +826,16 @@ def darstellung_speicher(monkeypatch, tmp_path_factory):
     haken = tmp_path_factory.mktemp("haken") / "haken.png"
     monkeypatch.setattr(darstellung, "_haken_pfad", lambda: str(haken).replace("\\", "/"))
 
-    speicher = {"design": "schiefer", "schrift": "normal"}
-    for modul in (app_modul, darstellung):
+    speicher = {"design": "schiefer", "schrift": "normal", "zeilen": "normal"}
+    for modul in (desktop_einstellungen, darstellung):
         monkeypatch.setattr(modul, "_gespeichertes_design_lesen", lambda: speicher["design"])
         monkeypatch.setattr(modul, "_gespeicherte_schriftstufe_lesen", lambda: speicher["schrift"])
         monkeypatch.setattr(modul, "_design_speichern", lambda name: speicher.__setitem__("design", name))
         monkeypatch.setattr(modul, "_schriftstufe_speichern", lambda name: speicher.__setitem__("schrift", name))
+        monkeypatch.setattr(modul, "_gespeicherte_zeilen_lesen", lambda: speicher["zeilen"])
+    monkeypatch.setattr(darstellung, "_zeilen_speichern", lambda name: speicher.__setitem__("zeilen", name))
     yield speicher
+    _geschlossene_fenster_loeschen()
     if hasattr(Qt, "ColorScheme") and hasattr(hinweise, "setColorScheme"):
         hinweise.setColorScheme(Qt.ColorScheme.Unknown)  # wieder dem System folgen
     qapp.setFont(vorher_schrift)
@@ -865,6 +1059,8 @@ def _zeitplan_aktionen():
         ("loesche_zeitplan_richter", lambda tab, r, liste: tab._richter_loeschen(r, "R1")),
         ("add_zeitplan_pruefungsblock", lambda tab, r, liste: tab._pruefungsblock_hinzufuegen(r)),
         ("verschiebe_zeitplan_eintrag", lambda tab, r, liste: tab._eintrag_verschieben(liste, 1)),
+        ("verschiebe_zeitplan_eintrag_zu_richter",
+         lambda tab, r, liste: tab._eintrag_umziehen(liste.gewaehlter_eintrag(), r)),
         ("zeitplan_eintrag", lambda tab, r, liste: tab._eintrag_bearbeiten(liste)),
         ("aktualisiere_zeitplan_eintrag", lambda tab, r, liste: tab._eintrag_bearbeiten(liste)),
         ("loesche_zeitplan_eintrag", lambda tab, r, liste: tab._eintrag_entfernen(liste)),
@@ -893,6 +1089,16 @@ def _sicherung_mit_namenskonflikt(tmp_path, termine) -> str:
     return str(zip_pfad)
 
 
+def wiederherstellungsberichte(monkeypatch) -> list:
+    """Sammelt den Schlussbericht von „Sicherung wiederherstellen…“ als (Titel, Text), statt ihn zu zeigen."""
+    from desktop_verwaltung import Wiederherstellung
+
+    berichte = []
+    monkeypatch.setattr(Wiederherstellung, "_bericht_zeigen", lambda _self, titel, einleitung, absaetze, warnung=False:
+                        berichte.append((titel, "\n\n".join([einleitung, *absaetze]))))
+    return berichte
+
+
 def _vereine_im_ordner(ordner) -> dict:
     from db import oeffne_termin_lesend
 
@@ -904,15 +1110,35 @@ def _vereine_im_ordner(ordner) -> dict:
 
 
 def _konflikt_box_ersetzen(monkeypatch, knopf):
-    """Ersetzt QMessageBox.exec/clickedButton: merkt Titel, Text, Knöpfe und Vorgabe und
-    „klickt“ den Knopf mit dem Text `knopf` (None: Fenster ohne Knopf geschlossen)."""
-    gefragt = []
+    """Ersetzt QMessageBox.exec/clickedButton und RollMeldung.exec: merkt Titel, Text, Knöpfe und Vorgabe und
+    „klickt“ den Knopf mit dem Text `knopf` (None: Fenster ohne Knopf geschlossen). Reine Meldungen nur mit „OK“ stehen
+    als (Titel, Text) in `.berichte` der Rückgabe."""
+    from desktop_dialoge_basis import RollMeldung
+
+    class _Gefragt(list):
+        berichte: list = []
+
+    gefragt = _Gefragt()
+    gefragt.berichte = []
+
+    def _roll_exec(meldung):
+        if meldung.beschriftungen() == ["OK"]:
+            gefragt.berichte.append((meldung.windowTitle(), meldung.text()))
+            return 0
+        gefragt.append((meldung.windowTitle(), meldung.text(), sorted(meldung.beschriftungen()),
+                        meldung.knopf(meldung.vorgabe).text()))
+        if knopf is None:
+            meldung.reject()
+        else:
+            next(b for b in meldung.findChildren(QPushButton) if b.text() == knopf).click()
+        return 0
 
     def _exec(box):
         gefragt.append((box.windowTitle(), box.text(), sorted(b.text() for b in box.buttons()),
                         box.defaultButton().text()))
         return 0
 
+    monkeypatch.setattr(RollMeldung, "exec", _roll_exec)
     monkeypatch.setattr(QMessageBox, "exec", _exec)
     monkeypatch.setattr(QMessageBox, "clickedButton",
                         lambda box: next((b for b in box.buttons() if b.text() == knopf), None))
@@ -940,15 +1166,16 @@ def _beagle_fenster(qtbot, termin, monkeypatch):
     fenster.show()
     qtbot.waitExposed(fenster)
     # Zähler mit der austauschbaren Uhr neu anlegen (der des Fensters nutzt die echte).
-    fenster.kopf.bild_label.removeEventFilter(fenster._beagle_zaehler)
-    zaehler = desktop_beagle.BeagleKlickZaehler(fenster, fenster.kopf.bild_label, uhr=lambda: jetzt["t"])
+    bild = fenster.rahmen.seitenleiste.bild_label
+    bild.removeEventFilter(fenster._beagle_zaehler)
+    zaehler = desktop_beagle.BeagleKlickZaehler(fenster, bild, uhr=lambda: jetzt["t"])
     return fenster, zaehler, jetzt
 
 
 def _beagle_klicks(qtbot, fenster, jetzt, anzahl, pause=0.3):
     for _ in range(anzahl):
         jetzt["t"] += pause
-        qtbot.mouseClick(fenster.kopf.bild_label, Qt.LeftButton)
+        qtbot.mouseClick(fenster.rahmen.seitenleiste.bild_label, Qt.LeftButton)
 
 
 # --- Abrechnung Leistungsrichter (Marco 09.11.2026) --------------------------------------------
@@ -961,7 +1188,7 @@ def _abrechnung_termin(conn):
 
 def _checkliste_tab(qtbot, conn):
     set_veranstaltung(conn, verein="HSV", datum="2026-11-14")
-    tab = VerwaltungTab(conn)
+    tab = ChecklisteAnsicht(conn)
     qtbot.addWidget(tab)
     return tab
 
@@ -978,12 +1205,16 @@ __all__ = [
     "_StartDialogAttrappe",
     "_StartDialogMitPfad",
     "_abbruch_auswahl",
+    "_abgeschnitten",
     "_abrechnung_termin",
     "_beagle_fenster",
     "_beagle_klicks",
+    "_bilder_ordner",
     "_bilder_ordner_schuetzen",
     "_checkliste_tab",
     "_commit_zaehlen",
+    "_darstellung_wie_im_programm",
+    "_fenster_bis_testende_halten",
     "_demo_bis",
     "_demo_mit_countdown",
     "_dialog_knopf",
@@ -1034,6 +1265,7 @@ __all__ = [
     "fehlerfenster_hook",
     "gespeichert_meldungen",
     "import_meldungen_sammeln",
+    "rollmeldung_beantworten",
     "meldungen_hinweise",
     "meldungen_sammeln",
     "meldungen_stumm",
@@ -1042,4 +1274,5 @@ __all__ = [
     "termin",
     "ueberall_ersetzen",
     "verteilen_dialog_bestaetigen",
+    "wiederherstellungsberichte",
 ]

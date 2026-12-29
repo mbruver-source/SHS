@@ -15,7 +15,7 @@ Damit eine Meldung schnell bearbeitet werden kann:
 
 1. Vorher kurz ins [Benutzerhandbuch](../docs/HANDBUCH.md) schauen – vielleicht ist das
    Verhalten dort schon erklärt.
-2. Die **Programmversion** angeben (steht oben rechts auf dem Button „Version“) und ob es um
+2. Die **Programmversion** angeben (steht unter „Einstellungen“) und ob es um
    das **Desktop-Programm** oder die **Web-Version** geht.
 3. Die **Schritte** beschreiben, die zum Problem führen, und was du stattdessen erwartet
    hättest. Ein Screenshot hilft oft sehr.

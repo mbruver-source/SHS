@@ -1,9 +1,7 @@
 """
-Desktop-Oberfläche (PySide6) des SHS-Prüfungsprogramms: Hauptfenster, Startdialog und
-Programmstart (`main`). Die Reiter, Dialoge und Hilfen liegen in den Modulen desktop_*.py
-(seit 19.10.2026; die Reiter Teilnehmer, Formular-Import und Ergebniserfassung seit 11.11.2026
-in desktop_teilnehmer.py, desktop_formular.py und desktop_ergebnis.py);
-Überblick siehe Architektur.md.
+Desktop-Oberfläche (PySide6) des SHS-Prüfungsprogramms: Hauptfenster und Programmstart (`main`).
+Das Startfenster steht in desktop_start.py. Seitenleiste und Ansichtswechsel liegen in desktop_seitenleiste.py, die
+Ansichten, Dialoge und Hilfen in den übrigen Modulen desktop_*.py; Überblick siehe Architektur.md.
 
 Deckt einen ersten End-to-End-Ablauf ab:
   1. Termin anlegen oder öffnen (eine .sqlite-Datei pro Veranstaltung)
@@ -29,7 +27,6 @@ dort unabhängig von der Oberfläche getestet - dieses Fenster ruft sie nur auf.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import sqlite3
 import sys
@@ -38,15 +35,14 @@ import weakref
 
 from PySide6.QtCore import (
     QEvent,
-    QFile,
+    QFile,  # noqa: F401 - Tests ersetzen app.QFile.moveToTrash
     QObject,
     QSettings,
     Qt,
     QTimer,
+    Slot,
 )
 from PySide6.QtGui import (
-    QAction,
-    QActionGroup,
     QCloseEvent,
     QDesktopServices,  # noqa: F401 - Tests ersetzen app.QDesktopServices.openUrl
     QKeySequence,
@@ -55,58 +51,34 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QFileDialog,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
+    QFileDialog,  # noqa: F401 - Tests ersetzen app.QFileDialog.get…
     QMainWindow,
-    QMenuBar,
     QMessageBox,
-    QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
-    QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from db import (
     datum_anzeige,
     entfernte_fremdobjekte,
     get_veranstaltung,
-    hunde_gruppieren,
-    _hundefuehrer_schluessel,
-    init_db,
-    liste_termine,
     list_teilnehmer,
     neue_po_gilt_fuer_veranstaltung,
     pruefungsdatum_unlesbar,
     termin_oeffnen,
     TerminNichtOeffenbar,
     TerminUngewoehnlichGross,
-    GRUND_ZU_GROSS,
-    set_veranstaltung,
     termine_ordner,
 )
 from db_sicherung import auto_sicherung_erstellen
+import desktop_sicherungsvermerk
 import pdf_export  # noqa: F401 - Tests ersetzen app.pdf_export.*
 from desktop_darstellung import (
     _SETTINGS_APP,
     _SETTINGS_ORG,
     _darstellung_anwenden,
-    _design_speichern,
-    _DESIGNS,
-    _gespeichertes_design_lesen,
-    _gespeicherte_schriftstufe_lesen,
-    _schriftstufe_speichern,
-    _SCHRIFTSTUFEN,
 )
-from desktop_gemeinsam import zugaengliche_namen_setzen
 from desktop_gemeinsam import (
-    _ohne_nachfrage_lesen,
-    _ohne_nachfrage_speichern,
-    _sicherung_vor_loeschen_lesen,
-    _sicherung_vor_loeschen_speichern,
     _fehlertext,
     _klartext_fehler,
     fehler_protokollieren,
@@ -122,30 +94,52 @@ from desktop_gemeinsam import (
     _ja_nein,
     deutsche_qt_texte_laden,
     _ausfuehren,
-    _wartecursor,
     _pfad_anzeige,
-    ResponsiveSchriftMixin,
-    KopfBalken,
     kopf_unterzeile,
-    symbol_setzen,
-    symbole_auffrischen,
 )
-from desktop_dialoge import (
-    HilfeDialog,
-    VeranstaltungsDialog,
-    po_stand_zeigen,
-)
+from desktop_bausteine import enter_loest_knopf_aus
+from desktop_dialoge import HilfeDialog
+from desktop_hilfe import HilfeAnsicht
 from desktop_beagle import BeagleKlickZaehler
 from desktop_demo import DemoTour, demo_ohne_termin_ausfuehren, demo_reste_aufraeumen
-from desktop_auswertung import AuswertungTab, ExportTab, TeilnehmerUebersichtTab
+from desktop_auswertung import ExportTab
+from desktop_bedarf import TeilnehmerUebersichtTab
+from desktop_rangliste import AuswertungTab
 from desktop_abrechnung import AbrechnungTab
 from desktop_zeitplan import ZeitplanTab
-from desktop_verwaltung import DatensicherungTab, VerwaltungTab
+from desktop_checkliste import ChecklisteAnsicht
+from desktop_einstellungen import EinstellungenAnsicht
+from desktop_richter_handy import RichterHandyAnsicht
+from desktop_seitenleiste import ANSICHTEN, START_ANSICHT, AnsichtenRahmen
+from desktop_start import StartDialog
+from desktop_termindaten import TermindatenAnsicht
+from desktop_ueberblick import UeberblickAnsicht, kopf_zaehlung, po_kurz
+from desktop_ungespeichert import Vorgang
+from desktop_verwaltung import DatensicherungTab
+import desktop_container
 import desktop_web
-from desktop_programm import VERSION, VersionDialog, laufkennung_setzen, sitzungsende_einrichten, zweitstart_pruefen
+from desktop_programm import VERSION, laufkennung_setzen, sitzungsende_einrichten, zweitstart_pruefen
 from desktop_teilnehmer import TeilnehmerTab
 from desktop_formular import FormularImportTab
 from desktop_ergebnis import ErgebnisTab
+
+#: Kleinste Fenstergröße auf ausreichend großen Bildschirmen, siehe HauptFenster._mindestgroesse_setzen.
+_MINDESTBREITE, _MINDESTHOEHE, _TITELZEILE = 640, 440, 32
+
+#: Unter Windows folgt auf die Zusage gleich das Ende, einen Abbruch meldet SitzungsendeFilter. Unter Linux/X11
+#: meldet ihn niemand: Dort gilt die Freigabe nur, bis wieder etwas eingegeben wird.
+_FREIGABE_BLEIBT = sys.platform == "win32"
+
+
+class _EingabeNachFreigabe(QObject):
+    """Nur ohne _FREIGABE_BLEIBT: Der erste Tastendruck oder Mausklick nach der Zusage nimmt die Freigabe des
+    Fensters (Elternteil) zurück, das Schließen prüft dann wieder normal."""
+
+    def eventFilter(self, _objekt, ereignis):  # noqa: N802
+        if ereignis.type() in (QEvent.KeyPress, QEvent.MouseButtonPress):
+            self.parent()._beenden_freigegeben = False
+            QApplication.instance().removeEventFilter(self)
+        return False
 
 
 def _fenstertitel(conn, pfad: str | None, demo: bool) -> str:
@@ -200,10 +194,10 @@ def _fremdobjekte_melden(parent) -> None:
 
 
 class _ReiterAnzeigeWaechter(QObject):
-    """Lasttest 16.12.2026 (L3, Vorschlag 1): Ein beim Ansichtswechsel als veraltet gemerkter Reiter wird
-    neu geladen, sobald er sichtbar wird - auch wenn das ohne `currentChanged` geschieht (die Demo schaltet
-    Reiter mit blockierten Signalen um). Zurückgestellt bis zur Ereignisschleife: Kommt der Wechsel über
-    `_tab_gewechselt`, hat der den Reiter dann schon geladen und den Merker gelöscht. Das Fenster nur als
+    """Lasttest 16.12.2026 (L3, Vorschlag 1): Eine beim Darstellungswechsel als veraltet gemerkte Ansicht
+    (`_veraltete_reiter`) wird neu geladen, sobald sie sichtbar wird - auch wenn das ohne das Signal
+    `gewechselt` geschieht. Zurückgestellt bis zur Ereignisschleife: Kommt der Wechsel über
+    `_ansicht_gewechselt`, hat der sie dann schon geladen und den Merker gelöscht. Das Fenster nur als
     schwache Referenz: sonst hielte Fenster -> Wächter -> Fenster geschlossene Hauptfenster am Leben."""
 
     def __init__(self, fenster: "HauptFenster"):
@@ -224,48 +218,15 @@ def _veralteten_reiter_nachladen(fenster_ref, reiter) -> None:
         fenster._veralteten_reiter_nachladen(reiter)
 
 
-def _auswahl_menue_aufbauen(besitzer, menue, eintraege: dict, aktiv: str, slot) -> dict[str, QAction]:
-    """Menü mit genau einer wählbaren Möglichkeit (Design, Schriftgröße) -
-    gemeinsam für das Hauptfenster und den Startbildschirm (Marco 10.11.2026)."""
-    actions: dict[str, QAction] = {}
-    gruppe = QActionGroup(besitzer)
-    gruppe.setExclusive(True)
-    gruppe.triggered.connect(slot)
-    for schluessel, daten in eintraege.items():
-        action = QAction(daten["anzeigename"], besitzer)
-        action.setCheckable(True)
-        action.setChecked(schluessel == aktiv)
-        action.setData(schluessel)
-        menue.addAction(action)
-        gruppe.addAction(action)
-        actions[schluessel] = action
-    return actions
-
-
-def kopf_zaehlung(teilnehmer: list[dict]) -> str:
-    """UX-Test 2026-12, B9a: „16 Starts · 14 Hunde · 13 Hundeführer“ für den Kopfbalken. Ein Start ist eine
-    Meldung; die Hunde erkennt hunde_gruppieren wie Teilnehmerliste, Zeitplan und DQ-Übertrag (Kennzeichnung,
-    sonst Hundeführer + Rufname), die Hundeführer _hundefuehrer_schluessel wie die Überschneidungsprüfung.
-    Eine Meldung, die sich keinem Hund bzw. Hundeführer zuordnen lässt (ohne Rufname und Kennzeichnung bzw.
-    ohne Nachname), zählt als eigener."""
-    gruppen = hunde_gruppieren(teilnehmer)
-    zugeordnet = {id(t) for gruppe in gruppen for t in gruppe}
-    hunde = len(gruppen) + sum(1 for t in teilnehmer if id(t) not in zugeordnet)
-    schluessel = [_hundefuehrer_schluessel(t) for t in teilnehmer]
-    hundefuehrer = len({s for s in schluessel if s is not None}) + schluessel.count(None)
-    starts = len(teilnehmer)
-    return (f"{starts} {'Start' if starts == 1 else 'Starts'} · {hunde} {'Hund' if hunde == 1 else 'Hunde'} · "
-            f"{hundefuehrer} Hundeführer")
-
-
 #: B9d: so viele gelöschte Meldungen nennt die Rückfrage beim Beenden einzeln, der Rest als Zahl.
 _BEENDEN_LOESCHUNGEN_MAX = 10
 
 
-def beenden_nach_loeschen_text(geloescht: list[dict]) -> str:
+def beenden_nach_loeschen_text(geloescht: list[dict], bis: str = "Bis zum Beenden",
+                               frage: str = "Programm trotzdem beenden?") -> str:
     """UX-Test 2026-12, B9d (Marco 16.12.2026): Text der Rückfrage beim Beenden nach einem Löschen - nennt die
-    gelöschten Meldungen (Start-Nr., Name, Hund) und verweist auf „Rückgängig“ im Reiter Teilnehmer. Ohne Liste
-    (nicht bekannt) der allgemeine Satz."""
+    gelöschten Meldungen (Start-Nr., Name, Hund) und verweist auf „Rückgängig“ unter Teilnehmer. Ohne Liste
+    (nicht bekannt) der allgemeine Satz. `bis` und `frage` für den Terminwechsel (Marco 24.12.2026)."""
     def zeile(t: dict) -> str:
         nummer = f"Start-Nr. {t['startnummer']}" if t.get("startnummer") is not None else "ohne Start-Nr."
         name = f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip() or "ohne Namen"
@@ -276,18 +237,46 @@ def beenden_nach_loeschen_text(geloescht: list[dict]) -> str:
         zeilen = [zeile(t) for t in geloescht[:_BEENDEN_LOESCHUNGEN_MAX]]
         if len(geloescht) > _BEENDEN_LOESCHUNGEN_MAX:
             zeilen.append(f"… und {len(geloescht) - _BEENDEN_LOESCHUNGEN_MAX} weitere")
-        einleitung = ("Du hast diese Meldung gelöscht:" if len(geloescht) == 1
-                      else "Du hast diese Meldungen gelöscht:") + "\n" + "\n".join(zeilen)
+        einleitung = ("Du hast zuletzt diese Meldung gelöscht:" if len(geloescht) == 1
+                      else "Du hast zuletzt diese Meldungen gelöscht:") + "\n" + "\n".join(zeilen)
     else:
         einleitung = "Du hast Teilnehmer gelöscht."
-    return (f"{einleitung}\n\nBis zum Beenden holst du sie im Reiter „Teilnehmer“ mit „Rückgängig“ (Strg+Z) "
-            "zurück, danach nicht mehr.\n\nProgramm trotzdem beenden?")
+    return (f"{einleitung}\n\n{bis} holst du sie unter „Teilnehmer“ mit „Löschen rückgängig“ (Strg+Z) "
+            f"zurück, danach geht das nicht mehr. Das gilt nur für das letzte Löschen und nur, bis du "
+            f"Startnummern vergibst, tauschst oder zurücksetzt.\n\n{frage}")
 
 
-class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
+def _spaete_ansicht(schluessel: str) -> property:
+    """Attribut für eine Ansicht, die erst beim ersten Zeigen oder Zugriff entsteht (_termin_setzen)."""
+    return property(lambda self: self.rahmen.ansicht(schluessel))
+
+
+class HauptFenster(QMainWindow):
+    """Hauptfenster eines Termins: links die Seitenleiste, rechts die gewählte Ansicht (`rahmen`,
+    desktop_seitenleiste). Einstellungen und Hilfe bleiben beim Terminwechsel bestehen, alle übrigen
+    Ansichten setzt `_termin_setzen` neu ein.
+
+    Überblick, Teilnehmer und Ergebnisse entstehen sofort (Zahlen, Ungespeichertes, Rückfragen beim Beenden),
+    die folgenden erst bei Bedarf: Das Öffnen eines Termins und jeder Designwechsel dauerten sonst deutlich
+    länger. Wer sie nur auffrischen will, fragt vorher `rahmen.ist_gebaut`, der Zugriff baut sie."""
+
+    checkliste_ansicht = _spaete_ansicht("checkliste")
+    termindaten_ansicht = _spaete_ansicht("termindaten")
+    formular_import_tab = _spaete_ansicht("meldungen")
+    teilnehmer_uebersicht_tab = _spaete_ansicht("bedarf")
+    zeitplan_tab = _spaete_ansicht("zeitplan")
+    web_ansicht = _spaete_ansicht("web")
+    auswertung_tab = _spaete_ansicht("rangliste")
+    export_tab = _spaete_ansicht("ausdrucke")
+    abrechnung_tab = _spaete_ansicht("abrechnung")
+    datensicherung_tab = _spaete_ansicht("sicherung")
+
     def __init__(self, conn, pfad: str, demo: bool = False):
         super().__init__()
-        self.resize(900, 600)
+        self.resize(1100, 680)
+        self._bildschirm = None  # der, nach dem sich die Mindestgröße richtet
+        self._bildschirmwechsel_verbunden = False
+        self._mindestgroesse_setzen()
         # Laufende Demoprüfung (desktop_demo.DemoTour) oder None.
         self._demo_tour = None
         self.auto_sicherung_aktiv = False
@@ -295,190 +284,72 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         # hat - das folgende closeEvent prüft dann nicht erneut. Ein abgebrochenes Abmelden
         # setzt es über SitzungsendeFilter zurück.
         self._beenden_freigegeben = False
-        self._ansicht_menue_aufbauen()
-
-        # Hilfe-Button ganz rechts in der Kopfzeile (davor "Anderen Termin öffnen…",
-        # "Version" und "Demoprüfung") -
-        # optisch in der Nähe der nativen Minimieren/Maximieren/Schließen-Schaltflächen
-        # des Betriebssystems. Ein Button lässt sich in Qt nicht direkt IN die native
-        # Titelleiste selbst setzen (die gehört dem Betriebssystem). Hinweis: ein Ecken-
-        # Widget auf der (damals noch leeren) QMenuBar wurde zunächst versucht,
-        # blieb aber unsichtbar, weil eine Menüleiste ohne eigene Menüeinträge auf
-        # vielen Windows-Stilen auf Höhe 0 kollabiert. Die Kopfzeile hier ist Teil des
-        # normalen zentralen Layouts und daher zuverlässig sichtbar.
-        # Seit dem Erscheinungsbild „Beagle“ (Marco 01.11.2026) ein dunkler Kopfbalken mit
-        # dem Beagle, Verein und Termin-Angaben (KopfBalken); Symbole statt Emojis.
-        hilfe_btn = QPushButton("Hilfe")
-        # Nachtest 2 (N6): wie F1 beim Abschnitt des aktuellen Reiters, nicht ganz oben.
-        hilfe_btn.setToolTip("Hilfe zum aktuellen Reiter (F1)")
-        hilfe_btn.clicked.connect(self._hilfe_zum_reiter)
-
-        version_btn = QPushButton(f"Version {VERSION}")
-        # UX-Test 03.11.2026, X16: Werner fand den Update-Weg nicht.
-        version_btn.setToolTip("Version anzeigen und nach Updates suchen")
-        version_btn.clicked.connect(self._version_anzeigen)
-
-        self._tabs = QTabWidget()
-        self._tabs.currentChanged.connect(self._tab_gewechselt)
-        self._vorheriger_tab_index = 0
-        # L3 (Lasttest 16.12.2026): beim Ansichtswechsel nicht neu geladene, verborgene Reiter.
+        # Eingaben bei der Zusage (ErgebnisTab.eingaben_stand): Was da noch offen war, ist ausdrücklich verworfen.
+        self._stand_bei_freigabe = None
+        self._eingabe_nach_freigabe = _EingabeNachFreigabe(self)
+        # L3 (Lasttest 16.12.2026): beim Darstellungswechsel nicht neu geladene, verborgene Ansichten.
         self._veraltete_reiter: set = set()
         self._reiter_waechter = _ReiterAnzeigeWaechter(self)
-        # L3, Vorschlag 2: True, solange das Fenster selbst den Reiter Teilnehmer neu lädt und den
-        # Kopfbalken danach aus dessen Liste füllt (kein zweites Einlesen über das Signal).
+        # L3, Vorschlag 2: True, solange das Fenster selbst die Ansicht Teilnehmer neu lädt und die
+        # Zahlen danach aus deren Liste füllt (kein zweites Einlesen über das Signal).
         self._kopf_aus_reiter = False
-        # L3: True während der Rückfrage zu ungespeicherten Ergebnissen beim Reiterwechsel.
-        self._reiterwechsel_rueckfrage_offen = False
 
-        self.wechseln_btn = QPushButton("Anderen Termin öffnen…")
-        self.wechseln_btn.clicked.connect(self._termin_wechseln)
+        self.rahmen = AnsichtenRahmen()
+        self.rahmen.rueckfrage_setzen(self._darf_wechseln)
+        self.rahmen.nach_aufbau_setzen(self._ansicht_verbinden)
+        self.rahmen.gewechselt.connect(self._ansicht_gewechselt)
+        self.rahmen.anderer_termin_gewuenscht.connect(self._termin_wechseln)
+        seitenleiste = self.rahmen.seitenleiste
+        # Während der Demo holt der Knopf das Erklärfenster zurück (Teil 10 Nr. 9).
+        seitenleiste.demo_knopf.clicked.connect(self._demo_starten)
+        self._beagle_zaehler = BeagleKlickZaehler(self, seitenleiste.bild_label)  # siehe desktop_beagle
+        self.setCentralWidget(self.rahmen)
 
-        # Marcos Wunsch 04.10.2026: geführte Demoprüfung mit erfundenen Daten (desktop_demo).
-        self.demo_btn = QPushButton("Demoprüfung")
-        self.demo_btn.setToolTip(
-            "Spielt einmal einen kompletten Prüfungstag mit erfundenen Daten vor – "
-            "deine Termine bleiben unverändert."
-        )
+        self.einstellungen_ansicht = EinstellungenAnsicht()
+        self.einstellungen_ansicht.ohne_nachfrage_geaendert.connect(self._ohne_nachfrage_angleichen)
+        self.hilfe_ansicht = HilfeAnsicht()
+        self.demo_btn = self.hilfe_ansicht.demo_btn
         self.demo_btn.clicked.connect(self._demo_starten)
-
-        # Marco 09.11.2026: von jedem Reiter direkt zur Checkliste im Reiter „Verwaltung“.
-        self.checkliste_btn = QPushButton("Checkliste")
-        self.checkliste_btn.setToolTip("Springt zur Checkliste zum Prüfungstermin (Reiter „Verwaltung“)")
-        self.checkliste_btn.clicked.connect(self._zur_checkliste)
-
-        self.kopf = KopfBalken()
-        self.kopf.knopf_hinzufuegen(self.wechseln_btn, "folder-open")
-        self.kopf.knopf_hinzufuegen(self.checkliste_btn, "check")
-        self.kopf.knopf_hinzufuegen(version_btn, "info-circle")
-        self.kopf.knopf_hinzufuegen(self.demo_btn, "school")
-        self.kopf.knopf_hinzufuegen(hilfe_btn, "help-circle")
-        self._beagle_zaehler = BeagleKlickZaehler(self, self.kopf.bild_label)  # siehe desktop_beagle
-
-        # Kopfbalken randlos über die ganze Breite, die Reiter mit Abstand darunter.
-        reiter_huelle = QWidget()
-        reiter_layout = QVBoxLayout(reiter_huelle)
-        reiter_layout.setContentsMargins(10, 10, 10, 10)
-        reiter_layout.addWidget(self._tabs)
-
-        zentral = QWidget()
-        zentral_layout = QVBoxLayout(zentral)
-        zentral_layout.setContentsMargins(0, 0, 0, 0)
-        zentral_layout.setSpacing(0)
-        zentral_layout.addWidget(self.kopf)
-        zentral_layout.addWidget(reiter_huelle, 1)
-        self.setCentralWidget(zentral)
+        self._kuerzel_einrichten()
 
         self._termin_setzen(conn, pfad, demo=demo)
-        self._schriftgroesse_anwenden()
-
-    def _ansicht_menue_aufbauen(self) -> None:
-        # Eine einzige Verbindung auf QActionGroup.triggered (statt einer eigenen
-        # lambda-Verbindung pro Action in der Schleife) - eine pro-Action-lambda, die
-        # `self` einfängt, hat beim Schließen/Zerstören des Fensters in Tests
-        # (qtbot-Teardown) zu einem Hänger geführt (vermutlich ein PySide6-Problem mit
-        # der Verbindungs-Buchhaltung bei lambda-Slots + Objektzerstörung). Das hier
-        # verwendete Muster (ein einziger, echter gebundener Methodenaufruf, Design bzw.
-        # Schriftstufe über QAction.data() statt über eine eingefangene Schleifenvariable
-        # identifiziert) ist der Qt-übliche Weg für QActionGroups und tritt in den
-        # GUI-Tests (test_gui_*.py) nicht mehr auf.
-        # Dasselbe Muster gilt für die Untermenüs Design und Schriftgröße. Die frühere
-        # Akzentfarb-Wahl ist mit dem Erscheinungsbild „Schiefer und Signal“ entfallen
-        # (Marco 21.11.2026), „Hintergrund“ heißt seitdem „Design“.
-        ansicht_menue = self.menuBar().addMenu("&Ansicht")
-        self._design_actions = self._auswahl_menue_aufbauen(
-            ansicht_menue.addMenu("Design"), _DESIGNS, _gespeichertes_design_lesen(),
-            self._design_aktion_ausgeloest,
-        )
-        # UX-Test 03.11.2026, X2: Schrift vergrößern (vorher nur „Hoher Kontrast“, der die
-        # Größe nicht ändert - die Hilfe versprach es trotzdem).
-        self._schrift_actions = self._auswahl_menue_aufbauen(
-            ansicht_menue.addMenu("Schriftgröße"), _SCHRIFTSTUFEN, _gespeicherte_schriftstufe_lesen(),
-            self._schrift_aktion_ausgeloest,
-        )
-        # Marco 12.11.2026: Wer weiß, was er tut, soll nicht bei jedem Löschen gebremst werden -
-        # die Sicherung vor dem Löschen ist deshalb ein Schalter (Standard an).
-        einstellungen_menue = self.menuBar().addMenu("&Einstellungen")
-        self._sicherung_vor_loeschen_action = einstellungen_menue.addAction(
-            "Vor dem Löschen von Teilnehmern eine Sicherung anlegen")
-        self._sicherung_vor_loeschen_action.setCheckable(True)
-        self._sicherung_vor_loeschen_action.setChecked(_sicherung_vor_loeschen_lesen())
-        self._sicherung_vor_loeschen_action.toggled.connect(_sicherung_vor_loeschen_speichern)
-        self._sicherung_vor_loeschen_action.setToolTip(
-            "Legt vor jedem Löschen eine Kopie des Termins im Ordner „Auto-Sicherung“ an "
-            "(getrennt von den normalen Kopien, die letzten 5 je Termin).")
-        # Marco 12.11.2026: dieselbe Einstellung wie das Kästchen im Reiter „Ausdrucke/Export“,
-        # damit alle Schalter an einem Ort zu finden sind; beide bleiben gleich (siehe
-        # _ohne_nachfrage_aus_menue / _ohne_nachfrage_vom_reiter).
-        self._ohne_nachfrage_action = einstellungen_menue.addAction(
-            "Dateien ohne Nachfrage im Ablageort speichern")
-        self._ohne_nachfrage_action.setCheckable(True)
-        self._ohne_nachfrage_action.setChecked(_ohne_nachfrage_lesen())
-        self._ohne_nachfrage_action.setToolTip(
-            "Gilt für alle Reiter mit PDF-Export. Der Dateiname kommt aus dem Vorschlag; eine "
-            "vorhandene Datei wird nie überschrieben, sondern bekommt „ (2)“ im Namen.")
-        self._ohne_nachfrage_action.toggled.connect(self._ohne_nachfrage_aus_menue)
-        # UX-Test 2026-11, T9: Die Update-Suche stand nur hinter dem Knopf „Version …“ - Werner
-        # suchte sie in einem Menü.
-        hilfe_menue = self.menuBar().addMenu("&Hilfe")
-        # Marco 16.12.2026: erster Eintrag „PO Stand“ - die für den offenen Termin gültige PO.
-        hilfe_menue.addAction("PO Stand", self._po_stand_zeigen)
-        # T8: F1 öffnet die Hilfe beim Abschnitt des aktuellen Reiters.
-        hilfe_menue.addAction("Hilfe anzeigen", QKeySequence.HelpContents, self._hilfe_zum_reiter)
-        hilfe_menue.addAction("Nach Updates suchen…", self._updates_suchen)
-        hilfe_menue.addAction("Version und Lizenzen", self._version_anzeigen)
-        self._kuerzel_einrichten()
+        self.rahmen.ansichten_setzen({"einstellungen": self.einstellungen_ansicht, "hilfe": self.hilfe_ansicht})
+        self.rahmen.fokus_aus_menue_nehmen()
+        enter_loest_knopf_aus(self)
 
     def _kuerzel_einrichten(self) -> None:
         """Tastenkürzel (Marco 10.11.2026, UI-Abgleich: es gab nur Entf, Strg+S und F1):
-        Strg+F springt ins Suchfeld des Reiters, Strg+N legt einen Teilnehmer an, Strg+1 bis
-        Strg+9 wechseln den Reiter."""
+        F1 öffnet die Hilfe zur aktuellen Ansicht, Strg+F springt ins Suchfeld der Ansicht, Strg+N
+        legt einen Teilnehmer an, Strg+1 bis Strg+9 öffnen die Ansichten laut ANSICHTEN."""
+        QShortcut(QKeySequence.HelpContents, self, activated=self._hilfe_zur_ansicht)
         QShortcut(QKeySequence.Find, self, activated=self._suche_fokussieren)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self._neuer_teilnehmer_per_kuerzel)
-        for nummer in range(1, 10):
-            kuerzel = QShortcut(QKeySequence(f"Ctrl+{nummer}"), self)
-            kuerzel.setProperty("reiter_index", nummer - 1)
-            # Kein Lambda mit self: das hielte das Hauptfenster über einen Verweis am Leben
-            # (Tests schließen es dann erst beim Aufräumen, mit noch ersetzten Funktionen).
-            kuerzel.activated.connect(self._reiter_kuerzel_ausgeloest)
+        for ansicht in ANSICHTEN:
+            if ansicht.kuerzel:
+                kuerzel = QShortcut(QKeySequence(ansicht.kuerzel), self)
+                kuerzel.setProperty("schluessel", ansicht.schluessel)
+                # Kein Lambda mit self: das hielte das Hauptfenster über einen Verweis am Leben
+                # (Tests schließen es dann erst beim Aufräumen, mit noch ersetzten Funktionen).
+                kuerzel.activated.connect(self._ansicht_kuerzel_ausgeloest)
 
     def _suche_fokussieren(self) -> None:
-        feld = getattr(self._tabs.currentWidget(), "filter_name", None)
-        if feld is not None:
+        ansicht = self.rahmen.aktuelle_ansicht()
+        feld = getattr(ansicht, "filter_name", None)
+        if ansicht is self.ergebnis_tab:
+            ansicht.suche_ansteuern()
+        elif feld is not None:
             feld.setFocus()
             feld.selectAll()
 
     def _neuer_teilnehmer_per_kuerzel(self) -> None:
-        index = self._tabs.indexOf(self.teilnehmer_tab)
-        if self._demo_tour is not None or index < 0 or not self._tabs.isTabEnabled(index):
-            return  # z. B. während der Demoprüfung gesperrt
-        self._tabs.setCurrentIndex(index)
-        self.teilnehmer_tab.hinzufuegen_btn.click()
+        if self._demo_tour is not None:
+            return
+        if self.rahmen.oeffnen("teilnehmer"):
+            self.teilnehmer_tab.hinzufuegen_btn.click()
 
-    def _reiter_kuerzel_ausgeloest(self) -> None:
-        index = self.sender().property("reiter_index") if self.sender() is not None else None
-        if index is not None:
-            self._reiter_per_kuerzel(int(index))
-
-    def _reiter_per_kuerzel(self, index: int) -> None:
-        if 0 <= index < self._tabs.count() and self._tabs.isTabEnabled(index):
-            self._tabs.setCurrentIndex(index)
-
-    def _auswahl_menue_aufbauen(self, menue, eintraege: dict, aktiv: str, slot) -> dict[str, QAction]:
-        return _auswahl_menue_aufbauen(self, menue, eintraege, aktiv, slot)
-
-    def _design_aktion_ausgeloest(self, action: QAction) -> None:
-        self._design_wechseln(action.data())
-
-    def _schrift_aktion_ausgeloest(self, action: QAction) -> None:
-        self._schrift_wechseln(action.data())
-
-    def _schrift_wechseln(self, stufe: str) -> None:
-        _schriftstufe_speichern(stufe)
-        self._darstellung_neu_anwenden()
-        # Die an die Fensterbreite angepassten Beschriftungen und die Ergebnistabelle
-        # rechnen ihre Größe nur bei Größenänderungen neu - hier einmal anstoßen, in allen
-        # Fenstern (auch einem zweiten Hauptfenster der Demo, Abschluss-QS A11).
-        ResponsiveSchriftMixin.alle_neu_anwenden()
+    def _ansicht_kuerzel_ausgeloest(self) -> None:
+        if self.sender() is not None:
+            self.rahmen.oeffnen(self.sender().property("schluessel"))
 
     def _an_bildschirm_anpassen(self) -> None:
         """Marco 05.11.2026 (nach 1.0.56): War das Fenster bei großer Schrift breiter als der
@@ -506,36 +377,38 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self.move(min(max(rahmen.x(), frei.x()), frei.right() - rahmen.width() + 1),
                   min(max(rahmen.y(), frei.y()), frei.bottom() - rahmen.height() + 1))
 
-    def _design_wechseln(self, design_name: str) -> None:
-        _design_speichern(design_name)
-        self._darstellung_neu_anwenden()
+    def vor_darstellungswechsel(self) -> None:
+        """Haken von desktop_einstellungen.darstellung_neu_anwenden, bevor Qt jedes Widget neu gestaltet: Die
+        verborgene Rangliste verwirft ihre Tabellen, das nächste Anzeigen baut sie neu."""
+        if self.rahmen.ist_gebaut("rangliste"):
+            self.auswertung_tab.vor_darstellungswechsel()
 
-    def _darstellung_neu_anwenden(self) -> None:
-        # Lasttest 16.10.2026: Qt gestaltet dabei jedes Widget neu - bei 1000 Teilnehmern
-        # rund 3 s (vor allem die Zellen der Ergebniserfassung), daher der Wartecursor.
-        with _wartecursor():
-            _darstellung_anwenden(QApplication.instance())
-            self._farben_auffrischen()
-            self.kopf.farben_aktualisieren()
-            # Übrige Knöpfe mit Symbol (Zeitplan-Pfeile, Formular-Import, Demo-Fenster).
-            symbole_auffrischen(self)
-        # Nach dem Neu-Layout alle Hauptfenster (auch das der Demo) wieder auf den Bildschirm
-        # einpassen - Schrift, Design und Akzent ändern Mindestbreiten (nach 1.0.56).
-        for fenster in QApplication.topLevelWidgets():
-            if isinstance(fenster, HauptFenster):
-                QTimer.singleShot(0, fenster, fenster._an_bildschirm_anpassen)
+    def darstellung_geaendert(self) -> None:
+        """Haken von desktop_einstellungen.darstellung_neu_anwenden, nachdem Design oder Schriftgröße
+        gewechselt haben (für jedes offene Hauptfenster, auch ein zweites der Demo, Abschluss-QS A11)."""
+        self._farben_auffrischen()
+        # Die Ergebnistabelle rechnet Schrift und Spalten sonst nur bei Größenänderungen neu.
+        self.ergebnis_tab._spaltenbreiten_anpassen()
+        if self.rahmen.ist_gebaut("rangliste"):
+            self.auswertung_tab.nach_darstellungswechsel()
+        # Nach dem Neu-Layout wieder auf den Bildschirm einpassen - Schrift und Design ändern
+        # Mindestbreiten (nach 1.0.56).
+        QTimer.singleShot(0, self, self._an_bildschirm_anpassen)
 
     def _farben_auffrischen(self) -> None:
         """Färbt Tabelleninhalte nach einem Darstellungswechsel neu. Teilnehmer,
         Auswertung und Zeitplan laden dafür neu (keine ungespeicherten Eingaben dort);
         die Ergebniserfassung färbt nur um, damit ungespeicherte Punkte erhalten bleiben.
 
-        Lasttest 16.12.2026 (L3, Vorschlag 1, Marco 16.12.2026): Nur der sichtbare dieser drei Reiter lädt
+        Lasttest 16.12.2026 (L3, Vorschlag 1, Marco 16.12.2026): Nur die sichtbare dieser drei Ansichten lädt
         sofort neu, die verborgenen erst beim Anzeigen (bei 1000 Meldungen rund 40 % des Wechsels).
-        `_tab_gewechselt` lädt den angezeigten Reiter ohnehin; für ein Anzeigen ohne `currentChanged`
-        sorgt `_ReiterAnzeigeWaechter`."""
-        aktuell = self._tabs.currentWidget()
-        for tab in (self.teilnehmer_tab, self.auswertung_tab, self.zeitplan_tab):
+        `_ansicht_gewechselt` lädt die angezeigte ohnehin; für ein Anzeigen ohne das Signal sorgt
+        `_ReiterAnzeigeWaechter`."""
+        aktuell = self.rahmen.aktuelle_ansicht()
+        for schluessel in ("teilnehmer", "rangliste", "zeitplan"):
+            if not self.rahmen.ist_gebaut(schluessel):
+                continue  # entsteht später gleich in den neuen Farben
+            tab = self.rahmen.ansicht(schluessel)
             if tab is aktuell:
                 self._reiter_neu_laden(tab)
             else:
@@ -543,8 +416,8 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self.ergebnis_tab.farben_auffrischen()
 
     def _reiter_neu_laden(self, tab) -> None:
-        """Lädt einen Reiter neu und löscht seinen Merker „veraltet“. Beim Reiter Teilnehmer füllt
-        der Kopfbalken danach seine Zahlen aus der gerade geladenen Liste (L3, Vorschlag 2). Der Merker
+        """Lädt eine Ansicht neu und löscht ihren Merker „veraltet“. Bei Teilnehmer kommen die Zahlen
+        neben dem Titel danach aus der gerade geladenen Liste (L3, Vorschlag 2). Der Merker
         fällt erst nach erfolgreichem Laden weg (scheitert es, lädt das nächste Anzeigen erneut)."""
         if tab is not self.teilnehmer_tab:
             tab.aktualisieren()
@@ -559,54 +432,57 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self._kopf_aktualisieren(teilnehmer=self._teilnehmende_aus_reiter())
 
     def _veralteten_reiter_nachladen(self, tab) -> None:
-        """Rückruf von _ReiterAnzeigeWaechter: lädt nach, falls der Reiter noch als veraltet gilt und
-        noch zu diesem Fenster gehört (nach einem Terminwechsel ist er ersetzt). Nicht während der
-        Rückfrage zu ungespeicherten Ergebnissen in `_tab_gewechselt` - danach lädt der Wechsel selbst
-        (bzw. bei „Abbrechen“ bleibt der Reiter verborgen und veraltet)."""
-        if self._reiterwechsel_rueckfrage_offen:
-            return
-        if tab in self._veraltete_reiter and self._tabs.indexOf(tab) >= 0 and tab.isVisible():
+        """Rückruf von _ReiterAnzeigeWaechter: lädt nach, falls die Ansicht noch als veraltet gilt und
+        noch zu diesem Fenster gehört (nach einem Terminwechsel ist sie ersetzt)."""
+        if tab in self._veraltete_reiter and self.rahmen.schluessel_von(tab) and tab.isVisible():
             self._reiter_neu_laden(tab)
 
     def _teilnehmende_aus_reiter(self) -> list[dict] | None:
-        """Die Meldungen ohne „keine Teilnahme“ aus der Liste, die der Reiter Teilnehmer zuletzt geladen
+        """Die Meldungen ohne „keine Teilnahme“ aus der Liste, die die Ansicht Teilnehmer zuletzt geladen
         hat (`list_teilnehmer` in Datenbank-Reihenfolge) - wie `list_teilnehmer(nur_teilnehmende=True)`.
-        None, wenn der Reiter keine solche Liste anbietet."""
+        None, wenn die Ansicht keine solche Liste anbietet."""
         liste = getattr(self.teilnehmer_tab, "_teilnehmer_je_zeile", None)
         if liste is None:
             return None
         return [t for t in liste if not t.get("keine_teilnahme")]
 
     def _teilnehmer_geaendert(self) -> None:
-        """Signal `teilnehmer_geaendert` (der Reiter Teilnehmer lädt gerade neu, z. B. nach Anlegen
-        oder Löschen). Lädt das Fenster den Reiter selbst, füllt es den Kopfbalken danach (L3)."""
+        """Signal `teilnehmer_geaendert` (die Ansicht Teilnehmer lädt gerade neu, z. B. nach Anlegen
+        oder Löschen). Lädt das Fenster sie selbst, füllt es die Zahlen danach (L3)."""
         if not self._kopf_aus_reiter:
             self._kopf_aktualisieren()
 
-    def _hilfe_zum_reiter(self) -> None:
-        reiter = self._tabs.tabText(self._tabs.currentIndex()).replace("&", "")
-        _ausfuehren(HilfeDialog(self, abschnitt=f'Reiter "{reiter}"',
-                                neue_po=neue_po_gilt_fuer_veranstaltung(self.conn)))
-
-    def _po_stand_zeigen(self) -> None:
-        """Menü „Hilfe → PO Stand“: das Prüfungsdatum wird beim Klick gelesen; ist es nicht lesbar
-        (Termine alter Versionen), steht ein Hinweis dabei (Funktionstest 16.12.2026, N1)."""
-        po_stand_zeigen(self, neue_po_gilt_fuer_veranstaltung(self.conn), pruefungsdatum_unlesbar(self.conn))
+    def _hilfe_zur_ansicht(self) -> None:
+        """F1: die Hilfe in einem eigenen Fenster beim Abschnitt der aktuellen Ansicht (T8)."""
+        _ausfuehren(HilfeDialog(self, abschnitt=self.rahmen.aktueller_schluessel(),
+                                neue_po=neue_po_gilt_fuer_veranstaltung(self.conn),
+                                datum_unlesbar=pruefungsdatum_unlesbar(self.conn)))
 
     def _zur_checkliste(self) -> None:
-        """Wechselt zum Reiter „Verwaltung“ und zeigt dort die Checkliste (klappt die erste
-        Kategorie mit offenen Punkten auf)."""
-        index = self._tabs.indexOf(self.verwaltung_tab)
-        if index < 0 or not self._tabs.isTabEnabled(index):
-            return  # z. B. während der Demoprüfung gesperrt
-        self._tabs.setCurrentIndex(index)
-        self.verwaltung_tab.zur_checkliste()
+        """Vom Überblick: öffnet die Checkliste und klappt die Kategorie mit dem nächsten offenen Punkt auf."""
+        if self.rahmen.oeffnen("checkliste"):
+            self.checkliste_ansicht.zur_checkliste()
 
-    def _version_anzeigen(self) -> None:
-        _ausfuehren(VersionDialog(self))
+    def _zum_ziel(self, schluessel: str, auswahl: str) -> None:
+        """Vom Überblick in eine Ansicht. Kann sie filtern (öffentliche Methode `filter_setzen(auswahl)`, Auswahlen
+        siehe UeberblickAnsicht.ziel_gewuenscht), zeigt sie gleich die betroffenen Zeilen."""
+        if self.rahmen.oeffnen(schluessel) and auswahl:
+            filtern = getattr(self.rahmen.ansicht(schluessel), "filter_setzen", None)
+            if filtern is not None:
+                filtern(auswahl)
 
-    def _updates_suchen(self) -> None:
-        _ausfuehren(VersionDialog(self, updates_sofort_suchen=True))
+    def _ueberblick_auffrischen(self) -> None:
+        if self.isActiveWindow() and self.rahmen.aktueller_schluessel() == "ueberblick":
+            self.ueberblick_ansicht.auffrischen_falls_veraltet()
+
+    def _ergebnisse_aus_ueberblick_speichern(self) -> None:
+        """„Jetzt speichern“ im Überblick. Lässt sich etwas nicht speichern (z. B. nur Suche eingetragen), geht es
+        zur Eingabe, wo die Zeile markiert ist."""
+        self.ergebnis_tab.aus_anderer_ansicht_speichern()
+        if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
+            self.rahmen.oeffnen("ergebnisse")
+        else:
+            self.ueberblick_ansicht.aktualisieren()
 
     def _demo_starten(self) -> None:
         """Startet die Demoprüfung (desktop_demo.DemoTour) im Temp-Ordner; der geöffnete
@@ -627,10 +503,14 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
                                 f"Die Demoprüfung konnte nicht gestartet werden.\n\n{_fehlertext(exc)}")
 
     def _demo_sperren(self, aktiv: bool) -> None:
-        """Während der Demo kein Terminwechsel und kein zweiter Demo-Start; der Demo-Knopf
-        holt stattdessen das Erklärfenster zurück, falls es verdeckt oder verschoben ist
-        (Desktop-Prüfung 14.10.2026, Teil 10 Nr. 9)."""
-        self.wechseln_btn.setEnabled(not aktiv)
+        """Während der Demo kein Terminwechsel und kein zweiter Demo-Start; der Demo-Knopf (Hilfe)
+        und der Knopf oben in der Seitenleiste holen stattdessen das Erklärfenster zurück, falls es
+        verdeckt oder verschoben ist (Desktop-Prüfung 14.10.2026, Teil 10 Nr. 9)."""
+        if aktiv:
+            self.rahmen.sperren("anderer_termin", "Während der Demoprüfung gesperrt.")
+        else:
+            self.rahmen.freigeben("anderer_termin")
+        self.rahmen.seitenleiste.demo_zeigen(aktiv)
         if not hasattr(self, "_demo_tooltip"):
             self._demo_tooltip = self.demo_btn.toolTip()
         self.demo_btn.setText("Erklärfenster zeigen" if aktiv else "Demoprüfung")
@@ -638,20 +518,49 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             "Holt das Erklärfenster der laufenden Demoprüfung wieder nach vorn." if aktiv else self._demo_tooltip
         )
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._bildschirmwechsel_verbunden:  # das Fenster des Betriebssystems gibt es erst jetzt
+            self._bildschirmwechsel_verbunden = True
+            self.windowHandle().screenChanged.connect(self._mindestgroesse_setzen)
+        self._mindestgroesse_setzen()
+
+    @Slot()
+    def _mindestgroesse_setzen(self) -> None:
+        """So klein, dass die Ansicht neben der Seitenleiste noch zu bedienen ist, aber nie mehr als die Hälfte des
+        freien Bildschirms (Andocken; 1366x768 mit 150 % sind nur 911x512)."""
+        bildschirm = self.screen() or QApplication.primaryScreen()
+        if bildschirm is None:
+            return
+        if bildschirm is not self._bildschirm:
+            if self._bildschirm is not None:
+                try:
+                    self._bildschirm.availableGeometryChanged.disconnect(self._mindestgroesse_setzen)
+                except (RuntimeError, TypeError):
+                    pass  # der alte Bildschirm ist schon abgesteckt
+            self._bildschirm = bildschirm
+            bildschirm.availableGeometryChanged.connect(self._mindestgroesse_setzen)  # Auflösung, Skalierung
+        frei = bildschirm.availableGeometry()
+        self.setMinimumSize(min(_MINDESTBREITE, frei.width() // 2),
+                            min(_MINDESTHOEHE, frei.height() // 2 - _TITELZEILE))
+
     def changeEvent(self, event) -> None:  # noqa: N802
         # R6 (Verifikation A3b/A5b, Befund 1): Unter Windows kommt beim Maximieren das
         # resizeEvent, bevor isMaximized() umspringt - die Ergebnistabelle rechnete dann mit
         # dem alten Zustand. Nach dem Zustandswechsel deshalb noch einmal anpassen.
         if event.type() == QEvent.WindowStateChange and hasattr(self, "ergebnis_tab"):
             QTimer.singleShot(0, self, self.ergebnis_tab._spaltenbreiten_anpassen)
+        # Bleibt der Überblick über Nacht offen, stünde sonst noch „Morgen ist Prüfungstag“ da.
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, "ueberblick_ansicht"):
+            QTimer.singleShot(0, self, self._ueberblick_auffrischen)
         super().changeEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Speichert automatisch noch nicht gespeicherte Ergebnisse, bevor das Programm
         beendet wird - auf Wunsch des Nutzers, damit beim Schließen (z.B. über das
         Fenster-X) nichts verloren geht, ohne dass dafür extra nachgefragt werden muss
-        (anders als beim Tabwechsel/Terminwechsel, wo weiterhin gefragt wird, siehe
-        _tab_gewechselt/_ungespeicherte_ergebnisse_klaeren unten).
+        (anders als beim Wechsel der Ansicht oder des Termins, wo weiterhin gefragt wird, siehe
+        _darf_wechseln/_ungespeicherte_ergebnisse_klaeren unten).
 
         QS-Fund (19./20.09.): alle_speichern() kann NICHT jede Zeile speichern - z.B.
         wenn nur eines von zwei zusammengehörigen Feldern ausgefüllt ist, zeigt es zwar
@@ -672,19 +581,22 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         (Qt ruft closeEvent erst danach über quit() auf), wird ohne zweite Prüfung
         geschlossen - sonst kämen Warnung und Rückfrage doppelt, und ein "Nein" würde das
         bereits zugesagte Beenden blockieren. Wird das Abmelden doch abgebrochen, nimmt
-        SitzungsendeFilter die Freigabe zurück."""
+        SitzungsendeFilter die Freigabe zurück (unter Linux _EingabeNachFreigabe)."""
         freigegeben = self._beenden_freigegeben
         self._beenden_freigegeben = False
+        stand, self._stand_bei_freigabe = self._stand_bei_freigabe, None
+        QApplication.instance().removeEventFilter(self._eingabe_nach_freigabe)
         if freigegeben:
-            # Desktop-Prüfung 14.10.2026, Teil 8 Nr. 10: Unter X11 kann das Abmelden nach der
-            # Freigabe doch abgebrochen werden; inzwischen getippte Ergebnisse dann still
-            # mitspeichern statt sie zu verlieren (unter Windows ist das ein No-op).
-            if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
-                # Stilles Mitspeichern beim Beenden: kein Fenster zum DQ-Übertrag (Marco 16.12.2026).
-                self.ergebnis_tab.alle_speichern(dq_meldung=False)
-            event.accept()
-            return
-        if self._beenden_vorbereiten():
+            # Was bei der Zusage noch offen war, wurde ausdrücklich verworfen: nicht doch noch speichern.
+            neue_eingaben = stand is None or self.ergebnis_tab.eingaben_stand() != stand
+            if neue_eingaben and _FREIGABE_BLEIBT:
+                # Ohne Fenster, das hielte nur das Abmelden auf (24.12.2026).
+                self.ergebnis_tab.nach_zusage_speichern(stand)
+            if not neue_eingaben or _FREIGABE_BLEIBT:
+                event.accept()
+                return
+        # Der Container kommt zuletzt und nur hier: nicht beim Abmelden und nicht durch das Setup (Marco 25.12.2026).
+        if self._beenden_vorbereiten() and self._container_klaeren():
             event.accept()
         else:
             event.ignore()
@@ -694,7 +606,8 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         (_sitzungsende_pruefen): Demoprüfung beenden, ungespeicherte Ergebnisse automatisch
         speichern, bei Resten nachfragen. True = Beenden erlaubt. Ohne erlaubte Rückfrage
         (rueckfrage_moeglich=False) erscheint auch beim Speichern keine Meldung, und bei Resten
-        wird nicht gefragt, sondern abgelehnt."""
+        wird nicht gefragt, sondern abgelehnt. Eine abgelehnte Eingabe („45,“) führt zu einer Rückfrage;
+        ohne erlaubte Rückfrage hält sie das Beenden nicht auf, denn zu speichern ist daran nichts."""
         # Laufende Demoprüfung zuerst beenden: sie stellt den echten Termin wieder her (die
         # Prüfung unten gilt dann ihm) bzw. schließt ihr eigenes Fenster samt Demo-Termin.
         tour = self._demo_tour
@@ -702,30 +615,98 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             tour.beenden()
             if tour.eigenes_fenster:
                 return True
-        if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
-            if rueckfrage_moeglich:
-                self.ergebnis_tab.alle_speichern()
-            else:  # keine Meldungsfenster, die das System nicht erlaubt (OFFEN.md B5)
-                self.ergebnis_tab.alle_speichern(meldungen=False)
+        ungespeichert = self.ergebnis_tab.hat_ungespeicherte_aenderungen()
+        abgelehnt = self.ergebnis_tab.abgelehnte_eingabe()  # vorher: der Abgleich beim Speichern kann sie leeren
+        if ungespeichert:
+            # Ohne erlaubte Rückfrage auch keine Meldungsfenster (OFFEN.md B5).
+            self.ergebnis_tab.aus_anderer_ansicht_speichern(meldungen=rueckfrage_moeglich)
             if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
                 if not rueckfrage_moeglich:
                     return False
-                return _ja_nein(
-                    self,
-                    "Nicht alle Ergebnisse gespeichert",
-                    "Nicht alle Ergebnisse konnten automatisch gespeichert werden (siehe "
-                    "vorherige Meldung).\n\nProgramm trotzdem beenden und diese ungespeicherten "
-                    "Änderungen verwerfen?",
-                )
+                if not self._rest_verwerfen(
+                        "Nicht alle Ergebnisse konnten automatisch gespeichert werden (siehe vorherige Meldung).",
+                        "Programm trotzdem beenden und diese ungespeicherten Änderungen verwerfen?", abgelehnt):
+                    return False
+                abgelehnt = None  # stand schon in dieser Frage
+        if abgelehnt and not rueckfrage_moeglich:
+            self.ergebnis_tab.ablehnung_protokollieren()
+        elif abgelehnt and not self._trotz_abgelehnter_eingabe(abgelehnt, "Programm trotzdem beenden"):
+            return False
+        if rueckfrage_moeglich and not self.abrechnung_klaeren("Programm trotzdem beenden"):
+            return False
         # Marco 12.11.2026: Ein Löschen lässt sich nach dem Beenden nicht mehr zurücknehmen
         # („Rückgängig“ gilt nur bis dahin). Gefragt wird nur, solange es noch offen ist - nicht
         # bei jedem Beenden - und nie beim Beenden durch Windows/Setup (keine Meldungsfenster).
-        if rueckfrage_moeglich and self.teilnehmer_tab.loeschung_noch_rueckgaengig():
-            # UX-Test 2026-12, B9d: Die Frage nennt die gelöschten Meldungen und sagt, wo „Rückgängig“ ist.
-            # `geloeschte_meldungen` liefert der Reiter Teilnehmer (Teilnehmer-Dicts der offenen Löschung).
-            geloescht = self.teilnehmer_tab.geloeschte_meldungen()
-            return _ja_nein(self, "Beenden nach dem Löschen", beenden_nach_loeschen_text(geloescht))
-        return True
+        return not rueckfrage_moeglich or self.loeschen_endgueltig(
+            "Beenden nach dem Löschen", "Bis zum Beenden", "Programm trotzdem beenden?")
+
+    def _container_klaeren(self) -> bool:
+        """„Weiterlaufen lassen oder stoppen?“, wenn die Web-Version auf diesem Rechner läuft. False = hier bleiben."""
+        if getattr(self, "_demo_termin", False):  # das Programm endet dabei nicht
+            return True
+
+        def ansicht():
+            return self.rahmen.ansicht("web") if self.rahmen.oeffnen("web", rueckfrage=False) else None
+
+        desktop_container.termin_nachsehen()
+        return desktop_container.beenden_klaeren(self, ansicht)
+
+    def abrechnung_klaeren(self, frage: str) -> bool:
+        """Marco 24.12.2026: Eine ungültige Eingabe unter „Richter abrechnen“ („12x“) stand nur in der Fußzeile, die mit
+        der Ansicht verschwindet. Beim Verlassen nachfragen wie bei den Ergebnissen; „Nein“ führt zurück in das Feld."""
+        if not self.rahmen.ist_gebaut("abrechnung"):
+            return True
+        meldung = self.abrechnung_tab.nicht_uebernommene_eingabe()
+        if meldung is None:
+            return True
+        if _ja_nein(self, "Eingabe nicht übernommen",
+                    f"{meldung}\n\n{frage}? Bei „Nein“ geht es zurück zur Eingabe."):
+            self.abrechnung_tab.eingabe_verwerfen()
+            return True
+        if self.rahmen.oeffnen("abrechnung", rueckfrage=False):
+            self.abrechnung_tab.zurueck_zur_eingabe()
+        return False
+
+    def loeschen_endgueltig(self, titel: str, bis: str, frage: str) -> bool:
+        """Beim Beenden, Terminwechsel (Marco 24.12.2026) und Umschalten auf den Demo-Termin: Nach einem Löschen, das
+        „Rückgängig“ noch zurücknehmen könnte, nachfragen. False = hier bleiben."""
+        if not self.teilnehmer_tab.loeschung_noch_rueckgaengig():
+            return True
+        # UX-Test 2026-12, B9d: Die Frage nennt die gelöschten Meldungen und sagt, wo „Rückgängig“ ist.
+        # `geloeschte_meldungen` liefert die Ansicht Teilnehmer (Teilnehmer-Dicts der offenen Löschung).
+        return _ja_nein(self, titel, beenden_nach_loeschen_text(self.teilnehmer_tab.geloeschte_meldungen(), bis, frage))
+
+    def _trotz_abgelehnter_eingabe(self, meldung: str, frage: str) -> bool:
+        """Marco 24.12.2026: Eine abgelehnte Eingabe („45,“) ging beim Schließen und beim Terminwechsel unbemerkt
+        verloren. Fragt mit der `meldung`, die auch beim Speichern erscheint; „Nein“ führt zurück in das Feld."""
+        text, zusatz = self._ablehnung_text(meldung)
+        if _ja_nein(self, "Eingabe nicht übernommen", f"{text}\n\n{frage}?{zusatz}"):
+            return True
+        self._zurueck_zur_eingabe(text)
+        return False
+
+    def _rest_verwerfen(self, einleitung: str, frage: str, abgelehnt: str | None) -> bool:
+        """Rückfrage, wenn nach dem Speichern etwas offen blieb; daneben `abgelehnt` wie in
+        _trotz_abgelehnter_eingabe, damit nur ein Fenster erscheint."""
+        text, zusatz = self._ablehnung_text(abgelehnt) if abgelehnt else ("", "")
+        if _ja_nein(self, "Nicht alle Ergebnisse gespeichert",
+                    "\n\n".join(teil for teil in (einleitung, text, frage + zusatz) if teil)):
+            return True
+        if abgelehnt:
+            self._zurueck_zur_eingabe(text)
+        return False
+
+    def _ablehnung_text(self, meldung: str) -> tuple[str, str]:
+        """Meldung zur abgelehnten Eingabe und was „Nein“ bewirkt. Ist das Feld inzwischen weg (Start gelöscht,
+        zurückgezogen, disqualifiziert, andere Disziplin), verspricht der Text keine Rückkehr."""
+        if self.ergebnis_tab.abgelehntes_feld_da():
+            return meldung, " Bei „Nein“ geht es zurück zur Eingabe."
+        return (f"{meldung} Das Feld dafür gibt es nicht mehr: Der Start wurde inzwischen "
+                "zurückgezogen, gelöscht, disqualifiziert oder geändert."), ""
+
+    def _zurueck_zur_eingabe(self, meldung: str) -> None:
+        if self.rahmen.oeffnen("ergebnisse", rueckfrage=False):
+            self.ergebnis_tab.zurueck_zur_abgelehnten_eingabe(meldung)
 
     def _sitzungsende_pruefen(self, manager) -> None:
         """Handler für QGuiApplication.commitDataRequest (siehe main()).
@@ -745,58 +726,70 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             self._beenden_freigegeben = self._beenden_vorbereiten(rueckfrage_moeglich=rueckfrage)
             if not self._beenden_freigegeben:
                 manager.cancel()
+            else:
+                self._stand_bei_freigabe = self.ergebnis_tab.eingaben_stand()
+                if not _FREIGABE_BLEIBT:
+                    QApplication.instance().installEventFilter(self._eingabe_nach_freigabe)
         finally:
             if rueckfrage:
                 manager.release()
 
     def _termin_setzen(self, conn, pfad: str, demo: bool = False) -> None:
-        """Verbindet das Fenster mit einem (neuen oder anfänglichen) Termin: baut alle Tabs
-        für diesen Termin neu auf und setzt den Titel. `demo`: Termin der Demoprüfung -
-        Titel mit "DEMO", Reiter "Datensicherung" gesperrt (arbeitet auf den echten
-        Terminen).
+        """Verbindet das Fenster mit einem (neuen oder anfänglichen) Termin: setzt alle Ansichten
+        für diesen Termin neu ein, setzt den Titel und zeigt den Überblick. `demo`: Termin der
+        Demoprüfung - Titel mit "DEMO", Datensicherung (arbeitet auf den echten Terminen) und
+        Richter am Handy gesperrt.
 
-        Desktop-Prüfung 14.10.2026, Teil 7 Nr. 4 und 9: Erst werden die neuen Reiter
-        vollständig aufgebaut und der Titel berechnet; scheitert das, bleibt das Fenster
-        unverändert (Ausnahme an den Aufrufer). Erst danach wird ausgetauscht, und die alten Reiter werden gelöscht statt
-        bei jedem Terminwechsel liegen zu bleiben."""
-        # Ein gemeinsames _Ablageort-Objekt für alle Reiter mit Exporten (Teilnehmer,
-        # Auswertung, Zeitplan, Export), damit ein bewusst gewählter Speicherort überall als
+        Desktop-Prüfung 14.10.2026, Teil 7 Nr. 4 und 9: Erst werden die sofort nötigen Ansichten
+        (sie lesen Meldungen, Ergebnisse und die Auswertung) vollständig aufgebaut und der Titel
+        berechnet; scheitert das, bleibt das Fenster unverändert (Ausnahme an den Aufrufer). Erst danach
+        wird ausgetauscht, und die alten Ansichten werden gelöscht statt bei jedem Terminwechsel liegen
+        zu bleiben."""
+        # Ein gemeinsames _Ablageort-Objekt für alle Ansichten mit Exporten (Teilnehmer,
+        # Rangliste, Zeitplan, Ausdrucke …), damit ein bewusst gewählter Speicherort überall als
         # neuer Standard gilt (siehe _Ablageort).
         # UX-Test 02.10.2026, U7: PDFs standardmäßig in "Ausdrucke/<Termin>" statt
         # zwischen den Termin-Dateien.
         ablageort = _Ablageort(_ausdrucke_ordner(pfad) if pfad else str(termine_ordner()))
+        # (Attribut am Fenster, Schlüssel in desktop_seitenleiste.ANSICHTEN, Fabrik)
         fabriken = [
-            ("teilnehmer_tab", "Teilnehmer", lambda: TeilnehmerTab(conn, pfad=pfad, ablageort=ablageort)),
-            ("formular_import_tab", "Formular-Import", lambda: FormularImportTab(conn, ablageort=ablageort)),
-            ("zeitplan_tab", "Zeitplan", lambda: ZeitplanTab(conn, ablageort)),
-            ("ergebnis_tab", "Ergebniserfassung", lambda: ErgebnisTab(conn, ablageort=ablageort)),
-            ("auswertung_tab", "Auswertung", lambda: AuswertungTab(conn, ablageort)),
-            ("teilnehmer_uebersicht_tab", "Übersicht", lambda: TeilnehmerUebersichtTab(conn, ablageort=ablageort)),
-            ("abrechnung_tab", "Abrechnung Leistungsrichter", lambda: AbrechnungTab(conn, ablageort)),
-            ("verwaltung_tab", "Verwaltung", lambda: VerwaltungTab(conn, ablageort=ablageort)),
-            ("export_tab", "Ausdrucke/Export", lambda: ExportTab(conn, pfad, ablageort)),
-            # Anders als die übrigen Tabs NICHT an conn/pfad gebunden - arbeitet immer auf dem
-            # gesamten Termine-Ordner (siehe DatensicherungTab oben), wird aber trotzdem hier
-            # neu aufgebaut, damit sie sich wie die anderen Tabs beim Terminwechsel verhält.
+            ("ueberblick_ansicht", "ueberblick", lambda: UeberblickAnsicht(conn)),
+            ("teilnehmer_tab", "teilnehmer", lambda: TeilnehmerTab(conn, pfad=pfad, ablageort=ablageort)),
+            ("ergebnis_tab", "ergebnisse", lambda: ErgebnisTab(conn, ablageort=ablageort)),
+        ]
+        # Erst beim ersten Zeigen gebaut (Attribute siehe _spaete_ansicht). Kein `self` in den Fabriken, sonst
+        # hielten sie das Fenster am Leben; verbunden wird in _ansicht_verbinden.
+        spaete = {
+            "checkliste": lambda: ChecklisteAnsicht(conn, ablageort=ablageort, web=not demo),
+            "termindaten": lambda: TermindatenAnsicht(conn),
+            "meldungen": lambda: FormularImportTab(conn, ablageort=ablageort),
+            "bedarf": lambda: TeilnehmerUebersichtTab(conn, ablageort=ablageort),
+            "zeitplan": lambda: ZeitplanTab(conn, ablageort),
+            "web": lambda: RichterHandyAnsicht(aktueller_pfad=pfad, conn=conn, demo=demo),
+            "rangliste": lambda: AuswertungTab(conn, ablageort),
+            "ausdrucke": lambda: ExportTab(conn, pfad, ablageort),
+            "abrechnung": lambda: AbrechnungTab(conn, ablageort),
+            # Anders als die übrigen Ansichten NICHT an conn/pfad gebunden - arbeitet immer auf dem
+            # gesamten Termine-Ordner (siehe DatensicherungTab), wird aber trotzdem hier neu
+            # aufgebaut, damit sie sich beim Terminwechsel wie die anderen verhält.
             # aktueller_pfad wird nur mitgegeben, damit ein Wiederherstellen den gerade
             # geöffneten Termin nicht versehentlich überschreibt (siehe DatensicherungTab).
-            ("datensicherung_tab", "Datensicherung", lambda: DatensicherungTab(aktueller_pfad=pfad, conn=conn, demo=demo)),
-        ]
+            "sicherung": lambda: DatensicherungTab(aktueller_pfad=pfad, conn=conn),
+        }
         neue: list[tuple[str, str, QWidget]] = []
         try:
-            for attribut, titel, fabrik in fabriken:
-                neue.append((attribut, titel, fabrik()))
+            for attribut, schluessel, fabrik in fabriken:
+                neue.append((attribut, schluessel, fabrik()))
+            fenstertitel = _fenstertitel(conn, pfad, demo)
         except BaseException:
-            for _attribut, _titel, widget in neue:
+            for _attribut, _schluessel, widget in neue:
                 widget.deleteLater()
             raise
 
-        try:
-            fenstertitel = _fenstertitel(conn, pfad, demo)
-        except BaseException:
-            for _attribut, _titel, widget in neue:
-                widget.deleteLater()
-            raise
+        # Scheitert der Austausch, gehört keine Ansicht nur noch der Python-Speicherbereinigung (unberechenbar, wann).
+        self._eben_gebaut = [widget for _attribut, _schluessel, widget in neue]
+        for widget in self._eben_gebaut:
+            widget.setParent(self)
 
         # Ab hier nur noch Austausch.
         # UX-Test Web 19.11.2026 (E4): ein im Arbeitsspeicher gehaltenes Web-Passwort gilt nur bis zum
@@ -805,49 +798,60 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self.conn = conn
         self.pfad = pfad
         self._demo_termin = demo
+        desktop_container.termin_setzen(None if demo else pfad, conn=conn)
         self.auto_sicherung_anlegen()
-        self._tabs.blockSignals(True)
-        try:
-            while self._tabs.count():
-                alt = self._tabs.widget(0)
-                self._tabs.removeTab(0)
-                alt.deleteLater()
-            for attribut, titel, widget in neue:
-                setattr(self, attribut, widget)
-                self._tabs.addTab(widget, titel)
+        for attribut, _schluessel, widget in neue:
+            setattr(self, attribut, widget)
+        self.rahmen.ansichten_setzen({schluessel: widget for _attribut, schluessel, widget in neue} | spaete)
+        self.rahmen.oeffnen(START_ANSICHT, rueckfrage=False)
+        gesperrt = {
+            "web": "Während der Demoprüfung gesperrt – hier wird ein echter Termin auf den Web-Server geladen.",
+            "sicherung": "Während der Demoprüfung gesperrt – diese Ansicht arbeitet mit deinen echten Terminen.",
+        }
+        for schluessel, grund in gesperrt.items():
             if demo:
-                index = self._tabs.indexOf(self.datensicherung_tab)
-                self._tabs.setTabEnabled(index, False)
-                self._tabs.setTabToolTip(
-                    index, "Während der Demoprüfung gesperrt – dieser Reiter arbeitet mit deinen echten Terminen."
-                )
-        finally:
-            self._tabs.blockSignals(False)
-        self.verwaltung_tab.veranstaltung_geaendert.connect(self._titel_aktualisieren)
-        self.datensicherung_tab.ergebnisse_aus_web_uebernommen.connect(self._ergebnisse_aus_web_uebernommen)
+                self.rahmen.sperren(schluessel, grund)
+                self.ueberblick_ansicht.verweis_sperren(schluessel, grund)
+            else:
+                self.rahmen.freigeben(schluessel)
+        self.ueberblick_ansicht.ungespeichert = self.ergebnis_tab.hat_ungespeicherte_aenderungen
+        # Gebaut wurde er, als noch der vorige Termin galt; was die Web-Version betrifft, hängt daran (UX-Test 27.12.2026, T1).
+        self.ueberblick_ansicht.auffrischen_falls_veraltet()
+        self.ueberblick_ansicht.ziel_gewuenscht.connect(self._zum_ziel)
+        self.ueberblick_ansicht.speichern_gewuenscht.connect(self._ergebnisse_aus_ueberblick_speichern)
+        self.ueberblick_ansicht.checkliste_gewuenscht.connect(self._zur_checkliste)
         self.teilnehmer_tab.teilnehmer_geaendert.connect(self._teilnehmer_geaendert)
-        # L3: neue Reiter, also nichts mehr veraltet; die drei beim Ansichtswechsel aufgeschobenen überwachen.
+        # L3: neue Ansichten, also nichts mehr veraltet; die beim Darstellungswechsel aufgeschobenen
+        # überwachen (Rangliste und Zeitplan in _ansicht_verbinden).
         self._veraltete_reiter.clear()
-        for tab in (self.teilnehmer_tab, self.auswertung_tab, self.zeitplan_tab):
-            tab.installEventFilter(self._reiter_waechter)
-        self.export_tab.ohne_nachfrage_check.toggled.connect(self._ohne_nachfrage_vom_reiter)
-        self._ohne_nachfrage_action.setChecked(self.export_tab.ohne_nachfrage_check.isChecked())
+        self.teilnehmer_tab.installEventFilter(self._reiter_waechter)
         self.setWindowTitle(fenstertitel)
         self._kopf_aktualisieren()
 
-        self._vorheriger_tab_index = 0
+    def _ansicht_verbinden(self, schluessel: str) -> None:
+        """Eine spät gebaute Ansicht ist gerade entstanden (AnsichtenRahmen.nach_aufbau_setzen), noch vor dem Zeigen."""
+        ansicht = self.rahmen.ansicht(schluessel)
+        if schluessel == "rangliste":
+            ansicht.ergebnisse_verbinden(self.ergebnis_tab, self.rahmen.oeffnen)
+        elif schluessel == "ausdrucke":
+            ansicht.ergebnisse_verbinden(self.ergebnis_tab)
+        elif schluessel == "checkliste":
+            ansicht.ziel_gewuenscht.connect(self._zum_ziel)
+        elif schluessel == "termindaten":
+            ansicht.veranstaltung_geaendert.connect(self._titel_aktualisieren)
+        elif schluessel == "web":
+            ansicht.ergebnisse_aus_web_uebernommen.connect(self._ergebnisse_aus_web_uebernommen)
+            # Verzögert: Der Wechsel löscht die Ansicht, die das Signal gerade sendet.
+            ansicht.termin_gewuenscht.connect(self.termin_oeffnen, Qt.QueuedConnection)
+        if schluessel in ("rangliste", "zeitplan"):
+            ansicht.installEventFilter(self._reiter_waechter)
 
-    def _ohne_nachfrage_aus_menue(self, an: bool) -> None:
-        """Menü „Einstellungen“ geändert: speichern und das Kästchen im Reiter angleichen."""
-        _ohne_nachfrage_speichern(an)
-        kaestchen = self.export_tab.ohne_nachfrage_check
-        if kaestchen.isChecked() != an:
-            kaestchen.setChecked(an)
-
-    def _ohne_nachfrage_vom_reiter(self, an: bool) -> None:
-        """Kästchen im Reiter geändert (es speichert selbst): Menüeintrag angleichen."""
-        if self._ohne_nachfrage_action.isChecked() != an:
-            self._ohne_nachfrage_action.setChecked(an)
+    def _ohne_nachfrage_angleichen(self, an: bool) -> None:
+        """„Dateien ohne Nachfrage…“ in den Einstellungen geändert: das Kästchen in „Ausdrucke“ zeigt
+        denselben Stand (noch nicht gebaut, liest es ihn beim Aufbau). Umgekehrt lesen die Einstellungen ihn
+        bei jedem Anzeigen neu."""
+        if self.rahmen.ist_gebaut("ausdrucke"):
+            self.export_tab.ohne_nachfrage_check.setChecked(an)
 
     def _titel_aktualisieren(self) -> None:
         """Fenstertitel aus Verein und Datum; fehlt der Verein (fremde Datei), der Dateiname
@@ -857,22 +861,33 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         self._kopf_aktualisieren()
 
     def _kopf_aktualisieren(self, teilnehmer: list[dict] | None = None) -> None:
-        """Kopfbalken: Verein (ohne Verein der Dateiname wie im Fenstertitel), Datum, Ort und
-        Starts, Hunde und Hundeführer (ohne „keine Teilnahme“, B9a). Nach Terminwechsel, „Veranstaltungs-
-        daten bearbeiten…“ und bei jedem Reiterwechsel (Teilnehmer angelegt/gelöscht).
+        """Kopf der Seitenleiste: Verein (ohne Verein der Dateiname wie im Fenstertitel), Datum, Ort und
+        Prüfungsordnung. Neben dem Titel von „Teilnehmer“: Starts, Hunde und Hundeführer (ohne „keine
+        Teilnahme“, B9a). Nach Terminwechsel, „Veranstaltungsdaten bearbeiten…“ und jedem Neuladen
+        der Teilnehmer; der Überblick liest seine Zahlen beim Anzeigen selbst.
 
         `teilnehmer`: die gerade geladenen Meldungen ohne „keine Teilnahme“ (L3, Vorschlag 2: kein
-        zweites Einlesen nach dem Neuladen des Reiters Teilnehmer); sonst aus der Datenbank."""
+        zweites Einlesen nach dem Neuladen der Ansicht Teilnehmer); sonst aus der Datenbank."""
         veranstaltung = get_veranstaltung(self.conn) or {}
         verein = veranstaltung.get("verein") or os.path.basename(self.pfad or "") or "Termin"
+        datum = kopf_unterzeile(veranstaltung.get("datum"), None, None, getattr(self, "_demo_termin", False))
+        ort = " · ".join(t for t in (veranstaltung.get("ort"), po_kurz(self.conn)) if t)
+        # Eine Kopie aus der Datensicherung heißt wie ihr Original (UX-Test 12/2026).
+        self.rahmen.seitenleiste.termin_setzen(verein, [desktop_sicherungsvermerk.kopie_text(self.pfad), datum, ort])
         # UX-Test 2026-12, B9a (Marco 16.12.2026): „16 Teilnehmer“ zählte Meldungen - jetzt Starts,
         # Hunde und Hundeführer getrennt.
-        zeile = kopf_unterzeile(veranstaltung.get("datum"), veranstaltung.get("ort"), None,
-                                getattr(self, "_demo_termin", False))
         if teilnehmer is None:
             teilnehmer = list_teilnehmer(self.conn, nur_teilnehmende=True)
-        zahlen = kopf_zaehlung(teilnehmer)
-        self.kopf.text_setzen(verein, f"{zeile}  ·  {zahlen}" if zeile else zahlen)
+        self.rahmen.zusatz_setzen("teilnehmer", kopf_zaehlung(teilnehmer))
+
+    def nach_dem_oeffnen(self) -> None:
+        """Was nach dem Öffnen eines Termins zu sagen ist, beim Programmstart und nach dem Wechsel."""
+        desktop_web.offenen_bericht_zeigen(self, self.conn)
+        if self.auto_sicherung_aktiv:
+            self.laufwerk_hinweis_zeigen()
+        auswahl = desktop_container.ziel_nehmen(self.pfad)  # Der Knopf im Startfenster hat mehr versprochen als nur das Öffnen
+        if auswahl and not getattr(self, "_demo_termin", False):
+            self._zum_ziel("web", auswahl)
 
     def laufwerk_hinweis_zeigen(self) -> None:
         """Liegt der Termin auf einem USB-Stick oder Netzlaufwerk, einmal darauf hinweisen
@@ -905,12 +920,14 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             fehler_protokollieren(exc)
 
     def _ergebnisse_aus_web_uebernommen(self) -> None:
-        """Nach „Ergebnisse aus Web holen…“ (Datensicherung): die Reiter mit Ergebnissen neu aus der
+        """Nach „Ergebnisse der Richter holen…“ (Richter am Handy): die Ansichten mit Ergebnissen neu aus der
         Datenbank laden. Ungespeicherte Eingaben der Ergebniserfassung wurden vorher geklärt."""
         self.ergebnis_tab.aktualisieren()
-        for tab in (self.auswertung_tab, self.teilnehmer_uebersicht_tab):
-            tab.aktualisieren()
-        self._veraltete_reiter.discard(self.auswertung_tab)  # L3: frisch geladen, nicht noch einmal
+        for schluessel in ("rangliste", "bedarf"):
+            if self.rahmen.ist_gebaut(schluessel):
+                tab = self.rahmen.ansicht(schluessel)
+                tab.aktualisieren()
+                self._veraltete_reiter.discard(tab)  # L3: frisch geladen, nicht noch einmal
         self._kopf_aktualisieren()
 
     def _termin_wechseln(self) -> None:
@@ -921,7 +938,11 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         Startdialog (offener Punkt 18.10.2026): bei „Abbrechen“ im Dialog wird gar nicht
         gefragt, und bei der Demo fragt deren Schritt 2 selbst (sonst käme die Frage zweimal)."""
         dialog = StartDialog(self, aktueller_pfad=self.pfad)
-        if _ausfuehren(dialog) != QDialog.Accepted:
+        ergebnis = _ausfuehren(dialog)
+        # Im Startdialog lassen sich die Einstellungen öffnen - hier denselben Stand zeigen.
+        self.einstellungen_ansicht.stand_auffrischen()
+        self._ohne_nachfrage_angleichen(self.einstellungen_ansicht.ohne_nachfrage_check.isChecked())
+        if ergebnis != QDialog.Accepted:
             return
         if dialog.demo_angefordert:
             try:
@@ -930,34 +951,60 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
                 QMessageBox.warning(self, "Demoprüfung nicht möglich",
                                     f"Die Demoprüfung konnte nicht gestartet werden.\n\n{_fehlertext(exc)}")
             return
-        if not dialog.pfad:
-            return
-        if not self._ungespeicherte_ergebnisse_klaeren("Trotzdem den Termin wechseln"):
-            if getattr(dialog, "neu_angelegt", False):
-                self._neu_angelegten_termin_entfernen(dialog.pfad)
+        if dialog.pfad:
+            self._termin_austauschen(dialog.pfad, getattr(dialog, "neu_angelegt", False))
+
+    def termin_oeffnen(self, pfad: str, auswahl: str = "") -> None:
+        """Aus „Richter am Handy“ oder der Frage beim Schließen: Gebraucht wird ein anderer Termin. Danach geht es dort mit `auswahl` weiter."""
+        desktop_container.ziel_setzen(pfad, auswahl)
+        self._termin_austauschen(pfad)
+
+    def _termin_austauschen(self, pfad: str, neu_angelegt: bool = False) -> None:
+        """Wechselt nach den üblichen Rückfragen zu `pfad`; der bisherige Termin bleibt offen, wenn der Nutzer abbricht oder es scheitert."""
+        frage = "Trotzdem den Termin wechseln"
+        if not (self._ungespeicherte_ergebnisse_klaeren(frage) and self.abrechnung_klaeren(frage)
+                and self.loeschen_endgueltig("Terminwechsel nach dem Löschen", "Bis zum Terminwechsel", f"{frage}?")):
+            desktop_container.ziel_setzen()
+            if neu_angelegt:
+                self._neu_angelegten_termin_entfernen(pfad)
             return
 
-        neue_verbindung = _termin_oeffnen_mit_meldung(self, dialog.pfad)
+        neue_verbindung = _termin_oeffnen_mit_meldung(self, pfad)
         if neue_verbindung is None:
+            desktop_container.ziel_setzen()
             return  # bisheriger Termin bleibt geöffnet
         _fremdobjekte_melden(self)
-        alte_verbindung = self.conn
+        bisher = (alte_verbindung := self.conn), self.pfad, getattr(self, "_demo_termin", False)
         try:
-            self._termin_setzen(neue_verbindung, dialog.pfad)
+            self._termin_setzen(neue_verbindung, pfad)
         except Exception as exc:  # noqa: BLE001
-            # Aufbau der Reiter gescheitert: _termin_setzen hat noch nichts ausgetauscht.
-            neue_verbindung.close()
+            desktop_container.ziel_setzen()
             fehler_protokollieren(exc)
+            if self.conn is not alte_verbindung:  # schon mitten im Austausch: ganz zurück, nicht halb der eine und halb der andere Termin
+                gescheitert = self._eben_gebaut
+                try:
+                    self._termin_setzen(*bisher)
+                    for widget in gescheitert:
+                        if isValid(widget) and widget.parentWidget() is self:  # nie in den Rahmen gekommen
+                            widget.deleteLater()
+                except Exception as zweiter:  # noqa: BLE001 - beide Verbindungen bleiben offen, die Anzeige kann an jeder hängen
+                    fehler_protokollieren(zweiter)
+                    QMessageBox.critical(
+                        self, "Programm bitte neu starten",
+                        f"„{os.path.basename(pfad)}“ ließ sich nicht öffnen, und auch der bisherige Termin lässt sich gerade nicht wieder "
+                        "anzeigen. Gespeichertes ist nicht verloren. Bitte jetzt nichts mehr eingeben, das Programm schließen und neu starten.")
+                    return
+            neue_verbindung.close()
             QMessageBox.warning(
                 self, "Termin lässt sich nicht öffnen",
-                f"„{os.path.basename(dialog.pfad)}“ ließ sich nicht anzeigen - die Datei enthält "
+                f"„{os.path.basename(pfad)}“ ließ sich nicht anzeigen - die Datei enthält "
                 "Angaben, die das Programm nicht verarbeiten kann. Der bisherige Termin bleibt "
-                "geöffnet. (Details stehen im Absturzprotokoll, siehe Version → Diagnose kopieren.)",
+                "geöffnet. (Details stehen im Absturzprotokoll, siehe „Einstellungen“ → "
+                "„Version, Lizenzen und Diagnose…“ → „Diagnose kopieren“.)",
             )
             return
         alte_verbindung.close()
-        if self.auto_sicherung_aktiv:
-            self.laufwerk_hinweis_zeigen()  # auch beim Wechsel auf einen Termin auf Stick/Netzlaufwerk
+        self.nach_dem_oeffnen()
 
     def _neu_angelegten_termin_entfernen(self, pfad: str) -> None:
         """Der Startdialog hat den Termin eben erst angelegt, der Wechsel wurde dann bei der
@@ -977,7 +1024,7 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             text = (
                 f"Der eben neu angelegte Termin „{name}“ ließ sich nicht in den Papierkorb "
                 f"verschieben. Die leere Datei bleibt unter „{_pfad_anzeige(pfad)}“ und kann "
-                "gelöscht werden (im Termine-Ordner auch über den Startdialog)."
+                "gelöscht werden (im Termine-Ordner auch auf dem Startbildschirm)."
             )
         QMessageBox.information(self, "Neuer Termin entfernt" if entfernt else "Neuer Termin bleibt", text)
 
@@ -985,28 +1032,28 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
         """Gemeinsame Rückfrage bei ungespeicherten Ergebnissen (Desktop-Prüfung 14.10.2026,
         Teil 8 Nr. 2): "speichern", "weiter" (ohne Speichern) oder "abbrechen". Esc und das
         Fenster-X bedeuten Abbrechen. `verwerfen`: ob "ohne Speichern" die Eingaben verliert
-        (Termin-/Demowechsel) oder sie nur ungespeichert stehen bleiben (Reiterwechsel) - das
+        (Termin-/Demowechsel) oder sie nur ungespeichert stehen bleiben (andere Ansicht) - das
         steht ausdrücklich im Text, weil derselbe Knopf sonst Verschiedenes bedeutet."""
         if verwerfen and ohne_speichern:
-            # Andere Vorgänge als der Terminwechsel (Web-Veröffentlichen/-Holen, desktop_web.py).
+            # Anderer Vorgang als der Terminwechsel („Ergebnisse der Richter holen…“, desktop_web.py).
             text = (
-                "In der Ergebniserfassung gibt es noch nicht gespeicherte Änderungen.\n\n"
+                "Unter „Ergebnisse eintragen“ gibt es noch nicht gespeicherte Änderungen.\n\n"
                 f"„Speichern“ speichert sie jetzt. „Verwerfen“ {ohne_speichern} ohne sie zu speichern – "
                 "die Änderungen gehen dann verloren. „Abbrechen“ bricht den Vorgang ab."
             )
             knoepfe = QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
         elif verwerfen:
             text = (
-                "In der Ergebniserfassung gibt es noch nicht gespeicherte Änderungen.\n\n"
+                "Unter „Ergebnisse eintragen“ gibt es noch nicht gespeicherte Änderungen.\n\n"
                 "„Speichern“ speichert sie jetzt. „Verwerfen“ wechselt ohne Speichern – die "
                 "Änderungen gehen dann verloren. „Abbrechen“ bleibt im aktuellen Termin."
             )
             knoepfe = QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
         else:
             text = (
-                "In der Ergebniserfassung gibt es noch nicht gespeicherte Änderungen.\n\n"
+                "Unter „Ergebnisse eintragen“ gibt es noch nicht gespeicherte Änderungen.\n\n"
                 "Jetzt speichern? Bei „Nein“ bleiben sie ungespeichert in der Tabelle stehen. "
-                "„Abbrechen“ bleibt in der Ergebniserfassung."
+                "„Abbrechen“ bleibt bei „Ergebnisse eintragen“."
             )
             knoepfe = QMessageBox.Save | QMessageBox.No | QMessageBox.Cancel
         antwort = QMessageBox.question(self, "Ungespeicherte Ergebnisse", text, knoepfe, QMessageBox.Save)
@@ -1017,62 +1064,94 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             return "weiter"
         return "abbrechen"
 
-    def _ungespeicherte_ergebnisse_klaeren(self, verwerfen_frage: str, ohne_speichern: str | None = None) -> bool:
+    def _rueckfrage_vor_vorgang(self, vorgang: Vorgang, abgelehnt: str | None = None) -> str:
+        """Wie _rueckfrage_ungespeichert vor „Für die Richter veröffentlichen…“, Sicherung und Ausdruck (Marco 24.12.2026):
+        Ohne Speichern geht nichts verloren, die Änderungen bleiben in der Tabelle. Deshalb ein eigener Knopf statt
+        „Verwerfen“. Eine abgelehnte Eingabe steht mit im Fenster, damit danach kein zweites nach ihr fragt."""
+        fenster = QMessageBox(self)
+        fenster.setIcon(QMessageBox.Question)
+        fenster.setWindowTitle("Ungespeicherte Ergebnisse")
+        fenster.setTextFormat(Qt.PlainText)
+        dazu = f"{abgelehnt} Diese Eingabe fehlt auch nach dem Speichern.\n\n" if abgelehnt else ""
+        dazu += f"{vorgang.zudem}\n\n" if vorgang.zudem else ""
+        fenster.setText(
+            f"Unter „Ergebnisse eintragen“ gibt es noch nicht gespeicherte Änderungen.\n\n{dazu}"
+            f"„Speichern“ speichert sie jetzt und {vorgang.speichern}. „{vorgang.knopf}“ {vorgang.ohne}: Die "
+            f"Änderungen bleiben ungespeichert in der Tabelle stehen und {vorgang.fehlen}. „Abbrechen“ bricht den "
+            "Vorgang ab."
+        )
+        speichern = fenster.addButton("Speichern", QMessageBox.AcceptRole)
+        ohne = fenster.addButton(vorgang.knopf, QMessageBox.DestructiveRole)
+        abbrechen = fenster.addButton("Abbrechen", QMessageBox.RejectRole)
+        fenster.setDefaultButton(speichern)
+        fenster.setEscapeButton(abbrechen)
+        _ausfuehren(fenster)
+        return {speichern: "speichern", ohne: "weiter"}.get(fenster.clickedButton(), "abbrechen")
+
+    def _ungespeicherte_ergebnisse_klaeren(self, verwerfen_frage: str, ohne_speichern: str | None = None,
+                                           vorgang: Vorgang | None = None) -> bool:
         """Vor dem Verlassen des Termins (Terminwechsel, Demoprüfung): bei ungespeicherten
         Ergebnissen nachfragen und ggf. speichern. False = Vorgang abbrechen. `ohne_speichern`
-        beschreibt für andere Vorgänge als den Terminwechsel, was „Verwerfen“ tut (z. B. „lädt hoch“)."""
-        if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
-            antwort = (self._rueckfrage_ungespeichert(verwerfen=True, ohne_speichern=ohne_speichern)
-                       if ohne_speichern else self._rueckfrage_ungespeichert(verwerfen=True))
+        beschreibt für andere Vorgänge als den Terminwechsel, was „Verwerfen“ tut (z. B. „holt …“);
+        `vorgang`: Hochladen, Sichern, Drucken (desktop_ungespeichert), dabei wird nichts verworfen. Beim
+        Verlassen des Termins, Sichern und Drucken fragt auch eine abgelehnte Eingabe („45,“) nach."""
+        ungespeichert = self.ergebnis_tab.hat_ungespeicherte_aenderungen()
+        abgelehnt = (None if ohne_speichern or vorgang is not None and vorgang.trotzdem is None
+                     else self.ergebnis_tab.abgelehnte_eingabe())
+        if ungespeichert:
+            if vorgang is not None:
+                antwort = self._rueckfrage_vor_vorgang(vorgang, abgelehnt)
+                abgelehnt = None  # stand schon in dieser Frage
+            elif ohne_speichern:
+                antwort = self._rueckfrage_ungespeichert(verwerfen=True, ohne_speichern=ohne_speichern)
+            else:
+                antwort = self._rueckfrage_ungespeichert(verwerfen=True)
+            if antwort == "abbrechen":
+                return False
+            if antwort == "weiter":
+                return True
+            if antwort == "speichern":
+                self.ergebnis_tab.aus_anderer_ansicht_speichern()
+                # Codeprüfung 22.09., G3: wie in closeEvent - alle_speichern() kann nicht
+                # jede Zeile speichern (z. B. nur Suche ODER Anzeige eingetragen). Ohne
+                # erneute Prüfung ging der Wechsel trotzdem weiter und die nicht
+                # gespeicherte Zeile beim Neuaufbau der Ansichten still verloren. Standard ist
+                # deshalb "Nein" (Wechsel abbrechen, Zeile korrigieren).
+                if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
+                    frage = (f"{vorgang.knopf}? Sie bleiben ungespeichert in der Tabelle stehen."
+                             if vorgang is not None else
+                             f"{verwerfen_frage} und diese ungespeicherten Änderungen verwerfen?")
+                    return self._rest_verwerfen(
+                        "Nicht alle Ergebnisse konnten gespeichert werden (siehe vorherige Meldung).", frage, abgelehnt)
+        zudem = f"{vorgang.zudem}\n\n" if vorgang is not None and vorgang.zudem else ""
+        return not abgelehnt or self._trotz_abgelehnter_eingabe(abgelehnt, zudem + verwerfen_frage)
+
+    def _darf_wechseln(self, von: str, nach: str) -> bool:
+        """Vor jedem Wechsel der Ansicht (AnsichtenRahmen.rueckfrage_setzen): Beim Verlassen von „Ergebnisse
+        eintragen“ mit noch nicht gespeicherten Änderungen nachfragen, statt sie stillschweigend zu
+        verwerfen; ebenso bei „Richter abrechnen“ mit einer ungültigen Eingabe. False = dort bleiben; die neue
+        Ansicht war dann nie zu sehen."""
+        if von == "ergebnisse" and self.ergebnis_tab.hat_ungespeicherte_aenderungen():
+            antwort = self._rueckfrage_ungespeichert(verwerfen=False)
             if antwort == "abbrechen":
                 return False
             if antwort == "speichern":
                 self.ergebnis_tab.alle_speichern()
-                # Codeprüfung 22.09., G3: wie in closeEvent - alle_speichern() kann nicht
-                # jede Zeile speichern (z. B. nur Suche ODER Anzeige eingetragen). Ohne
-                # erneute Prüfung ging der Wechsel trotzdem weiter und die nicht
-                # gespeicherte Zeile beim Neuaufbau der Tabs still verloren. Standard ist
-                # deshalb "Nein" (Wechsel abbrechen, Zeile korrigieren).
-                if self.ergebnis_tab.hat_ungespeicherte_aenderungen():
-                    if not _ja_nein(
-                        self,
-                        "Nicht alle Ergebnisse gespeichert",
-                        "Nicht alle Ergebnisse konnten gespeichert werden (siehe vorherige "
-                        f"Meldung).\n\n{verwerfen_frage} und diese ungespeicherten "
-                        "Änderungen verwerfen?",
-                    ):
-                        return False
-        return True
+        return von != "abrechnung" or self.abrechnung_klaeren("Trotzdem die Ansicht wechseln")
 
-    def _tab_gewechselt(self, index: int) -> None:
-        # Beim Verlassen der Ergebniserfassung mit noch nicht gespeicherten Änderungen
-        # nachfragen, statt sie stillschweigend zu verwerfen.
-        voriges_widget = self._tabs.widget(self._vorheriger_tab_index)
-        if voriges_widget is self.ergebnis_tab and self.ergebnis_tab.hat_ungespeicherte_aenderungen():
-            # L3: Der Zielreiter ist schon sichtbar; der Wächter soll ihn nicht während der Rückfrage
-            # (eigene Ereignisschleife) laden, sondern erst dieser Wechsel nach dem Speichern.
-            self._reiterwechsel_rueckfrage_offen = True
-            try:
-                antwort = self._rueckfrage_ungespeichert(verwerfen=False)
-            finally:
-                self._reiterwechsel_rueckfrage_offen = False
-            if antwort == "abbrechen":
-                # In der Ergebniserfassung bleiben (ohne erneute Rückfrage).
-                self._tabs.blockSignals(True)
-                self._tabs.setCurrentIndex(self._vorheriger_tab_index)
-                self._tabs.blockSignals(False)
-                return
-            if antwort == "speichern":
-                self.ergebnis_tab.alle_speichern()
-
-        self._vorheriger_tab_index = index
-        widget = self._tabs.widget(index)
+    def _ansicht_gewechselt(self, von: str, nach: str) -> None:
+        """Lädt die angezeigte Ansicht frisch (verzögertes Laden: verborgene bleiben, wie sie sind)."""
+        widget = self.rahmen.aktuelle_ansicht()
+        if widget is self.hilfe_ansicht:
+            # Beim Abschnitt der Ansicht, aus der man kommt, mit der Prüfungsordnung des Termins.
+            self.hilfe_ansicht.stand_setzen(neue_po_gilt_fuer_veranstaltung(self.conn),
+                                            pruefungsdatum_unlesbar(self.conn))
+            self.hilfe_ansicht.zum_abschnitt(von)
+            return
         if widget is self.teilnehmer_tab:
-            # L3: Reiter laden und Kopfbalken aus dessen Liste füllen (ein Einlesen statt drei).
+            # L3: Ansicht laden und Zahlen aus deren Liste füllen (ein Einlesen statt drei).
             self._reiter_neu_laden(widget)
             return
-        # Teilnehmerzahl im Kopfbalken (z. B. nach dem Anlegen im Reiter „Teilnehmer“).
-        self._kopf_aktualisieren()
         if widget is self.ergebnis_tab and self.ergebnis_tab.hat_ungespeicherte_aenderungen():
             # Speichern wurde bewusst abgelehnt - neu laden, ohne diese Eingaben zu
             # verwerfen (z. B. damit ein inzwischen als "keine Teilnahme" markierter
@@ -1088,373 +1167,6 @@ class HauptFenster(ResponsiveSchriftMixin, QMainWindow):
             widget.aktualisieren()
 
 
-def _termin_datei_anlegen(dialog) -> None:
-    """Rückruf für VeranstaltungsDialog beim Anlegen: legt die Termin-Datei an, solange
-    sie noch nicht existiert (ob eine vorhandene Datei geöffnet werden soll, hat der Dialog
-    schon gefragt; entsteht sie erst danach, wird nichts angelegt und nichts geöffnet). Scheitert das Anlegen (z. B. Ordner fehlt, Datenträger schreibgeschützt),
-    wird eine halb angelegte Datei wieder entfernt und der Fehler an den Dialog gemeldet,
-    der dann mit allen Eingaben offen bleibt (Desktop-Prüfung 14.10.2026)."""
-    pfad = dialog.pfad_feld.text().strip()
-    if os.path.exists(pfad):
-        return
-    try:
-        conn = init_db(pfad)
-        try:
-            set_veranstaltung(conn, **dialog.veranstaltung_werte())
-        finally:
-            conn.close()
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(pfad)
-        raise
-    dialog.termin_angelegt = True
-
-
-class StartDialog(ResponsiveSchriftMixin, QDialog):
-    """Startdialog: Übersicht aller vorhandenen Termine aus dem Standard-Ordner (siehe
-    db.termine_ordner) zum Öffnen/Löschen, sowie neuen Termin anlegen oder eine
-    Termin-Datei an anderer Stelle öffnen (z. B. von einem USB-Stick)."""
-
-    def __init__(self, parent=None, aktueller_pfad: str | None = None):
-        super().__init__(parent)
-        self.setWindowTitle("SHS Prüfungsprogramm")
-        self.resize(640, 440)
-        self.pfad: str | None = None
-        # "Demoprüfung" gewählt - der Aufrufer startet dann die Demo (desktop_demo).
-        self.demo_angefordert = False
-        # True, wenn `pfad` eben erst über „Neuen Termin anlegen“ entstanden ist - siehe
-        # HauptFenster._neu_angelegten_termin_entfernen.
-        self.neu_angelegt = False
-        self._termine: list = []
-        # Nur gesetzt, wenn der Dialog aus einem bereits offenen Hauptfenster heraus
-        # ("Anderen Termin öffnen…") gestartet wurde - siehe _termin_loeschen.
-        self._aktueller_pfad = aktueller_pfad
-
-        button_zeile = self._liste_und_knoepfe_aufbauen()
-        self._kopf_und_layout_aufbauen(button_zeile)
-
-    def _liste_und_knoepfe_aufbauen(self) -> QHBoxLayout:
-        """Terminliste mit Suche und die Knopfzeile (Neu, Öffnen, Löschen, andere Datei)."""
-        self.tabelle = QTableWidget(0, 4)
-        self.tabelle.setHorizontalHeaderLabels(["Datum", "Verein", "Ort", "Teilnehmer"])
-        self.tabelle.verticalHeader().setVisible(False)  # keine Zeilennummern „1“, „2“ (Marco 01.11.2026)
-        self.tabelle.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.tabelle.setSelectionBehavior(QTableWidget.SelectRows)
-        self.tabelle.setSelectionMode(QTableWidget.SingleSelection)
-        self.tabelle.itemSelectionChanged.connect(self._auswahl_geaendert)
-        self.tabelle.itemDoubleClicked.connect(lambda _item: self._termin_oeffnen())
-        # Teil 7 Nr. 8: Enter in der Liste öffnet den markierten Termin (sonst griffe der
-        # Standardknopf „Neuen Termin anlegen…“).
-        self.tabelle.installEventFilter(self)
-        self.tabelle.horizontalHeader().setStretchLastSection(True)
-        # Marco 10.11.2026 (UI-Abgleich): bei vielen Terminen Suche (Verein, Ort, Datum) und
-        # Sortierung per Klick auf die Spaltenüberschrift; Standard bleibt „neueste oben“.
-        self._angezeigt: list = []
-        self._sortspalte: int | None = None
-        self._sortaufsteigend = True
-        self.tabelle.horizontalHeader().setSectionsClickable(True)
-        self.tabelle.horizontalHeader().sectionClicked.connect(self._spalte_geklickt)
-        self.suche_feld = QLineEdit()
-        self.suche_feld.setPlaceholderText("Suche nach Verein, Ort oder Datum")
-        self.suche_feld.setClearButtonEnabled(True)
-        self.suche_feld.textChanged.connect(lambda _text: self._aktualisieren())
-        QShortcut(QKeySequence.Find, self, activated=self.suche_feld.setFocus)
-        zugaengliche_namen_setzen(self, {
-            "tabelle": "Terminliste",
-            "suche_feld": "Suche nach Verein, Ort oder Datum",
-        })
-
-        self.neu_btn = neu_btn = QPushButton("Neuen Termin anlegen…")
-        neu_btn.setObjectName("primaerButton")  # Haupt-Aktion des Startdialogs, siehe _QSS_TEMPLATE
-        neu_btn.setDefault(True)  # B9e: wechselt zu „Öffnen“, solange ein Termin markiert ist
-        symbol_setzen(neu_btn, "plus", "AKZENT_TEXT")  # Schriftfarbe auf dem Akzent
-        neu_btn.clicked.connect(self._neuer_termin)
-        self.oeffnen_btn = QPushButton("Öffnen")
-        symbol_setzen(self.oeffnen_btn, "folder-open")
-        self.oeffnen_btn.clicked.connect(self._termin_oeffnen)
-        self.oeffnen_btn.setEnabled(False)
-        self.loeschen_btn = QPushButton("Löschen…")
-        self.loeschen_btn.clicked.connect(self._termin_loeschen)
-        self.loeschen_btn.setEnabled(False)
-        andere_datei_btn = QPushButton("Andere Termin-Datei öffnen…")
-        andere_datei_btn.clicked.connect(self._andere_datei_oeffnen)
-
-        button_zeile = QHBoxLayout()
-        button_zeile.addWidget(neu_btn)
-        button_zeile.addWidget(self.oeffnen_btn)
-        button_zeile.addWidget(self.loeschen_btn)
-        button_zeile.addStretch()
-        button_zeile.addWidget(andere_datei_btn)
-        return button_zeile
-
-    def _kopf_und_layout_aufbauen(self, button_zeile: QHBoxLayout) -> None:
-        """Hinweis, Kopfbalken mit Demo-Knopf und das Gesamtlayout."""
-        # UX-Test 02.10.2026, U14: Laien fanden das Design "Hoher Kontrast" nicht.
-        hinweis = QLabel(
-            f"Neue Termine werden standardmäßig unter {termine_ordner()} gespeichert.\n"
-            "Tipp: Schrift zu klein oder zu blass? Oben im Menü "
-            "„Ansicht“ → „Schriftgröße“ bzw. „Design“ → „Hoher Kontrast“ wählen."
-        )
-        hinweis.setWordWrap(True)
-
-        demo_btn = QPushButton("Demoprüfung")
-        demo_btn.setToolTip(
-            "Spielt einmal einen kompletten Prüfungstag mit erfundenen Daten vor – "
-            "deine Termine bleiben unverändert."
-        )
-        demo_btn.clicked.connect(self._demo_waehlen)
-        # Steht im Layout als erster Knopf - ohne das bekäme er beim Öffnen den Fokus und
-        # würde als Standard-Knopf (Akzentfarbe, Enter) hervorgehoben statt "Neuen Termin anlegen…".
-        demo_btn.setAutoDefault(False)
-        # Kopfbalken wie im Hauptfenster, mit größerem Beagle (Marco 01.11.2026,
-        # Erscheinungsbild „Beagle“); die Begrüßung darunter nur noch kurz.
-        self.kopf = KopfBalken("SHS-Prüfungsprogramm", "Prüfungen im Spürhundsport verwalten", bildgroesse=52)
-        self.kopf.knopf_hinzufuegen(demo_btn, "school")
-        willkommen = QLabel("Termin wählen oder neu anlegen:")
-        willkommen.setWordWrap(True)
-
-        innen = QVBoxLayout()
-        innen.setContentsMargins(12, 10, 12, 10)
-        innen.addWidget(willkommen)
-        innen.addWidget(self.suche_feld)
-        innen.addWidget(self.tabelle)
-        innen.addLayout(button_zeile)
-        innen.addWidget(hinweis)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.setMenuBar(self._menue_aufbauen())
-        layout.addWidget(self.kopf)
-        layout.addLayout(innen, 1)
-
-        self.tabelle.setFocus()  # wie vor dem Demo-Knopf: Fokus zuerst auf der Terminliste
-        self._aktualisieren()
-        self._schriftgroesse_anwenden()
-
-    def _menue_aufbauen(self) -> QMenuBar:
-        """Menüs „Ansicht“ und „Hilfe“ wie im Hauptfenster (Marco 10.11.2026, UI-Abgleich: im
-        Startbildschirm ließen sich Schrift und Hintergrund nicht einstellen)."""
-        leiste = QMenuBar(self)
-        ansicht_menue = leiste.addMenu("&Ansicht")
-        self._design_actions = _auswahl_menue_aufbauen(
-            self, ansicht_menue.addMenu("Design"), _DESIGNS, _gespeichertes_design_lesen(),
-            lambda action: self._darstellung_wechseln(_design_speichern, action.data()))
-        self._schrift_actions = _auswahl_menue_aufbauen(
-            self, ansicht_menue.addMenu("Schriftgröße"), _SCHRIFTSTUFEN, _gespeicherte_schriftstufe_lesen(),
-            lambda action: self._darstellung_wechseln(_schriftstufe_speichern, action.data()))
-        hilfe_menue = leiste.addMenu("&Hilfe")
-        # Ohne offenen Termin nennt „PO Stand“ beide Fassungen mit ihrem Zeitraum.
-        hilfe_menue.addAction("PO Stand", lambda: po_stand_zeigen(self, None))
-        hilfe_menue.addAction("Hilfe anzeigen", QKeySequence.HelpContents, lambda: _ausfuehren(HilfeDialog(self)))
-        hilfe_menue.addAction("Nach Updates suchen…",
-                              lambda: _ausfuehren(VersionDialog(self, updates_sofort_suchen=True)))
-        hilfe_menue.addAction("Version und Lizenzen", lambda: _ausfuehren(VersionDialog(self)))
-        return leiste
-
-    def _darstellung_wechseln(self, speichern, wert: str) -> None:
-        speichern(wert)
-        with _wartecursor():
-            _darstellung_anwenden(QApplication.instance())
-            self.kopf.farben_aktualisieren()
-            symbole_auffrischen(self)
-        ResponsiveSchriftMixin.alle_neu_anwenden()
-
-    def _spalte_geklickt(self, spalte: int) -> None:
-        self._sortaufsteigend = not self._sortaufsteigend if self._sortspalte == spalte else True
-        self._sortspalte = spalte
-        self._aktualisieren(neu_lesen=False)
-
-    @staticmethod
-    def _termin_anzeigename(t) -> str:
-        return (t.verein or t.dateiname) if t.lesbar else t.dateiname
-
-    def _termine_anzeigen(self) -> list:
-        """Die Termine nach Suchtext gefiltert und nach der gewählten Spalte sortiert."""
-        woerter = self.suche_feld.text().casefold().split()
-        termine = [
-            t for t in self._termine
-            if all(w in " ".join(str(x) for x in (self._termin_anzeigename(t), t.ort, datum_anzeige(t.datum), t.datum)
-                                 if x).casefold() for w in woerter)
-        ]
-        if self._sortspalte is not None:
-            schluessel = {
-                0: lambda t: t.datum or "",
-                1: lambda t: self._termin_anzeigename(t).casefold(),
-                2: lambda t: (t.ort or "").casefold(),
-                3: lambda t: t.teilnehmend if t.lesbar else -1,
-            }[self._sortspalte]
-            termine.sort(key=schluessel, reverse=not self._sortaufsteigend)
-        return termine
-
-    def _aktualisieren(self, neu_lesen: bool = True) -> None:
-        if neu_lesen:
-            self._termine = liste_termine()
-        self._angezeigt = self._termine_anzeigen()
-        self.tabelle.setRowCount(len(self._angezeigt))
-        for row, t in enumerate(self._angezeigt):
-            werte = [
-                datum_anzeige(t.datum) or "?",
-                (t.verein or t.dateiname) if t.lesbar
-                # Eine nur zu große Datei lässt sich nach Rückfrage öffnen (Marco 19.10.2026).
-                else f"{t.dateiname} (ungewöhnlich groß)" if t.grund == GRUND_ZU_GROSS
-                else f"{t.dateiname} (nicht lesbar{': ' + t.grund if t.grund else ''})",
-                t.ort or "",
-                t.teilnehmer_anzeige if t.lesbar else "",
-            ]
-            for col, wert in enumerate(werte):
-                self.tabelle.setItem(row, col, QTableWidgetItem(wert))
-        # Spaltenbreiten an den tatsächlichen Inhalt anpassen, damit z.B. lange
-        # Vereinsnamen nicht abgeschnitten werden - danach bleiben die Spalten
-        # weiterhin von Hand nachziehbar.
-        self.tabelle.resizeColumnsToContents()
-        # UX-Test 03.11.2026, X15: Bei genau einem Termin diesen gleich markieren - „Öffnen“
-        # war sonst ausgegraut, obwohl es nur einen gibt.
-        if len(self._angezeigt) == 1 and self._angezeigt[0].lesbar:
-            self.tabelle.selectRow(0)
-        self._auswahl_geaendert()
-
-    def eventFilter(self, obj, event) -> bool:  # type: ignore[override]
-        if (obj is self.tabelle and event.type() == QEvent.KeyPress
-                and event.key() in (Qt.Key_Return, Qt.Key_Enter) and self._ausgewaehlter_termin() is not None):
-            self._termin_oeffnen()
-            return True
-        return super().eventFilter(obj, event)
-
-    def _ausgewaehlter_termin(self):
-        zeile = self.tabelle.currentRow()
-        if 0 <= zeile < len(self._angezeigt):
-            return self._angezeigt[zeile]
-        return None
-
-    def _auswahl_geaendert(self) -> None:
-        hat_auswahl = self._ausgewaehlter_termin() is not None
-        self.oeffnen_btn.setEnabled(hat_auswahl)
-        self.loeschen_btn.setEnabled(hat_auswahl)
-        # UX-Test 2026-12, B9e: Enter öffnet den markierten Termin auch, wenn der Fokus nicht in der
-        # Liste steht (z. B. im Suchfeld) - der Standardknopf wechselt zu „Öffnen“.
-        self.oeffnen_btn.setDefault(hat_auswahl)
-        self.neu_btn.setDefault(not hat_auswahl)
-
-    def _neuer_termin(self) -> None:
-        # Nutzerwunsch (20.09., Anmerkung Punkt 2): Verein/Vereins-Nr./Ort müssen nicht
-        # jedes Mal neu eingetippt werden, wenn ohnehin wieder derselbe Verein gemeint
-        # ist - Vorbelegung aus dem in der Terminübersicht obersten (nach Datum
-        # neuesten) Termin, sofern schon einer existiert. Bleibt jederzeit überschreibbar,
-        # das Datum selbst wird bewusst NICHT übernommen.
-        vorbelegung = {}
-        if self._termine:
-            letzter = self._termine[0]
-            vorbelegung = {
-                "verein": letzter.verein,
-                "vereins_nr": letzter.vereins_nr,
-                "ort": letzter.ort,
-                # Marco, 28.09.2026: Verband ebenfalls übernehmen, Meldestelle NICHT
-                # (die wechselt je Termin).
-                "verband": letzter.verband,
-                # UX-Test U1 (Marco 03.10.2026): Startnummern-Bereiche ebenfalls übernehmen.
-                "startnummer_bereiche": letzter.startnummer_bereiche,
-                # Marco 09.10.2026: die Standardgröße der Bereiche ebenso.
-                "startnummer_bereichsgroesse": letzter.startnummer_bereichsgroesse,
-                # Marco 09.11.2026: die Sätze der Leistungsrichter-Abrechnung ebenso.
-                "lr_km_satz": letzter.lr_km_satz,
-                "lr_tagespauschale": letzter.lr_tagespauschale,
-                # Marco 09.11.2026: eigene Kategorien/Punkte der Checkliste (ohne Haken).
-                "checkliste_eigene": letzter.checkliste_eigene,
-            }
-        # UX-Test 12/2026 (A8, Marco 16.12.2026): Richter und Angebot aus einem vorhandenen Termin übernehmbar.
-        dialog = VeranstaltungsDialog(self, vorbelegung=vorbelegung, speichern=_termin_datei_anlegen,
-                                      vorlagen=self._termine)
-        if _ausfuehren(dialog) != QDialog.Accepted:
-            return
-        pfad = dialog.pfad_feld.text().strip()
-
-        # Desktop-Prüfung 14.10.2026 (Teil 2 Nr. 2): ob eine vorhandene Datei geöffnet werden
-        # soll, hat der Dialog schon gefragt - bei „Nein“ bleiben dort die Eingaben stehen.
-        # Geöffnet wird nur der angelegte bzw. der bewusst gewählte vorhandene Termin.
-        if dialog.bestehenden_oeffnen or getattr(dialog, "termin_angelegt", False):
-            self.pfad = pfad
-            self.neu_angelegt = getattr(dialog, "termin_angelegt", False) and not dialog.bestehenden_oeffnen
-            self.accept()
-
-    def _termin_oeffnen(self) -> None:
-        termin = self._ausgewaehlter_termin()
-        if termin is None:
-            return
-        # Eine nur zu große Datei darf trotzdem geöffnet werden - die Rückfrage stellt
-        # _termin_oeffnen_mit_meldung (offene Punkte O2).
-        if not termin.lesbar and termin.grund != GRUND_ZU_GROSS:
-            if termin.grund:
-                QMessageBox.warning(self, "Datei nicht lesbar",
-                                    f"„{termin.dateiname}“ ist {termin.grund} und lässt sich nicht als Termin-Datei lesen.")
-            else:
-                QMessageBox.warning(self, "Datei beschädigt", f"„{termin.dateiname}“ lässt sich nicht als Termin-Datei lesen.")
-            return
-        self.pfad = termin.pfad
-        self.accept()
-
-    def _termin_loeschen(self) -> None:
-        termin = self._ausgewaehlter_termin()
-        if termin is None:
-            return
-        if self._aktueller_pfad and os.path.abspath(termin.pfad) == os.path.abspath(self._aktueller_pfad):
-            QMessageBox.warning(
-                self, "Termin gerade geöffnet",
-                "Dieser Termin ist gerade im Hauptfenster geöffnet und kann deshalb nicht "
-                "gelöscht werden. Bitte zuerst einen anderen Termin öffnen oder das "
-                "Programm schließen.",
-            )
-            return
-        # Desktop-Prüfung 14.10.2026 (Teil 7 Nr. 5, Marcos Entscheidung): Vorgabe „Nein“ und
-        # Löschen in den Papierkorb; ohne Papierkorb endgültig nach eigener Rückfrage.
-        bezeichnung = f"„{termin.verein or termin.dateiname}“ ({datum_anzeige(termin.datum) or '?'})"
-        if not _ja_nein(
-            self,
-            "Termin löschen",
-            f"Termin {bezeichnung} inklusive aller Teilnehmer- und Ergebnisdaten in den Papierkorb "
-            f"verschieben?\n\nDatei: {_pfad_anzeige(termin.pfad)}",
-        ):
-            return
-        try:
-            if not self._in_papierkorb(termin.pfad):
-                if not _ja_nein(
-                    self,
-                    "Kein Papierkorb",
-                    f"Der Termin {bezeichnung} lässt sich nicht in den Papierkorb verschieben (z. B. "
-                    "auf einem USB-Stick oder Netzlaufwerk ohne Papierkorb, oder die Datei ist in "
-                    "einem anderen Programm geöffnet). Endgültig löschen?",
-                ):
-                    return
-                os.remove(termin.pfad)
-        except OSError as exc:
-            QMessageBox.critical(self, "Löschen fehlgeschlagen",
-                                 f"Der Termin konnte nicht gelöscht werden.\n\n{_klartext_fehler(exc)}")
-            return
-        self._aktualisieren()
-        # Danach ist nichts markiert - ein zweites „Löschen…“ + Enter träfe sonst den nächsten.
-        self.tabelle.setCurrentItem(None)
-        self.tabelle.clearSelection()
-        self._auswahl_geaendert()
-
-    @staticmethod
-    def _in_papierkorb(pfad: str) -> bool:
-        if not os.path.exists(pfad):
-            raise FileNotFoundError(2, "No such file or directory", pfad)
-        # PySide6 liefert hier je nach Version ein bool oder (bool, Pfad im Papierkorb).
-        ergebnis = QFile.moveToTrash(pfad)
-        return bool(ergebnis[0] if isinstance(ergebnis, tuple) else ergebnis)
-
-    def _demo_waehlen(self) -> None:
-        self.demo_angefordert = True
-        self.accept()
-
-    def _andere_datei_oeffnen(self) -> None:
-        pfad, _ = QFileDialog.getOpenFileName(self, "Termin öffnen", str(termine_ordner()), "SHS-Termin (*.sqlite)")
-        if pfad:
-            self.pfad = pfad
-            self.accept()
-
-
 def _startdialog_schleife() -> str | None:
     """Zeigt den Startdialog, bis ein Termin gewählt oder abgebrochen wurde (None). Eine
     dort gestartete Demoprüfung läuft in einem eigenen Fenster; danach erscheint der
@@ -1462,7 +1174,9 @@ def _startdialog_schleife() -> str | None:
     while True:
         start = StartDialog()
         if _ausfuehren(start) != QDialog.Accepted:
-            return None
+            if desktop_container.beenden_klaeren(None, lambda: None):  # vielleicht gerade erst hier vorbereitet
+                return None
+            continue
         if start.demo_angefordert:
             try:
                 demo_ohne_termin_ausfuehren(HauptFenster)
@@ -1476,7 +1190,6 @@ def _startdialog_schleife() -> str | None:
 
 
 _GEOMETRIE_SCHLUESSEL = "fenster/geometrie"
-_MAXIMIERT_SCHLUESSEL = "fenster/maximiert"
 
 
 def _auto_sicherung_beim_beenden(fenster) -> None:
@@ -1487,27 +1200,26 @@ def _auto_sicherung_beim_beenden(fenster) -> None:
 
 
 def _fenstergeometrie_merken(fenster: QMainWindow) -> None:
-    """Merkt Größe und Lage des Hauptfensters für den nächsten Start (Marco 10.11.2026)."""
+    """Merkt die verkleinerte Größe und Lage des Hauptfensters (Marco 10.11.2026). saveGeometry enthält sie
+    auch, während das Fenster maximiert ist."""
     try:
-        einstellungen = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
-        einstellungen.setValue(_MAXIMIERT_SCHLUESSEL, fenster.isMaximized())
-        if not fenster.isMaximized():
-            einstellungen.setValue(_GEOMETRIE_SCHLUESSEL, fenster.saveGeometry())
+        QSettings(_SETTINGS_ORG, _SETTINGS_APP).setValue(_GEOMETRIE_SCHLUESSEL, fenster.saveGeometry())
     except RuntimeError:
         pass  # Fenster schon zerstört
 
 
-def _fenster_zeigen_wie_zuletzt(fenster: QMainWindow) -> None:
-    """Maximiert (Standard, UX-Test 02.10.2026, U12) - hat der Anwender das Fenster zuletzt
-    in normaler Größe benutzt, mit dieser Größe und Lage."""
-    einstellungen = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
-    maximiert = einstellungen.value(_MAXIMIERT_SCHLUESSEL, True) in (True, "true", "True", 1, "1")
-    geometrie = einstellungen.value(_GEOMETRIE_SCHLUESSEL)
-    if not maximiert and geometrie and fenster.restoreGeometry(geometrie):
-        fenster.show()
-        fenster._an_bildschirm_anpassen()
-    else:
-        fenster.showMaximized()
+def _fenster_maximiert_zeigen(fenster: QMainWindow) -> None:
+    """Das Hauptfenster startet immer maximiert (Marco 23.12.2026). Die zuletzt benutzte Größe und Lage
+    gilt erst, wenn der Anwender es verkleinert."""
+    geometrie = QSettings(_SETTINGS_ORG, _SETTINGS_APP).value(_GEOMETRIE_SCHLUESSEL)
+    if geometrie:
+        fenster.restoreGeometry(geometrie)
+    # Größe nach „Verkleinern“: nie größer als der freie Bildschirm (1366x768 bei 125 % sind nur 1093x614).
+    bildschirm = fenster.screen() or QApplication.primaryScreen()
+    if bildschirm is not None:
+        frei = bildschirm.availableGeometry()
+        fenster.resize(min(fenster.width(), frei.width() - 16), min(fenster.height(), frei.height() - 48))
+    fenster.showMaximized()
 
 
 def main() -> int:
@@ -1550,10 +1262,10 @@ def main() -> int:
         sitzungsende_einrichten(app, fenster)
         # UX-Test 02.10.2026, U12: maximiert starten - bei 900x600 blieb für Tabellen und die
         # Zeitplan-Spalten zu wenig Platz.
-        _fenster_zeigen_wie_zuletzt(fenster)
+        _fenster_maximiert_zeigen(fenster)
         fenster.auto_sicherung_aktiv = True
         fenster.auto_sicherung_anlegen()
-        QTimer.singleShot(0, fenster.laufwerk_hinweis_zeigen)
+        QTimer.singleShot(0, fenster.nach_dem_oeffnen)
         app.aboutToQuit.connect(lambda: _fenstergeometrie_merken(fenster))
         app.aboutToQuit.connect(lambda: _auto_sicherung_beim_beenden(fenster))
     except Exception as exc:  # noqa: BLE001 - Desktop-Prüfung 14.10.2026, Teil 9 Nr. 7

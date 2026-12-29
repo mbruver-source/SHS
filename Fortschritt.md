@@ -2,6 +2,311 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## Version 1.0.67 (29.12.2026): Neue Oberfläche, neue DQ-Regel, Richter am Handy (Marco)
+
+Von Marco nach seiner Abnahme angefordert. Enthält alles, was unten seit dem 23.12.2026 als „kommt mit der neuen Oberfläche“ oder
+„noch nicht ausgeliefert“ steht. Release-Text: `RELEASE_NOTES.md`.
+
+- **Übernahme nach `main` als ein Stand:** Entwürfe, Einbauplan und Persona-Berichte bleiben auf Wunsch von Marco nur lokal, ebenso der
+  Ordner `video/`. Verweise darauf in älteren Einträgen führen im Repo ins Leere. Die Funktionsliste für `test_gui_funktionen` liegt
+  jetzt in `testdaten/funktionsliste.md`.
+- **CI:** Zeitgrenze der Testjobs von 30 auf 120 Minuten angehoben, die Suite läuft lokal rund eine Stunde (selbst entschieden).
+- **Bilder:** alle Programm- und Web-Bilder und das Anmeldeformular neu, `handbuch_einstellungen_menue.png` entfernt (Menü gibt es
+  nicht mehr). `HANDBUCH.pdf` und `INSTALLATION_KURZ.pdf` unter Windows neu erzeugt.
+- **Handbuch und Website** nennen für Prüfungen ab 2027 jetzt mindestens 1.0.67, wegen der Disqualifikation über mehrere Hunde.
+- **Nach dem Release prüfen:** Laden der Web-Version aus dem Internet, Installation von WSL und Podman auf einem zweiten Rechner,
+  EXE-Selbsttest.
+
+## 29.12.2026: Auswertung, Disziplinwahl am Handy, langer Gegenstand (Marco)
+
+Noch nicht ausgeliefert, kommt mit der neuen Oberfläche.
+
+- **Gesamttest** am fertigen Stand grün (alle Datentests, alle 33 GUI-Dateien). **Lasttest** gegen 1.0.66: im Web keine still
+  überschriebenen Eingaben mehr (vorher 16 und 15 je Lauf). „Automatisch verteilen“ und große Web-Termine sind etwas langsamer,
+  von Marco akzeptiert (C53).
+- **Auswertung mit Marco:** drei seltene Randfälle der Web-Version akzeptiert (C54), die Liste der selbst entschiedenen Punkte
+  bestätigt. Die Aufteilung „was die Sitzung selbst entscheidet“ ist jetzt feste Regel (`CLAUDE.md`).
+- **Disziplinwahl am Handy (Marco):** Über der Teilnehmerliste steht „Was richtest du?“. Liste, Zählung, „Nur offene“ und „Nächster
+  offener Start“ richten sich nach der Wahl, bis zum Abmelden oder Terminwechsel. Ein Hinweis mit „Alle zeigen“ steht immer dabei.
+- **Langer Gegenstand (Marco):** Passt er auf dem Bogen der Einzeldisziplin Behältnisstrecke nicht neben die Kammer-Nr., steht er
+  ganz oben auf dem Bogen.
+- **Erstmals mit echter Datenbank und echten Containern geprüft:** `test_db` (886) sowie `test_app_web`, `test_ende_zu_ende_web` und
+  `test_web_sync` (590) gegen PostgreSQL grün, die Abfragen der Container-Verwaltung mit echtem `psql` ebenfalls. Mit lokal gebautem
+  Image: einrichten, veröffentlichen, am Eingang der Handys eintragen, stoppen, neu starten, holen, Sammel-PDF, entfernen.
+- **Fund aus Marcos Abnahme:** Am Handy ohne „https://“ eingetippt, meldete der Server „Client sent an HTTP request to an HTTPS
+  server“. Er leitet jetzt von selbst auf https um (`Caddyfile`), an beiden Eingängen mit echtem Caddy geprüft. Die Freigabe für das
+  echte Handy funktioniert.
+- **Abnahme durch Marco am 29.12.2026:** „ja passt alles. Mehr Erfahrungen bringen die späteren Rückmeldungen der Vereine“, samt
+  Zugriff mit einem echten Handy. Beim Dreikampf bleiben am Handy alle drei Knöpfe, „Nächster offener Start“ öffnet weiter die
+  Seite mit allen Disziplinen.
+- **Offen:** endgültige Videos, Bilder neu aufnehmen, Build auf Anforderung. Laden aus dem Internet und Installation von WSL/Podman erst nach dem Release prüfbar.
+
+## 28.12.2026: Web-Version im Programm verwalten, neues Holen, Sicherung im Startfenster (Marco)
+
+Noch nicht ausgeliefert, kommt mit der neuen Oberfläche. Verlauf und alle selbst getroffenen Entscheidungen: Einbauplan.
+
+- **Web-Version (Container) im Programm, nur Windows (Marco 25.12.2026):** Ansicht „Richter am Handy“ prüft die Voraussetzungen
+  (WSL, Podman), installiert Fehlendes nach Rückfrage, richtet alles ein, startet, stoppt, aktualisiert und entfernt. Geladen wird
+  nur die Version, die zum installierten Programm passt, nie „latest“. Freigabe für die Handys (Firewall und Weiterleitung) nach
+  Rückfrage, zurücknehmbar. Alte, von Hand angelegte Container lassen sich anzeigen, stoppen und löschen. Alles ist vor dem
+  Prüfungstag einrichtbar, am Prüfungstag genügt „Starten“, auch ohne Internet. Beim Schließen fragt das Programm, ob die
+  Web-Version weiterlaufen soll; „Stoppen“ fragt bei nicht geholten Ergebnissen und am Prüfungstag bei offenen Starts.
+- **Löschen samt Daten:** Vorher vergleicht das Programm Web und Datei, startet dafür bei gestoppter Web-Version kurz die Datenbank
+  und nennt, was nur im Web steht. Lässt sich nicht sicher vergleichen, fragt es ein zweites Mal.
+- **Veröffentlichen und Holen (Marco 25./26.12.2026):** Hat nur einer geändert, PC oder Web, gilt dessen Wert; haben beide
+  geändert, gilt das Web, und der Bericht nennt beide Werte. Im Web Gelöschtes wird nachgefragt. Warnung vor dem Veröffentlichen
+  ohne Startnummern; beim Holen Zuordnung über Name, Hund und Prüfung, wenn eindeutig. Ein zweites Veröffentlichen fragt: erst
+  holen, dann ersetzen; der alte Termin wird erst gelöscht, wenn der neue vollständig ist.
+- **Drei weitere Fehler, die auch in 1.0.66 stecken:** Das Holen überschrieb Änderungen am PC ohne Hinweis, und Punkte für
+  Starter ohne Startnummer kamen nicht an. „Ergebnisse wiederherstellen…“ konnte Punkte in einen inzwischen umgemeldeten Start
+  schreiben. Alles behoben.
+- **Datensicherung:** Knopf „Sicherung wiederherstellen…“ im Startfenster (Marco 27.12.2026), kein Hilfstermin mehr nötig. Vor
+  jedem Überschreiben entsteht eine Kopie `<Termin>_<Zeit>_vor-Ueberschreiben.sqlite` in „Auto-Sicherung“, ohne sie wird nicht
+  ersetzt. „Termin bereits vorhanden“ nennt die Unterschiede. Beim Sichern Hinweis auf noch nicht geholte Ergebnisse.
+- **Anmeldeformular (Marco 27.12.2026):** Über der Unterschriftslinie steht ein Feld, in das der Name getippt werden kann.
+- **UX-Test der Web-Version:** drei simulierte Personas in drei Runden, Noten am Ende 2, 2 und 2+, Stress deutlich gesunken.
+- **Weiter:** siehe Eintrag vom 29.12.2026.
+
+## 27.12.2026: Chipnummernliste mit Kästchen „Geprüft“ (Marco)
+
+Noch nicht ausgeliefert, kommt mit der neuen Oberfläche.
+
+- **Wunsch:** „rechts eine Spalte ‚Geprüft‘ mit leerem Kästchen zum Abhaken“. Umgesetzt in
+  `pdf_export.erstelle_chipnummernliste_pdf`: je Start ein leeres Kästchen, auch ohne Chipnummer und auf Folgeseiten.
+  Gezeichnet statt als Schriftzeichen. Die Tabelle nutzt jetzt die volle Satzbreite.
+- Es bleibt ein Papierkästchen, das Programm merkt sich die Kontrolle nicht. Test, Handbuch, Hilfe, die Zeile unter
+  „Ausdrucke“ und `PO_01012027.md` (Identitätskontrolle, 6.3) angepasst.
+
+## 27.12.2026: Eigene Domain shs-pruefungsprogramm.de (Marco)
+
+Domain bei Strato gekauft (26.12.2026, 12 Monate, danach 1 €/Monat; nur Mailweiterleitung, kein Postfach). Die Website bleibt
+auf GitHub Pages (`docs/` in `main`) und ist seit dem 27.12.2026 unter https://shs-pruefungsprogramm.de mit HTTPS erreichbar;
+die alte Adresse `mbruver-source.github.io/SHS` leitet um.
+
+- **DNS bei Strato:** A `185.199.108.153`, AAAA `2606:50c0:8000::153`, CNAME `www` auf `mbruver-source.github.io`, TXT für die
+  Google Search Console und die Bestätigung der Domain bei GitHub. Diese Einträge, den MX und `docs/CNAME` nicht löschen.
+- **Adresse ersetzt** (`fcbce78`): Website samt Sitemap, README, Handbuch, Kurzanleitung, `desktop_hilfe.py`,
+  `tools/linux_pakete.sh`, `tools/vorstellung_pdf.py`. `historie/` bleibt unverändert. `HANDBUCH.pdf` und
+  `INSTALLATION_KURZ.pdf` neu erzeugt, unter Linux und daher mit Liberation Sans statt Segoe UI; Seitenzahl gleich.
+- **Kontakt** (`df5be76`, `60cccce`): `kontakt@shs-pruefungsprogramm.de` (Weiterleitung an Gmail, von Marco getestet) in
+  Impressum, Datenschutzerklärung, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `CODE_SIGNING_POLICY.md` und den Linux-Paketen. Damit ist
+  die Entscheidung vom 23.09.2026 überholt, dort Gmail stehen zu lassen. Datenschutzerklärung um STRATO und Gmail ergänzt.
+- Alles in `main` und von Marco gepusht. Kein Build, keine Tests gelaufen (im Programm nur ein Link im Hilfetext).
+- **Offen:** `main` in `neue-oberflaeche` einmischen, spätestens vor dem nächsten Build, sonst steht im Programm der alte Link;
+  danach die PDFs unter Windows neu erzeugen. In der Search Console prüfen, ob die Sitemap als erfolgreich geführt wird.
+
+## 26.12.2026: Drehbuch für ein Einstiegsvideo (Marco)
+
+Drehbuch in `video/DREHBUCH.md`: ein Hauptvideo von etwa 8 Minuten entlang eines Prüfungstermins, mit Sprechtext, Klicks,
+Beispieltermin und Punkten; dazu später kurze Einzelvideos. Aufnahme erst mit der fertigen neuen Oberfläche, Link auf
+Website und README erst mit dem Release. Sprechtext am 26.12.2026 von Marco
+freigegeben („passt“). `video/beispieltermin_erzeugen.py` erzeugt den Beispieltermin (drei ausgefüllte Formulare, sechs
+Drehstände) nach `video/beispieltermin/`; die Termin-Dateien sind per `.gitignore` ausgeschlossen. PDF-Einlesen und die
+Szenen 5, 7 und 8 sind im Programmfenster geprobt. Selbst entschieden: 15 statt 10 Minuten je Teilnehmer, sonst bekommt
+ein Richter keine Mittagspause. Offen: übrige Szenen von Hand proben. Geprüft, kein Fehler: Im Probebild der Rangliste klebte der Satz zur Suchleistung an der Tabelle, weil das Bild
+vor dem Neuanordnen der Karte entstand. Spätestens 50 ms danach stimmt der Abstand (4 px, wie beim frischen Öffnen;
+gemessen bei 1366 und 1920 px Breite). Nichts geändert. Stumme Vorschau in `video/vorschau.html` (im Browser abspielbar, 11 MB,
+nicht committen): alle 11 Szenen aus echten Programmbildern mit dem Sprechtext als Untertitel, echte Aufnahmen als Platzhalter.
+Sie läuft 5:50 Minuten statt der geplanten 8 (gerechnet mit 14 Zeichen je Sekunde). Ablauf und Tempo am 27.12.2026 von Marco
+freigegeben („Passt so“); die Zeiten im Drehbuch sind daran angepasst. **Rohfassung (Marco 27.12.2026):** Marco spricht, das
+Bild wird aus den Szenenbildern gebaut; der Satz zu den Einzelvideos in Szene 10 entfällt. Dafür `video/sprachaufnahme.py`:
+Aufnahmeseite nur auf dem eigenen Rechner, Abschnitt für Abschnitt, daraus MP4 und Untertitel in `video/aufnahme/` (nicht im
+Repo). Geprüft mit künstlichem Mikrofon; Toneinsatz und Bildwechsel im Video stimmen mit der Zeitleiste überein. Marco hat
+alle 37 Abschnitte gesprochen („die Aufnahmen sind ok“). Auf seinen Wunsch elf gezeichnete Comicszenen (`video/comic.js`), etwa
+Mara und Milo am Laptop mit Zoom ins echte Anmeldeformular; sie ersetzen alle Platzhalter. Selbst entschieden: Auswahl und Stellen der
+übrigen Szenen; Schlussbild mit der neuen Adresse `shs-pruefungsprogramm.de`. Rohfassung gebaut: 4:56 Minuten, kein Bild fehlt, Ton nicht
+übersteuert; am 27.12.2026 von Marco abgenommen („Passt so“). Endfassung weiterhin erst mit der fertigen
+neuen Oberfläche. Veröffentlichung (Marco 27.12.2026): über YouTube ohne Einnahmen, auf der Website ein Vorschaubild mit Link statt
+eines eingebetteten Players, online erst mit dem Release; Checkliste in `video/DREHBUCH.md`, Abschnitt E.
+Detailvideos (27.12.2026): Plan mit acht Themen in drei Wellen in `video/DETAILVIDEOS.md`. Marco: Nr. 8 (LibreOffice-Umstieg)
+wird gemacht, Nr. 7 (Richter am Handy) ohne Testserver und Handy, als letztes. Sprechtexte für Nr. 1 bis 4 in
+`video/DETAILVIDEOS_TEXTE.md`, am 27.12.2026 von Marco freigegeben („Passt so“), Nr. 4 auch fachlich. Nr. 3 (Zeitplan) ist als
+Muster bereit zum Einsprechen: `video/sprachaufnahme.py zeitplan`, eigener Ordner je Video. Geprüft mit künstlichem Ton: Video fertig,
+kein Bild fehlt; Abschnitte, Bilder und Aufnahmen des Hauptvideos unverändert. Rohfassung mit Marcos Stimme am 27.12.2026 gebaut
+(1:48 Minuten) und von Marco abgenommen; der Klick auf „Keine Teilnahme“ kommt auf seinen Wunsch etwas später (neu gebaut). Es ist das Muster für
+Nr. 1, 2 und 4.
+Nr. 1, 2 und 4 (27.12.2026) sind bereit zum Einsprechen: `video/sprachaufnahme.py installieren`, `formular` und `ordnung`. Neu sind neun
+Comicszenen, drei erfundene Sonderfälle für den Formular-Import und ein Beispieltermin für Abbruch und Disqualifikation. Probevideos mit
+künstlichem Ton vollständig, Einzelbilder angesehen; Hauptvideo und Zeitplan-Aufnahmen unverändert. Für die Endfassung von Nr. 1 fehlen
+aktuelle Bilder der Installation (jetzt Version 1.0.55) sowie die Fenster „Trotzdem beibehalten“ und „Nur für mich“ (bisher als Texttafel).
+Nr. 1 ist eingesprochen und gebaut (1:29 Minuten); Klicks in Nr. 1, 2 und 4 an den Sprechtext angepasst. Nr. 2 ist
+eingesprochen und gebaut (1:42 Minuten). Nr. 4 ebenso (2:08 Minuten).
+Damit ist Welle 1 als Rohfassung komplett; Nr. 1, 2 und 4 von Marco abgenommen (27.12.2026).
+Sprechtexte für Nr. 5 und 6 (Welle 2) am 27.12.2026 freigegeben (`video/DETAILVIDEOS_TEXTE.md`), Fälle an Kopien des Beispieltermins im
+Programm durchgespielt, beide Videos bereit zum Einsprechen (je 11 Abschnitte). Dabei aufgefallen: Auf einem neuen Rechner ohne Termin
+ließ sich eine Sicherung erst nach dem Anlegen eines Termins zurückholen. Marco: Der Knopf „Sicherung wiederherstellen…“ kommt noch in dieses
+Release ins Startfenster (eigene Sitzung, Einbauplan im Zweig `neue-oberflaeche-b`); Abschnitt 6.5 beschreibt schon diesen Weg. Sein Bild ist
+in Nr. 6 bis dahin ein Platzhalter. Nr. 5 (1:52) und Nr. 6 (1:39) am 27.12.2026 eingesprochen
+und gebaut, kein Bild fehlt; von Marco abgenommen. Damit ist Welle 2 als Rohfassung komplett.
+Sprechtexte für Nr. 8 und 7 (Welle 3) in `video/DETAILVIDEOS_TEXTE.md` von Marco freigegeben (27.12.2026), beide Videos sind
+bereit zum Einsprechen (`python video/sprachaufnahme.py umstieg` bzw. `handy`). Selbst entschieden: Die alte
+LibreOffice-Tabelle ist nachgezeichnet und so beschriftet (keine Datei ohne echte Teilnehmer vorhanden); das Handy ist
+gezeichnet, seine Seiten stammen aus der echten Web-Version auf diesem Rechner; am Handy zeigt ein Punkt den Fingertipp statt
+des Mauszeigers. Aufgefallen: Nach erneutem Veröffentlichen standen in „Termin wählen“ am Handy zwei
+gleich aussehende Termine (Verein, Ort, Datum, Anzahl).
+Marco (27.12.2026): Hochladezeit anzeigen. Umgesetzt: In „Termin wählen“ und „Termine verwalten“ steht unter jedem Termin
+„hochgeladen heute um 9:40 Uhr“ bzw. „hochgeladen am 26.12.2026 um 18:05 Uhr“ (deutsche Zeit, Filter `hochgeladen` in
+`app_web.py`). Selbst entschieden: auch in „Termine verwalten“, damit dort nicht der falsche gelöscht wird; bei gleichem Datum
+steht der zuletzt hochgeladene oben (vorher nach Schema-Name, `termin_9` vor `termin_10`). Tests in `test_app_web` und
+`test_db` (PostgreSQL, einmal gegen eine eigene Wegwerf-Datenbank gelaufen), Handbuch nachgezogen, unabhängig gegengeprüft.
+Dabei gefunden und mit Marcos Ja behoben: `startnummern_entfernen` (seit 24.12.2026) nutzt `cursor.rowcount`, das der
+PostgreSQL-Wrapper nicht kannte; ein Test in `TestZeitplanPostgres` scheiterte daran, die CI wäre beim nächsten Push rot geworden.
+`_PostgresCursor` hat jetzt `rowcount`, Test in `test_db_postgres_wrapper`; ebenso `fehlende_teilnehmer`
+(iterierte über den Cursor, was der Wrapper nicht kann, jetzt `fetchall()`), unabhängig gegengeprüft. `test_db` läuft komplett gegen PostgreSQL 16 durch.
+Nutzer waren nicht betroffen (nur der Desktop mit SQLite ruft die Funktion auf). Vor dem Build: `handbuch_web_admin_termine.png` neu aufnehmen.
+Nr. 8 (1:41) und Nr. 7 (2:14) am 27.12.2026 eingesprochen und gebaut, kein Bild fehlt; von Marco abgenommen. Damit sind
+alle acht Detailvideos als Rohfassung da und abgenommen; die Endfassungen warten auf die fertige neue Oberfläche.
+
+**Videotest, Abschnitte A und B besprochen (Marco 27.12.2026, Ergebnis nur lokal):** Marco liest jeden
+neuen Satz vor dem Einsprechen, die Aufnahmen sind unverändert. Die Einwände sind gegen Handbuch und Programm geprüft.
+- **A, alle fünf neu sprechen:** Zeitplan 0:49 („Um zwölf ist Pause. Eine laufende Prüfung teilt das Programm dafür auf, aber
+  nie mitten in einem Team.“, neues Bild erst nach dem Einmischen von `neue-oberflaeche-b`), Installieren 0:43 (Pfeil neben
+  „Löschen“), Sicherung 0:28 (USB-Stick im Speicherfenster), Ordnung 0:42 und 1:02 (Speichern nennen), Änderungen 0:48 und
+  1:26 (Bogen und Etiketten neu drucken). **Nr. 7 (Handy) erst nach dem Release neu.**
+- **B, entschieden:** Ordnung 1:22 „Nach der Prüfungsordnung nimmst du ‚Alle disqualifizieren‘. Etwas anderes entscheidet nur
+  der Richter.“ (ersetzt die Entscheidung, „Nur Starts von …“ nicht zu erwähnen); Umstieg 1:17 „Brauchst du sie nicht mehr,
+  lösch sie“ streichen; Formular 0:44 „Bei der Unterschrift genügt dein Name, ausdrucken musst du dafür nichts.“
+- **B, Rest (Marco: „Ja“):** neu sprechen Ordnung 1:13 („Entf“), Umstieg 0:52 („Stechen offen“), Änderungen 0:58
+  („Ja“ nach Zustimmung), Einstieg 0:08 („am Ende speichern“), Zeitplan 0:34 und 1:27, Formular 0:18; nur Bild: Einstieg 3:31,
+  Formular 0:56, Installieren 1:10 und 1:18.
+- **Eingetragen (27.12.2026):** alle neuen Sätze in `video/DETAILVIDEOS_TEXTE.md` und `video/DREHBUCH.md`, von Marco
+  freigegeben („Passt so“). Neu zu sprechen: 18 Abschnitte (Einstieg 1, Installieren 2, Formular 2, Zeitplan 3, Ordnung 4,
+  Änderungen 2, Sicherung 2, Umstieg 2). Selbst entschieden: neue Sätze möglichst als eigene Abschnitte, damit gute Aufnahmen
+  bleiben; „Spätere Starts können vorrücken“ statt „rücken vor“, weil eine feste Pause sie halten kann. Die Bauskripte sind
+  angepasst; `video/werkzeug/nachsprechen.py` sammelt die 18 Abschnitte auf einer Aufnahmeseite und verteilt die Aufnahmen danach.
+  Marco hat alle 18 gesprochen (27.12.2026), Satzenden vollständig, nichts übersteuert. Einstiegsvideo und Nr. 1–6 und 8 als Rohfassung
+  neu gebaut, kein Bild fehlt; am 27.12.2026 von Marco abgenommen („Passt so“). Für die Endfassung neu aufzunehmen: geteilte Mittagspause,
+  Namensfeld im Formular, Speicherfenster mit USB-Stick, Auswahlfenster der Formulare, Falko nach dem Speichern (bisher noch gelb).
+- **Setup, falscher Knopfname (27.12.2026):** Kurzanleitung und Video Nr. 1 nannten den Knopf „Nur für mich“, im Fenster steht
+  „Installation nur für Sie (empfohlen)“. Marco: „Ja, ändern“. In `docs/INSTALLATION_KURZ.md` und Sprechtext 1.6 berichtigt, neues Bild
+  `docs/bilder/handbuch_setup_modus.png` (mit einer leeren Setup-Datei gleicher Einstellung aufgenommen, weil das Fenster nur bei der
+  Erstinstallation kommt). Ein Foto von Marco ist dafür nicht mehr nötig; es fehlt noch „Trotzdem beibehalten“ in Edge. Abschnitt 1.6
+  ist nachgesprochen, Nr. 1 neu gebaut (1:32 Minuten, kein Bild fehlt) und von Marco abgenommen („Passt so“).
+- **Abschnitt D, neues Video Nr. 9 „Ergebnisse eintragen am Prüfungstag“ (27.12.2026):** Marco: „Ja, schreiben“. Sprechtext
+  in `video/DETAILVIDEOS_TEXTE.md`, Plan in `video/DETAILVIDEOS.md`; Ablauf an einer Kopie des Beispieltermins im Programmfenster
+  durchgespielt. Von Marco freigegeben („Passt so“), auch: Dreikampf-Bögen kommen einzeln je Disziplin, Punkte zu zweit vergleichen.
+  Comicszenen, Programmbilder und Aufnahmeseite (`ergebnisse`, 13 Abschnitte) sind fertig. Von Marco eingesprochen, Rohfassung 2:09 Minuten,
+  kein Bild fehlt; zwei Tonstellen (9.6 Ende „weiter geht's“, 9.9 Anfang „Also“) hat Marco nachgehört („Ja, passt“). Als Rohfassung von Marco abgenommen („Passt so“).
+- **Einstiegsvideo, Szene 10 (27.12.2026):** Statt „Mit einem eigenen Server …“ sagt Marco jetzt: „Auf Wunsch tragen die Richter ihre
+  Punkte sogar direkt am Handy ein. Das Programm richtet dafür alles auf deinem Rechner ein.“ Das passt zur Einrichtung unter „Richter am
+  Handy“ in der neuen Oberfläche. Selbst entschieden: Bild „Dunkles Design“ an den Anfang der Szene, zum zweiten Satz vorerst eine Tafel;
+  das echte Fenster kommt in die Endfassung. Nachgesprochen, Rohfassung neu gebaut (5:00 Minuten, kein Bild fehlt) und von Marco abgenommen („Passt so“).
+- **Videotest, zweite Runde (27.12.2026):** Die erste von drei Testpersonen ist fertig, zehn Punkte (Liste nur lokal, `ERGEBNIS_2.md`).
+  Marco: „Ja, warten“, also erst die beiden anderen Ergebnisse abwarten, dann alles auf einmal umsetzen und nur einmal nachsprechen.
+  Vorgesehen: acht reine Bildänderungen (Zeitplan 0:41, Änderungen 1:32, Sicherung 0:15, Nr. 9 bei 0:08/1:24, 0:35, 0:48, 1:05 und 1:44)
+  und zwei neue Sätze: Nr. 9 „Wenn nicht, hast du dich bei der Nummer vertippt. Tipp sie einfach neu ein.“, Nr. 1 „Ist dir die Schrift zu
+  klein? Klick auf ‚Einstellungen‘ und wähl bei der Schriftgröße ‚Sehr groß‘.“ Neue Punkte der anderen vorher mit Marco besprechen.
+  **Alle drei Ergebnisse da, von Marco freigegeben („Ja, umsetzen“, 27.12.2026):** sechs kurze Texte (Nr. 1 Schriftgröße; Nr. 4 „für alle
+  Starts des Hundes“ und „Achte nur darauf, dass du die neueste Version hast“; Nr. 5 Weg zum einzelnen Bogen; Nr. 9 „Wenn nicht, …“ und
+  „Leer heißt: fehlt noch. …“). Texte und Bilder von Nr. 1, 3, 4, 5, 6 und 9 sind geändert, die Texte nachgesprochen und die Videos
+  neu gebaut (kein Bild fehlt, Untertitel vollständig); von Marco als Rohfassung abgenommen („Passt so“, 27.12.2026). Selbst entschieden: In Nr. 5 steht das Thema als Zeile im ersten Comicbild, in Nr. 9 zeigt das Bild den Vertipper
+  21 statt 31. Erst mit der Endfassung: „Richter am Handy“ im Einstiegsvideo, geteilte Mittagspause, USB-Stick im Speicherfenster,
+  ausgefülltes Unterschriftsfeld in Nr. 2, Edge-Menü „Trotzdem beibehalten“ (Foto).
+- **Übersichtsvideo für YouTube (27.12.2026):** Die lange Fassung (5:00) wurde gegen Marcos Prüfliste geprüft (PO, Wortlaut, Daten,
+  Version, Internet, Länge, Schluss). Marco: zusätzlich eine Kurzfassung („Ja, Kurzfassung“). Entwurf in `video/DREHBUCH_KURZ.md`,
+  geschätzt 2:40 Minuten, 15 vorhandene Aufnahmen und drei neue Texte, von Marco freigegeben („Passt so“) und eingesprochen. Anrede in allen Videos bleibt „du“ (Marco 27.12.2026). Dort stehen auch die Punkte für die
+  Endfassung der langen Fassung. Rohfassung der Kurzfassung auf Marcos Wunsch schon gebaut: 2:36 Minuten, kein Bild fehlt, von
+  Marco als Rohfassung abgenommen (27.12.2026). Die Endfassung folgt mit der fertigen neuen Oberfläche.
+- **Hochladen zu YouTube (Marco 27.12.2026: „so machen wir es“):** Die Sitzung erstellt Endfassungen, Untertitel, Vorschaubilder und je
+  Video eine Datei mit allen Angaben. Marco meldet sich an, lädt die Videos zuerst als „Privat“ hoch, sieht sie an und stellt sie selbst
+  auf „Öffentlich“. Die Angaben in YouTube Studio trägt die Sitzung nur ein, wenn Marco das dann möchte.
+
+**Anmeldeformular: Name statt Unterschrift (Marco 27.12.2026):** Bei der Unterschrift war nur eine Linie, ausfüllbar nur
+das Datum. Jetzt steht dort ein Textfeld mit „Unterschrift des Teilnehmers (Name eintippen genügt)“. Marco: Niemand muss
+dafür ausdrucken oder von Hand unterschreiben. Der Import übernimmt den Namen nicht (wie bisher das Datum), alte Formulare
+ohne das Feld lassen sich weiter einlesen. Selbst entschieden: Wortlaut und Lage auf der bisherigen Linie. Unabhängig geprüft, in Ordnung;
+gesamte Suite nicht gelaufen. Vor der Endfassung Nr. 2: Beispielformulare neu erzeugen (das Skript füllt den Namen jetzt aus).
+Vor dem Build: `handbuch_anmeldeformular.png` neu aufnehmen, es zeigt noch den alten Titel „Anmeldeformular SHS-Wettkampf“.
+
+## 24.12.2026: Neue Oberfläche, alle Ansichten umgestellt und geprüft; zwei Fehler in 1.0.66 (Marco)
+
+Noch nicht ausgeliefert. Fortsetzung des Einbaus vom 23.12.2026, Zweig `neue-oberflaeche`.
+
+- **Teil 4 bis 8 umgesetzt:** alle 13 Ansichten, Startfenster (`desktop_start.py`), Einstellungen, Hilfe und Fenster in der
+  neuen Gestaltung; gemeinsame Bausteine in `desktop_bausteine.py`. Jede Ansicht einzeln unabhängig geprüft, Funde behoben;
+  228 PDF- und CSV-Ausgaben gegen den alten Stand verglichen, Zahlen gleich. Die Gesamtzahl der Behältnisse bleibt klein.
+- **Zwei Fehler, die auch in 1.0.66 stecken** (Marco 24.12.2026: keine Zwischenversion, „wir warten bis alles fertig ist“):
+  1. **Änderungen nicht fest gespeichert** (seit 1.0.66): `_aktualisiere_veranstaltung_feld` reichte `commit=None` an
+     `set_veranstaltung` weiter. Termindaten, Checkliste, Startzeit und Mindestabstand im Zeitplan sowie die Abrechnung
+     gingen beim Schließen verloren, wenn danach nichts anderes gespeichert wurde; sie fehlten auch in der Sicherung.
+     Behoben, Test liest über eine zweite Verbindung.
+  2. **Ziffer bei fremdem Start:** Auf einem „–“-Feld der Ergebnistabelle sprang Qts Tippsuche zu einem anderen Start und
+     überschrieb dessen Punkte. Tippsuche abgeschaltet.
+- **Punkteeingabe, weitere Korrekturen:** Überblick, Rangliste, Terminwechsel und Schließen gleichen vor dem Speichern ab
+  und nennen verworfene Eingaben; abgelehnte Eingaben werden gemeldet; ein offenes Feld gehört immer zur gewählten Zelle
+  und wird bei jedem Speichern übernommen; „Nichts gespeichert.“ statt einer alten Zahl. Zufallsläufe über alle
+  Speicherwege ohne Fund.
+- **Tastatur:** Enter löst in allen Fenstern und Ansichten den fokussierten Knopf beim Loslassen aus (Ausnahme mit Absicht:
+  „Aufbau der CSV-Datei“). Mit der Tastatur Gewähltes rollt immer ins Bild; nach einem Mausklick rollt nichts, sonst
+  träfe ein Doppelklick die Nachbarzeile.
+- **Texte (Teil 9):** Handbuch, Hilfe („Früher hier, jetzt dort“), README, Website, Architektur, UML und Modulreferenz
+  beschreiben die neue Oberfläche. Screenshots und Handbuch-PDF folgen.
+- **Tempo** (200 Meldungen, Median, 1.0.66 / vorher / jetzt in ms): Termin öffnen 357 / 862 / 342, Terminwechsel
+  335 / 911 / 264, Design wechseln 300 / 868 / 160. Ansichten entstehen erst beim ersten Zeigen, außer Überblick,
+  Teilnehmer und Ergebnisse. Das erste Öffnen der Rangliste bleibt mit 0,2 s langsamer als bisher (0,06 s).
+- **Rollen:** Eine gemeinsame Rollfläche (`desktop_rollen.py`) für alle Ansichten und Fenster.
+- **44 gesammelte Fragen beantwortet (Marco 24.12.2026: „A B C passt Web Adresse ja“),** alle Empfehlungen bestätigt.
+  Umgesetzt:
+  - **Zeitplan:** eine Ebene „Rückgängig“ (verfällt, wenn sich Meldungen oder Startnummern ändern), Uhrzeit einer festen
+    Pause änderbar, Hinweis bei zwei Richtern mit gleichem Namen, verständliche Meldung bei beschädigten Werten.
+  - **Ergebnisse:** unterscheidbare Kurzformen der Abbruchgründe, Hinweis auf entfallene Eingaben bei zurückgezogenen oder
+    gelöschten Meldungen, Rückfrage bei nicht übernommener Eingabe wie „45,“, „Ohne diese Änderungen veröffentlichen“.
+    Beim Sitzungsende speichert das Programm nach der Zusage an Windows ohne Fenster; Verworfenes bleibt verworfen.
+  - **Überblick, Checkliste, Teilnehmer:** Erinnerung an Sicherung und Abrechnung nach dem Prüfungstag, fehlende Chips je
+    Hund, Sprünge zeigen genau die gezählten Zeilen, Gebühr bei „Keine Teilnahme“ leer. Der Vermerk der Sicherung steht
+    auch in der gesicherten Kopie, neue Sicherungen lassen sich mit 1.0.66 wiederherstellen.
+  - **Übrige:** oberster Termin im Startfenster markiert, „Eingaben verwerfen?“ in den Veranstaltungsdaten, Wörter im PDF
+    „Richter-Bedarf“ wie am Bildschirm.
+  - **Web:** Auch die Einzelseite meldet fremde Änderungen als Konflikt, statt sie zu überschreiben (ergänzt C7).
+  Nach dem Release: offene Prüfung direkt einplanen, „Adresse kopieren“, Wiederherstellen im Startfenster. (Das Ziehen zu
+  einem anderen Richter hat Marco am 24.12.2026 in dieses Release vorgezogen, siehe UX-Test.)
+- **Test ohne Programmfehler:** „_PunkteItem already deleted“ in einem Suite-Lauf kam vom Test (Fenster zu früh
+  freigegeben), `gui_hilfen.py` hält Fenster jetzt bis zum Testende.
+- **Funktionstest (Teil 10):** alle 520 Funktionen der Liste geprüft: 486 in Ordnung, 13 bewusst anders, 5 Fehler, 16 nur
+  gelesen. 66 Starts unabhängig nachgerechnet, ohne Abweichung. Behoben und nachgeprüft:
+  - **Teilnehmer/Einlesen:** Meldung statt verlorener Eingaben, wenn ein Teilnehmer in einem zweiten Programmfenster
+    gelöscht wurde (auch beim Stechen und Bewertungsbogen); falsche Dateien melden „Import nicht möglich“; Strg+S
+    speichert im Teilnehmerfenster.
+  - **Hauptfenster/Checkliste:** Löschfrage beim Beenden auch nach verworfenem Rest; Höchstlänge eigener Namen wird genannt;
+    Ablageort erst nach Erfolg gemerkt; Mindestgröße; langer Vereinsname in zwei Zeilen; Löschfrage nennt auch den Terminwechsel.
+  - **Zeitplan:** ab 1366 px Breite sind zwei Richterspalten ganz zu sehen, auch bei „Sehr groß“.
+  - **Tests** schreiben nicht mehr in den echten Benutzerordner (`conftest.py`).
+- **UX-Test (Teil 11):** sechs simulierte Personas, danach drei mit einem anderen Modell, alle würden wechseln (Gesamtnote 2, einmal
+  2−). Umgesetzt, dazu Marcos Vorgaben vom 24.12.2026:
+  - **Zeitplan:** Blöcke und Pausen zu einem anderen Richter ziehen oder mit „Zu …“ verschieben; drei Richterspalten auf 1366 px;
+    Pausen nachträglich auf eine feste Uhrzeit setzen oder lösen; „Automatisch verteilen“ lässt den dritten Richter nicht mehr
+    warten; doppelt eingeplante Prüfungen werden verhindert und gemeldet; Vorschau, wann die Mittagspause je Richter beginnt und
+    warum; die feste Pause landet nicht mehr unnötig hinter einem Block; „Groß anzeigen“ blendet die Einstellungen aus.
+  - **Ergebnisse:** Suche ersetzt den alten Text, Enter in der leeren Suche springt zum ersten offenen Feld, Strg+S wirkt überall,
+    abgelehnte Werte („45,“, zu hohe Punkte) bleiben rot stehen; die erste Ziffer nach einem zweiten Klick geht nicht mehr verloren.
+  - **Teilnehmer:** Anmeldung ohne Prüfung vorausgefüllt ergänzen, Hinweis bei Chipnummern ohne 15 Stellen, unpassende
+    Startnummern vor dem Vergeben genannt, „Rückgängig“ auch für Vergabe und Tausch, eine Meldung nach dem Einlesen.
+  - **Ausdrucke und Sicherung:** Rückfrage vor Ausdrucken und Sicherungen bei ungespeicherten oder fehlenden Ergebnissen
+    („Zwischenstand“ im PDF), Verein und Richter im Kopf der Ergebnisliste, Datum und Seitenzahl auf Listen, Summen für die
+    Prüfungsleitung, keine leere letzte Seite, Warnung bei leeren Etiketten, zurückgeholte Kopien erkennbar.
+  - **Darstellung:** „Zeilen: Normal / Kompakt“, häufige Knöpfe wieder offen, solange der Platz reicht; Gebühren kommen beim
+    Übernehmen vom letzten Termin mit.
+  - **Demo, Hilfe, Checkliste:** Erklärfenster verdeckt das Eingabefeld nicht, Abschnitt „Abkürzungen“, die Checkliste öffnet bei der
+    Kategorie zum Datum.
+- **Probe „selbst entscheiden“ (Marco 24.12.2026):** Regel in `CLAUDE.md`, Marco sieht die Liste der Entscheidungen vor dem Build.
+- **Werkzeug `tools/lasttest_web.py`:** Von der Einzelseite still überschriebene Eingaben zählen jetzt als Verlust (C7 ist dort behoben).
+- **Marcos Antworten vom 25.12.2026** (umgesetzt): Eine Prüfung darf für die feste Mittagspause zwischen zwei Teams unterbrochen werden (ersetzt
+  für laufende Blöcke die Regel vom 03.11.2026); beim Verteilen ist wählbar, dass dieselbe Disziplin nicht gleichzeitig bei zwei Richtern
+  läuft; der Tag dauert lieber länger, als dass ein Team gleichzeitig an zwei Stellen steht; der Gegenstand steht auf dem Bogen auch bei ED und
+  Dreikampf LK 2/3 vorgedruckt; bezahlte Absagen zählen in der Liste für die Prüfungsleitung mit. Als Restrisiko akzeptiert: C51, C52.
+  Die Wahl beim Verteilen und die Unterbrechung stehen in zwei neuen Spalten (`veranstaltung.zeitplan_disziplin_einzeln`,
+  `zeitplan_eintrag.teilt_block`); ältere Programmversionen öffnen die Dateien weiter. Fertige Pläne ändern sich erst, wenn die Pause neu
+  gesetzt oder geändert oder neu verteilt wird. Vor und nach der Pause bleiben mindestens 15 Minuten Prüfung.
+  Grenze beim Verteilen, bis zu Marcos Durchsicht selbst entschieden: Die Zahl der Rechenschritte ist begrenzt, deshalb endet der Tag bei etwa
+  einem von 400 Zufallsterminen 10 bis 25 Minuten später, als es mit längerem Rechnen möglich wäre.
+- **Weboberfläche (Marco 25.12.2026: „Eine komplette Angleichung mit ux“):** eingebaut. Alle Seiten im neuen Design (Seitenleiste am PC,
+  aufklappbares Menü am Handy), Anrede durchgehend „du“, Rückfrage vor dem Löschen von Terminen und Benutzern. Abgelaufene Anmeldung: getippte
+  Eingaben gehen nicht verloren, gespeichert wird nichts von selbst. Gleichzeitiges Speichern: Die eigene Eingabe bleibt stehen, der andere Stand steht
+  daneben; in der Ergebnistabelle ersetzt ihn nur der Haken „Meinen Wert übernehmen“ (C7). Nicht lesbare Termine legen die Terminliste nicht mehr
+  lahm. Druck des Bogens auf höchstens zwei Seiten. Mehrfach unabhängig geprüft, UX-Test vorher/nachher mit denselben Aufgaben. Dazu
+  Sicherheitskorrekturen, Details folgen. Nicht geprüft: echtes PostgreSQL (CI), echte Handys.
+- **Offen:** siehe Eintrag vom 28.12.2026.
+
 ## 23.12.2026: Rückfrage beim Prüfungswechsel nach der Bewertung, Entwurf der neuen Oberfläche (Marco)
 
 - **Programm:** Wird bei einem schon bewerteten Team die Prüfung geändert, fragt das Teilnehmerfenster beim Speichern
@@ -26,7 +331,30 @@
   Oberfläche **alles auf einmal**, Auslieferung **erst komplett**, die alte Oberfläche wird **ganz ersetzt** (kein
   Schalter), dafür in der Hilfe „Früher hier, jetzt dort“.
   Runde 2 und 3 und der vollständige Plan: `berichte/Design-Entwurf-2026-12/PLAN-Einbau.md`.
-- **Vormerkungen fürs Programm** (noch nicht umgesetzt) stehen dort in den Abschnitten Behältnisse, CSV und Disqualifikation.
+  Plan bestätigt („Passt, anfangen“), Zweig `neue-oberflaeche`; Fachfragen Runde 4 und 5 beantwortet (stehen im Plan).
+  **Teil 2 (Behältnisse, CSV) umgesetzt und unabhängig geprüft:** „Vorgeschlagene Anzahl Behältnisse“ je Klasse, LK 3 als
+  Spanne aus drei Fällen, Gesamtzahl (hebt „keine Gesamtzeile“ vom 25.09.2026 auf), Rechnung mit 432 Kombinationen
+  nachgeprüft; Excel- und OpenDocument-Dateien werden beim Einlesen am Inhalt erkannt und mit eigener Meldung abgelehnt;
+  Fenster „Aufbau der CSV-Datei“; C13 behoben. Beim OMA-Import rät die Meldung bewusst **nicht** zum Speichern als CSV:
+  Der OMA-Leser braucht Tabulatoren, eine über Excel gespeicherte Datei würde abgelehnt.
+  **Teil 1 (Disqualifikation) umgesetzt und unabhängig geprüft**, am PC und im Web, nur Prüfungen ab 01.01.2027: Beim Grund
+  „unsportliches Verhalten“ zählt die Disqualifikation für alle Starts derselben Person (Nachname und Vorname), sonst für
+  alle Starts des Hundes. Rückfrage „Alle disqualifizieren“ / „Nur Starts von …“ / „Abbrechen“, im Web als
+  Bestätigungsseite; Rücknahme und Grundwechsel ziehen die mitdisqualifizierten Starts mit. Ein Start, der erst danach
+  angelegt wird, löst nur einen Hinweis aus. Ein Hund mit zwei Hundeführern (PO 6.1): Rückfrage beim Speichern, Hinweis
+  beim Einlesen und in der Liste, keine Sperre. Demo mit Hundeführer mit zwei Hunden und sichtbarer Rückfrage.
+  **Getippte Punkte (Marco: „Mitspeichern“):** werden bei jeder Disqualifikation und beim Abbruch ohne Grund (nur bis
+  31.12.2026) mitgespeichert, nicht gewertet und zählen nach der Rücknahme wieder, am PC und im Web. Löst B4 vom
+  16.12.2026 insoweit ab. Geprüft mit Zufallsfolgen (300 im Web, 120 am PC) ohne Verlust.
+  **Sicherheitskorrektur S-1 (Web)** ist enthalten, Details folgen nach dem Release. Gegen echtes PostgreSQL geprüft am
+  29.12.2026. Der Zweig `neue-oberflaeche` wird nicht gepusht (Vorgabe im Plan).
+  **Teil 3 (Rahmen) umgesetzt und mit Teil 1 und 2 zusammengeführt:** Seitenleiste mit 13 Ansichten statt Reiterleiste und
+  Menüs, Grundschrift 11 pt, Strg+1 bis 9 in Menüreihenfolge, Einstellungen und Hilfe als eigene Ansichten (F1 öffnet die
+  Hilfe im eigenen Fenster). Die Ansichten innen sind noch weitgehend wie bisher, sie folgen in Teil 4 bis 8.
+  `test_gui_funktionen` ordnet alle 520 bisherigen Funktionen zu. Zwischenlösung bis Teil 5: Bei 1280 und 1366 px Breite
+  ist „Status“ in der Ergebnistabelle erst nach seitlichem Rollen zu sehen.
+  **Start immer maximiert (Marco 23.12.2026)**, auch wenn das Fenster zuletzt verkleinert war; die gemerkte Größe gilt
+  beim Verkleinern (ersetzt insoweit den Wunsch vom 10.11.2026). Handbuchtext folgt in Teil 9.
 
 ## 17.12.2026: Website „Behältnisse“ für die neue PO (Marco)
 

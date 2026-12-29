@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% import "_bausteine.html" as b %}
+{% block titel %}{{ titel }} – SHS Prüfung{% endblock %}
+{# Fehlerseiten 400/403/404/405/413/500, siehe app_web._fehlerseite. Feste Texte, keine Datenbank. #}
+{% block inhalt %}
+<div class="karte">
+  <h1>{{ titel }}</h1>
+  <p>{{ text }}</p>
+  {{ b.eingaben_liste(werte, weitere) }}
+  <p class="knopfreihe">
+    {% if not session.get('benutzername') %}<a class="knopf" href="{{ url_for('login') }}">Zur Anmeldung</a>
+    {% elif session.get('schema_name') %}<a class="knopf" href="{{ url_for('teilnehmerliste') }}">Zur Teilnehmerliste</a>
+    {% else %}<a class="knopf" href="{{ url_for('termin_waehlen') }}">Termin wählen</a>{% endif %}
+  </p>
+</div>
+{% endblock %}

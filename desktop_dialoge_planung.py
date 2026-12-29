@@ -7,7 +7,9 @@ Fassade. Bewusst KEIN `import app` (siehe desktop_programm.py).
 
 from __future__ import annotations
 import datetime
-from PySide6.QtCore import Qt
+import sqlite3
+from collections.abc import Callable
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,27 +25,101 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
 )
 from db import (
     ALLE_DISZIPLINEN,
 )
-from desktop_gemeinsam import (
-    ResponsiveSchriftMixin,
-)
+from desktop_bausteine import UmbruchLabel, enter_loest_knopf_aus
+from desktop_gemeinsam import kurzer_hinweis
+
+#: Einzelheiten zur Uhrzeit einer Pause, hinter dem Hilfe-Symbol (UX-Test 12/2026: als Absatz ein Schachtelsatz).
+_PAUSE_GENAU = (
+    "Mit „genau“ wird eine laufende Prüfung für die Pause unterbrochen, aber nur zwischen zwei Teams. Danach geht sie "
+    "weiter. Begänne sie erst weniger als 15 Minuten vorher, kommt sie ganz nach der Pause. Blieben nach der Pause "
+    "weniger als 15 Minuten übrig, kommt die Pause danach. ")
+_PAUSE_LOSE = "Ohne „genau“ wird keine Prüfung unterbrochen, die Pause beginnt nach der laufenden."
 
 
-class PruefungsblockDialog(ResponsiveSchriftMixin, QDialog):
+class _PausenVorschau(UmbruchLabel):
+    """Sagt vor dem Einfügen, wann die Pause bei jedem Richter beginnt (UX-Test 12/2026). `text_holen` liefert den
+    Text zu den jetzigen Eingaben, "" = nichts zu zeigen; gerechnet wird kurz nach der letzten Änderung."""
+
+    def __init__(self, text_holen: Callable[[], str]):
+        super().__init__()
+        self._text_holen = text_holen
+        self._warten = QTimer(self, singleShot=True, interval=300)
+        self._warten.timeout.connect(self.zeigen)
+        self.hide()
+
+    def anfordern(self, *_args) -> None:
+        self._warten.start()
+
+    def ankuendigen(self, zeilen: int) -> None:
+        """Rechnet erst, wenn das Fenster steht, und hält so viele Zeilen frei, damit die Knöpfe nicht springen."""
+        self.setText("Die Pausenzeiten werden berechnet …" + "\n" * zeilen)
+        self.show()
+        self.anfordern()
+
+    def abbrechen(self) -> None:
+        self._warten.stop()
+
+    def zeigen(self) -> None:
+        try:
+            text = self._text_holen()
+        except sqlite3.Error:
+            text = ""  # nur die Vorschau fehlt; das Einfügen danach meldet den Fehler
+        self.setText(text)
+        self.setHidden(not text)
+        fenster = self.window()
+        if fenster.isVisible():  # wächst mit, wird aber nicht wieder kleiner: Die Knöpfe sollen nicht hin- und herspringen
+            breite = fenster.width()
+            fenster.resize(breite, max(fenster.height(), fenster.layout().totalHeightForWidth(breite)))
+
+
+def _uhrzeit_oder_leer(feld: QLineEdit) -> str:
+    try:
+        return uhrzeit_lesen(feld.text())
+    except ValueError:
+        return ""  # noch beim Tippen
+
+
+def uhrzeit_lesen(text: str) -> str:
+    """„8:30“, „08:30“ oder „8.30“ (UX-Test 12/2026) als „HH:MM“; ValueError, wenn es keine Uhrzeit ist."""
+    return datetime.datetime.strptime(text.strip().replace(".", ":"), "%H:%M").strftime("%H:%M")
+
+
+class _UhrzeitFeld(QLineEdit):
+    """Schmales Feld für „HH:MM“, in jeder Schriftgröße breit genug (feste 70 px schnitten „12:00“ bei „Sehr groß“
+    ab)."""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setPlaceholderText("HH:MM")
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(max(70, self.fontMetrics().horizontalAdvance("00:00") + 32), super().sizeHint().height())
+
+    minimumSizeHint = sizeHint  # noqa: N815
+
+
+class PruefungsblockDialog(QDialog):
     """Formular zum Hinzufügen eines Prüfungsblocks in einer Richter-Spur des
     Zeitplans. Anders als bei der Teilnehmererfassung ist die Disziplin hier auch bei DK
     Pflicht: ein Dreikampf-Teilnehmer durchläuft die drei Disziplinen nacheinander, im
     Zeitplan also als drei getrennte Blöcke (ggf. auf unterschiedliche Richter/Zeiten
     verteilt) - die Disziplin am Block sagt, welche der drei das jeweils ist."""
 
-    def __init__(self, parent=None, standard_dauer_minuten: int = 10):
+    def __init__(self, parent=None, standard_dauer_minuten: int = 10, vorgabe: tuple | None = None,
+                 geplant: dict[tuple, str] | None = None):
+        """`vorgabe`: vorgewählte Prüfung (Art, Leistungsklasse, Disziplin); `geplant`: bei welchen Richtern eine
+        Prüfung schon steht."""
         super().__init__(parent)
         self.setWindowTitle("Prüfungsblock hinzufügen")
+        self._geplant = geplant or {}
 
         self.art = QComboBox()
         self.art.addItems(["ED", "DK"])
@@ -53,6 +129,12 @@ class PruefungsblockDialog(ResponsiveSchriftMixin, QDialog):
 
         self.disziplin = QComboBox()
         self.disziplin.addItems(ALLE_DISZIPLINEN)
+
+        self.stand = UmbruchLabel("")  # ob die gewählte Prüfung schon im Plan steht
+        for feld, wert in zip((self.art, self.stufe, self.disziplin), vorgabe or ()):
+            feld.setCurrentText(str(wert))
+        for feld in (self.art, self.stufe, self.disziplin):
+            feld.currentTextChanged.connect(self._stand_zeigen)
 
         self.dauer_minuten = QSpinBox()
         self.dauer_minuten.setRange(1, 240)
@@ -66,13 +148,9 @@ class PruefungsblockDialog(ResponsiveSchriftMixin, QDialog):
         form.addRow("Disziplin*", self.disziplin)
         form.addRow("Dauer je Teilnehmer*", self.dauer_minuten)
 
-        hinweis = QLabel(
-            "Der Block deckt automatisch ALLE aktuell erfassten Teilnehmer der gewählten "
-            "Art/Leistungsklasse/Disziplin ab (bei DK: alle Teilnehmer dieser "
-            "Leistungsklasse, unabhängig von der hier gewählten Disziplin) - die Dauer "
-            "gilt je Teilnehmer, die Gesamtdauer des Blocks ergibt sich daraus automatisch."
-        )
-        hinweis.setWordWrap(True)
+        hinweis = UmbruchLabel(
+            "Der Block umfasst alle Teilnehmer dieser Prüfung, beim Dreikampf (DK) alle der Leistungsklasse. "
+            "Kommen später Meldungen dazu, rücken sie von selbst nach.", name="leise")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -80,9 +158,15 @@ class PruefungsblockDialog(ResponsiveSchriftMixin, QDialog):
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self.stand)
         layout.addWidget(hinweis)
         layout.addWidget(buttons)
-        self._schriftgroesse_anwenden()
+        enter_loest_knopf_aus(self)
+        self._stand_zeigen()
+
+    def _stand_zeigen(self) -> None:
+        bei = self._geplant.get((self.art.currentText(), int(self.stufe.currentText()), self.disziplin.currentText()))
+        self.stand.setText(f"Diese Prüfung steht schon bei {bei}." if bei else "Diese Prüfung ist noch nicht eingeplant.")
 
     def werte(self) -> dict:
         return {
@@ -93,10 +177,15 @@ class PruefungsblockDialog(ResponsiveSchriftMixin, QDialog):
         }
 
 
-class PauseDialog(ResponsiveSchriftMixin, QDialog):
-    """Formular zum Hinzufügen/Bearbeiten einer Pause in einer Richter-Spur."""
+class PauseDialog(QDialog):
+    """Formular zum Hinzufügen/Bearbeiten einer Pause in einer Richter-Spur. `fest_um`: Uhrzeit einer festen Pause,
+    die sich beim Bearbeiten ändern oder lösen lässt (Marco 24.12.2026). `beginn`: jetziger Beginn einer Pause ohne
+    feste Uhrzeit; sie lässt sich hier festlegen (UX-Test 12/2026). `vorschau` (Uhrzeit, genau) sagt für „Bei allen
+    Richtern“, wann die Pause bei wem begänne."""
 
-    def __init__(self, parent=None, dauer_minuten: int = 15, bezeichnung: str = "", neu: bool = False):
+    def __init__(self, parent=None, dauer_minuten: int = 15, bezeichnung: str = "", neu: bool = False,
+                 fest_um: str | None = None, beginn: str | None = None,
+                 vorschau: Callable[[str, bool], str] | None = None):
         super().__init__(parent)
         self.setWindowTitle("Pause")
 
@@ -115,15 +204,32 @@ class PauseDialog(ResponsiveSchriftMixin, QDialog):
 
         # UX-Test 02.10.2026, U9: beim Hinzufügen wahlweise dieselbe Pause bei allen
         # Richtern zu einer Uhrzeit (z. B. Mittagspause); sonst nach der markierten Zeile.
-        # Beim Bearbeiten gibt es beide Felder nicht (OFFEN.md B4, 19.10.2026).
+        # Beim Bearbeiten gibt es „bei allen Richtern“ nicht (OFFEN.md B4, 19.10.2026).
         self.fuer_alle: QCheckBox | None = None
         self.uhrzeit: QLineEdit | None = None
         self.genau: QCheckBox | None = None
+        self.vorschau: _PausenVorschau | None = None
+        hinweis = None
+        if fest_um is not None or beginn is not None:
+            self.uhrzeit = _UhrzeitFeld(fest_um or beginn)
+            self.uhrzeit.setAccessibleName("Beginn der Pause (Uhrzeit HH:MM)")
+            self.genau = QCheckBox("genau beginnen um")
+            self.genau.setChecked(fest_um is not None)
+            self.uhrzeit.setEnabled(self.genau.isChecked())
+            self.genau.toggled.connect(self.uhrzeit.setEnabled)
+            zeile = QHBoxLayout()
+            zeile.addWidget(self.genau)
+            zeile.addWidget(self.uhrzeit)
+            zeile.addWidget(QLabel("Uhr (sonst direkt nach dem Block davor)"))
+            zeile.addStretch()
+            form.addRow(zeile)
+            hinweis = kurzer_hinweis(
+                "Gilt nur für diesen Richter. Mit „genau“ unterbricht die Pause eine laufende Prüfung zwischen zwei Teams.",
+                "Mit einer neuen Uhrzeit wandert die Pause an die passende Stelle im Plan. " + _PAUSE_GENAU + _PAUSE_LOSE)
         if neu:
             self.fuer_alle = QCheckBox("Bei allen Richtern einfügen, um")
-            self.uhrzeit = QLineEdit("12:00")
-            self.uhrzeit.setPlaceholderText("HH:MM")
-            self.uhrzeit.setMaximumWidth(70)
+            self.uhrzeit = _UhrzeitFeld("12:00")
+            self.uhrzeit.setAccessibleName("Beginn der Pause bei allen Richtern (Uhrzeit HH:MM)")
             self.uhrzeit.setEnabled(False)
             self.fuer_alle.toggled.connect(self.uhrzeit.setEnabled)
             alle_zeile = QHBoxLayout()
@@ -133,19 +239,23 @@ class PauseDialog(ResponsiveSchriftMixin, QDialog):
             alle_zeile.addStretch()
             form.addRow(alle_zeile)
             # R-B20 (Marco 05.11.2026): Pause genau zur Uhrzeit, mit Lücke davor.
-            self.genau = QCheckBox("genau um diese Uhrzeit beginnen (sonst direkt nach dem Block davor)")
+            self.genau = QCheckBox("genau um diese Uhrzeit beginnen")
             self.genau.setEnabled(False)
             self.fuer_alle.toggled.connect(self.genau.setEnabled)
+            self._genau_gewaehlt = False  # selbst an- oder abgehakt: Die Vorgabe ändert es nicht mehr
+            self.genau.clicked.connect(self._genau_merken)
+            self.fuer_alle.toggled.connect(self._genau_vorbelegen)
+            self.bezeichnung.textChanged.connect(self._genau_vorbelegen)
             form.addRow(self.genau)
-            hinweis = QLabel(
-                "Ohne Haken wird die Pause nach der in der Liste markierten Zeile eingefügt "
-                "(sonst am Ende). Mit Haken je Richter vor dem ersten Block ab dieser Uhrzeit; "
-                "wer vorher schon fertig ist, bekommt keine Pause. Mit „genau“ beginnt sie genau "
-                "zur Uhrzeit: Ein Block, der erst kurz vorher (weniger als 15 Minuten) begonnen hätte, "
-                "rückt dahinter, davor bleibt eine Lücke; ein länger laufender Block wird nicht geteilt."
-            )
-            hinweis.setWordWrap(True)
-            form.addRow(hinweis)
+            hinweis = kurzer_hinweis(
+                "Ohne Haken kommt die Pause nach der markierten Zeile. Mit Haken bekommt sie jeder, der dann noch prüft.",
+                "Ist keine Zeile markiert, kommt die Pause ans Ende. Bei allen Richtern: Wer vorher fertig ist, bekommt "
+                "keine Pause. " + _PAUSE_GENAU + _PAUSE_LOSE)
+            if vorschau is not None:
+                self.vorschau = _PausenVorschau(lambda: vorschau(uhrzeit, self.genau.isChecked()) if (
+                    self.fuer_alle.isChecked() and (uhrzeit := _uhrzeit_oder_leer(self.uhrzeit))) else "")
+                for signal in (self.fuer_alle.toggled, self.genau.toggled, self.uhrzeit.textChanged):
+                    signal.connect(self.vorschau.anfordern)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._pruefen_und_akzeptieren)
@@ -153,13 +263,27 @@ class PauseDialog(ResponsiveSchriftMixin, QDialog):
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        if hinweis is not None:
+            layout.addWidget(hinweis)  # nicht im Formular: dort schnitt Qt die letzten Zeilen ab
+        if self.vorschau is not None:
+            layout.addWidget(self.vorschau)
+        layout.addStretch()
         layout.addWidget(buttons)
-        self._schriftgroesse_anwenden()
+        enter_loest_knopf_aus(self)
+
+    def _genau_merken(self) -> None:
+        self._genau_gewaehlt = True
+
+    def _genau_vorbelegen(self, *_args) -> None:
+        """Eine Mittagspause bei allen Richtern beginnt ohne eigene Wahl genau zur Uhrzeit (Marco 25.12.2026)."""
+        if not self._genau_gewaehlt:
+            self.genau.setChecked(self.fuer_alle.isChecked()
+                                  and self.bezeichnung.text().strip().casefold() == "mittagspause")
 
     def _pruefen_und_akzeptieren(self) -> None:
-        if self.fuer_alle is not None and self.fuer_alle.isChecked():
+        if self.uhrzeit is not None and self.uhrzeit.isEnabled():
             try:
-                datetime.datetime.strptime(self.uhrzeit.text().strip(), "%H:%M")
+                self.uhrzeit.setText(uhrzeit_lesen(self.uhrzeit.text()))
             except ValueError:
                 QMessageBox.warning(self, "Ungültige Uhrzeit", "Bitte die Uhrzeit als HH:MM eingeben, z. B. 12:00.")
                 return
@@ -172,31 +296,34 @@ class PauseDialog(ResponsiveSchriftMixin, QDialog):
         }
 
 
-class VerteilenDialog(ResponsiveSchriftMixin, QDialog):
+class VerteilenDialog(QDialog):
     """UX-Test 2026-11, T1 (Marco 04.11.2026): „Automatisch verteilen…“ mit optionaler
     Mittagspause. Sie wird nach dem Verteilen bei allen Richtern eingefügt (wie „Pause bei
     allen Richtern“). Steht im bisherigen Plan schon eine Mittagspause, ist sie vorbelegt -
     so bleibt sie beim Neu-Verteilen erhalten. `ersetzt_plan`: Warnung, dass der bisherige
-    Plan ersetzt wird (vorher eine eigene Rückfrage, UX-Test 02.10.2026, U9)."""
+    Plan ersetzt wird (vorher eine eigene Rückfrage, UX-Test 02.10.2026, U9). `vorschau` (Uhrzeit, Dauer, genau,
+    Disziplin einzeln) sagt, wann die Pause im neuen Plan bei wem begänne, eine Zeile je Richter (`anzahl_richter`).
+    `disziplin_einzeln`: der Haken, dass dieselbe Disziplin nie bei zwei Richtern gleichzeitig läuft."""
 
     def __init__(self, parent=None, ersetzt_plan: bool = False, pause: tuple[str, int] | None = None,
-                 pause_fest: bool = False):
+                 pause_fest: bool = False, vorschau: Callable[[str, int, bool, bool], str] | None = None,
+                 disziplin_einzeln: bool = False, anzahl_richter: int = 0):
         super().__init__(parent)
         self.setWindowTitle("Automatisch verteilen")
 
-        text = QLabel(
+        text = UmbruchLabel(
             "Erstellt einen ausgewogenen Vorschlag über ALLE angelegten Richter."
             + (" Der bisherige Zeitplan wird dabei ERSETZT (eingefügte Pausen und von Hand "
-               "geänderte Reihenfolgen gehen verloren)." if ersetzt_plan else "")
+               "geänderte Reihenfolgen gehen verloren). „Rückgängig“ holt ihn direkt danach zurück."
+               if ersetzt_plan else "")
         )
-        text.setWordWrap(True)
         self.warnung = text
 
         self.mit_pause = QCheckBox("Mittagspause einplanen um")
-        self.uhrzeit = QLineEdit(pause[0] if pause else "12:00")
-        self.uhrzeit.setPlaceholderText("HH:MM")
-        self.uhrzeit.setMaximumWidth(70)
+        self.uhrzeit = _UhrzeitFeld(pause[0] if pause else "12:00")
+        self.uhrzeit.setAccessibleName("Beginn der Mittagspause (Uhrzeit HH:MM)")
         self.dauer_minuten = QSpinBox()
+        self.dauer_minuten.setAccessibleName("Dauer der Mittagspause in Minuten")
         self.dauer_minuten.setRange(5, 240)
         self.dauer_minuten.setValue(pause[1] if pause else 45)
         self.dauer_minuten.setSuffix(" Min.")
@@ -212,16 +339,26 @@ class VerteilenDialog(ResponsiveSchriftMixin, QDialog):
         pause_zeile.addWidget(self.dauer_minuten)
         pause_zeile.addStretch()
         # R-B20 (Marco 05.11.2026): Mittagspause genau zur Uhrzeit, mit Lücke davor.
-        self.pause_genau = QCheckBox("genau um diese Uhrzeit beginnen (sonst direkt nach dem Block davor)")
+        self.pause_genau = QCheckBox("genau um diese Uhrzeit beginnen")
         self.pause_genau.setChecked(pause_fest)
         self.pause_genau.setEnabled(pause is not None)
         self.mit_pause.toggled.connect(self.pause_genau.setEnabled)
-        pause_hinweis = QLabel("Je Richter vor dem ersten Block ab dieser Uhrzeit; wer vorher schon "
-                               "fertig ist, bekommt keine Pause. Mit „genau“ beginnt sie genau zur "
-                               "Uhrzeit: Ein Block, der erst kurz vorher (weniger als 15 Minuten) "
-                               "begonnen hätte, rückt dahinter, davor bleibt eine Lücke; ein länger "
-                               "laufender Block wird nicht geteilt.")
-        pause_hinweis.setWordWrap(True)
+        pause_hinweis = kurzer_hinweis(
+            "Mit „genau“ haben alle etwa gleichzeitig Pause: Eine laufende Prüfung wird zwischen zwei Teams unterbrochen.",
+            _PAUSE_GENAU + _PAUSE_LOSE + " Wer vorher fertig ist, bekommt keine Pause.")
+        # Marco 25.12.2026, mit dem Termin gemerkt.
+        self.disziplin_einzeln = QCheckBox("Dieselbe Disziplin nicht gleichzeitig bei zwei Richtern")
+        self.disziplin_einzeln.setChecked(disziplin_einzeln)
+        disziplin_hinweis = kurzer_hinweis(
+            "Für Prüfungen mit nur einem Suchbereich je Disziplin.",
+            "Beispiel: Es gibt nur ein Trümmerfeld. Dann prüft dort immer nur ein Richter. Beim Dreikampf zählt jede "
+            "Disziplin für sich. Der Tag kann dadurch deutlich länger dauern.")
+        self.vorschau = _PausenVorschau(self._vorschau_text)
+        self._vorschau = vorschau
+        if vorschau is not None:
+            for signal in (self.mit_pause.toggled, self.pause_genau.toggled, self.uhrzeit.textChanged,
+                           self.dauer_minuten.valueChanged, self.disziplin_einzeln.toggled):
+                signal.connect(self.vorschau.anfordern)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Verteilen")
@@ -230,16 +367,28 @@ class VerteilenDialog(ResponsiveSchriftMixin, QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(text)
+        layout.addWidget(self.disziplin_einzeln)
+        layout.addWidget(disziplin_hinweis)
         layout.addLayout(pause_zeile)
         layout.addWidget(self.pause_genau)
         layout.addWidget(pause_hinweis)
+        layout.addWidget(self.vorschau)
+        layout.addStretch()
         layout.addWidget(buttons)
-        self._schriftgroesse_anwenden()
+        enter_loest_knopf_aus(self)
+        self.finished.connect(self.vorschau.abbrechen)
+        if vorschau is not None and pause is not None:
+            self.vorschau.ankuendigen(anzahl_richter)
+
+    def _vorschau_text(self) -> str:
+        uhrzeit = _uhrzeit_oder_leer(self.uhrzeit) if self.mit_pause.isChecked() else ""
+        return self._vorschau(uhrzeit, self.dauer_minuten.value(), self.pause_genau.isChecked(),
+                              self.disziplin_einzeln.isChecked()) if uhrzeit else ""
 
     def _pruefen_und_akzeptieren(self) -> None:
         if self.mit_pause.isChecked():
             try:
-                datetime.datetime.strptime(self.uhrzeit.text().strip(), "%H:%M")
+                self.uhrzeit.setText(uhrzeit_lesen(self.uhrzeit.text()))
             except ValueError:
                 QMessageBox.warning(self, "Ungültige Uhrzeit", "Bitte die Uhrzeit als HH:MM eingeben, z. B. 12:00.")
                 self.uhrzeit.setFocus()
@@ -314,6 +463,7 @@ class BewertungsbogenAuswahlDialog(QDialog):
         layout.addWidget(self.liste)
         layout.addWidget(self.je_disziplin)
         layout.addWidget(self.buttons)
+        enter_loest_knopf_aus(self)
 
     def _alle_umschalten(self, zustand) -> None:
         for row in range(self.liste.count()):
@@ -384,6 +534,7 @@ class BehaeltnisEtikettenDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(self.hinweis)
         layout.addWidget(self.buttons)
+        enter_loest_knopf_aus(self)
         self._hinweis_aktualisieren()
 
     def _rand_geaendert(self, *_args) -> None:

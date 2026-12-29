@@ -15,24 +15,67 @@ from __future__ import annotations
 import bz2
 import datetime
 import glob
+import hashlib
+import json
 import lzma
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import zipfile
 import zlib
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Collection, Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pyzipper
 
-from db import JOURNAL_VERWEIS_TEXT, journal_hat_verweis, kurzer_text, oeffne_termin_lesend, termine_ordner
+import checkliste
+from db import (
+    JOURNAL_VERWEIS_TEXT,
+    berechne_auswertung,
+    datum_anzeige,
+    get_veranstaltung,
+    journal_hat_verweis,
+    kurzer_text,
+    lesen_begrenzen,
+    list_teilnehmer,
+    oeffne_termin_lesend,
+    pruefe_journal_ohne_verweis,
+    pruefe_ohne_fremdobjekte,
+    pruefe_termin_aufbau,
+    speichere_ausdrucke,
+    starts_zuordnen,
+    termin_lesend_pruefen,
+    TERMIN_GROESSE_GRENZE,
+    termin_stand,
+    termine_ordner,
+)
 
 
 class PasswortFalschError(Exception):
     """Ein Sicherungs-ZIP ist passwortgeschützt und das angegebene Passwort fehlt oder
     ist falsch (siehe sicherung_inhalt()/sicherung_wiederherstellen())."""
+
+
+class AufhebenFehlgeschlagenError(Exception):
+    """Vom vorhandenen Termin `ziel` ließ sich vor dem Überschreiben keine Kopie anlegen. Es ist nichts geändert."""
+
+    def __init__(self, ziel: str, ursache: BaseException):
+        super().__init__(f"{ziel}: {ursache}")
+        self.ziel = ziel
+        self.ursache = ursache
+
+
+class NichtsErsetztError(PermissionError):
+    """Der erste Termin ließ sich nicht ersetzen, vermutlich weil er anderswo geöffnet ist. Geprüft: Es ist nichts geändert."""
+
+    def __init__(self, ziel: str, ursache: PermissionError):
+        super().__init__(*ursache.args)
+        self.ziel = ziel
+        self.ursache = ursache
 
 
 class TeilweiseWiederhergestelltError(Exception):
@@ -241,9 +284,34 @@ def eindeutigen_dateinamen_finden(
 
 # Endung der Rücksprung-Datei (Rollback-Journal) neben einer Termin-Datei.
 _JOURNAL_ENDUNG = "-journal"
+# Was sonst noch neben einer Termin-Datei liegen kann: Eine fremde Datei im WAL-Modus hat ihre letzten Änderungen in „-wal“.
+_WAL_ENDUNGEN = ("-wal", "-shm")
 
 
-def _momentaufnahme(pfad: Path) -> bytes | None:
+def _sicherung_in_kopie_vermerken(kopie: sqlite3.Connection) -> str | None:
+    """Vermerkt die Sicherung schon in der Kopie, die ins ZIP kommt: Ein wiederhergestellter Termin weiß so, von
+    wann seine Sicherung ist, und der Überblick erinnert erst nach einer Änderung wieder. Der Termin selbst bleibt
+    unberührt. Klappt es nicht (z. B. Datei aus einer Programmversion ohne den Vermerk), geht die Kopie
+    unverändert ins ZIP. Es gelten Arbeitsgrenze und Aufbauprüfung wie in der Terminübersicht.
+    Liefert die Prüfsumme der gesicherten Daten (termin_stand), auch wenn nur das Vermerken nicht geht; sonst None."""
+    stand = None
+    try:
+        lesen_begrenzen(kopie)
+        pruefe_termin_aufbau(kopie)
+        pruefe_ohne_fremdobjekte(kopie)
+        kopie.row_factory = sqlite3.Row
+        stand = termin_stand(kopie)
+        ausdrucke = {**checkliste.ausdrucke_lesen(get_veranstaltung(kopie)), "sicherung": datetime.date.today()}
+        speichere_ausdrucke(kopie, checkliste.ausdrucke_als_text(ausdrucke, stand))
+    except Exception:  # noqa: BLE001 - der Vermerk darf die Sicherung nie verhindern
+        kopie.set_progress_handler(None, 0)  # vor dem Zurückrollen, sonst bräche auch das ab
+        kopie.rollback()
+    finally:
+        kopie.set_progress_handler(None, 0)
+    return stand
+
+
+def _momentaufnahme(pfad: Path, staende: list[str] | None = None) -> bytes | None:
     """Stimmiger Stand einer Termin-Datei über die SQLite-Sicherungsfunktion (offene Punkte
     O1, Marco 18.10.2026): Die Quelle wird nur lesend geöffnet, der Stand landet in einer
     Datenbank im Arbeitsspeicher und wird von dort als Bytes geliefert - eine gerade
@@ -259,7 +327,10 @@ def _momentaufnahme(pfad: Path) -> bytes | None:
     eine andere Instanz (oder die eigene Verbindung) schreibt. So gilt die übliche Wartezeit
     der Verbindung, danach kommt ein Fehler und damit die Rohsicherung. Ausnahme: eine fremde
     Datei im WAL-Modus ohne "-wal" öffnet oeffne_termin_lesend mit immutable=1, dann ohne
-    Sperre (siehe dort)."""
+    Sperre (siehe dort).
+
+    staende: Mit einer Liste wird die Sicherung in der Kopie vermerkt und deren Prüfsumme angehängt, wenn sie sich
+    bestimmen lässt (siehe _sicherung_in_kopie_vermerken)."""
     try:
         quelle = oeffne_termin_lesend(pfad)
     except sqlite3.Error:
@@ -270,7 +341,13 @@ def _momentaufnahme(pfad: Path) -> bytes | None:
         ziel = sqlite3.connect(":memory:")
         try:
             quelle.backup(ziel)
-            return ziel.serialize()
+            stand = None
+            if staende is not None and os.path.getsize(pfad) <= TERMIN_GROESSE_GRENZE:
+                stand = _sicherung_in_kopie_vermerken(ziel)
+            daten = ziel.serialize()
+            if stand:
+                staende.append(stand)
+            return daten
         finally:
             ziel.close()
     except (sqlite3.Error, MemoryError):
@@ -286,12 +363,19 @@ AUTO_SICHERUNG_MINDESTABSTAND_SEKUNDEN = 600
 # eigene Rotation. So verdrängt normales Starten und Beenden nie eine Kopie mit einem Gelöschten.
 AUTO_SICHERUNG_LOESCHEN_BEHALTEN = 5
 AUTO_SICHERUNG_LOESCHEN_ENDUNG = "_vor-Loeschen"
+# Der Stand eines Termins, bevor ihn „Sicherung wiederherstellen…“ überschreibt (28.12.2026): ebenfalls getrennt.
+AUTO_SICHERUNG_ERSETZT_BEHALTEN = 5
+AUTO_SICHERUNG_ERSETZT_ENDUNG = "_vor-Ueberschreiben"
+_ZEITSTEMPEL = "%Y-%m-%d_%H%M%S"
+
+
+_AUTO_SICHERUNG_NAME = "Auto-Sicherung"
 
 
 def auto_sicherung_ordner() -> Path:
     """Ordner der automatischen Kopien (Marco 10.11.2026): neben, nicht in „Termine“, damit
     weder die Terminübersicht noch die ZIP-Sicherung sie als Termine ansehen."""
-    return termine_ordner().parent / "Auto-Sicherung"
+    return termine_ordner().parent / _AUTO_SICHERUNG_NAME
 
 
 def auto_sicherung_erstellen(
@@ -347,23 +431,179 @@ def auto_sicherung_erstellen(
         return None
 
 
-def auto_sicherungen_zu_termin(termin_pfad: str, ordner: Path | None = None) -> list[tuple[Path, datetime.datetime]]:
+def _dateien_entfernen(kopie: Path) -> None:
+    """Entfernt eine Kopie samt Begleitdateien; Fehler stören nicht."""
+    for endung in ("", _JOURNAL_ENDUNG, *_WAL_ENDUNGEN):
+        with suppress(OSError):
+            os.remove(f"{kopie}{endung}")
+
+
+def _roh_kopieren(quelle: Path, ziel: Path) -> None:
+    """Kopiert die Datei samt „-journal“ und „-wal“ Byte für Byte und spielt offene Änderungen danach nur in der Kopie
+    ein. Gelingt das nicht, bleiben die Begleitdateien neben ihr liegen."""
+    for endung in ("", _JOURNAL_ENDUNG, "-wal"):
+        von = Path(f"{quelle}{endung}")
+        if endung and not von.exists():
+            continue
+        with open(von, "rb") as lesen, open(f"{ziel}{endung}", "xb") as schreiben:
+            shutil.copyfileobj(lesen, schreiben)
+            schreiben.flush()
+            os.fsync(schreiben.fileno())
+    with suppress(sqlite3.Error, OSError):
+        pruefe_journal_ohne_verweis(ziel)  # D-2
+        with closing(sqlite3.connect(str(ziel))) as conn:
+            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+
+
+def _stand_kopieren(quelle: Path, ziel: Path) -> None:
+    """Kopiert einen Termin samt noch nicht übernommener Änderungen nach `ziel`, das es noch nicht geben darf (FileExistsError).
+    Eine gerade gesperrte Datei wird nicht kopiert, dort könnten Änderungen fehlen. Nach einem Fehler bleibt nichts Halbes."""
+    open(ziel, "xb").close()
+    try:
+        try:
+            with closing(oeffne_termin_lesend(quelle)) as von:
+                von.execute("BEGIN")  # Lesesperre mit der üblichen Wartezeit, siehe _momentaufnahme
+                von.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+                with closing(sqlite3.connect(str(ziel))) as nach:
+                    von.backup(nach)
+        except sqlite3.Error as exc:
+            if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            _dateien_entfernen(ziel)
+            _roh_kopieren(quelle, ziel)  # beschädigt oder mit offenem Journal
+    except BaseException:
+        _dateien_entfernen(ziel)
+        raise
+
+
+def dateistand(pfad) -> tuple[tuple[int, int] | None, ...]:
+    """Größe und Änderungszeit, auch der Dateien mit noch nicht übernommenen Änderungen. Daran fällt eine Änderung auf."""
+    def stand(datei: str) -> tuple[int, int] | None:
+        try:
+            angaben = os.stat(datei)
+        except OSError:
+            return None
+        return angaben.st_size, angaben.st_mtime_ns
+
+    return tuple(stand(f"{pfad}{endung}") for endung in ("", _JOURNAL_ENDUNG, "-wal"))
+
+
+def _vor_ueberschreiben_aufheben(termin: Path, ordner: Path) -> Path:
+    """Hebt `termin` samt noch nicht übernommener Änderungen als Kopie in `ordner` auf. Anders als bei
+    auto_sicherung_erstellen ist ein Fehler hier einer: Ohne Kopie wird nichts überschrieben."""
+    ordner.mkdir(parents=True, exist_ok=True)
+    name, zeit = _sicherer_dateiname_teil(termin.stem), datetime.datetime.now()
+    while (ziel := ordner / f"{name}_{zeit.strftime(_ZEITSTEMPEL)}{AUTO_SICHERUNG_ERSETZT_ENDUNG}.sqlite").exists():
+        zeit += datetime.timedelta(seconds=1)
+    _stand_kopieren(termin, ziel)
+    try:
+        # An der Zeit erkennt _aufgehobene_aufraeumen, ob sie danach geändert wurde, am Bruchteil der Sekunde (Mikrosekunden) die
+        # wievielte sie ist: Auf Datum und Uhrzeit ist dafür kein Verlass, die Uhr kann falsch gehen.
+        nummer = min(1 + max((nr for nr, _d in _unveraenderte_aufgehobene(ordner, name) if _d != ziel), default=0), 999_999)
+        os.utime(ziel, ns=(int(zeit.timestamp()) * 10**9 + nummer * 1000,) * 2)
+    except BaseException:
+        _dateien_entfernen(ziel)
+        raise
+    return ziel
+
+
+def _unveraenderte_aufgehobene(ordner: Path, name: str) -> list[tuple[int, Path]]:
+    """Die Kopien vor dem Überschreiben, mit denen niemand weitergearbeitet hat, je mit ihrer laufenden Nummer; die zuletzt
+    angelegte zuerst."""
+    endung = f"{AUTO_SICHERUNG_ERSETZT_ENDUNG}.sqlite"
+    gefunden = []
+    for datei in ordner.glob(f"{glob.escape(name)}_????-??-??_??????{endung}"):
+        with suppress(OSError, ValueError, OverflowError):
+            angelegt = datetime.datetime.strptime(datei.name.removesuffix(endung)[len(name) + 1:], _ZEITSTEMPEL)
+            zeit = datei.stat().st_mtime_ns
+            if abs(zeit / 10**9 - angelegt.timestamp()) < 3:  # FAT-Sticks runden auf 2 Sekunden
+                gefunden.append((zeit % 10**9 // 1000, datei))
+    return sorted(gefunden, key=lambda e: (e[0], e[1].name), reverse=True)
+
+
+#: Reine Vermerke zum Stand im Web (web_beleg, db_web_basis). Die Berichte über das Geholte (web_bericht…) gehören nicht dazu: Darin
+#: steht, was das Holen ersetzt hat.
+_WEB_VERMERKE = {b"geholt_belege", b"veroeffentlichte_starter", b"web_basis", b"web_upload", b"web_eigen"}
+
+
+def _ohne_sicherungstag(wert):
+    """Spalte veranstaltung.ausdrucke ohne die letzte Datensicherung; Unlesbares unverändert."""
+    try:
+        daten = json.loads(wert[1])
+        rest = {k: w for k, w in daten.items() if k not in ("sicherung", checkliste.SICHERUNG_STAND)}
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return wert
+    return json.dumps(rest, sort_keys=True) if rest else None
+
+
+def _inhalt_abdruck(kopie: Path) -> str | None:
+    """Prüfsumme über den Inhalt der Datei: jede Tabelle, auch die Haken der Checkliste und Unbekanntes, nur nicht die Vermerke zum
+    Stand im Web und zur letzten Datensicherung. None, wenn sie nicht feststeht. Gelesen wird im Arbeitsspeicher, die Datei
+    bleibt unberührt."""
+    try:
+        if any(os.path.exists(f"{kopie}{e}") for e in (_JOURNAL_ENDUNG, "-wal")) or kopie.stat().st_size > TERMIN_GROESSE_GRENZE:
+            return None
+        daten = kopie.read_bytes()
+    except (OSError, MemoryError):
+        return None
+    summe = hashlib.sha256()
+    try:
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.text_factory = lambda b: ("Text", b)  # auch ungültige Zeichen; und nie gleich einem Binärwert
+            conn.deserialize(daten)
+            lesen_begrenzen(conn)
+            aufbau = [zeile[:3] for zeile in conn.execute(
+                "SELECT type, CAST(name AS BLOB), sql, CAST(tbl_name AS BLOB) FROM sqlite_master ORDER BY type, name")
+                if zeile[3] not in _WEB_VERMERKE]
+            summe.update(repr(aufbau).encode())
+            for art, name, _sql in aufbau:
+                if art[1] == b"table":
+                    abfrage = conn.execute('SELECT * FROM "' + name.decode().replace('"', '""') + '"')
+                    zeilen = abfrage.fetchall()
+                    if name == b"veranstaltung":
+                        spalten = [s[0] for s in abfrage.description]
+                        zeilen = [tuple(_ohne_sicherungstag(w) if s == "ausdrucke" else w for s, w in zip(spalten, z)) for z in zeilen]
+                    summe.update(repr((name, sorted(map(repr, zeilen)))).encode())
+        return summe.hexdigest()
+    except (sqlite3.Error, MemoryError, ValueError, OverflowError):
+        return "Bytes " + hashlib.sha256(daten).hexdigest()
+
+
+def _aufgehobene_aufraeumen(kopie: Path, neue: Collection[Path]) -> None:
+    """Behält je Termin die zuletzt angelegten Kopien vor dem Überschreiben. Von inhaltlich gleichen bleibt nur die jüngste, damit
+    wiederholtes Zurückholen den eigenen Stand nicht verdrängt. Die gerade angelegten bleiben immer, ebenso eine danach
+    geänderte: Mit ihr hat jemand weitergearbeitet."""
+    name = kopie.name.removesuffix(f"{AUTO_SICHERUNG_ERSETZT_ENDUNG}.sqlite")[:-len("_JJJJ-MM-TT_HHMMSS")]
+    behalten, inhalte = 0, set()
+    with suppress(OSError):
+        for _nummer, datei in _unveraenderte_aufgehobene(kopie.parent, name):
+            inhalt = _inhalt_abdruck(datei)
+            if datei not in neue and (behalten >= AUTO_SICHERUNG_ERSETZT_BEHALTEN or inhalt is not None and inhalt in inhalte):
+                _dateien_entfernen(datei)
+                continue
+            behalten += 1
+            inhalte.add(inhalt)
+
+
+def auto_sicherungen_zu_termin(termin_pfad: str, ordner: Path | None = None,
+                               auch_ersetzte: bool = False) -> list[tuple[Path, datetime.datetime]]:
     """Die automatischen Kopien eines Termins (Marco 12.11.2026, Teilnehmer aus der Sicherung
     zurückholen), normale und „vor dem Löschen“ gemischt: (Pfad, Zeitpunkt aus dem Dateinamen),
     neueste zuerst. Leer, wenn der Ordner fehlt oder nichts passt. Welche Art eine Kopie ist,
-    sagt `ist_loeschen_kopie`."""
+    sagt `ist_loeschen_kopie`. `auch_ersetzte`: dazu die vor dem Überschreiben aufgehobenen Stände."""
     name = _sicherer_dateiname_teil(Path(termin_pfad).stem)
     try:
         ordner = ordner or auto_sicherung_ordner()
-        dateien = list(ordner.glob(f"{glob.escape(name)}_????-??-??_??????.sqlite"))
-        dateien += ordner.glob(f"{glob.escape(name)}_????-??-??_??????{AUTO_SICHERUNG_LOESCHEN_ENDUNG}.sqlite")
+        endungen = ["", AUTO_SICHERUNG_LOESCHEN_ENDUNG, *([AUTO_SICHERUNG_ERSETZT_ENDUNG] if auch_ersetzte else [])]
+        dateien = [d for e in endungen for d in ordner.glob(f"{glob.escape(name)}_????-??-??_??????{e}.sqlite")]
     except OSError:
         return []
     ergebnis = []
     for datei in dateien:
         try:
             zeit = datetime.datetime.strptime(
-                datei.stem[len(name) + 1:].removesuffix(AUTO_SICHERUNG_LOESCHEN_ENDUNG), "%Y-%m-%d_%H%M%S")
+                datei.stem[len(name) + 1:].removesuffix(AUTO_SICHERUNG_LOESCHEN_ENDUNG)
+                .removesuffix(AUTO_SICHERUNG_ERSETZT_ENDUNG), _ZEITSTEMPEL)
         except ValueError:
             continue
         ergebnis.append((datei, zeit))
@@ -386,13 +626,25 @@ def kopie_abweichung(quelle, conn) -> str | None:
     if verein_kopie.casefold() == verein_termin.casefold() and datum_kopie == datum_termin:
         return None
     return (f"Verein oder Datum dieser Kopie weichen vom geöffneten Termin ab "
-            f"(Kopie: „{kurzer_text(verein_kopie, 40)}“, {kurzer_text(datum_kopie, 40)}). Vermutlich gehört sie zu einer "
-            "anderen Datei mit gleichem Namen.")
+            f"(Kopie: „{kurzer_text(verein_kopie, 40)}“, {kurzer_text(datum_anzeige(datum_kopie), 40)}). "
+            "Vermutlich gehört sie zu einer anderen Datei mit gleichem Namen.")
 
 
 def ist_loeschen_kopie(pfad) -> bool:
     """True für eine Kopie, die vor dem Löschen von Teilnehmern angelegt wurde."""
     return Path(pfad).stem.endswith(AUTO_SICHERUNG_LOESCHEN_ENDUNG)
+
+
+def ist_ersetzt_kopie(pfad) -> bool:
+    """True für den Stand, den „Sicherung wiederherstellen…“ vor dem Überschreiben aufgehoben hat."""
+    return Path(pfad).stem.endswith(AUTO_SICHERUNG_ERSETZT_ENDUNG)
+
+
+def kopie_art_text(pfad) -> str:
+    """Zusatz für die Kopienlisten der Fenster: wann die Kopie entstand, "" bei einer normalen."""
+    if ist_loeschen_kopie(pfad):
+        return " (vor dem Löschen)"
+    return " (vor dem Überschreiben)" if ist_ersetzt_kopie(pfad) else ""
 
 
 def _sicherer_dateiname_teil(text: str) -> str:
@@ -402,6 +654,7 @@ def _sicherer_dateiname_teil(text: str) -> str:
 def sicherung_erstellen(
     ziel_pfad: str, passwort: str | None = None, nur_dateien: list[str] | None = None, ordner: Path | None = None,
     zusaetzliche: list[str] | None = None, roh_gesichert: list[str] | None = None,
+    gesichert: dict[str, str] | None = None,
 ) -> int:
     """Erstellt ein ZIP-Backup der Termin-Dateien aus `ordner` (Standard: termine_ordner()).
 
@@ -413,6 +666,8 @@ def sicherung_erstellen(
     passwort: falls angegeben (nicht leer), wird das ZIP AES-256-verschlüsselt.
     roh_gesichert: optionale Liste, in die die Namen (im ZIP) der Dateien geschrieben
     werden, die sich nicht als Termin lesen ließen und deshalb roh gesichert wurden.
+    gesichert: optionales Verzeichnis, in das nach dem Erfolg je enthaltenem Termin Pfad -> Prüfsumme der
+    gesicherten Daten (termin_stand) kommt; roh gesicherte Dateien fehlen darin.
     Gibt die Anzahl der gesicherten Termin-Dateien zurück.
     Wirft ValueError, falls es nichts zu sichern gibt.
 
@@ -449,12 +704,16 @@ def sicherung_erstellen(
     tmp_fd, tmp_pfad_str = tempfile.mkstemp(dir=ziel.parent, prefix=f".{ziel.name}.", suffix=".tmp")
     os.close(tmp_fd)
     roh: list[str] = []
+    enthalten: dict[str, str] = {}
 
     def eintraege_schreiben(zf) -> None:
         for datei, name in eintraege:
-            daten = _momentaufnahme(datei)
+            staende: list[str] = []
+            daten = _momentaufnahme(datei, staende)
             if daten is not None:
                 zf.writestr(name, daten)
+                if staende:
+                    enthalten[str(datei)] = staende[0]
                 continue
             zf.write(datei, arcname=name)
             journal = Path(f"{datei}{_JOURNAL_ENDUNG}")
@@ -481,6 +740,8 @@ def sicherung_erstellen(
         raise
     if roh_gesichert is not None:
         roh_gesichert.extend(roh)
+    if gesichert is not None:
+        gesichert.update(enthalten)
     return len(eintraege)
 
 
@@ -576,6 +837,239 @@ def sicherung_inhalt(zip_pfad: str, passwort: str | None = None) -> list[str]:
     return sorted(namen)
 
 
+@dataclass(frozen=True)
+class Fassung:
+    """Eine von mehreren Fassungen eines Termins, für die Rückfrage beim Wiederherstellen und die Terminliste
+    (UX-Test 12/2026, B19 und B20). None heißt: nicht feststellbar."""
+    #: Datei im Ordner: zuletzt geändert oder nur geöffnet, denn auch das Öffnen schreibt. Im ZIP: gesichert am.
+    zeit: datetime.datetime | None = None
+    lesbar: bool = False
+    verein: str = ""
+    datum: str = ""
+    teilnehmer: int | None = None
+    bewertet: int | None = None
+    #: Prüfsumme der Daten (termin_stand)
+    summe: str | None = None
+    #: Tag der letzten vermerkten Sicherung und ob die Daten seitdem unverändert sind
+    gesichert: datetime.date | None = None
+    unveraendert: bool = False
+    #: Prüfsumme der Daten bei dieser vermerkten Sicherung
+    vermerk: str | None = None
+    startnummern: int | None = None
+    bezahlt: int | None = None
+    #: Inhalt für was_wegfaellt; None, wenn nicht vollständig lesbar
+    inhalt: _Inhalt | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class _Inhalt:
+    veranstaltung: dict
+    teilnehmer: list[dict]
+    #: Teilnehmer-id -> Ergebnis
+    ergebnisse: dict
+    #: je Richter Name und Einträge, ohne Kennnummern
+    zeitplan: list
+
+
+def _inhalt_lesen(conn: sqlite3.Connection) -> _Inhalt:
+    def zeilen(tabelle: str, sortiert: str = "id") -> list[dict]:
+        return [dict(z) for z in conn.execute(f"SELECT * FROM {tabelle} ORDER BY {sortiert}").fetchall()]
+
+    tabellen = {z[0] for z in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+    mit_zeitplan = {"zeitplan_eintrag", "zeitplan_richter"} <= tabellen  # ältere Dateien haben ihn noch nicht
+    eintraege = zeilen("zeitplan_eintrag", "reihenfolge, id") if mit_zeitplan else []
+    return _Inhalt(
+        next(iter(zeilen("veranstaltung")), {}), zeilen("teilnehmer"),
+        {z["teilnehmer_id"]: z for z in zeilen("ergebnisse", "teilnehmer_id")},
+        [(r["name"], [{k: v for k, v in e.items() if k not in ("id", "richter_id", "reihenfolge") and v}
+                      for e in eintraege if e["richter_id"] == r["id"]])
+         for r in (zeilen("zeitplan_richter", "reihenfolge, id") if mit_zeitplan else [])])
+
+
+#: Ja/Nein-Spalten: 0 heißt dort „nichts eingetragen“, bei Punkten dagegen „0 Punkte“.
+_JA_NEIN_SPALTEN = {"bezahlt", "keine_teilnahme", "disqualifiziert", "abbruch", "stechen_sieger"}
+#: Ändern sich schon durch das Sichern selbst und zählen deshalb nicht zum Stand (termin_stand).
+_VERMERK_SPALTEN = {"checkliste", "ausdrucke"}
+WEG_NUR_HAKEN = "Haken der Checkliste"
+
+
+def _nur_hier(hier: dict, dort: dict, ohne: set[str] | frozenset[str] = frozenset()) -> set[str]:
+    """Spalten, deren Wert aus `hier` in `dort` fehlt oder anders lautet."""
+    return {spalte for spalte, wert in hier.items()
+            if spalte not in ohne and wert not in (None, "") and not (spalte in _JA_NEIN_SPALTEN and not wert)
+            and dort.get(spalte) != wert}
+
+
+def _paare(hier: list[dict], dort: list[dict]) -> list[tuple[dict, dict | None]]:
+    """Ordnet die Starts beider Stände einander zu, zuerst wie db_stamm.starts_zuordnen. Hier wird nur gezählt und nichts
+    geschrieben; danach gelten deshalb auch gleiche Angaben ohne eindeutige Zuordnung und (nach einem berichtigten
+    Tippfehler) die Kennnummer, wenn höchstens eine Angabe zum Team abweicht. Der Unterschied wird dann genannt."""
+    def text(t: dict, *spalten: str) -> tuple:
+        return tuple(str(t.get(s) or "").strip().casefold() for s in spalten)
+
+    start = ("nachname", "vorname", "rufname_hund", "art", "stufe", "disziplin")
+    uebrig = list(dort)
+    paare: dict[int, dict] = {}
+    sicher = starts_zuordnen(hier, dort)
+    for passt in (lambda a, b: a.get("id") in sicher and sicher[a["id"]] == b.get("id"),
+                  lambda a, b: text(a, *start) == text(b, *start) and a.get("id") == b.get("id"),
+                  lambda a, b: text(a, *start) == text(b, *start),
+                  lambda a, b: (a.get("id") == b.get("id") and text(a, *start[3:]) == text(b, *start[3:])
+                                and sum(text(a, s) == text(b, s) for s in start[:3]) >= 2)):
+        for nr, a in enumerate(hier):
+            if nr not in paare and (b := next((b for b in uebrig if passt(a, b)), None)) is not None:
+                paare[nr] = b
+                uebrig.remove(b)
+    return [(a, paare.get(nr)) for nr, a in enumerate(hier)]
+
+
+def was_wegfaellt(vorhanden: Fassung, sicherung: Fassung) -> list[str] | None:
+    """Was nur im vorhandenen Termin steht und beim Überschreiben wegfiele, in Worten; leer: nichts, None: nicht
+    feststellbar."""
+    a, b = vorhanden.inhalt, sicherung.inhalt
+    if a is None or b is None:
+        return [] if vorhanden.summe is not None and vorhanden.summe == sicherung.summe else None
+
+    def zahl(n: int, eins: str, mehrere: str) -> list[str]:
+        return [f"{n} {eins if n == 1 else mehrere}"] if n else []
+
+    ohne = {"id", "teilnehmer_id", "startnummer", "bezahlt"}
+    fehlend = mit_ergebnis = ergebnisse = nummern = bezahlt = andere = 0
+    for hier, dort in _paare(a.teilnehmer, b.teilnehmer):
+        ergebnis = a.ergebnisse.get(hier.get("id"), {})
+        neu = b.ergebnisse.get(dort.get("id"), {}) if dort is not None else {}
+        geaendert = bool(_nur_hier(ergebnis, neu, ohne))
+        if dort is None:
+            fehlend += 1
+            mit_ergebnis += geaendert
+            continue
+        weg = _nur_hier(hier, dort)
+        ergebnisse += geaendert
+        nummern += "startnummer" in weg
+        bezahlt += "bezahlt" in weg
+        andere += bool(weg - ohne)
+    termin = _nur_hier(a.veranstaltung, b.veranstaltung)
+    haken = termin & _VERMERK_SPALTEN
+    termin -= haken
+    abrechnung = {s for s in termin if s.startswith("lr_")}
+    zeitplan = {s for s in termin if s.startswith("zeitplan_")}
+    return [
+        *([f"{fehlend} Teilnehmer" + (f" (davon {mit_ergebnis} mit Ergebnis)" if mit_ergebnis else "")] if fehlend else []),
+        *zahl(ergebnisse, "Ergebnis", "Ergebnisse"),
+        *zahl(nummern, "Startnummer", "Startnummern"),
+        *zahl(bezahlt, "bezahlte Gebühr", "bezahlte Gebühren"),
+        *([f"andere Angaben zu {andere} Teilnehmer{'n' if andere > 1 else ''}"] if andere else []),
+        *(["der Zeitplan"] if zeitplan or a.zeitplan and a.zeitplan != b.zeitplan else []),
+        *(["Eingaben der Richterabrechnung"] if abrechnung else []),
+        *(["eigene Punkte der Checkliste"] if "checkliste_eigene" in termin else []),
+        *(["Termindaten"] if termin - abrechnung - zeitplan - {"checkliste_eigene"} else []),
+        *([WEG_NUR_HAKEN] if haken else []),
+    ]
+
+
+def _fassung_lesen(conn: sqlite3.Connection, zeit: datetime.datetime | None) -> Fassung:
+    """`conn` ist schon geprüft und begrenzt. Ältere Dateien (hier ohne Migration gelesen) können an einzelnen
+    Angaben scheitern; dann fehlt nur diese."""
+    def versuchen(lesen):
+        try:
+            return lesen()
+        except Exception:  # noqa: BLE001 - eine fehlende Angabe verhindert die Rückfrage nicht
+            return None
+
+    verein, datum = _verein_datum(conn)
+    veranstaltung = versuchen(lambda: get_veranstaltung(conn))
+    dabei = versuchen(lambda: list_teilnehmer(conn, nur_teilnehmende=True))
+    starts = None if dabei is None else len(dabei)
+    offen = versuchen(lambda: len(berechne_auswertung(conn)[1]))
+    summe = versuchen(lambda: termin_stand(conn))
+    vermerk = versuchen(lambda: checkliste.sicherung_stand(veranstaltung))
+    return Fassung(
+        zeit=zeit, lesbar=True, verein=verein, datum=datum,
+        teilnehmer=starts if starts is not None
+        else versuchen(lambda: int(conn.execute("SELECT COUNT(*) FROM teilnehmer").fetchone()[0])),
+        bewertet=None if starts is None or offen is None else starts - offen,
+        summe=summe, gesichert=versuchen(lambda: checkliste.ausdrucke_lesen(veranstaltung).get("sicherung")),
+        unveraendert=summe is not None and summe == vermerk, vermerk=vermerk,
+        startnummern=versuchen(lambda: sum(t["startnummer"] is not None for t in dabei)),
+        bezahlt=versuchen(lambda: sum(bool(t["bezahlt"]) for t in dabei)),
+        inhalt=versuchen(lambda: _inhalt_lesen(conn)),
+    )
+
+
+def fassung_im_ordner(pfad) -> Fassung:
+    """Angaben zu einer Termin-Datei, nur lesend und mit den Prüfungen der Terminübersicht. Wirft nie."""
+    zeit = None
+    with suppress(OSError, ValueError, OverflowError):
+        zeit = datetime.datetime.fromtimestamp(os.path.getmtime(pfad))
+    try:
+        with closing(termin_lesend_pruefen(pfad, ohne_fremdobjekte=True)) as conn:
+            return _fassung_lesen(conn, zeit)
+    except Exception:  # noqa: BLE001 - beschädigt, gesperrt, zu groß: dann ohne Angaben
+        return Fassung(zeit=zeit)
+
+
+def fassung_in_sicherung(zip_pfad: str, name: str, passwort: str | None = None) -> Fassung:
+    """Angaben zu einem Termin in der Sicherung. Er wird nur im Arbeitsspeicher geöffnet (keine Temp-Datei mit
+    Personendaten), mit denselben Grenzen und Prüfungen wie beim Wiederherstellen und Lesen. Wirft nie."""
+    zeit = None
+    try:
+        with _zip_oeffnen(zip_pfad, passwort) as zf:
+            info = zf.getinfo(name)
+            with suppress(ValueError, TypeError):
+                if info.date_time[0] > 1980:  # 1980 heißt: im ZIP steht keine Zeit
+                    zeit = datetime.datetime(*info.date_time)
+            # Mit Rücksprung-Datei ist der Stand ohne sie womöglich widersprüchlich.
+            if info.file_size > TERMIN_GROESSE_GRENZE or f"{name}{_JOURNAL_ENDUNG}" in zf.namelist():
+                return Fassung(zeit=zeit)
+            daten = _lesen_begrenzt(zf, name)
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.deserialize(daten)
+            conn.execute("PRAGMA query_only = ON")
+            lesen_begrenzen(conn)
+            pruefe_termin_aufbau(conn)
+            pruefe_ohne_fremdobjekte(conn)
+            return _fassung_lesen(conn, zeit)
+    except Exception:  # noqa: BLE001 - die Rückfrage kommt trotzdem, das Wiederherstellen prüft selbst
+        return Fassung(zeit=zeit)
+
+
+#: Vorher gab es das Programm nicht: Eine frühere Zeitangabe stammt von einer falsch gestellten Uhr.
+_ERSTE_VERSION = datetime.date(2026, 9, 1)
+
+
+def _unklar(grund: str) -> str:
+    return (f"Unklar, welche Fassung neuer ist: {grund} Im Zweifel „Als Kopie importieren“, dann bleiben beide "
+            "erhalten.")
+
+
+def fassungen_vergleich(vorhanden: Fassung, sicherung: Fassung, jetzt: datetime.datetime | None = None) -> str:
+    """Satz dazu, welche Fassung neuer ist. Belegt ist nur, was sich aus den Daten selbst ergibt (gleiche Prüfsumme).
+    Zeitangaben sagen lediglich, wann gesichert oder zuletzt geschrieben wurde, womöglich auf verschiedenen
+    Rechnern: Eine spätere Sicherung kann ältere, zurückgeholte Daten enthalten. Daraus folgt höchstens
+    „vermutlich“, und wo sie sich widersprechen, „unklar“."""
+    if vorhanden.summe is not None and vorhanden.summe == sicherung.summe:
+        return "Beide haben denselben Stand."
+    if None not in (vorhanden.summe, sicherung.summe) and vorhanden.vermerk == sicherung.summe:
+        return "Achtung: Der vorhandene Termin wurde nach dieser Sicherung noch geändert."
+    if not vorhanden.lesbar or not sicherung.lesbar or vorhanden.zeit is None or sicherung.zeit is None:
+        return "Stand unbekannt: Welche Fassung neuer ist, lässt sich nicht feststellen."
+    tag, gesichert = sicherung.zeit.date(), vorhanden.gesichert
+    spaetestens = (jetzt or datetime.datetime.now()).date() + datetime.timedelta(days=1)
+    if not all(_ERSTE_VERSION <= t <= spaetestens for t in (tag, vorhanden.zeit.date(), gesichert or tag)):
+        return _unklar("Eine Zeitangabe kann nicht stimmen, vermutlich ging die Uhr eines Rechners falsch.")
+    if gesichert is not None and gesichert > tag and (vorhanden.unveraendert or vorhanden.zeit <= sicherung.zeit):
+        return _unklar(f"Der vorhandene Termin wurde später noch einmal gesichert ({gesichert:%d.%m.%Y}), kann aber "
+                       "auch ein älterer, zurückgeholter Stand sein.")
+    if gesichert == tag and (vorhanden.unveraendert or vorhanden.zeit > sicherung.zeit):
+        return _unklar("Der vorhandene Termin wurde am selben Tag mit einem anderen Stand gesichert.")
+    if vorhanden.unveraendert and gesichert is not None or vorhanden.zeit <= sicherung.zeit:
+        return ("Die Sicherung ist vermutlich neuer. Den Zeitangaben nach entstand sie nach der letzten Änderung des "
+                "vorhandenen Termins.")
+    return ("Achtung: Die Sicherung ist vermutlich älter. Den Zeitangaben nach wurde der vorhandene Termin danach "
+            "noch geöffnet oder geändert.")
+
+
 def _beiseitelegen(pfad: Path) -> str:
     """Benennt `pfad` in eine versteckte Datei im selben Ordner um und gibt deren Pfad zurück."""
     fd, beiseite = tempfile.mkstemp(dir=pfad.parent, prefix=f".{pfad.name}.", suffix=".alt")
@@ -592,8 +1086,8 @@ def _beiseitelegen(pfad: Path) -> str:
 def _termin_ersetzen(ordner: Path, ziel: str, tmp_termin: str, tmp_journal: str | None) -> None:
     """Ersetzt `ordner/ziel` samt Rücksprung-Datei als Einheit (Marco 19.10.2026).
 
-    Eine alte „<ziel>-journal“ wird immer entfernt - SQLite würde sie sonst beim nächsten
-    Öffnen auf die neue Datei zurückspielen; mit `tmp_journal` kommt die aus dem ZIP an ihre
+    Eine alte „<ziel>-journal“ (bei einer fremden Datei im WAL-Modus auch „-wal“ und „-shm“) wird immer entfernt -
+    SQLite würde sie sonst beim nächsten Öffnen auf die neue Datei zurückspielen; mit `tmp_journal` kommt die aus dem ZIP an ihre
     Stelle. Die alten Dateien werden zuerst beiseitegelegt. Scheitert ein Schritt, kommen sie
     zurück und eine schon ersetzte neue Termin-Datei wird wieder entfernt: dann bleibt der
     bisherige Stand vollständig erhalten."""
@@ -602,8 +1096,9 @@ def _termin_ersetzen(ordner: Path, ziel: str, tmp_termin: str, tmp_journal: str 
     beiseite: list[tuple[str, Path]] = []
     termin_ersetzt = False
     try:
-        if journal.exists():
-            beiseite.append((_beiseitelegen(journal), journal))
+        for begleitend in (journal, *(ordner / f"{ziel}{endung}" for endung in _WAL_ENDUNGEN)):
+            if begleitend.exists():
+                beiseite.append((_beiseitelegen(begleitend), begleitend))
         # Ohne Journal ersetzt os.replace() die Termin-Datei atomar; mit Journal sind es zwei
         # Schritte, deshalb muss die alte Termin-Datei für den Rückweg erhalten bleiben.
         if tmp_journal is not None and termin.exists():
@@ -627,8 +1122,126 @@ def _termin_ersetzen(ordner: Path, ziel: str, tmp_termin: str, tmp_journal: str 
             os.remove(alt)
 
 
+@dataclass(frozen=True)
+class UnterbrochenesErsetzen:
+    """Ein Termin, der seit einem abgebrochenen Wiederherstellen fehlt oder nicht mehr lesbar ist."""
+
+    name: str
+    #: sein letzter Stand, vor dem Überschreiben aufgehoben
+    kopie: Path
+
+
+@contextmanager
+def _wiederherstellen_sperre(ordner: Path, allein: bool = False) -> Iterator[bool]:
+    """Zeigt anderen Programmfenstern, dass in `ordner` gerade Termine ersetzt werden. `allein`: liefert True, wenn das nirgends
+    geschieht, und hält neue so lange auf. Eine Dateisperre von SQLite, weil sie nach einem Absturz von selbst endet; die leere
+    Datei dazu liegt bei den temporären Dateien, nicht im Termine-Ordner. Ohne Sperre geht das Wiederherstellen trotzdem."""
+    kennung = hashlib.sha256(os.path.normcase(os.path.realpath(ordner)).encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    datei = Path(tempfile.gettempdir()) / f"shs-wiederherstellen-{kennung}.sperre"
+    conn = None
+    try:
+        conn = sqlite3.connect(str(datei), timeout=0 if allein else 5, isolation_level=None)
+        conn.execute("BEGIN EXCLUSIVE" if allein else "BEGIN")
+        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        frei = True
+    except (sqlite3.Error, OSError):
+        frei = False
+    try:
+        yield frei
+    finally:
+        letzter = False
+        if conn is not None:
+            with suppress(sqlite3.Error):
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                conn.execute("PRAGMA busy_timeout = 0")
+                conn.execute("BEGIN EXCLUSIVE")
+                letzter = True
+            conn.close()
+        if letzter:  # sonst nähme es einem anderen Fenster die Sperre weg (Linux)
+            with suppress(OSError):
+                os.remove(datei)
+
+
+_VERSTECKTER_REST = re.compile(r"\.(?P<name>.+\.sqlite)(?:-journal|-wal|-shm)?\.[^.]+\.(?P<art>alt|tmp)", re.IGNORECASE)
+
+
+def _versteckte_reste(ordner: Path) -> list[tuple[str, str, Path]]:
+    """Was ein abgebrochenes _termin_ersetzen liegen lässt: (Name des Termins, „alt“ oder „tmp“, Datei)."""
+    return [(treffer["name"], treffer["art"].lower(), datei) for datei in ordner.glob(".*")
+            if (treffer := _VERSTECKTER_REST.fullmatch(datei.name))]
+
+
+def _letzter_aufgehobener(ordner: Path, name: str) -> Path | None:
+    """Die zuletzt vor dem Überschreiben angelegte Kopie des Termins `name`. Hat jemand mit einer jüngeren weitergearbeitet, diese."""
+    auto = ordner.parent / _AUTO_SICHERUNG_NAME
+    unveraendert = [d for _nr, d in _unveraenderte_aufgehobene(auto, _sicherer_dateiname_teil(Path(name).stem))]
+    bearbeitet = [d for d, _zeit in auto_sicherungen_zu_termin(name, auto, auch_ersetzte=True)
+                  if ist_ersetzt_kopie(d) and d not in unveraendert]
+    if bearbeitet and (not unveraendert or bearbeitet[0].name > unveraendert[0].name):
+        return bearbeitet[0]
+    return unveraendert[0] if unveraendert else None
+
+
+def unterbrochene_ersetzungen(ordner: Path, unlesbar: Collection[str] = ()) -> list[UnterbrochenesErsetzen]:
+    """Termine, die ein abgebrochenes Wiederherstellen (Absturz, Stromausfall) beschädigt hat und deren bisheriger Stand als Kopie
+    bereitliegt. Dafür muss der Termin fehlen oder in `unlesbar` stehen (Dateinamen aus liste_termine) und ein beiseitegelegter
+    Rest von ihm da sein; ohne ihn ist er mit Absicht weg. Liest nur. Ersetzt gerade ein anderes Programmfenster, leer."""
+    ordner = Path(ordner)
+    gefunden: dict[str, UnterbrochenesErsetzen] = {}
+    with suppress(OSError):
+        namen = {os.path.normcase(name): name for name, art, datei in _versteckte_reste(ordner)
+                 if art == "alt" and datei.stat().st_size}  # leer: noch nichts beiseitegelegt
+        kaputt = {os.path.normcase(n) for n in unlesbar}
+        namen = {k: n for k, n in namen.items() if k in kaputt or not (ordner / n).exists()}
+        if not namen:
+            return []
+        with _wiederherstellen_sperre(ordner, allein=True) as frei:
+            if not frei:
+                return []
+            for schluessel, name in namen.items():
+                da = (ordner / name).exists()
+                kopie = _letzter_aufgehobener(ordner, name)
+                # Statt eines nicht lesbaren Termins hilft nur eine lesbare Kopie.
+                if kopie is not None and (not da or schluessel in kaputt and fassung_im_ordner(kopie).lesbar):
+                    gefunden[schluessel] = UnterbrochenesErsetzen(name, kopie)
+    return [gefunden[k] for k in sorted(gefunden)]
+
+
+def kopie_als_termin(ordner: Path, eintrag: UnterbrochenesErsetzen) -> str:
+    """Legt eine Abschrift der Kopie in den Termine-Ordner, unter dem Namen des Termins oder, wenn er belegt ist, unter einem freien
+    („A (2).sqlite“). Überschreibt nie etwas; die Kopie selbst bleibt. Liefert den Dateinamen."""
+    ordner = Path(ordner)
+    vergeben: set[str] = set()
+    # Neben einem freien Namen kann noch ein Journal oder WAL liegen; SQLite spielte es in die neue Datei ein.
+    while any(os.path.exists(f"{ordner / (name := eindeutigen_dateinamen_finden(ordner, eintrag.name, vergeben))}{e}")
+              for e in (_JOURNAL_ENDUNG, *_WAL_ENDUNGEN)):
+        vergeben.add(name)
+    _stand_kopieren(eintrag.kopie, ordner / name)
+    return name
+
+
+def reste_entfernen(termin, entfernen: Callable[[str], object] = os.remove) -> bool:
+    """Nach dem Löschen eines Termins: entfernt, was ein abgebrochenes Wiederherstellen von genau diesem Termin versteckt liegen
+    ließ, und sein liegengebliebenes Journal oder WAL. Ersetzt gerade ein anderes Programmfenster, bleibt alles (False)."""
+    termin = Path(termin)
+    with _wiederherstellen_sperre(termin.parent, allein=True) as frei:
+        if not frei:
+            return False
+        with suppress(OSError):
+            dateien = [datei for name, _art, datei in _versteckte_reste(termin.parent)
+                       if os.path.normcase(name) == os.path.normcase(termin.name)]
+            if not termin.exists():
+                dateien += [d for e in (_JOURNAL_ENDUNG, *_WAL_ENDUNGEN) if (d := Path(f"{termin}{e}")).exists()]
+            for datei in dateien:
+                with suppress(OSError):
+                    entfernen(str(datei))
+    return True
+
+
 def sicherung_wiederherstellen(
-    zip_pfad: str, entscheidungen: dict[str, str], passwort: str | None = None, ordner: Path | None = None
+    zip_pfad: str, entscheidungen: dict[str, str], passwort: str | None = None, ordner: Path | None = None,
+    vor_dem_ersetzen: Callable[[], object] = lambda: None, aufgehoben: dict[str, str] | None = None,
 ) -> list[str]:
     """Entpackt ausgewählte Termin-Dateien aus einem Sicherungs-ZIP in `ordner`
     (Standard: termine_ordner()).
@@ -662,11 +1275,19 @@ def sicherung_wiederherstellen(
     hier auf, bevor irgendein vorhandener Termin ersetzt ist. Erst danach folgen die
     os.replace()-Aufrufe. Scheitert einer davon (z. B. weil die Datei unter Windows
     gesperrt ist), nennt TeilweiseWiederhergestelltError die schon ersetzten Termine.
+    `vor_dem_ersetzen` läuft dazwischen einmal: Wirft es, ist nichts geändert.
+
+    Vor dem Überschreiben (28.12.2026) wird jeder vorhandene Termin samt noch nicht übernommener Änderungen als Kopie im
+    Ordner „Auto-Sicherung“ neben `ordner` aufgehoben, immer vor `vor_dem_ersetzen`, damit eine Änderung dazwischen
+    auffällt. Gelingt eine Kopie nicht, wird nichts ersetzt (AufhebenFehlgeschlagenError). `aufgehoben` nennt danach je
+    ersetztem Termin den Pfad seiner Kopie, auch nach einem Teilfehler; Kopien nicht ersetzter Termine werden wieder
+    entfernt.
 
     Wirft PasswortFalschError bei fehlendem oder falschem Passwort; ValueError bei einem
     ungültigen ZIP, überschrittenen Obergrenzen (S-8) oder einem unsicheren bzw.
     doppelten Zieldateinamen;
-    TeilweiseWiederhergestelltError, wenn nach dem ersten Ersetzen ein Fehler auftritt.
+    TeilweiseWiederhergestelltError, wenn nach dem ersten Ersetzen ein Fehler auftritt;
+    NichtsErsetztError, wenn der erste Termin nicht zu ersetzen ist und nachweislich alles beim Alten blieb.
     Andere Fehler (z. B. OSError) vor dem ersten Ersetzen werden unverändert
     weitergereicht - dann ist nichts geändert.
     """
@@ -687,6 +1308,11 @@ def sicherung_wiederherstellen(
     # (Zieldateiname, temporäre Termin-Datei, temporäre Rücksprung-Datei oder None)
     vorbereitet: list[tuple[str, str, str | None]] = []
     temporaere: list[str] = []
+    kopien: dict[str, Path] = {}
+    staende: dict[str, tuple] = {}
+    geschrieben: list[str] = []
+    sperre = ExitStack()
+    sperre.enter_context(_wiederherstellen_sperre(Path(ordner)))
     try:
         with _zip_oeffnen(zip_pfad, passwort) as zf:
             vorhandene_eintraege = set(zf.namelist())
@@ -716,19 +1342,39 @@ def sicherung_wiederherstellen(
                         raise ValueError(f"Die Sicherung ist nicht verwendbar ({quelle}): {JOURNAL_VERWEIS_TEXT}")
                 vorbereitet.append((ziel, tmp_termin, tmp_journal))
 
-        geschrieben: list[str] = []
+        for ziel, _termin, _journal in vorbereitet:
+            if (ordner / ziel).exists():
+                try:
+                    kopien[ziel] = _vor_ueberschreiben_aufheben(ordner / ziel, Path(ordner).parent / _AUTO_SICHERUNG_NAME)
+                except (OSError, sqlite3.Error) as exc:
+                    raise AufhebenFehlgeschlagenError(ziel, exc) from exc
+        staende = {ziel: dateistand(ordner / ziel) for ziel in kopien}
+        vor_dem_ersetzen()
+        vorher = {ziel: dateistand(ordner / ziel) for ziel, _termin, _journal in vorbereitet}
         for ziel, tmp_termin, tmp_journal in vorbereitet:
             try:
                 _termin_ersetzen(ordner, ziel, tmp_termin, tmp_journal)
             except Exception as exc:
                 if geschrieben:
                     raise TeilweiseWiederhergestelltError(geschrieben, exc) from exc
+                if isinstance(exc, PermissionError) and all(dateistand(ordner / z) == stand for z, stand in vorher.items()):
+                    raise NichtsErsetztError(ziel, exc) from exc
                 raise
             geschrieben.append(ziel)
     finally:
         # Nach Erfolg sind alle temporären Dateien umbenannt; nach einem Fehler werden
         # die übrigen hier entfernt.
         for tmp_pfad_str in temporaere:
-            with suppress(FileNotFoundError):
+            # OSError: Hält z. B. ein Virenscanner sie fest, darf das den eigentlichen Fehler nicht verdecken.
+            with suppress(OSError):
                 os.remove(tmp_pfad_str)
+        for ziel, kopie in kopien.items():
+            # Nur wenn der Termin nachweislich noch da ist, wie er war: Auch das Zurücklegen kann scheitern.
+            if ziel not in geschrieben and (ziel not in staende or dateistand(ordner / ziel) == staende[ziel]):
+                _dateien_entfernen(kopie)
+                continue
+            if aufgehoben is not None:
+                aufgehoben[ziel] = str(kopie)
+            _aufgehobene_aufraeumen(kopie, set(kopien.values()))
+        sperre.close()
     return geschrieben

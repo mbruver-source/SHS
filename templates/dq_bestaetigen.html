@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block titel %}{{ titel }} – SHS Prüfung{% endblock %}
+{# Bestätigungsseite einer Disqualifikation oder Rücknahme, die weitere Starts trifft (ab der neuen PO, siehe
+   app_web._dq_bestaetigen). Ohne JavaScript: Alle Eingaben des Formulars stehen in versteckten Feldern und
+   gehen an dieselbe Adresse zurück. „Abbrechen“ steht vorn, damit die Eingabetaste nichts speichert. #}
+{% macro liste(titel, starts, grund_zeigen=true) %}
+{% if starts %}
+<h2 class="abschnitt">{{ titel }}</h2>
+<ul>
+  {% for s in starts %}
+  <li>{{ s.name }}{% if grund_zeigen %}, Grund: {{ s.grund }}{% endif %}
+    {%- if s.punkte and grund_zeigen %} – hat schon Punkte{% endif %}
+    {%- if s.abweichend %} – <strong>anders als eingegeben</strong>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endmacro %}
+{% block stil %}
+<style>
+  .abschnitt { margin: 8px 0 4px; font-size: 1em; }
+  .abschnitt + fieldset { margin-top: 4px; }
+  main ul { margin: 0; padding-left: 1.2em; }
+  main li { margin: 2px 0; }
+  fieldset { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--grau-rand); border-radius: var(--radius); min-width: 0; }
+  legend { font-weight: 600; padding: 0 4px; }
+  fieldset label { display: flex; align-items: center; gap: 10px; min-height: var(--tippflaeche); margin: 0; }
+  fieldset p { margin: 0; }
+  /* Die Antworten stehen mit Abstand untereinander, die weitergehende (alle Starts) gefüllt, die engere mit kräftigem
+     Rand. Sie bleiben am unteren Rand im Bild; die Liste der Starts lässt sich darüber rollen. */
+  .antworten { display: grid; gap: 12px; margin-top: 12px; }
+  .antworten > button, .antworten > button.knopf { min-height: 48px; font-size: 1em; }
+  /* Mit Auswahl je Hundeführer nebeneinander: so bleibt am Handy Platz für die erste Auswahl darüber. */
+  .antworten.mit-auswahl { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  .antworten.mit-auswahl > button { padding: 6px 10px; }
+  .antworten button[value=hund] { background: var(--karte); color: var(--text); border: 2px solid var(--text); }
+  @media (min-width: 701px) {
+    .antworten { display: flex; flex-wrap: wrap; }
+    .antworten > button, .antworten > button.knopf { width: auto; }
+  }
+</style>
+{% endblock %}
+{% block inhalt %}
+{# Das Formular umschließt auch die Liste: nur so bleiben die Antworten am unteren Rand im Bild (sticky). #}
+<form class="karte" method="post" action="{{ ziel_url }}">
+  <h1>{{ titel }}</h1>
+  {% if erneut %}<div class="fehler warnung" role="alert">Bitte noch einmal prüfen: Die Liste hat sich inzwischen
+    geändert, die Auswahl fehlt, oder diese Seite wurde schon einmal abgeschickt.</div>{% endif %}
+  <p>Diese Änderung betrifft weitere Starts. <strong>Es ist noch nichts gespeichert.</strong></p>
+  {# Die Auswahl steht vor den Listen, die lang werden können: so sieht man sie vor dem festen Knopf am unteren Rand. #}
+  {% if not als_knoepfe and faelle %}
+  <h2 class="abschnitt">Bitte auswählen</h2>
+  {% for fall in faelle %}
+  <fieldset>
+    <legend>Unsportliches Verhalten: {{ fall.person }} mit {{ fall.hund }}</legend>
+    <p><small>Starts mit einem anderen Hund: {{ fall.nummern }}</small></p>
+    <p><label><input type="radio" name="{{ fall.feld }}" value="alle" required> Alle disqualifizieren</label></p>
+    <p><label><input type="radio" name="{{ fall.feld }}" value="hund" required> Nur Starts von {{ fall.hund }}</label></p>
+  </fieldset>
+  {% endfor %}
+  {% endif %}
+  {{ liste("Wird disqualifiziert", immer.gesetzt) }}
+  {{ liste("Bleibt disqualifiziert, Grund danach", immer.geaendert) }}
+  {{ liste("Disqualifikation wird zurückgenommen", immer.frei, false) }}
+  {# Mit Wahl: was nur bei der einen Antwort eintritt, steht nicht unter „Wird disqualifiziert“. #}
+  {{ liste("Nur bei „Alle disqualifizieren“ auch", nur_alle.gesetzt) }}
+  {{ liste("Nur bei „Alle disqualifizieren“ bleibt disqualifiziert, Grund danach", nur_alle.geaendert) }}
+  {{ liste("Nur bei „Alle disqualifizieren“ wird zurückgenommen", nur_alle.frei, false) }}
+  {{ liste("Nur bei „Nur Starts von …“ wird disqualifiziert", nur_dieser_hund.gesetzt) }}
+  {{ liste("Nur bei „Nur Starts von …“ bleibt disqualifiziert, Grund danach", nur_dieser_hund.geaendert) }}
+  {{ liste("Nur bei „Nur Starts von …“ wird zurückgenommen", nur_dieser_hund.frei, false) }}
+  {% if immer.gesetzt or immer.geaendert or nur_alle.gesetzt or nur_alle.geaendert %}<p><small>Eingetragene Punkte bleiben erhalten, werden aber nicht gewertet.</small></p>{% endif %}
+  {% if bleiben %}
+  <h2 class="abschnitt">Unverändert disqualifiziert</h2>
+  <ul>{% for text in bleiben %}<li>{{ text }}</li>{% endfor %}</ul>
+  {% endif %}
+
+  {% if offene %}
+  <h2 class="abschnitt">Offene Konflikte</h2>
+  <ul class="offene">{% for text in offene %}<li>{{ text }}</li>{% endfor %}</ul>
+  {% endif %}
+
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="dq_bestaetigt" value="{{ pruefwert }}">
+  <input type="hidden" name="dq_kennung" value="{{ kennung }}">
+  {% for name, wert in felder %}<input type="hidden" name="{{ name }}" value="{{ wert }}">
+  {% endfor %}
+  <div class="antworten daumenleiste{% if faelle and not als_knoepfe %} mit-auswahl{% endif %}">
+    <button type="submit" name="dq_abbrechen" value="1" class="knopf knopf-sekundaer" formnovalidate>Abbrechen</button>
+    {% if als_knoepfe %}
+    <button type="submit" name="{{ faelle[0].feld }}" value="alle">Alle disqualifizieren</button>
+    <button type="submit" name="{{ faelle[0].feld }}" value="hund">Nur Starts von {{ faelle[0].hund }}</button>
+    {% else %}
+    <button type="submit">{{ knopf }}</button>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}

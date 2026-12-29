@@ -1,20 +1,31 @@
 {% extends "base.html" %}
+{% import "_bausteine.html" as b %}
 {% block titel %}Anmelden – SHS Prüfung{% endblock %}
+{% block main_attr %} class="schmal"{% endblock %}
 {% block inhalt %}
+{# UX-Test Web 12/2026 (W23): Bestätigung nach dem Abmelden; Anrede überall „du“ (Marco 25.12.2026). #}
+{% if abgemeldet %}<div class="karte karte-erfolg" role="status">Du bist abgemeldet.</div>{% endif %}
+{# Speichern mit abgelaufener Anmeldung (app_web._fehlerseite): Die Eingaben gehen in `eingaben` mit durch die Anmeldung. #}
+{% if abgelaufen %}<div class="fehler warnung" role="alert">Deine Anmeldung ist abgelaufen. Es wurde nichts gespeichert.
+  <p class="weiter">{% if eingaben %}Melde dich wieder an, dann kommst du zu diesen Eingaben zurück.
+    {% else %}Notiere dir die Eingaben, bevor du dich anmeldest: Für die Rückkehr zum Formular ist es zu viel.{% endif %}
+    <a href="#eingaben-liste">Eingaben ansehen</a></p></div>{% endif %}
+{% if fehler %}<div class="fehler" role="alert">{{ fehler }}</div>{% endif %}
 <div class="karte">
   <h1>Anmelden</h1>
-  {# UX-Test Web 12/2026 (W23): Bestätigung nach dem Abmelden, Anrede überall „Sie“. #}
-  {% if abgemeldet %}<div class="karte karte-erfolg" role="status">Sie sind abgemeldet.</div>{% endif %}
-  <p>Bitte mit Ihrem Benutzernamen und Passwort anmelden (vom Administrator erhalten).</p>
-  {% if fehler %}<div class="fehler">{{ fehler }}</div>{% endif %}
-  <form method="post">
+  <p>Bitte mit deinem Benutzernamen und Passwort anmelden (vom Administrator erhalten).</p>
+  <form method="post" action="{{ url_for('login') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if eingaben %}<input type="hidden" name="eingaben" value="{{ eingaben }}">
+    {% for feld, wert in filterfelder %}<input type="hidden" name="{{ feld }}" value="{{ wert }}">{% endfor %}{% endif %}
     <label for="benutzername">Benutzername</label>
-    <input type="text" id="benutzername" name="benutzername" autocomplete="username" autofocus required
+    <input type="text" id="benutzername" name="benutzername" value="{{ benutzername }}" autocomplete="username"
+           {%- if not benutzername and not abgelaufen %} autofocus{% endif %} required
            autocapitalize="none" autocorrect="off" spellcheck="false">
     <label for="passwort">Passwort</label>
-    <input type="password" id="passwort" name="passwort" autocomplete="current-password" required>
-    <p><button type="submit">Anmelden</button></p>
+    <input type="password" id="passwort" name="passwort" autocomplete="current-password"{% if benutzername %} autofocus{% endif %} required>
+    <p class="knopfreihe ganz"><button type="submit">Anmelden</button></p>
   </form>
 </div>
+{% if abgelaufen %}<div class="karte">{{ b.eingaben_liste(werte, weitere) }}</div>{% endif %}
 {% endblock %}

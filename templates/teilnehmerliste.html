@@ -1,76 +1,177 @@
 {% extends "base.html" %}
+{% import "_symbole.html" as s %}
 {% block titel %}Teilnehmer – SHS Prüfung{% endblock %}
+{% block main_attr %} class="liste"{% endblock %}
 {% block stil %}
 <style>
-  .status-zelle { text-align: right; border-bottom: none; }
-  /* UX-Test Web 12/2026 (W22): am Handy steht das Status-Abzeichen unter dem Namen, statt den Namen
-     auf mehrere Zeilen zusammenzudrücken. */
+  .fortschritt { height: 8px; border-radius: 4px; background: var(--balken-hg); border: 1px solid var(--grau-rand); overflow: hidden;
+                 margin: -4px 0 var(--abstand); }
+  .fortschritt span { display: block; height: 100%; background: var(--balken); }
+  .suche { display: flex; gap: 8px; }
+  .suche input { flex: 1; min-width: 0; }
+  @media (max-width: 350px) { .suche input::placeholder { font-size: 0.85em; } }
+  /* Auswahl „Alle“ / „Nur offene“ wie die Filter-Knöpfe am PC, je ein Tippen. */
+  .auswahl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; }
+  .auswahl .knopf { border-radius: 22px; }
+  /* Disziplinwahl: ein Tippen je Disziplin, gewählt = dunkel mit Haken wie die Auswahl darunter. */
+  .wahl { padding: 8px 12px 10px; }
+  .wahl p { margin: 0 0 4px; font-weight: 600; }
+  .wahl .disziplinen { display: flex; flex-wrap: wrap; gap: 6px; }
+  .wahl .disziplinen .knopf { flex: 1 1 auto; border-radius: 22px; padding: 8px 5px; gap: 3px; }
+  .wahl .disziplinen svg { width: 1em; height: 1em; }
+  .wahl-hinweis { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; padding-left: 10px;
+                  border-left: 4px solid var(--akzent); }
+  form + .wahl-hinweis { margin-top: 10px; }
+  .wahl-hinweis > span { flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; }
+  .wahl-hinweis .knopf { padding: 8px 12px; }
+  @media (max-width: 350px) { .wahl .disziplinen { font-size: 0.88em; gap: 4px; } }
+  @media (min-width: 701px) { .wahl { padding: 12px 16px; }
+                              .wahl .disziplinen .knopf { flex: none; padding: 8px 16px; }
+                              .wahl-hinweis > span { flex: 0 1 auto; } }
+  .liste-karte { padding: 0; list-style: none; margin: 0 0 var(--abstand); }
+  .teilnehmer-eintrag { border-top: 1px solid var(--grau-rand); padding: 4px 12px 8px; }
+  .teilnehmer-eintrag:first-child { border-top: 0; }
+  /* Am Handy so flach wie möglich, damit viele Starts auf den Bildschirm passen: Hund, Prüfung und Status-Schild laufen
+     in einer Zeile, solange sie passen; ein einzelner Bogen-Knopf steht rechts daneben, drei unter dem Namen. */
+  .teilnehmer-zeile { display: block; position: relative; min-height: var(--tippflaeche); padding: 4px 0 4px 2.6em;
+                      color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+  .teilnehmer-zeile > .startnummer { position: absolute; left: 0; top: 4px; }
+  .teilnehmer-zeile .startnummer { font-size: 1.25em; line-height: 1.15; }
+  .teilnehmer-zeile strong { display: block; font-weight: 600; }
+  .bogen-links { display: flex; gap: 6px; margin: 2px 0 0 2.6em; }
+  .bogen-links .knopf { flex: 1 1 auto; padding: 6px 4px; font-weight: 400; }
+  /* UX-Test Web 12/2026 (W22): am Handy steht das Status-Schild unter dem Namen, statt ihn zusammenzudrücken. */
   @media (max-width: 700px) {
-    .teilnehmer-zeile td { display: block; text-align: left; padding-top: 0.2em; padding-bottom: 0.2em; }
-    /* lange Gründe (PO-Wortlaut) brechen um, statt über den Rand zu ragen */
-    .teilnehmer-zeile .status { white-space: normal; }
+    .teilnehmer-eintrag.ein-bogen { display: flex; align-items: center; gap: 8px; padding-bottom: 4px; }
+    .ein-bogen .teilnehmer-zeile { flex: 1; min-width: 0; }
+    .ein-bogen .bogen-links { flex: none; margin: 0; }
+    .ein-bogen .bogen-links .knopf { min-width: 6em; }
   }
-  .liste-filter { display: flex; flex-wrap: wrap; gap: 0.6em 1em; align-items: center; margin-top: 0.6em; }
-  .liste-filter label { margin: 0; display: inline-flex; align-items: center; gap: 0.4em; font-weight: 400; }
-  .liste-filter input[type=checkbox] { width: 1.4em; height: 1.4em; }
+  @media (max-width: 350px) { .bogen-links { gap: 4px; font-size: 0.88em; margin-left: 2.95em; }  /* gleicher Einzug wie der Name */
+                              .naechster-offen > .knopf { font-size: 1em; padding: 8px; } }
+  @media (min-width: 701px) {
+    .teilnehmer-eintrag { display: flex; align-items: center; gap: 12px; padding: 4px 16px; }
+    .teilnehmer-zeile { flex: 1; min-width: 0; }
+    .teilnehmer-zeile:hover strong { text-decoration: underline; }
+    /* gleich breite Spalten, damit die Knöpfe einer Disziplin untereinander stehen */
+    .bogen-links { flex: none; margin: 0; display: grid; grid-template-columns: repeat(3, 6.6em); }
+    .bogen-links .knopf { padding: 6px 4px; }
+    .bogen-links .d-2 { grid-column: 2; }
+    .bogen-links .d-3 { grid-column: 3; }
+  }
+  /* Eigene Spalte für den Status erst, wenn der Name daneben noch in eine Zeile passt (Tablet: weiter unter dem Namen). */
+  @media (min-width: 1200px) {
+    .teilnehmer-zeile { padding: 6px 0; display: grid; grid-template-columns: 2.6em minmax(0, 1fr) minmax(0, 13rem);
+                        gap: 2px 8px; align-items: center; }
+    .teilnehmer-zeile > .startnummer { position: static; }
+    .status-zelle { grid-column: 3; }
+  }
+  .naechster-offen { margin: 0 -10px; padding: 8px 10px; }
+  @media (min-width: 701px) {
+    .naechster-offen { margin: 0; padding: 8px 16px; border: 1px solid var(--grau-rand); border-radius: 12px; }
+    .naechster-offen > .knopf { width: auto; }
+  }
 </style>
 {% endblock %}
+{# „Trümmerfeld und Flächensuche“, höchstens alle Disziplinen bis auf eine (app_web._disziplinwahl) #}
+{% set wahl_text = gewaehlt | join(' und ') %}
+{% macro wahl_felder(offen) %}
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="termin" value="{{ termin_feld }}">
+  {% if suche %}<input type="hidden" name="q" value="{{ suche }}">{% endif %}
+  {% if offen %}<input type="hidden" name="offen" value="1">{% endif %}
+{% endmacro %}
+{# Disziplinwahl der Richter (Marco 29.12.2026, app_web.disziplin_waehlen). Ohne Skript ist jeder Knopf ein Absenden. #}
+{% macro wahl_frage() %}
+  <form method="post" action="{{ url_for('disziplin_waehlen') }}">
+    {{ wahl_felder(nur_offene) }}
+    <p id="wahl-frage">Was richtest du?</p>
+    <div class="disziplinen" role="group" aria-labelledby="wahl-frage">
+      {% for k in wahl_knoepfe %}<button type="submit" name="disziplinen" value="{{ k.wert }}" aria-pressed="{{ 'true' if k.gewaehlt else 'false' }}" class="knopf{% if not k.gewaehlt %} knopf-sekundaer{% endif %}">{% if k.gewaehlt %}{{ s.symbol('check') }}{% endif %}{{ k.text }}</button>
+      {% endfor %}
+    </div>
+  </form>
+{% endmacro %}
 {% block inhalt %}
-<div class="karte">
-  <h1>Teilnehmer</h1>
-  {% if veranstaltung %}<p>{{ veranstaltung.verein }}{% if veranstaltung.ort %}, {{ veranstaltung.ort }}{% endif %} – {{ veranstaltung.datum | datum }}</p>{% endif %}
-  {# UX-Test Web 12/2026 (W19): Zählstand über alle Teilnehmer; „offen“ = noch nicht fertig (offen oder teilweise). #}
-  <p><strong>{{ anzahl_bewertet }} von {{ gesamt }} bewertet, {{ anzahl_offen }} offen</strong></p>
-  <p><a class="knopf knopf-sekundaer" href="{{ url_for('ergebnistabelle') }}">Ergebnisse als Tabelle erfassen</a></p>
+<div class="seitenkopf">
+  <div>
+    <h1>Teilnehmer</h1>
+    {# UX-Test Web 12/2026 (W19): Zählstand über alle Starts, mit Disziplinwahl nur über die gewählten; „offen“ = noch nicht fertig (offen oder teilweise). #}
+    <p>{% if gewaehlt %}{{ wahl_text }}: {{ stand.offen }} von {{ stand.gesamt }} offen{% else %}{{ stand.bewertet }} von {{ stand.gesamt }} bewertet, {{ stand.offen }} offen{% endif %}
+      {%- if stand.abbruch %}, {{ stand.abbruch }} Abbruch{% endif %}{% if stand.dq %}, {{ stand.dq }} disqualifiziert{% endif %}</p>
+  </div>
 </div>
+{% if stand.gesamt %}<div class="fortschritt" aria-hidden="true"><span style="width: {{ (100 * stand.bewertet / stand.gesamt) | round(1) }}%"></span></div>{% endif %}
 
+{% if meldung %}<div class="karte karte-erfolg" role="status">{{ meldung }}</div>{% endif %}
 {% if hinweis %}<div class="karte" role="status">{{ hinweis }}</div>{% endif %}
+
+{# Bei einer Suche steht die Frage unter den Treffern: Am Handy soll der erste ohne Rollen zu sehen sein. #}
+{% if wahl_knoepfe and (gewaehlt or not suche) %}
+<div class="karte wahl">
+  {% if not suche %}{{ wahl_frage() }}{% endif %}
+  {% if gewaehlt %}
+  {# Niemand soll glauben, ein Starter fehle: Hier steht auch, was die Suche nur wegen der Wahl nicht zeigt. #}
+  <form class="wahl-hinweis" method="post" action="{{ url_for('disziplin_waehlen') }}">
+    {{ wahl_felder(nur_offene) }}
+    <span>{% if verdeckt and zeilen %}Wegen deiner Auswahl {{ 'fehlt' if verdeckt == 1 else 'fehlen' }} hier {{ verdeckt }} Treffer.
+      {%- elif verdeckt %}In der ganzen Liste gibt es zu „{{ suche }}“ {{ verdeckt }} {% if nur_offene %}{{ 'offenen' if verdeckt == 1 else 'offene' }} {% endif %}Treffer.
+      {%- else %}Du siehst nur {{ stand.gesamt }} von {{ gesamt }} Starts.{% endif %}</span>
+    <button type="submit" class="knopf knopf-sekundaer" name="disziplinen" value="">Alle zeigen</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
 
 <form class="karte" method="get" action="{{ url_for('teilnehmerliste') }}" role="search">
   {# W18: eine reine Zahl sucht die Start-Nr. #}
-  <label for="q">Suche nach Start-Nr., Name oder Hund</label>
-  <input type="text" id="q" name="q" value="{{ suche }}" maxlength="80" autocomplete="off">
-  <div class="liste-filter">
-    <label><input type="checkbox" name="offen" value="1"{% if nur_offene %} checked{% endif %}> nur offene</label>
-    <button type="submit">Suchen</button>
-    {% if suche or nur_offene %}<a class="knopf knopf-sekundaer" href="{{ url_for('teilnehmerliste') }}">Alle anzeigen</a>{% endif %}
+  <label class="unsichtbar" for="q">Suche nach Start-Nr., Name oder Hund</label>
+  <div class="suche">
+    <input type="text" id="q" name="q" value="{{ suche }}" maxlength="80" autocomplete="off" placeholder="Nr., Name, Hund">
+    {# Nicht sichtbar: hält beim Suchen die Auswahl „Nur offene“ fest, die die beiden Links darunter setzen. #}
+    <input type="checkbox" name="offen" value="1"{% if nur_offene %} checked{% endif %} hidden>
+    <button type="submit" class="knopf-sekundaer">Suchen</button>
   </div>
-  {% if suche or nur_offene %}<p><small>{{ zeilen | length }} von {{ gesamt }} Teilnehmern</small></p>{% endif %}
+  <div class="auswahl">
+    <a class="knopf{% if nur_offene %} knopf-sekundaer{% endif %}" href="{{ url_for('teilnehmerliste', q=suche or none) }}"{% if not nur_offene %} aria-current="true"{% endif %}>{% if gewaehlt %}Auswahl{% else %}Alle{% endif %} {{ stand.gesamt }}</a>
+    <a class="knopf{% if not nur_offene %} knopf-sekundaer{% endif %}" href="{{ url_for('teilnehmerliste', q=suche or none, offen=1) }}"{% if nur_offene %} aria-current="true"{% endif %}>Nur offene {{ stand.offen }}</a>
+    {% if suche or nur_offene %}<small>{{ zeilen | length }} von {{ gesamt }}{% if not gewaehlt %} Teilnehmern{% endif %} gezeigt</small>{% endif %}
+    {% if suche %}<a class="knopf knopf-sekundaer" href="{{ url_for('teilnehmerliste') }}">Suche löschen</a>{% endif %}
+  </div>
 </form>
 
-{% if meldung %}<div class="karte karte-erfolg" role="status">{{ meldung }}</div>{% endif %}
-
-<div class="karte" style="padding: 0;">
+{% if zeilen %}
+<ul class="karte liste-karte">
   {% for zeile in zeilen %}
-    <div class="teilnehmer-eintrag"{% if not loop.last %} style="border-bottom: 1px solid var(--grau-rand);"{% endif %}>
-    <a class="teilnehmer-zeile" href="{{ url_for('ergebnis_erfassen', teilnehmer_id=zeile.teilnehmer.id) }}">
-      <table style="margin: 0;"><tr>
-        <td style="border-bottom: none;">
-          <span class="startnummer">{% if zeile.teilnehmer.startnummer %}#{{ zeile.teilnehmer.startnummer }}{% else %}–{% endif %}</span>
-          {{ zeile.teilnehmer.nachname }}, {{ zeile.teilnehmer.vorname }} ({{ zeile.teilnehmer.rufname_hund }})<br>
-          <small>{{ zeile.label }}</small>
-        </td>
-        <td class="status-zelle">
-          {# Vier Stufen (UX-Test Web 19.11.2026, B2): offen, teilweise, bewertet, disqualifiziert
-             bzw. Abbruch - immer als Text, die Farbe ist nur Zusatz (app_web._listen_status). Seit W20
-             (12/2026) mit der Summe bzw. der Teilbewertung, ohne Plätze. #}
-          {% if zeile.status.art == 'fertig' %}
-            {# Haken aus Tabler Icons (MIT, symbole/LICENSE-Tabler.txt), inline statt als Datei,
-               damit er die Farbe der Pille übernimmt (Marco 01.11.2026, Erscheinungsbild „Beagle“). #}
-            <span class="status status-fertig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12l5 5l10 -10"/></svg>{{ zeile.status.text }}</span>
-          {% else %}
-            <span class="status status-{{ zeile.status.art }}">{{ zeile.status.text }}</span>
-          {% endif %}
-        </td>
-      </tr></table>
+  {% set t = zeile.teilnehmer %}
+  <li class="teilnehmer-eintrag{% if zeile.disziplinen | length == 1 %} ein-bogen{% endif %}">
+    <a class="teilnehmer-zeile" href="{{ url_for('ergebnis_erfassen', teilnehmer_id=t.id) }}">
+      <span class="startnummer">{% if t.startnummer %}<span class="unsichtbar">Start-Nr. </span>{{ t.startnummer }}{% else %}–{% endif %}</span>
+      <span><strong>{{ t.nachname }}, {{ t.vorname }}</strong> <small>{{ t.rufname_hund }} · {{ zeile.label }}</small></span>
+      {# Vier Stufen (UX-Test Web 19.11.2026, B2): offen, teilweise, bewertet, disqualifiziert bzw. Abbruch - immer als
+         Text, die Farbe ist nur Zusatz (app_web._listen_status). Seit W20 (12/2026) mit der Summe bzw. der
+         Teilbewertung, ohne Plätze. #}
+      <span class="status-zelle"><span class="status status-{{ zeile.status.art }}">{% if zeile.status.art == 'fertig' %}{{ s.symbol('check') }}{% endif %}{{ zeile.status.text }}</span></span>
     </a>
-    {# UX-Test Web 19.11.2026 (A1): direkter Weg zum Online-Bewertungsbogen je Disziplin (außerhalb
-       des Zeilen-Links, Links dürfen nicht verschachtelt sein). #}
-    <p class="bogen-links"><small>Bewertungsbogen:
-      {% for disziplin in zeile.disziplinen %}<a href="{{ url_for('bewertungsbogen', teilnehmer_id=zeile.teilnehmer.id, disziplin=disziplin, von='liste') }}">{{ disziplin }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</small></p>
+    {# UX-Test Web 19.11.2026 (A1): direkter Weg zum Online-Bewertungsbogen je Disziplin (außerhalb des Zeilen-Links,
+       Links dürfen nicht verschachtelt sein); kurze Namen wie am PC („Trümmer LK 1“). #}
+    <div class="bogen-links">
+      {% for disziplin in zeile.disziplinen %}<a class="knopf knopf-sekundaer d-{{ alle_disziplinen.index(disziplin) + 1 }}" href="{{ url_for('bewertungsbogen', teilnehmer_id=t.id, disziplin=disziplin, von='liste') }}" aria-label="Bewertungsbogen {{ disziplin }}: {{ t.nachname }}, {{ t.rufname_hund }}">{{ kurznamen[disziplin] }}</a>
+      {% endfor %}
     </div>
-  {% else %}
-    <p style="padding: 1em;">{% if suche %}Kein Teilnehmer passt zu „{{ suche }}“.{% elif nur_offene %}Kein Teilnehmer ist mehr offen.{% else %}Für diesen Termin sind noch keine Teilnehmer hinterlegt.{% endif %}</p>
+  </li>
   {% endfor %}
+</ul>
+{% else %}
+<p class="karte">{% if suche and gewaehlt %}Kein Teilnehmer in deiner Auswahl ({{ wahl_text }}{{ ', nur offene' if nur_offene }}) passt zu „{{ suche }}“.{% elif suche %}Kein Teilnehmer passt zu „{{ suche }}“.{% elif nur_offene and gewaehlt %}In deiner Auswahl ({{ wahl_text }}) ist kein Start mehr offen.{% elif nur_offene %}Kein Teilnehmer ist mehr offen.{% else %}Für diesen Termin sind noch keine Teilnehmer hinterlegt.{% endif %}</p>
+{% endif %}
+
+{% if wahl_knoepfe and suche %}<div class="karte wahl">{{ wahl_frage() }}</div>{% endif %}
+
+{# Nach dem Speichern der nächste nach dem gespeicherten Start (app_web._naechster_offener). #}
+{% if naechster and not suche %}
+<div class="daumenleiste naechster-offen">
+  <a class="knopf" href="{{ url_for('ergebnis_erfassen', teilnehmer_id=naechster.id) }}">Nächster offener Start{% if naechster.startnummer %}: Nr. {{ naechster.startnummer }}{% endif %} {{ s.symbol('chevron-right') }}</a>
 </div>
+{% endif %}
 {% endblock %}

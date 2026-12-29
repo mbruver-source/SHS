@@ -24,6 +24,7 @@ from db import (
     init_db,
     list_zeitplan_eintraege,
     set_veranstaltung,
+    verschiebe_zeitplan_eintrag_zu_richter,
     zeitplan_ueberschneidungen,
 )
 
@@ -170,6 +171,23 @@ class TestErkennung(_Termin):
                 "teilnehmer": {"id": tid, "nachname": " ", "vorname": "Anna", "rufname_hund": f"Hund{tid}"},
             }]))
         self.assertEqual(db_zeitplan._ueberschneidungen_in_zeilen(zeilen, 10), [])
+
+
+class TestZuAnderemRichter(_Termin):
+    def test_bekannte_ueberschneidung_bleibt_dieselbe_in_anderer_reihenfolge(self):
+        """Bonny und Cora überschneiden sich schon vorher. Rückt Bonny durch den Umzug hinter Cora, ist das keine neue
+        Überschneidung: Der Block behält seine Uhrzeit, statt dahinter zu landen."""
+        self._melden("Achter", "Anna", "Arko", "999000000000001", stufe=3)
+        self._melden("Achter", "Anna", "Bonny", "999000000000002", stufe=3, disziplin="Flächensuche")
+        self._melden("Ost", "Otto", "Dina", "999000000000003", disziplin="Flächensuche")
+        self._melden("Achter", "Anna", "Cora", "999000000000004", disziplin="Flächensuche")
+        self._datum(ALTE_PO)
+        eins, zwei = add_zeitplan_richter(self.conn), add_zeitplan_richter(self.conn)
+        umzug = add_zeitplan_pruefungsblock(self.conn, eins, "ED", 3, "Trümmerfeld", 10)
+        dort = add_zeitplan_pruefungsblock(self.conn, zwei, "ED", 3, "Flächensuche", 20)
+        add_zeitplan_pruefungsblock(self.conn, eins, "ED", 1, "Flächensuche", 10)
+        self.assertEqual(verschiebe_zeitplan_eintrag_zu_richter(self.conn, umzug, zwei, nach_uhrzeit=True), "09:00")
+        self.assertEqual([e["id"] for e in list_zeitplan_eintraege(self.conn, zwei)], [umzug, dort])
 
 
 class TestAutomatischVerteilen(_Termin):

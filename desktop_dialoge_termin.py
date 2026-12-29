@@ -10,8 +10,8 @@ import datetime
 import os
 import re
 import sqlite3
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIntValidator
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QIntValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -38,13 +39,17 @@ from PySide6.QtWidgets import (
 from db import (
     ALLE_PRUEFUNGEN,
     ergebnis_unterschiede,
+    ergebnisse_nicht_zuzuordnen,
     ergebnis_wert_text,
     angebotene_pruefungen,
     bereiche_automatisch_berechnen,
     dateiname_vorschlagen,
     datum_anzeige,
     fehlende_teilnehmer,
+    start_text,
+    verdraengte_teilnehmer,
     get_veranstaltung,
+    gleiche_richter_satz,
     leistungsklasse_label,
     lies_pruefungsdatum,
     liste_termine,
@@ -65,23 +70,30 @@ from db import (
 from shs_core import heute as _heute, po_stichtag_text as _po_stichtag_text
 from db_sicherung import (
     eindeutigen_dateinamen_finden,
-    ist_loeschen_kopie,
     kopie_abweichung,
+    ist_ersetzt_kopie,
+    kopie_art_text,
 )
+from desktop_bausteine import HinweisZeile, LaengenHinweis, SpaltenReihe, UmbruchLabel, enter_loest_knopf_aus
 from desktop_darstellung import _farbe
 from desktop_gemeinsam import zugaengliche_namen_setzen
 from desktop_gemeinsam import (
+    _ausfuehren,
     _ja_nein,
     fehlende_formularangaben,
     fehlende_formularangaben_satz,
     _klartext_fehler,
-    ResponsiveSchriftMixin,
 )
 from desktop_dialoge_basis import (
     _groesse_auf_bildschirm_begrenzen,
     _scrollflaeche,
     _speichern_vor_dem_schliessen,
+    RollMeldung,
+    VerwerfenRueckfrage,
 )
+from desktop_rollen import fokus_ohne_rollen
+from desktop_startnummern import bereiche_vorschau
+from lr_abrechnung import gebuehr_ist_betrag, gebuehr_text
 
 
 def _kopie_abweichung_lesen(pfad, conn) -> str | None:
@@ -128,7 +140,31 @@ def _gleicher_pfad(pfad_a: str | None, pfad_b: str | None) -> bool:
     return os.path.normcase(os.path.abspath(pfad_a)) == os.path.normcase(os.path.abspath(pfad_b))
 
 
-class TerminImportDialog(QDialog):
+class _NurMitHaken:
+    """Baustein vor QDialog für die Fenster mit Hakenliste: „OK“ geht erst, wenn etwas angehakt ist, und solange steht
+    darüber, warum nicht (Marco 24.12.2026; vorher schloss „OK“ ohne Haken das Fenster ohne Wirkung und Meldung).
+
+    Der Dialog setzt `buttons` und ruft nach jedem Füllen der Liste und bei jedem Haken `_ok_aktualisieren`."""
+
+    def _haken_hinweis(self, was: str) -> UmbruchLabel:
+        self._haken_text = f"Bitte mindestens {was} anhaken, dann geht „OK“."
+        self.haken_hinweis = UmbruchLabel(self._haken_text, name="leise")
+        regel = self.haken_hinweis.sizePolicy()
+        regel.setRetainSizeWhenHidden(True)  # sonst springt die Liste beim ersten Haken
+        self.haken_hinweis.setSizePolicy(regel)
+        self.haken_hinweis.hide()
+        return self.haken_hinweis
+
+    def _ok_aktualisieren(self, waehlbar: bool, gewaehlt: bool) -> None:
+        """`waehlbar`: Es gibt etwas zum Anhaken (sonst steht der Grund schon in der Liste)."""
+        ok = self.buttons.button(QDialogButtonBox.Ok)
+        ok.setEnabled(waehlbar and gewaehlt)
+        fehlt = waehlbar and not gewaehlt
+        ok.setToolTip(self._haken_text if fehlt else "")
+        self.haken_hinweis.setVisible(fehlt)
+
+
+class TerminImportDialog(_NurMitHaken, QDialog):
     """Übernimmt ausgewählte Teilnehmer-STAMMDATEN aus einem anderen Termin in den aktuell
     geöffneten (Nutzerwunsch 20.09., Anmerkung zum Programm: 'Teilnehmer müssen wieder
     einzeln eingegeben werden [...] ist Option möglich, von anderem Termin importieren?').
@@ -162,6 +198,7 @@ class TerminImportDialog(QDialog):
         self.termin_combo.currentIndexChanged.connect(self._termin_gewaehlt)
 
         self.teilnehmer_liste = QListWidget()
+        self.teilnehmer_liste.itemChanged.connect(lambda _item: self._haken_geaendert())
 
         alle_btn = QPushButton("Alle auswählen")
         alle_btn.clicked.connect(lambda: self._alle_umschalten(Qt.Checked))
@@ -171,6 +208,7 @@ class TerminImportDialog(QDialog):
         auswahl_zeile.addWidget(alle_btn)
         auswahl_zeile.addWidget(keine_btn)
         auswahl_zeile.addStretch()
+        hinweis = self._haken_hinweis("einen Teilnehmer")
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
@@ -189,7 +227,9 @@ class TerminImportDialog(QDialog):
             ))
             layout.addLayout(auswahl_zeile)
             layout.addWidget(self.teilnehmer_liste)
+            layout.addWidget(hinweis)
         layout.addWidget(self.buttons)
+        enter_loest_knopf_aus(self)
 
         if self._termine:
             self._termin_gewaehlt(0)
@@ -199,7 +239,6 @@ class TerminImportDialog(QDialog):
             self._quelle_conn.close()
             self._quelle_conn = None
         self.teilnehmer_liste.clear()
-        ok_knopf = self.buttons.button(QDialogButtonBox.Ok)
         if not (0 <= index < len(self._termine)):
             return
         # Die Quelle wird nur gelesen (Desktop-Prüfung 14.10.2026, Teil 1 Nr. 2): kein
@@ -241,7 +280,7 @@ class TerminImportDialog(QDialog):
             )
             hinweis.setFlags(Qt.NoItemFlags)
             self.teilnehmer_liste.addItem(hinweis)
-            ok_knopf.setEnabled(False)
+            self._ok_aktualisieren(False, False)
             return
         for text, teilnehmer_id in eintraege:
             item = QListWidgetItem(text)
@@ -249,11 +288,23 @@ class TerminImportDialog(QDialog):
             item.setCheckState(Qt.Checked)
             item.setData(Qt.UserRole, teilnehmer_id)
             self.teilnehmer_liste.addItem(item)
-        ok_knopf.setEnabled(True)
+        if not eintraege:
+            hinweis = QListWidgetItem("In diesem Termin stehen keine Teilnehmer. Bitte einen anderen Termin wählen.")
+            hinweis.setFlags(Qt.NoItemFlags)
+            self.teilnehmer_liste.addItem(hinweis)
+        self._haken_geaendert()
+
+    def _haken_geaendert(self) -> None:
+        waehlbar = any(self.teilnehmer_liste.item(row).flags() & Qt.ItemIsUserCheckable
+                       for row in range(self.teilnehmer_liste.count()))
+        self._ok_aktualisieren(waehlbar, bool(self.ausgewaehlte_ids()))
 
     def _alle_umschalten(self, zustand) -> None:
-        for row in range(self.teilnehmer_liste.count()):
-            self.teilnehmer_liste.item(row).setCheckState(zustand)
+        with QSignalBlocker(self.teilnehmer_liste):  # sonst zählte jeder Haken die ganze Liste neu
+            for row in range(self.teilnehmer_liste.count()):
+                if self.teilnehmer_liste.item(row).flags() & Qt.ItemIsUserCheckable:
+                    self.teilnehmer_liste.item(row).setCheckState(zustand)
+        self._haken_geaendert()
 
     def ausgewaehlte_ids(self) -> list[int]:
         return [
@@ -274,7 +325,7 @@ class TerminImportDialog(QDialog):
             self._quelle_conn = None
 
 
-class SicherungTeilnehmerDialog(QDialog):
+class SicherungTeilnehmerDialog(_NurMitHaken, QDialog):
     """Holt gelöschte Teilnehmer aus einer automatischen Kopie des Termins zurück (Marco
     12.11.2026; Ordner „Auto-Sicherung“, siehe db_sicherung.auto_sicherungen_zu_termin). Zeigt je
     Kopie die Teilnehmer, die im geöffneten Termin fehlen. Die Kopie wird nur gelesen; das
@@ -284,7 +335,6 @@ class SicherungTeilnehmerDialog(QDialog):
     def __init__(self, parent, conn, kopien: list, loeschkopien: bool | None = None):
         super().__init__(parent)
         self.setWindowTitle("Gelöschte Teilnehmer aus Sicherung holen")
-        self.resize(560, 460)
         self._conn = conn
         self._kopien = kopien
         self._quelle_conn: sqlite3.Connection | None = None
@@ -300,8 +350,7 @@ class SicherungTeilnehmerDialog(QDialog):
         self._abweichung_label = _abweichungs_label()
         for (pfad, zeit), anzahl, abweichung in zip(kopien, anzahlen, self._abweichungen):
             text = zeit.strftime("Kopie vom %d.%m.%Y um %H:%M:%S Uhr")
-            if ist_loeschen_kopie(pfad):
-                text += " (vor dem Löschen)"
+            text += kopie_art_text(pfad)
             if anzahl is None:
                 text += " – nicht lesbar"
             elif anzahl == 0:
@@ -317,10 +366,12 @@ class SicherungTeilnehmerDialog(QDialog):
         self.kopie_combo.setCurrentIndex(vorauswahl)
         self.kopie_combo.currentIndexChanged.connect(self._kopie_gewaehlt)
         self.teilnehmer_liste = QListWidget()
+        self.teilnehmer_liste.itemChanged.connect(lambda _item: self._haken_geaendert())
         zugaengliche_namen_setzen(self, {
             "kopie_combo": "Sicherungskopie des Termins",
             "teilnehmer_liste": "Teilnehmer, die im Termin fehlen",
         })
+        haken_hinweis = self._haken_hinweis("einen Teilnehmer")
         alle_btn = QPushButton("Alle auswählen")
         alle_btn.clicked.connect(lambda: self._alle_umschalten(Qt.Checked))
         keine_btn = QPushButton("Keine auswählen")
@@ -337,37 +388,48 @@ class SicherungTeilnehmerDialog(QDialog):
         if not kopien:
             if loeschkopien:
                 text = ("Es gibt keine Kopie vor dem Löschen für diesen Termin. Sie entsteht vor jedem "
-                        "Löschen von Teilnehmern, solange der Schalter im Menü „Einstellungen“ an ist. "
+                        "Löschen von Teilnehmern, solange der Schalter unter „Einstellungen“ an ist. "
                         "Ist er aus, zeigt dieser Dialog die normalen automatischen Kopien.")
             elif loeschkopien is not None:
                 text = ("Es gibt keine automatische Kopie dieses Termins. Sie entsteht beim Öffnen und "
                         "Beenden des Programms. Ist der Schalter „Vor dem Löschen von Teilnehmern eine "
-                        "Sicherung anlegen“ im Menü „Einstellungen“ an, zeigt dieser Dialog stattdessen "
+                        "Sicherung anlegen“ unter „Einstellungen“ an, zeigt dieser Dialog stattdessen "
                         "die Kopien vor dem Löschen.")
             else:
                 text = ("Es gibt keine automatische Kopie dieses Termins. Sie entsteht beim Öffnen und "
-                        "Beenden des Programms sowie vor dem Löschen, wenn der Schalter im Menü "
+                        "Beenden des Programms sowie vor dem Löschen, wenn der Schalter unter "
                         "„Einstellungen“ eingeschaltet ist.")
             kein = QLabel(text)
             kein.setWordWrap(True)
             layout.addWidget(kein)
             self.buttons.button(QDialogButtonBox.Ok).setEnabled(False)
         else:
-            layout.addWidget(QLabel(
+            layout.addWidget(UmbruchLabel(
                 "Sicherungskopie dieses Termins (Pfeil rechts aufklappen, um eine andere Kopie "
                 "zu wählen; vorgewählt ist die neueste, in der jemand fehlt):"))
             if loeschkopien is not None:
-                layout.addWidget(QLabel(
-                    "Angezeigt werden die Kopien vor dem Löschen (Schalter in „Einstellungen“ an)." if loeschkopien
-                    else "Angezeigt werden die normalen automatischen Kopien (Schalter „Vor dem Löschen …“ aus)."))
+                layout.addWidget(UmbruchLabel(
+                    ("Angezeigt werden die Kopien vor dem Löschen (Schalter in „Einstellungen“ an)" if loeschkopien
+                     else "Angezeigt werden die normalen automatischen Kopien (Schalter „Vor dem Löschen …“ aus)")
+                    + (" und die Kopien vor dem Überschreiben durch „Sicherung wiederherstellen…“."
+                       if any(ist_ersetzt_kopie(pfad) for pfad, _zeit in kopien) else ".")))
             layout.addWidget(self.kopie_combo)
             layout.addWidget(self._abweichung_label)
-            layout.addWidget(QLabel(
+            layout.addWidget(UmbruchLabel(
                 "Teilnehmer, die in der Kopie stehen, im Termin aber fehlen (sie kommen mit "
                 "Ergebnis zurück; ist ihre Startnummer inzwischen vergeben, ohne Nummer):"))
             layout.addLayout(auswahl_zeile)
             layout.addWidget(self.teilnehmer_liste)
+            layout.addWidget(haken_hinweis)
         layout.addWidget(self.buttons)
+        enter_loest_knopf_aus(self)
+        # So breit wie der längste Eintrag der Kopien, soweit der Bildschirm reicht; ein langer Eintrag darf das
+        # Fenster aber nicht breiter erzwingen.
+        self.kopie_combo.ensurePolished()
+        breite = self.kopie_combo.sizeHint().width() + 40
+        self.kopie_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.kopie_combo.setMinimumContentsLength(30)
+        _groesse_auf_bildschirm_begrenzen(self, max(680, breite), 520)
         if kopien:
             self._kopie_gewaehlt(vorauswahl)
 
@@ -377,7 +439,7 @@ class SicherungTeilnehmerDialog(QDialog):
         try:
             quelle = termin_lesend_pruefen(pfad, ohne_fremdobjekte=True)  # D-6
             termin_unversehrt_pruefen(quelle)
-            anzahl = len(fehlende_teilnehmer(quelle, self._conn))
+            anzahl = len(self._fehlende_lesen(quelle, pfad))
             quelle.set_progress_handler(None, 0)
             return anzahl
         except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError):
@@ -386,11 +448,20 @@ class SicherungTeilnehmerDialog(QDialog):
             if quelle is not None:
                 quelle.close()
 
+    def _fehlende_lesen(self, quelle, pfad) -> list[tuple[str, int]]:
+        """(Text, Kennnummer in der Kopie). In einer Kopie vor dem Überschreiben auch Starts, unter deren Kennnummer der
+        andere Rechner inzwischen einen anderen Start führt; sie kommen zusätzlich dazu."""
+        fehlende = [(start_text(t), t["id"]) for t in fehlende_teilnehmer(quelle, self._conn)]
+        if ist_ersetzt_kopie(pfad):
+            fehlende += [(f"{start_text(t)}\n    kommt zusätzlich dazu; im Termin steht an seiner Stelle: {start_text(jetzt)}", t["id"])
+                         for t, jetzt in verdraengte_teilnehmer(quelle, self._conn)]
+        return sorted(fehlende, key=lambda e: e[0].casefold())
+
     def _hinweis(self, text: str) -> None:
         hinweis = QListWidgetItem(text)
         hinweis.setFlags(Qt.NoItemFlags)
         self.teilnehmer_liste.addItem(hinweis)
-        self.buttons.button(QDialogButtonBox.Ok).setEnabled(False)
+        self._ok_aktualisieren(False, False)
 
     def _abweichung_anzeigen(self, index: int) -> None:
         text = self._abweichungen[index] if 0 <= index < len(self._abweichungen) else None
@@ -416,7 +487,7 @@ class SicherungTeilnehmerDialog(QDialog):
         try:
             self._quelle_conn = termin_lesend_pruefen(self._kopien[index][0], ohne_fremdobjekte=True)  # D-6
             termin_unversehrt_pruefen(self._quelle_conn)
-            fehlende = fehlende_teilnehmer(self._quelle_conn, self._conn)
+            fehlende = self._fehlende_lesen(self._quelle_conn, self._kopien[index][0])
             self._quelle_conn.set_progress_handler(None, 0)
         except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
             self.schliesse_quelle()
@@ -428,19 +499,25 @@ class SicherungTeilnehmerDialog(QDialog):
             self._hinweis("In dieser Kopie steht niemand, der im Termin fehlt. Eine ältere oder "
                           "neuere Kopie wählen?")
             return
-        for t in fehlende:
-            item = QListWidgetItem(
-                f"{t['nachname']}, {t['vorname']} – {t['rufname_hund']} ({leistungsklasse_label(t)})")
+        for text, teilnehmer_id in fehlende:
+            item = QListWidgetItem(text)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Unchecked)  # nichts ohne bewusstes Ankreuzen zurückholen
-            item.setData(Qt.UserRole, t["id"])
+            item.setData(Qt.UserRole, teilnehmer_id)
             self.teilnehmer_liste.addItem(item)
-        self.buttons.button(QDialogButtonBox.Ok).setEnabled(True)
+        self._haken_geaendert()
+
+    def _haken_geaendert(self) -> None:
+        waehlbar = any(self.teilnehmer_liste.item(row).flags() & Qt.ItemIsUserCheckable
+                       for row in range(self.teilnehmer_liste.count()))
+        self._ok_aktualisieren(waehlbar, bool(self.ausgewaehlte_ids()))
 
     def _alle_umschalten(self, zustand) -> None:
-        for row in range(self.teilnehmer_liste.count()):
-            if self.teilnehmer_liste.item(row).flags() & Qt.ItemIsUserCheckable:
-                self.teilnehmer_liste.item(row).setCheckState(zustand)
+        with QSignalBlocker(self.teilnehmer_liste):  # sonst zählte jeder Haken die ganze Liste neu
+            for row in range(self.teilnehmer_liste.count()):
+                if self.teilnehmer_liste.item(row).flags() & Qt.ItemIsUserCheckable:
+                    self.teilnehmer_liste.item(row).setCheckState(zustand)
+        self._haken_geaendert()
 
     def ausgewaehlte_ids(self) -> list[int]:
         return [
@@ -458,9 +535,9 @@ class SicherungTeilnehmerDialog(QDialog):
             self._quelle_conn = None
 
 
-class ErgebnisseSicherungDialog(QDialog):
+class ErgebnisseSicherungDialog(_NurMitHaken, QDialog):
     """Holt einzelne Ergebniswerte aus einer automatischen Kopie des Termins zurück (Marco
-    12.11.2026, Reiter „Datensicherung“). Je Teilnehmer mit Unterschieden stehen die Werte (eine
+    12.11.2026, Ansicht „Datensicherung“). Je Teilnehmer mit Unterschieden stehen die Werte (eine
     Disziplin, Disqualifiziert, Abbruch, Stechen-Sieger) mit dem jetzigen Stand und dem der Kopie
     nebeneinander; angekreuzte Werte werden auf den Stand der Kopie gesetzt. Nichts ist
     vorangekreuzt. Die Kopie wird nur gelesen; das Schreiben macht der Aufrufer mit der offenen
@@ -475,25 +552,29 @@ class ErgebnisseSicherungDialog(QDialog):
         self._quelle_conn: sqlite3.Connection | None = None
 
         self.kopie_combo = QComboBox()
-        anzahlen = [self._unterschiede_zaehlen(pfad) for pfad, _zeit in kopien]
+        gezaehlt = [self._unterschiede_zaehlen(pfad) for pfad, _zeit in kopien]
         # D-5: wie im Dialog „Aus Sicherung holen“ - abweichende Kopien markiert, nie vorgewählt,
         # beim Übernehmen mit Rückfrage.
         self._abweichungen = [_kopie_abweichung_lesen(pfad, conn) for pfad, _zeit in kopien]
         self._abweichung_label = _abweichungs_label()
-        for (pfad, zeit), anzahl, abweichung in zip(kopien, anzahlen, self._abweichungen):
+        for (pfad, zeit), zahlen, abweichung in zip(kopien, gezaehlt, self._abweichungen):
             text = zeit.strftime("Kopie vom %d.%m.%Y um %H:%M:%S Uhr")
-            if ist_loeschen_kopie(pfad):
-                text += " (vor dem Löschen)"
-            if anzahl is None:
+            text += kopie_art_text(pfad)
+            if zahlen is None:
                 text += " – nicht lesbar"
-            elif anzahl == 0:
+            elif not any(zahlen):
                 text += " – keine Unterschiede"
             else:
-                text += f" – {anzahl} Teilnehmer mit Unterschieden"
+                anders, nur_kopie, nur_termin = zahlen
+                text += "".join([f" – {anders} Teilnehmer mit Unterschieden" if anders else "",
+                                 f" – {nur_kopie} nicht zuzuordnen" if nur_kopie else "",
+                                 f" – {nur_termin} nur im Termin" if nur_termin and not (anders or nur_kopie) else ""])
             if abweichung:
                 text += " – Verein/Datum weichen ab"
             self.kopie_combo.addItem(text)
-        vorauswahl = _vorauswahl_kopie(anzahlen, self._abweichungen)
+        # die neueste mit etwas zum Zurückholen, sonst die neueste, in der etwas steht, das im Termin fehlt
+        stelle = 0 if any(z and z[0] and a is None for z, a in zip(gezaehlt, self._abweichungen)) else 1
+        vorauswahl = _vorauswahl_kopie([z and z[stelle] for z in gezaehlt], self._abweichungen)
         self.kopie_combo.setCurrentIndex(vorauswahl)
         self.kopie_combo.currentIndexChanged.connect(self._kopie_gewaehlt)
 
@@ -508,6 +589,10 @@ class ErgebnisseSicherungDialog(QDialog):
             "kopie_combo": "Automatische Kopie des Termins",
             "baum": "Ergebniswerte, die sich von der Kopie unterscheiden",
         })
+        self.baum.itemChanged.connect(lambda _item, _spalte: self._haken_geaendert())
+        self.rest_label = UmbruchLabel("")
+        self.rest_label.hide()
+        haken_hinweis = self._haken_hinweis("einen Wert")
         alle_btn = QPushButton("Alle auswählen")
         alle_btn.clicked.connect(lambda: self._alle_umschalten(Qt.Checked))
         keine_btn = QPushButton("Keine auswählen")
@@ -524,7 +609,7 @@ class ErgebnisseSicherungDialog(QDialog):
         if not kopien:
             layout.addWidget(QLabel(
                 "Es gibt keine automatische Kopie dieses Termins. Sie entsteht beim Öffnen und "
-                "Beenden des Programms sowie vor dem Löschen, wenn der Schalter im Menü "
+                "Beenden des Programms sowie vor dem Löschen, wenn der Schalter unter "
                 "„Einstellungen“ eingeschaltet ist."))
             self.buttons.button(QDialogButtonBox.Ok).setEnabled(False)
         else:
@@ -532,41 +617,46 @@ class ErgebnisseSicherungDialog(QDialog):
                 "Automatische Kopie des Termins (Pfeil rechts aufklappen, um eine andere zu wählen; "
                 "vorgewählt ist die neueste mit Unterschieden). Angekreuzte Werte werden auf den "
                 "Stand der Kopie zurückgesetzt, die jetzigen Werte dabei überschrieben. "
-                "Gelöschte Teilnehmer holt der Knopf „Aus Sicherung holen…“ im Reiter Teilnehmer.")
+                "Fehlende Teilnehmer holt „Aus Sicherung holen…“ unter „Teilnehmer“, „Weitere Aktionen“.")
             hinweis.setWordWrap(True)
             layout.addWidget(hinweis)
             layout.addWidget(self.kopie_combo)
             layout.addWidget(self._abweichung_label)
             layout.addLayout(auswahl_zeile)
             layout.addWidget(self.baum)
+            layout.addWidget(self.rest_label)
+            layout.addWidget(haken_hinweis)
         layout.addWidget(self.buttons)
+        enter_loest_knopf_aus(self)
         if kopien:
             self._kopie_gewaehlt(vorauswahl)
 
-    def _unterschiede_lesen(self, pfad) -> tuple[sqlite3.Connection, list[dict]]:
+    def _unterschiede_lesen(self, pfad) -> tuple[sqlite3.Connection, list[dict], list[dict], int]:
+        """Dazu die Ergebnisse der Kopie ohne eindeutig gleichen Start im Termin und wie viele Starts mit Ergebnis es nur dort gibt."""
         quelle = termin_lesend_pruefen(pfad, ohne_fremdobjekte=True)  # D-6
         try:
             termin_unversehrt_pruefen(quelle)
             unterschiede = ergebnis_unterschiede(quelle, self._conn)
+            nur_kopie, nur_termin = ergebnisse_nicht_zuzuordnen(quelle, self._conn)
             quelle.set_progress_handler(None, 0)
         except BaseException:
             quelle.close()
             raise
-        return quelle, unterschiede
+        return quelle, unterschiede, nur_kopie, nur_termin
 
-    def _unterschiede_zaehlen(self, pfad) -> int | None:
+    def _unterschiede_zaehlen(self, pfad) -> tuple[int, int, int] | None:
         try:
-            quelle, unterschiede = self._unterschiede_lesen(pfad)
+            quelle, unterschiede, nur_kopie, nur_termin = self._unterschiede_lesen(pfad)
         except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError):
             return None
         quelle.close()
-        return len(unterschiede)
+        return len(unterschiede), len(nur_kopie), nur_termin
 
     def _hinweis(self, text: str) -> None:
         item = QTreeWidgetItem([text])
         item.setFlags(Qt.NoItemFlags)
         self.baum.addTopLevelItem(item)
-        self.buttons.button(QDialogButtonBox.Ok).setEnabled(False)
+        self._ok_aktualisieren(False, False)
 
     def _abweichung_anzeigen(self, index: int) -> None:
         text = self._abweichungen[index] if 0 <= index < len(self._abweichungen) else None
@@ -586,25 +676,58 @@ class ErgebnisseSicherungDialog(QDialog):
     def _kopie_gewaehlt(self, index: int) -> None:
         self.schliesse_quelle()
         self.baum.clear()
+        self.rest_label.hide()
         self._abweichung_anzeigen(index)
         if not (0 <= index < len(self._kopien)):
             return
         try:
-            self._quelle_conn, unterschiede = self._unterschiede_lesen(self._kopien[index][0])
+            self._quelle_conn, unterschiede, nur_kopie, nur_termin = self._unterschiede_lesen(self._kopien[index][0])
         except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
             grund = _klartext_fehler(exc).replace(chr(10) * 2, " ") if isinstance(exc, (sqlite3.Error, OSError)) \
                 else f"Die Datei enthält nicht alle erwarteten Angaben (Technisch: {type(exc).__name__}: {exc})."
             self._hinweis(f"Diese Kopie konnte nicht gelesen werden. {grund} Bitte eine andere Kopie wählen.")
             return
-        if not unterschiede:
-            self._hinweis("Die Ergebnisse in dieser Kopie stimmen mit dem Termin überein. "
-                          "Eine ältere oder neuere Kopie wählen?")
+        if not unterschiede and not nur_kopie:
+            self._hinweis((f"Im Termin {'steht ein Ergebnis' if nur_termin == 1 else f'stehen {nur_termin} Ergebnisse'} zu Starts, "
+                           "die es in dieser Kopie nicht gibt. Alle anderen Ergebnisse stimmen überein. " if nur_termin else
+                           "Die Ergebnisse in dieser Kopie stimmen mit dem Termin überein. ")
+                          + "Eine ältere oder neuere Kopie wählen?")
             return
+        with QSignalBlocker(self.baum):
+            self._baum_fuellen(unterschiede)
+            self._rest_zeigen(nur_kopie, bool(unterschiede))
+        self._haken_geaendert()
+
+    def _haken_geaendert(self) -> None:
+        waehlbar = any(self.baum.topLevelItem(i).flags() & Qt.ItemIsUserCheckable for i in range(self.baum.topLevelItemCount()))
+        self._ok_aktualisieren(waehlbar, bool(self.ausgewaehlte_werte()))
+
+    def _rest_zeigen(self, nur_kopie: list[dict], auch_unterschiede: bool) -> None:
+        """Ergebnisse, die nur in der Kopie stehen: ohne Haken, denn sie gehören zu keinem Start im Termin eindeutig."""
+        for eintrag in nur_kopie:
+            kopf = QTreeWidgetItem([f"Nicht zuzuordnen: {eintrag['name']}"])
+            kopf.setFlags(Qt.ItemIsEnabled)
+            self.baum.addTopLevelItem(kopf)
+            kopf.setFirstColumnSpanned(True)
+            for wert in eintrag["werte"]:
+                kind = QTreeWidgetItem([wert["bezeichnung"], "–", ergebnis_wert_text(wert["schluessel"], wert["kopie"])])
+                kind.setFlags(Qt.ItemIsEnabled)
+                kopf.addChild(kind)
+            kopf.setExpanded(True)
+        self.rest_label.setText(
+            "„Nicht zuzuordnen“ heißt: Im Termin steht kein eindeutig gleicher Start (Team, Chip-Nr., Prüfung und LK). Zurückholen "
+            "lässt es sich hier deshalb nicht. Fehlt der Teilnehmer ganz, hilft „Aus Sicherung holen…“. Sonst öffne die Kopie selbst "
+            "und übertrage die Punkte von Hand: in der Terminübersicht „Andere Termin-Datei öffnen…“, Ordner „Auto-Sicherung“, "
+            f"Datei „{os.path.basename(self._kopien[self.kopie_combo.currentIndex()][0])}“.")
+        self.rest_label.setVisible(bool(nur_kopie))
+
+    def _baum_fuellen(self, unterschiede: list[dict]) -> None:
         for eintrag in unterschiede:
             kopf = QTreeWidgetItem([eintrag["name"]])
             kopf.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
             kopf.setCheckState(0, Qt.Unchecked)  # nichts ohne bewusstes Ankreuzen überschreiben
             self.baum.addTopLevelItem(kopf)
+            kopf.setFirstColumnSpanned(True)
             for wert in eintrag["werte"]:
                 kind = QTreeWidgetItem([
                     wert["bezeichnung"],
@@ -616,13 +739,15 @@ class ErgebnisseSicherungDialog(QDialog):
                 kind.setData(0, Qt.UserRole, (eintrag["teilnehmer_id"], wert["schluessel"]))
                 kopf.addChild(kind)
             kopf.setExpanded(True)
-        self.buttons.button(QDialogButtonBox.Ok).setEnabled(True)
 
     def _alle_umschalten(self, zustand) -> None:
-        for i in range(self.baum.topLevelItemCount()):
-            kopf = self.baum.topLevelItem(i)
-            for j in range(kopf.childCount()):
-                kopf.child(j).setCheckState(0, zustand)
+        with QSignalBlocker(self.baum):  # sonst zählte jeder Haken den ganzen Baum neu
+            for i in range(self.baum.topLevelItemCount()):
+                kopf = self.baum.topLevelItem(i)
+                for j in range(kopf.childCount() if kopf.flags() & Qt.ItemIsUserCheckable else 0):
+                    kopf.child(j).setCheckState(0, zustand)
+        if self.baum.topLevelItemCount() and self.baum.topLevelItem(0).childCount():
+            self._haken_geaendert()
 
     def ausgewaehlte_werte(self) -> list[tuple[int, str]]:
         """Die angekreuzten Werte als (Teilnehmer-ID, Schlüssel)."""
@@ -644,53 +769,105 @@ class ErgebnisseSicherungDialog(QDialog):
             self._quelle_conn = None
 
 
+#: Was eine Sicherung enthält (UX-Test 12/2026); db_sicherung.sicherung_erstellen packt nur die Termin-Dateien ein.
+SICHERUNG_INHALT = (
+    "Darin sind alle Termine mit Teilnehmern, Zeitplan, Ergebnissen und Abrechnung, aber nicht deine Ausdrucke (PDF) "
+    "und die Einstellungen des Programms.")
+
+
+def passwort_anzeigen_haken(*felder: QLineEdit) -> QCheckBox:
+    """Haken „Passwort anzeigen“ für Passwortfelder; anfangs aus, die Eingabe ist also verdeckt."""
+    haken = QCheckBox("Passwort anzeigen")
+    for feld in felder:
+        feld.setEchoMode(QLineEdit.Password)
+        haken.toggled.connect(
+            lambda an, feld=feld: feld.setEchoMode(QLineEdit.Normal if an else QLineEdit.Password))
+    return haken
+
+
+class PasswortAbfrage(QDialog):
+    """Fragt beim Wiederherstellen nach dem Passwort der Sicherung. Gespeichert wird es nicht."""
+
+    def __init__(self, parent, titel: str, text: str):
+        super().__init__(parent)
+        self.setWindowTitle(titel)
+        self.passwort_feld = QLineEdit()
+        self.passwort_feld.setAccessibleName("Passwort")
+        self.anzeigen_haken = passwort_anzeigen_haken(self.passwort_feld)
+        knoepfe = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        knoepfe.accepted.connect(self.accept)
+        knoepfe.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(text))
+        layout.addWidget(self.passwort_feld)
+        layout.addWidget(self.anzeigen_haken)
+        layout.addWidget(knoepfe)
+        enter_loest_knopf_aus(self)
+        self.passwort_feld.setFocus()
+
+    @classmethod
+    def fragen(cls, parent, titel: str, text: str) -> str | None:
+        """Das eingegebene Passwort (auch leer) oder None bei Abbruch."""
+        dialog = cls(parent, titel, text)
+        return dialog.passwort_feld.text() if _ausfuehren(dialog) == QDialog.Accepted else None
+
+
 class SicherungErstellenDialog(QDialog):
     """Fragt vor dem Erstellen einer Sicherung ab, ob das ZIP mit einem Passwort
     geschützt werden soll (Checkbox, Passwortfeld standardmäßig deaktiviert) - siehe
     DatensicherungTab._sicherung_erstellen. Ohne Häkchen entsteht ein normales,
-    unverschlüsseltes ZIP."""
+    unverschlüsseltes ZIP. `richter_hinweis`: was über nicht geholte Ergebnisse der Richter zu sagen ist, "" für nichts."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, richter_hinweis: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Sicherung erstellen")
 
         self.passwort_checkbox = QCheckBox("Mit Passwort schützen")
 
         self.passwort_feld = QLineEdit()
-        self.passwort_feld.setEchoMode(QLineEdit.Password)
-        self.passwort_feld.setEnabled(False)
-
         self.passwort_wiederholen_feld = QLineEdit()
-        self.passwort_wiederholen_feld.setEchoMode(QLineEdit.Password)
-        self.passwort_wiederholen_feld.setEnabled(False)
-
-        self.passwort_checkbox.toggled.connect(self.passwort_feld.setEnabled)
-        self.passwort_checkbox.toggled.connect(self.passwort_wiederholen_feld.setEnabled)
+        self.anzeigen_haken = passwort_anzeigen_haken(self.passwort_feld, self.passwort_wiederholen_feld)
+        for teil in (self.passwort_feld, self.passwort_wiederholen_feld, self.anzeigen_haken):
+            teil.setEnabled(False)
+            self.passwort_checkbox.toggled.connect(teil.setEnabled)
 
         formular = QFormLayout()
         formular.addRow("Passwort:", self.passwort_feld)
         formular.addRow("Passwort wiederholen:", self.passwort_wiederholen_feld)
+        formular.addRow("", self.anzeigen_haken)
 
-        hinweis = QLabel(
+        hinweis = UmbruchLabel(
             "Sichert ALLE Termine in eine einzige Sicherungsdatei (nicht nur den gerade "
-            "geöffneten Termin) - z. B. auf einen USB-Stick. Mit Passwort wird die "
+            f"geöffneten Termin) - z. B. auf einen USB-Stick. {SICHERUNG_INHALT}\n\nMit Passwort wird die "
             "Sicherungsdatei verschlüsselt, sodass niemand ohne Passwort die Teilnehmerdaten "
             "lesen kann. Das Passwort wird nicht gespeichert und lässt sich nicht "
             "wiederherstellen - bitte gut aufbewahren.\n\n"
             # UX-Test 12/2026 (B10, Marco 16.12.2026)
             "Ohne Passwort ist die Sicherung unverschlüsselt – für USB-Sticks ein Passwort wählen."
         )
-        hinweis.setWordWrap(True)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._pruefen_und_akzeptieren)
         buttons.rejected.connect(self.reject)
 
+        # Nur ein Hinweis, keine Sperre (Nachprobe 28.12.2026, N5)
+        self.richter_hinweis = HinweisZeile("fehlt")
+        self.richter_hinweis.setzen(richter_hinweis)
+
         layout = QVBoxLayout(self)
+        layout.addWidget(self.richter_hinweis)
         layout.addWidget(hinweis)
         layout.addWidget(self.passwort_checkbox)
         layout.addLayout(formular)
         layout.addWidget(buttons)
+        enter_loest_knopf_aus(self)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        """Vor dem Anzeigen rechnet Qt mit einer geschätzten Breite, der Hinweis war dann unten abgeschnitten."""
+        super().showEvent(event)
+        hoehe = self.layout().totalHeightForWidth(self.width())
+        if hoehe > self.height():
+            self.resize(self.width(), hoehe)
 
     def _pruefen_und_akzeptieren(self) -> None:
         if self.passwort_checkbox.isChecked():
@@ -714,7 +891,7 @@ def _wiederherstellungsziele_planen(namen, vorhandene, ordner, aktion_fuer) -> t
     """Legt für jede Termin-Datei einer Sicherung den Zieldateinamen fest und liefert
     (entscheidungen, anzahl_uebersprungen) für db_sicherung.sicherung_wiederherstellen().
     `aktion_fuer(name)` wird nur bei einem Namenskonflikt aufgerufen und liefert
-    "ueberschreiben", "kopie" oder "ueberspringen" (siehe DatensicherungTab._konflikt_abfragen).
+    "ueberschreiben", "kopie" oder "ueberspringen" (siehe Wiederherstellung._konflikt_abfragen).
 
     Codeprüfung 22.09., G5: Die Kopie-Namen werden bewusst erst NACH allen Rückfragen
     vergeben und dabei alle schon eingeplanten Zielnamen (auch die auf sich selbst
@@ -761,7 +938,16 @@ def _mit_sqlite_endung(pfad: str) -> str:
     return pfad if not pfad or pfad.lower().endswith(".sqlite") else pfad + ".sqlite"
 
 
-class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
+def _volles_jahr(text: str) -> str:
+    """„14.11.26“ als 14.11.2026, alles andere unverändert."""
+    treffer = re.fullmatch(r"\s*(\d{1,2})\.(\d{1,2})\.(\d{2})\s*", text)
+    if not treffer:
+        return text
+    tag, monat, jahr = treffer.groups()
+    return f"{int(tag):02d}.{int(monat):02d}.20{jahr}"
+
+
+class VeranstaltungsDialog(VerwerfenRueckfrage, QDialog):
     """Abfrage der Veranstaltungs-Stammdaten - entweder beim Neuanlegen eines Termins
     (inklusive Speicherort, der aus Verein + Datum vorgeschlagen wird und sich anpasst,
     solange der Nutzer ihn nicht selbst geändert hat) oder zum nachträglichen Bearbeiten
@@ -778,9 +964,14 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
     die hier angehakten Prüfungen sind dort ankreuzbar."""
 
     def __init__(self, parent=None, vorbelegung: dict | None = None, bearbeiten: bool = False,
-                 speichern=None, vorlagen: list | None = None):
+                 speichern=None, vorlagen: list | None = None, starts: dict[str, int] | None = None,
+                 nummern: list[tuple[str, int]] | None = None):
         super().__init__(parent)
+        # Schon vergebene Startnummern (desktop_startnummern.vergebene_nummern) für die Vorschau der Bereiche.
+        self._nummern = nummern or []
         self._bearbeiten = bearbeiten
+        # Gemeldete Starts je Prüfungskürzel, für die Rückfrage beim Abwählen (_abgewaehlte_pruefungen_klaeren).
+        self._starts = starts or {}
         # UX-Test 12/2026 (A8, Marco 16.12.2026): beim Anlegen Richter und Angebot aus einem vorhandenen Termin
         # übernehmen (TerminInfo-Einträge, z. B. aus liste_termine) - ohne Teilnehmer und Ergebnisse.
         self._vorlagen = [] if bearbeiten else [t for t in (vorlagen or []) if t.lesbar]
@@ -793,8 +984,12 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         self._felder_erstellen(vorbelegung, bearbeiten)
         self._pruefungsgruppe_aufbauen(vorbelegung)
         self._bereichsgruppe_aufbauen(vorbelegung)
-        form = self._formular_aufbauen(bearbeiten)
-        self._layout_aufbauen(form)
+        self._layout_aufbauen(self._formular_aufbauen(bearbeiten))
+        self._beim_oeffnen = self._eingaben()  # fragt vor dem Verwerfen, seit Frage 48 auch beim Anlegen
+
+    def _eingaben(self, ohne: tuple = ()) -> list:
+        """Das Datum mit vollem Jahr: Beim Verlassen des Felds ergänzt es _jahr_ergaenzen, das ist keine Eingabe."""
+        return [*super()._eingaben((self.datum, *ohne)), _volles_jahr(self.datum.text()).strip()]
 
     def _felder_erstellen(self, vorbelegung: dict, bearbeiten: bool) -> None:
         """Eingabefelder der Veranstaltungsdaten (mit Vorbelegung)."""
@@ -807,6 +1002,7 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
             hoechstens = VERANSTALTUNG_LAENGEN.get(name, (None, None))[1]
             if hoechstens and len(text) <= hoechstens:
                 eingabe.setMaxLength(hoechstens)
+                LaengenHinweis(eingabe)
             return eingabe
 
         def geld_feld(name: str) -> QLineEdit:
@@ -851,6 +1047,7 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         # Ankreuzbare Prüfungen des Anmeldeformulars, angeordnet wie dort: je Art/Disziplin
         # eine Zeile (DK, Trümmer, Behältnisse, Fläche), je Leistungsklasse eine Spalte.
         vorher_angeboten = {p.kuerzel for p in angebotene_pruefungen(vorbelegung)}
+        self._vorher_angeboten = vorher_angeboten
         self.pruefung_checkboxen: dict[str, QCheckBox] = {}
         self.gruppe_pruefungen = QGroupBox("Angebotene Prüfungen (für das Anmeldeformular)")
         pruefungen_raster = QGridLayout(self.gruppe_pruefungen)
@@ -864,7 +1061,7 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         # UX-Test 02.10.2026, U1: Startnummern-Bereich je Prüfung für "Fehlende
         # Startnummern vergeben…". Nur für angebotene Prüfungen sichtbar (sind keine
         # angehakt, für alle 12) - Marcos Entscheidung 03.10.2026.
-        vorher_bereiche = startnummer_bereiche(vorbelegung)
+        self._vorher_bereiche = vorher_bereiche = startnummer_bereiche(vorbelegung)
         self.bereich_felder: dict[str, tuple[QLabel, QLineEdit, QLineEdit]] = {}
         self.gruppe_bereiche = QGroupBox("Startnummern-Bereiche (für „Fehlende Startnummern vergeben…“)")
         bereiche_raster = QGridLayout(self.gruppe_bereiche)
@@ -879,10 +1076,6 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         self.standard_uebernehmen_btn.clicked.connect(self._standardgroesse_uebernehmen)
         self.automatisch_btn = QPushButton("Bereiche automatisch festlegen")
         self.automatisch_btn.clicked.connect(self._bereiche_automatisch_festlegen)
-        # UX-Test 12/2026 (B9e): Mit dem Fokus wurde ein Knopf zum Standardknopf und damit fett (Stylesheet
-        # „:default“) - breiter als sein Platz, „ereiche automatisch festlege“. Standardknopf bleibt „OK“.
-        for knopf in (self.standard_uebernehmen_btn, self.automatisch_btn):
-            knopf.setAutoDefault(False)
         # Zwei Zeilen statt einer: in einer Zeile war die Gruppe breiter als der Dialog
         # (waagerechte Scrollleiste, Marco 09.10.2026).
         groesse_zeile = QHBoxLayout()
@@ -942,12 +1135,22 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
             checkbox.toggled.connect(self._bereichszeilen_anpassen)
         self._bereichszeilen_anpassen()
 
-    def _formular_aufbauen(self, bearbeiten: bool) -> QFormLayout:
-        """Linke Spalte: Eckdaten (und beim Anlegen der Speicherort)."""
-        form = QFormLayout()
-        # Eingabefelder wachsen mit der Dialogbreite mit, statt bei einer
-        # Fenstervergrößerung auf ihrer ursprünglichen Größe stehen zu bleiben.
-        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+    def _formular_aufbauen(self, bearbeiten: bool) -> QWidget:
+        """Linke Spalte: Veranstaltung (beim Anlegen mit Speicherort), Richter und Gebühren."""
+        spalte = QWidget()
+        gruppen = QVBoxLayout(spalte)
+        gruppen.setContentsMargins(0, 0, 0, 0)
+
+        def gruppe(titel: str) -> QFormLayout:
+            kasten = QGroupBox(titel)
+            gruppen.addWidget(kasten)
+            formular = QFormLayout(kasten)
+            # Eingabefelder wachsen mit der Dialogbreite mit, statt bei einer
+            # Fenstervergrößerung auf ihrer ursprünglichen Größe stehen zu bleiben.
+            formular.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+            return formular
+
+        form = gruppe("Veranstaltung")
         form.addRow("Austragender Verein*", self.verein)
         form.addRow("Vereins-Nr.", self.vereins_nr)
         form.addRow("Ort", self.ort)
@@ -955,16 +1158,6 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         form.addRow("", self.po_hinweis)
         form.addRow("Prüfungsnummer", self.pruefungsnummer)
         form.addRow("Prüfungsleiter", self.pruefungsleiter)
-        if self._vorlagen:
-            self._vorlage_auswahl_aufbauen()
-            form.addRow("Richter und Angebot übernehmen aus:", self.vorlage_combo)
-        form.addRow("Richter 1", self.wertungsrichter_1)
-        form.addRow("Richter 2", self.wertungsrichter_2)
-        form.addRow("Richter 3", self.wertungsrichter_3)
-        form.addRow("Richter 4", self.wertungsrichter_4)
-        form.addRow("Richter 5", self.wertungsrichter_5)
-        form.addRow("Prüfungsgebühr ED (€)", self.pruefungsgebuehr_ed)
-        form.addRow("Prüfungsgebühr DK (€)", self.pruefungsgebuehr_dk)
         form.addRow("Verband", self.verband)
         form.addRow("Meldestelle", self.meldestelle)
 
@@ -982,35 +1175,114 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
 
             self.durchsuchen_btn = QPushButton("Durchsuchen…")
             self.durchsuchen_btn.clicked.connect(self._durchsuchen)
-            self.durchsuchen_btn.setAutoDefault(False)  # B9e: wie „Bereiche automatisch festlegen“
-            pfad_zeile = QHBoxLayout()
-            pfad_zeile.addWidget(self.pfad_feld)
-            pfad_zeile.addWidget(self.durchsuchen_btn)
-            form.addRow("Speicherort*", pfad_zeile)
-        return form
+            # Eigene Zeile für den Knopf: daneben blieb bei großer Schrift kaum Platz für den Pfad.
+            knopf_zeile = QHBoxLayout()
+            knopf_zeile.addWidget(self.durchsuchen_btn)
+            knopf_zeile.addStretch()
+            form.addRow("Speicherort*", self.pfad_feld)
+            form.addRow("", knopf_zeile)
+
+        form = gruppe("Richter und Gebühren")
+        if self._vorlagen:
+            self._vorlage_auswahl_aufbauen()
+            form.addRow("Richter, Angebot, Gebühren aus:", self.vorlage_combo)
+        for nr, richter in enumerate(self._richterfelder(), start=1):
+            form.addRow(f"Richter {nr}", richter)
+            richter.textChanged.connect(self._gleiche_richter_zeigen)
+        self.gleiche_richter = UmbruchLabel("", name="leise")  # Hinweis, keine Sperre (Marco 24.12.2026)
+        form.addRow("", self.gleiche_richter)
+        self._gleiche_richter_zeigen()
+        for art, gebuehr in (("ED", self.pruefungsgebuehr_ed), ("DK", self.pruefungsgebuehr_dk)):
+            form.addRow(f"Prüfungsgebühr {art} (€)", gebuehr)
+            self._gebuehr_hinweis_anbringen(form, gebuehr)
+        self.gebuehren_herkunft = UmbruchLabel("", name="leise")
+        form.addRow("", self.gebuehren_herkunft)
+        self._gebuehren_uebernommen: tuple[list[str], str] | None = None  # (Werte ED/DK, Name des Termins)
+        for feld in self._gebuehrenfelder():
+            feld.textChanged.connect(self._gebuehren_herkunft_zeigen)
+        self._gebuehren_herkunft_zeigen()
+        gruppen.addStretch()
+        return spalte
+
+    def _gebuehrenfelder(self) -> list[QLineEdit]:
+        return [self.pruefungsgebuehr_ed, self.pruefungsgebuehr_dk]
+
+    def _gebuehren_herkunft_zeigen(self, *_args) -> None:
+        """Woher übernommene Gebühren stammen (Marco 24.12.2026, Frage 74), nur solange sie noch so dastehen."""
+        text = ""
+        if self._gebuehren_uebernommen is not None:
+            werte, termin = self._gebuehren_uebernommen
+            gleich = [art for art, wert, feld in zip(("ED", "DK"), werte, self._gebuehrenfelder())
+                      if wert and feld.text().strip() == wert]
+            if gleich:
+                was = "Prüfungsgebühren" if len(gleich) == 2 else f"Prüfungsgebühr {gleich[0]}"
+                text = f"{was} übernommen aus: {termin}"
+            elif not any(werte):
+                text = f"Keine Gebühren eingetragen in: {termin}. Es bleibt bei den bisherigen Beträgen."
+        self.gebuehren_herkunft.setText(text)
+        self.gebuehren_herkunft.setVisible(bool(text))
+
+    @staticmethod
+    def _gebuehr_hinweis_anbringen(form: QFormLayout, gebuehr: QLineEdit) -> None:
+        """Hinweis unter dem Feld, wenn dort kein Betrag steht; keine Sperre, nichts wird umgerechnet (Frage 67,
+        24.12.2026)."""
+        hinweis = UmbruchLabel("", name="leise")
+        form.addRow("", hinweis)
+
+        def zeigen(text: str) -> None:
+            fraglich = bool(text.strip()) and not gebuehr_ist_betrag(text)
+            satz = f"Kein üblicher Betrag. Gedruckt wird „{gebuehr_text(text)}“." if fraglich else ""
+            hinweis.setText(satz)
+            gebuehr.setAccessibleDescription(satz)
+            form.setRowVisible(hinweis, fraglich)
+
+        gebuehr.textChanged.connect(zeigen)
+        zeigen(gebuehr.text())
 
     def _richterfelder(self) -> list[QLineEdit]:
         return [self.wertungsrichter_1, self.wertungsrichter_2, self.wertungsrichter_3, self.wertungsrichter_4,
                 self.wertungsrichter_5]
 
+    def _gleiche_richter_zeigen(self) -> None:
+        text = gleiche_richter_satz([feld.text() for feld in self._richterfelder()])
+        self.gleiche_richter.setText(text)
+        self.gleiche_richter.setVisible(bool(text))
+
     def _vorlage_auswahl_aufbauen(self) -> None:
-        """A8: Auswahl des Termins, aus dem Richter 1-5 und die angebotenen Prüfungen übernommen werden. Der
-        Stand ohne Übernahme wird gemerkt, damit „– nicht übernehmen –“ ihn wiederherstellt."""
+        """A8: Auswahl des Termins, aus dem Richter 1-5, die angebotenen Prüfungen und die Gebühren übernommen
+        werden; „– nicht übernehmen –“ nimmt das zurück (siehe _eigene_werte)."""
         self.vorlage_combo = QComboBox()
         self.vorlage_combo.addItem("– nicht übernehmen –")
         for t in self._vorlagen:
-            self.vorlage_combo.addItem(f"{t.verein or '(ohne Verein)'} – {datum_anzeige(t.datum)}")
-        self.vorlage_combo.setToolTip("Übernimmt Richter 1–5 und die angebotenen Prüfungen, keine Teilnehmer "
-                                      "und keine Ergebnisse. Alles bleibt änderbar.")
-        self.vorlage_combo.setAccessibleName("Richter und Angebot übernehmen aus Termin")
-        self._ohne_vorlage = ([f.text() for f in self._richterfelder()],
-                              {k: c.isChecked() for k, c in self.pruefung_checkboxen.items()})
+            self.vorlage_combo.addItem(self._vorlage_name(t))
+        self.vorlage_combo.setToolTip("Übernimmt Richter 1–5, die angebotenen Prüfungen und die Prüfungsgebühren, "
+                                      "keine Teilnehmer und keine Ergebnisse. Alles bleibt änderbar.")
+        self.vorlage_combo.setAccessibleName("Richter, Angebot und Gebühren übernehmen aus Termin")
+        self._vor_uebernahme: dict = {}
+        self._uebernommen: dict = {}  # was die Übernahme eingetragen hat; leer ohne Übernahme
         self.vorlage_combo.currentIndexChanged.connect(self._vorlage_gewaehlt)
 
+    def _uebernehmbare_werte(self) -> dict:
+        """Stand aller Felder, die eine Übernahme füllt: Feldname bzw. Prüfungskürzel -> Text bzw. Haken."""
+        return {**{f"wertungsrichter_{nr}": f.text() for nr, f in enumerate(self._richterfelder(), start=1)},
+                **{f"pruefungsgebuehr_{art}": f.text() for art, f in zip(("ed", "dk"), self._gebuehrenfelder())},
+                **{k: c.isChecked() for k, c in self.pruefung_checkboxen.items()}}
+
+    def _eigene_werte(self) -> dict:
+        """Der Stand ohne Übernahme: Wo noch das Übernommene steht, der Wert von davor; seitdem von Hand Geändertes
+        bleibt."""
+        return {name: self._vor_uebernahme[name] if name in self._uebernommen and wert == self._uebernommen[name]
+                else wert for name, wert in self._uebernehmbare_werte().items()}
+
+    @staticmethod
+    def _vorlage_name(termin) -> str:
+        return f"{termin.verein or '(ohne Verein)'} – {datum_anzeige(termin.datum)}"
+
     def _vorlage_gewaehlt(self, index: int) -> None:
-        if index <= 0:
-            richter, angebot = self._ohne_vorlage
-        else:
+        self._vor_uebernahme = self._eigene_werte()
+        werte = dict(self._vor_uebernahme)
+        self._gebuehren_uebernommen = None
+        if index > 0:
             vorlage = self._vorlagen[index - 1]
             try:
                 # Nur lesend wie beim Teilnehmer-Import: keine Migration, kein Schreiben in den anderen Termin.
@@ -1021,12 +1293,11 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
                     quelle.close()
             except (sqlite3.Error, OSError) as exc:
                 QMessageBox.warning(self, "Termin nicht lesbar",
-                                    "Richter und Angebot ließen sich aus diesem Termin nicht übernehmen.\n\n"
+                                    "Richter, Angebot und Gebühren ließen sich aus diesem Termin nicht übernehmen.\n\n"
                                     + _klartext_fehler(exc))
                 self.vorlage_combo.blockSignals(True)
                 self.vorlage_combo.setCurrentIndex(0)
                 self.vorlage_combo.blockSignals(False)
-                richter, angebot = self._ohne_vorlage
             else:
                 # Eine fremde Datei kann in einer Textspalte anderes enthalten (z. B. ein BLOB) - nur Text
                 # übernehmen, sonst bleibt das Feld leer (Verifikation 16.12.2026).
@@ -1034,16 +1305,26 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
                     wert = daten.get(spalte)
                     return wert if isinstance(wert, str) else ""
 
-                richter = [text(f"wertungsrichter_{nr}") for nr in range(1, 6)]
+                werte.update({f"wertungsrichter_{nr}": text(f"wertungsrichter_{nr}") for nr in range(1, 6)})
                 angeboten = {p.kuerzel for p in angebotene_pruefungen(
                     {"angebotene_pruefungen": text("angebotene_pruefungen")})}
-                angebot = {k: k in angeboten for k in self.pruefung_checkboxen}
-        for feld, text in zip(self._richterfelder(), richter):
-            feld.setText(text)
+                werte.update({k: k in angeboten for k in self.pruefung_checkboxen})
+                dort = [text("pruefungsgebuehr_ed").strip(), text("pruefungsgebuehr_dk").strip()]
+                # Leer (alter Termin oder nie eingetragen): Es bleibt beim bisherigen Betrag.
+                werte.update({name: wert for name, wert in zip(("pruefungsgebuehr_ed", "pruefungsgebuehr_dk"), dort)
+                              if wert})
+                self._gebuehren_uebernommen = (dort, self._vorlage_name(vorlage))
+        for nr, feld in enumerate(self._richterfelder(), start=1):
+            feld.setText(werte[f"wertungsrichter_{nr}"])
+        for art, feld in zip(("ed", "dk"), self._gebuehrenfelder()):
+            feld.setText(werte[f"pruefungsgebuehr_{art}"])
+        self._gebuehren_herkunft_zeigen()  # auch wenn sich an den Beträgen nichts geändert hat
         for kuerzel, checkbox in self.pruefung_checkboxen.items():
-            checkbox.setChecked(angebot[kuerzel])
+            checkbox.setChecked(werte[kuerzel])
+        # Aus den Feldern gelesen: Ein zu langer Text kann dort gekürzt angekommen sein.
+        self._uebernommen = self._uebernehmbare_werte() if self._gebuehren_uebernommen is not None else {}
 
-    def _layout_aufbauen(self, form: QFormLayout) -> None:
+    def _layout_aufbauen(self, links: QWidget) -> None:
         # Namen für Bildschirmleser: Felder ohne eigenes Beschriftungsfeld.
         zugaengliche_namen_setzen(self, {"standard_groesse": "Standardgröße der Startnummern-Bereiche je Prüfung"})
         if hasattr(self, "pfad_feld"):
@@ -1053,9 +1334,15 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
             _beschriftung, von_feld, bis_feld = self.bereich_felder[pruefung.kuerzel]
             von_feld.setAccessibleName(f"Startnummer von, {pruefung.bezeichnung}")
             bis_feld.setAccessibleName(f"Startnummer bis, {pruefung.bezeichnung}")
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self._pruefen_und_akzeptieren)
-        buttons.rejected.connect(self.reject)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self._pruefen_und_akzeptieren)
+        self.buttons.rejected.connect(self._abbrechen)
+        # UX-Test 24.12.2026: wie im Teilnehmerfenster, auch aus einem Feld heraus.
+        ok_btn = self.buttons.button(QDialogButtonBox.Ok)
+        ok_btn.setToolTip("Tastenkürzel: Strg+S")
+        self._speichern_kuerzel = QShortcut(QKeySequence.Save, self)
+        self._speichern_kuerzel.setAutoRepeat(False)
+        self._speichern_kuerzel.activated.connect(self._speichern_klicken)
 
         # Mit Meldestelle und Prüfungsauswahl (28.09.2026) wurde der Dialog für kleinere
         # Bildschirme zu hoch - Inhalt deshalb wie im TeilnehmerDialog in einem
@@ -1063,28 +1350,54 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         # Nachtest 2 (N14): zweispaltig - links die Eckdaten, rechts Prüfungen und
         # Startnummern-Bereiche; „Behältnisse“, „Fläche“ und die Bereiche lagen sonst unter dem
         # Bildlauf. Die Höhe richtet sich nach dem Inhalt (höchstens 90 % des Bildschirms).
-        links = QVBoxLayout()
-        links.addLayout(form)
-        links.addStretch()
-        rechts = QVBoxLayout()
-        rechts.addWidget(self.gruppe_pruefungen)
-        rechts.addWidget(self.gruppe_bereiche)
-        rechts.addStretch()  # überschüssige Höhe nicht auf die Prüfungsauswahl verteilen
-        inhalt_layout = QHBoxLayout()
-        inhalt_layout.addLayout(links, 1)
-        inhalt_layout.addSpacing(12)
-        inhalt_layout.addLayout(rechts, 1)
-        inhalt_container = QWidget()
-        inhalt_container.setLayout(inhalt_layout)
-        inhalt_scroll = _scrollflaeche(inhalt_container)
+        # Reicht die Breite nicht (Schrift „Sehr groß“), stehen die Spalten untereinander.
+        rechts = QWidget()
+        rechts_layout = QVBoxLayout(rechts)
+        rechts_layout.setContentsMargins(0, 0, 0, 0)
+        rechts_layout.addWidget(self.gruppe_pruefungen)
+        rechts_layout.addWidget(self.gruppe_bereiche)
+        rechts_layout.addStretch()  # überschüssige Höhe nicht auf die Prüfungsauswahl verteilen
+        inhalt_container = SpaltenReihe(links, rechts, zeichen=0)
+        self._zuerst_bereiche = False
+        self._inhalt_scroll = inhalt_scroll = _scrollflaeche(inhalt_container)
+        inhalt_scroll.setFrameShape(QFrame.NoFrame)  # die Gruppen haben schon einen Rahmen
 
         layout = QVBoxLayout(self)
         layout.addWidget(inhalt_scroll, 1)
-        layout.addWidget(buttons)
+        layout.addWidget(self.buttons)
+        # UX-Test 12/2026 (B9e): Mit dem Fokus wurde ein Knopf zum Standardknopf und damit fett (Stylesheet
+        # „:default“) - breiter als sein Platz, „ereiche automatisch festlege“. Standardknopf bleibt „OK“, Enter
+        # löst trotzdem den Knopf mit dem Fokus aus.
+        enter_loest_knopf_aus(self)
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint)
         _groesse_auf_bildschirm_begrenzen(self, 1000, 700, inhalt=inhalt_container, hoehe_nach_inhalt=True)
         self.verein.setFocus()
-        self._schriftgroesse_anwenden()
+
+    def _speichern_klicken(self) -> None:
+        """Wie der Mausklick: Erst nimmt der Knopf dem Feld den Fokus (es übernimmt dabei, was gerade getippt ist),
+        dann löst er aus."""
+        knopf = self.buttons.button(QDialogButtonBox.Ok)
+        if knopf.isEnabled():
+            knopf.setFocus()
+            knopf.click()
+
+    def bereiche_zeigen(self) -> None:
+        """Rollt beim Öffnen zur Überschrift der Startnummern-Bereiche, der Fokus steht auf „Bereiche automatisch
+        festlegen“ (UX-Test 25.12.2026: Bei „Sehr groß“ waren sonst nur leere Felder zu sehen)."""
+        self._zuerst_bereiche = True
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._zuerst_bereiche:
+            self._zuerst_bereiche = False
+            fokus_ohne_rollen(self.automatisch_btn)
+            # Wie weit sich rollen lässt, steht erst nach dem Anzeigen fest.
+            QTimer.singleShot(0, self, self._zu_den_bereichen_rollen)
+
+    def _zu_den_bereichen_rollen(self) -> None:
+        self.layout().activate()
+        oben = self.gruppe_bereiche.mapTo(self._inhalt_scroll.widget(), QPoint(0, 0)).y()
+        self._inhalt_scroll.verticalScrollBar().setValue(oben)
 
     def veranstaltung_werte(self) -> dict:
         """Alle Eingaben als Argumente für db.set_veranstaltung bzw.
@@ -1163,6 +1476,14 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         except ValueError as fehler:
             QMessageBox.warning(self, "Startnummern-Bereiche", str(fehler))
             return
+        if bereiche:
+            # UX-Test 25.12.2026: erst zeigen, was herauskommt und welche alten Nummern nicht dazu passen.
+            vorschau = RollMeldung(self, "Bereiche automatisch festlegen", bereiche_vorschau(bereiche, self._nummern),
+                                   [("abbrechen", "Abbrechen"), ("uebernehmen", "Übernehmen")], abbruch="abbrechen")
+            _ausfuehren(vorschau)
+            if vorschau.gewaehlt != "uebernehmen":
+                return
+            fokus_ohne_rollen(self.buttons.button(QDialogButtonBox.Ok))  # Enter speichert als Nächstes
         for kuerzel in sichtbar:
             _beschriftung, von_feld, bis_feld = self.bereich_felder[kuerzel]
             von, bis = bereiche.get(kuerzel, ("", ""))
@@ -1206,12 +1527,8 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         """V4: Unter dem Datum steht, welche Prüfungsordnung dafür gilt. Leer, solange das Datum nicht so gespeichert
         würde (normalisiere_datum, wie beim Speichern; zweistellige Jahre ergänzt _jahr_ergaenzen erst beim
         Verlassen des Felds, deshalb gelten sie hier schon als 20xx)."""
-        text = self.datum.text()
-        treffer = re.fullmatch(r"\s*(\d{1,2})\.(\d{1,2})\.(\d{2})\s*", text)
-        if treffer:
-            text = f"{treffer.group(1)}.{treffer.group(2)}.20{treffer.group(3)}"
         try:
-            datum_iso = normalisiere_datum(text)
+            datum_iso = normalisiere_datum(_volles_jahr(self.datum.text()))
         except ValueError:
             datum_iso = None
         datum = datetime.date.fromisoformat(datum_iso) if datum_iso else None
@@ -1229,6 +1546,44 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         else:
             self.po_hinweis.setText(f"Es gilt die bisherige Prüfungsordnung (bis {_po_stichtag_text(-1)}){zusatz}.")
 
+    def _gleicher_termin_geklaert(self) -> bool:
+        """Frage 73 (24.12.2026): Gibt es schon einen Termin mit diesem Verein und Datum? Rückfrage, keine Sperre."""
+        def schluessel(verein: str | None) -> str:
+            return " ".join((verein or "").split()).casefold()
+
+        def ist_gleich(termin) -> bool:
+            tag = lies_pruefungsdatum(termin.datum)
+            return (tag is not None and tag.isoformat() == self.datum_iso()
+                    and schluessel(termin.verein) == schluessel(self.verein.text()))
+
+        gleiche = [t for t in self._vorlagen if ist_gleich(t)]
+        if not gleiche:
+            return True
+        einer = len(gleiche) == 1
+        zeilen = [f"• {t.dateiname}, Teilnehmer: {t.teilnehmer_anzeige}" for t in gleiche[:5]]
+        if len(gleiche) > 5:
+            zeilen.append(f"• und {len(gleiche) - 5} weitere")
+        box = QMessageBox(self)
+        box.setTextFormat(Qt.PlainText)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Diesen Termin gibt es schon")
+        box.setText(f"Für „{self.verein.text().strip()}“ gibt es am {datum_anzeige(self.datum_iso())} schon "
+                    + ("einen Termin:\n" if einer else f"{len(gleiche)} Termine:\n") + "\n".join(zeilen)
+                    + ("" if einer else "\n\n„Vorhandenen öffnen“ öffnet den ersten davon."))
+        oeffnen_btn = box.addButton("Vorhandenen öffnen", QMessageBox.AcceptRole)
+        anlegen_btn = box.addButton("Trotzdem anlegen", QMessageBox.ActionRole)
+        box.setDefaultButton(box.addButton("Abbrechen", QMessageBox.RejectRole))
+        _ausfuehren(box)
+        if box.clickedButton() is anlegen_btn:
+            return True
+        if box.clickedButton() is oeffnen_btn:
+            self.pfad_feld.setText(gleiche[0].pfad)
+            self.bestehenden_oeffnen = True
+            self.accept()
+        else:
+            self.datum.setFocus()
+        return False
+
     def _vergangenes_datum_pruefen(self) -> bool:
         """V4 (Marco 16.12.2026): Ein Datum in der Vergangenheit nur nach Rückfrage (Vorgabe „Nein“), keine Sperre -
         Nachträge bleiben möglich. Nur wenn das Datum vom vorbelegten abweicht (beim Bearbeiten das gespeicherte,
@@ -1242,14 +1597,47 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         self.datum.setFocus()
         return False
 
+    def _abgewaehlte_pruefungen_klaeren(self) -> bool:
+        """Frage 72 (24.12.2026): Prüfungen mit gemeldeten Starts nur nach Rückfrage abwählen (Vorgabe „Nein“).
+        Gefragt wird auch, wenn vorher gar keine angehakt war (dann gelten die Bereiche aller) und durch die ersten
+        Haken der Startnummern-Bereich einer Prüfung mit Starts wegfällt."""
+        angehakt = {k for k, cb in self.pruefung_checkboxen.items() if cb.isChecked()}
+        bereich_bleibt = set(self._sichtbare_bereich_kuerzel())
+        zeilen, erste, ohne_bereich = [], None, False
+        for pruefung in ALLE_PRUEFUNGEN:
+            k = pruefung.kuerzel
+            starts = self._starts.get(k, 0)
+            bereich = self._vorher_bereiche.get(k) if k not in bereich_bleibt else None
+            if not starts or k in angehakt or not (k in self._vorher_angeboten or bereich):
+                continue
+            zeile = f"{pruefung.bezeichnung}: {starts} {'Start' if starts == 1 else 'Starts'} gemeldet"
+            if bereich:
+                zeile += f", der Startnummern-Bereich {bereich[0]} bis {bereich[1]} wird entfernt"
+                ohne_bereich = True
+            zeilen.append(zeile)
+            erste = erste or k
+        if not zeilen:
+            return True
+        folgen = "Die Starts bleiben gemeldet und behalten ihre Startnummern. "
+        if angehakt:
+            folgen += "Im Anmeldeformular fehlt die Prüfung, neue Meldungen dafür werden beim Einlesen abgelehnt."
+        else:
+            folgen += "Ohne angehakte Prüfung lassen sich keine Anmeldeformulare einlesen."
+        if ohne_bereich:
+            folgen += " Ohne Bereich vergibt „Fehlende Startnummern vergeben…“ dort keine Nummern."
+        if _ja_nein(self, "Prüfung mit gemeldeten Starts",
+                    "Nicht angehakt, aber gemeldet:\n" + "\n".join(zeilen) + f"\n\n{folgen}\n\nTrotzdem speichern?"):
+            return True
+        self.pruefung_checkboxen[erste].setFocus()
+        return False
+
     def _pfad_manuell_markieren(self, _text: str) -> None:
         self._pfad_manuell_geaendert = True
 
     def _jahr_ergaenzen(self) -> None:
-        treffer = re.fullmatch(r"\s*(\d{1,2})\.(\d{1,2})\.(\d{2})\s*", self.datum.text())
-        if treffer:
-            tag, monat, jahr = treffer.groups()
-            self.datum.setText(f"{int(tag):02d}.{int(monat):02d}.20{jahr}")
+        voll = _volles_jahr(self.datum.text())
+        if voll != self.datum.text():
+            self.datum.setText(voll)
 
     def _pfad_vorschlagen(self) -> None:
         if self._pfad_manuell_geaendert:
@@ -1280,8 +1668,9 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
         gefragt, ob stattdessen dieser Termin geöffnet werden soll."""
         eingabe = self.pfad_feld.text().strip()
         pfad = _mit_sqlite_endung(eingabe)
-        self.pfad_feld.setText(pfad)
-        if eingabe.endswith(("/", "\\")) or os.path.isdir(pfad):
+        ordner = eingabe.endswith(("/", "\\")) or os.path.isdir(eingabe) or os.path.isdir(pfad)
+        self.pfad_feld.setText(eingabe if ordner else pfad)
+        if ordner:
             QMessageBox.warning(self, "Speicherort", "Bitte zum Ordner auch einen Dateinamen angeben.")
         elif not os.path.isabs(pfad):
             QMessageBox.warning(self, "Speicherort", "Bitte einen vollständigen Speicherort angeben, "
@@ -1304,9 +1693,11 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
 
     def _pruefen_und_akzeptieren(self) -> None:
         self._jahr_ergaenzen()  # auch bei Enter direkt im Datumsfeld
-        if not self.verein.text().strip() or not self.datum.text().strip():
-            QMessageBox.warning(self, "Angaben unvollständig", "Bitte Verein und Datum angeben.")
-            (self.verein if not self.verein.text().strip() else self.datum).setFocus()
+        ohne_verein, ohne_datum = not self.verein.text().strip(), not self.datum.text().strip()
+        if ohne_verein or ohne_datum:
+            fehlt = "Verein und Datum" if ohne_verein and ohne_datum else "den Verein" if ohne_verein else "das Datum"
+            QMessageBox.warning(self, "Angaben unvollständig", f"Bitte {fehlt} angeben.")
+            (self.verein if ohne_verein else self.datum).setFocus()
             return
         try:
             normalisiere_datum(self.datum.text())
@@ -1332,7 +1723,11 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
             return
         # Rückfragen ohne Eingabefehler erst nach den harten Prüfungen: ein „Ja“ gefolgt von einer Warnung
         # fragte sonst beim nächsten OK noch einmal (Verifikation 16.12.2026).
+        if not self._gleicher_termin_geklaert():  # beim Bearbeiten nie: dann gibt es keine Vorlagen
+            return
         if self.vergangenheit_pruefen and not self._vergangenes_datum_pruefen():
+            return
+        if not self._abgewaehlte_pruefungen_klaeren():
             return
         # UX-Test 02.10.2026, K6: Beim Anlegen darauf hinweisen, dass leere Angaben auf dem
         # Anmeldeformular fehlen - Speichern bleibt trotzdem möglich. UX-Test 2026-11, T7 (Marco
@@ -1343,7 +1738,7 @@ class VeranstaltungsDialog(ResponsiveSchriftMixin, QDialog):
             if not _ja_nein(
                 self, "Angaben für das Anmeldeformular",
                 fehlende_formularangaben_satz(fehlend) + " für die Teilnehmer.\n\n"
-                "Du kannst das auch später im Reiter „Verwaltung“ über „Veranstaltungsdaten "
+                "Du kannst das auch später in den „Termindaten“ über „Veranstaltungsdaten "
                 "bearbeiten…“ nachtragen.\n\n"
                 "Trotzdem jetzt speichern?",
             ):

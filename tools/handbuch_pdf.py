@@ -16,6 +16,7 @@ Nur ein Entwickler-Werkzeug - gehört nicht zum Programm und wird nicht mit ausg
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,19 @@ def browser_finden() -> str:
     )
 
 
+def _links_fuer_pdf(inhalt: str) -> str:
+    """Verweise auf andere Dateien zeigen im PDF auf Website bzw. GitHub. Über <base> würden daraus Pfade dieses Rechners."""
+    def ersetzen(treffer: re.Match) -> str:
+        ziel = treffer[1]
+        if re.match(r"[a-z]+:|#", ziel):
+            return treffer[0]
+        if ziel.split("#")[0].endswith(".md"):
+            ordner, ziel = ("", ziel[3:]) if ziel.startswith("../") else ("docs/", ziel)
+            return f'href="https://github.com/mbruver-source/SHS/blob/main/{ordner}{ziel}"'
+        return f'href="https://shs-pruefungsprogramm.de/{ziel}"'
+    return re.sub(r'href="([^"]*)"', ersetzen, inhalt)
+
+
 def html_erzeugen(quelle: Path = QUELLE, css: str = CSS,
                   titel: str = "Benutzerhandbuch SHS-Prüfungsprogramm") -> str:
     inhalt = markdown.markdown(
@@ -96,7 +110,7 @@ def html_erzeugen(quelle: Path = QUELLE, css: str = CSS,
 <base href="{DOCS.as_uri()}/">
 <title>{titel}</title>
 <style>{css}</style></head>
-<body>{inhalt}</body></html>"""
+<body>{_links_fuer_pdf(inhalt)}</body></html>"""
 
 
 def pdf_erzeugen(html_text: str, ziel: Path) -> None:

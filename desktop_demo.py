@@ -9,17 +9,17 @@ frühere Erklärungen noch einmal (UX-Test 03.11.2026, X6); ab Schritt 4 nimmt �
 den vorigen Schritt zurück und spielt ihn neu ab (UX-Test 2026-11, T12).
 
 Sicherheit der echten Daten: Die Demo arbeitet ausschließlich in einem eigenen
-Temp-Ordner (tempfile.mkdtemp, nie im Termine-Ordner) und löscht ihn am Ende wieder. Der
-Reiter "Datensicherung" (arbeitet immer auf dem echten Termine-Ordner) ist währenddessen
-gesperrt (siehe HauptFenster._termin_setzen).
+Temp-Ordner (tempfile.mkdtemp, nie im Termine-Ordner) und löscht ihn am Ende wieder. Die
+Ansichten „Datensicherung“ (arbeitet immer auf dem echten Termine-Ordner) und „Richter am Handy“
+sind währenddessen gesperrt (siehe HauptFenster._termin_setzen).
 
 Bewusst KEIN `import app`: Läuft das Programm als `python app.py` bzw. als EXE, lebt das
 Hauptfenster im Modul `__main__` - ein `import app` würde eine zweite, getrennte Kopie
 aller Klassen laden. Das Hauptfenster (bzw. für den Start aus dem Startdialog eine
-Fenster-Fabrik) wird deshalb übergeben; die Reiter-Methoden werden über diese Instanz
+Fenster-Fabrik) wird deshalb übergeben; die Methoden der Ansichten werden über diese Instanz
 aufgerufen.
 
-Die Demo umgeht alle modalen Rückfragen und Meldungsfenster der Reiter (die würden den
+Die Demo umgeht alle modalen Rückfragen und Meldungsfenster der Ansichten (die würden den
 Ablauf blockieren) und zeigt das Ergebnis stattdessen im Erklärfenster.
 """
 
@@ -35,13 +35,14 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QRect, Qt, QTimer, QUrl, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QScrollArea,
     QWidget,
@@ -51,6 +52,7 @@ import demo_daten
 from db import (
     dateiname_vorschlagen,
     init_db,
+    set_veranstaltung,
     termine_ordner,
 )
 from desktop_demo_panel import DemoMarkierung, DemoPanel, DemoSchritt, _lebt
@@ -146,7 +148,7 @@ class DemoTour(_DemoSchritteMixin, QObject):
         self.conn = None
         self._alt_conn = None
         self._alt_pfad: str | None = None
-        self._alt_tab = 0
+        self._alt_ansicht = ""
         self._panel: DemoPanel | None = None
         self._dialog: QDialog | None = None
         self._markierung: DemoMarkierung | None = None
@@ -199,6 +201,7 @@ class DemoTour(_DemoSchritteMixin, QObject):
         if _liegt_im_termine_ordner(self.pfad):  # darf nie passieren - echte Termine schützen
             raise RuntimeError("Demo-Termin läge im Termine-Ordner - Demo abgebrochen.")
         self.conn = init_db(self.pfad)
+        self._datum_vormerken()
 
         if self.eigenes_fenster:
             self._fenster = self._fenster_fabrik(self.conn, self.pfad, demo=True)
@@ -206,7 +209,7 @@ class DemoTour(_DemoSchritteMixin, QObject):
         else:
             self._alt_conn = self._fenster.conn
             self._alt_pfad = self._fenster.pfad
-            self._alt_tab = self._fenster._tabs.currentIndex()
+            self._alt_ansicht = self._fenster.rahmen.aktueller_schluessel()
         self._fenster._demo_tour = self
         self._fenster._demo_sperren(True)
 
@@ -223,8 +226,15 @@ class DemoTour(_DemoSchritteMixin, QObject):
         # Eigene Eingaben im Demo-Dialog erkennen (siehe eventFilter).
         QApplication.instance().installEventFilter(self)
         self._schritte = self._schritte_aufbauen()
+        self._panel.breite_festlegen(self._schritte)
         self._schritt_zeigen(0)
         self._gestartet = True
+
+    def _datum_vormerken(self) -> None:
+        """Verein und Datum stehen schon vor Schritt 1 im Demo-Termin: Aus dem Startfenster gestartet, zeigt das
+        Demo-Fenster ihn von Anfang an und hätte sonst „PO 2022“ und „Das Prüfungsdatum fehlt“ gemeldet, während
+        die Einführung die neue PO nennt (UX-Test 12/2026, B15). Schritt 2 speichert die ganzen Angaben."""
+        set_veranstaltung(self.conn, verein=demo_daten.VERANSTALTUNG["verein"], datum=self._heute.isoformat())
 
     @property
     def neue_po(self) -> bool:
@@ -246,7 +256,11 @@ class DemoTour(_DemoSchritteMixin, QObject):
         self._heute = demo_daten.NEUE_PO_DATUM
         self._mit_stechen = False
         self._neue_po_waehlbar = False
+        self._datum_vormerken()
+        if self.eigenes_fenster:  # sonst ist bis Schritt 2 der eigene Termin zu sehen
+            self._fenster._termin_setzen(self.conn, self.pfad, demo=True)
         self._schritte = self._schritte_aufbauen()
+        self._panel.breite_festlegen(self._schritte)
         # Die alte Einführung gehört nicht in den Verlauf: dessen Position muss der Schrittnummer
         # entsprechen („Vorheriger Text“, „Schritt zurück“; Verifikation 16.12.2026).
         self._panel.verlauf_kuerzen(0)
@@ -323,7 +337,7 @@ class DemoTour(_DemoSchritteMixin, QObject):
                 else:
                     if fenster.conn is self.conn and self._alt_conn is not None:
                         fenster._termin_setzen(self._alt_conn, self._alt_pfad)
-                        fenster._tabs.setCurrentIndex(self._alt_tab)
+                        fenster.rahmen.oeffnen(self._alt_ansicht)
         finally:
             # Gegenprüfung 04.10.2026, Befund 4: Knöpfe auch nach einem Fehler oben wieder
             # freigeben, sonst bliebe der Terminwechsel bis zum Neustart gesperrt.
@@ -358,6 +372,8 @@ class DemoTour(_DemoSchritteMixin, QObject):
     def _schritt_zeigen(self, index: int) -> None:
         self._countdown_stoppen()
         self._angehalten = False
+        if isinstance(self._dialog, QMessageBox):  # gezeigte DQ-Rückfrage des vorigen Schritts
+            self._dialog_schliessen()
         self._index = index
         schritt = self._schritte[index]
         if index >= self.ERSTER_SCHRITT_IM_TERMIN:
@@ -404,7 +420,7 @@ class DemoTour(_DemoSchritteMixin, QObject):
             # Schreib-Transaktion ließe das Zurückschreiben scheitern (Verifikation B9).
             self.conn.rollback()
             self._stand[ziel].backup(self.conn)
-            # Alle Reiter neu aus der Datei aufbauen - auch ungespeicherte Ergebnisse gehören zum
+            # Alle Ansichten neu aus der Datei aufbauen - auch ungespeicherte Ergebnisse gehören zum
             # zurückgenommenen Schritt.
             self._fenster._termin_setzen(self.conn, self.pfad, demo=True)
         except Exception as exc:  # noqa: BLE001 - jeder Fehler erscheint im Erklärfenster
@@ -442,7 +458,6 @@ class DemoTour(_DemoSchritteMixin, QObject):
                 self._timer.start(pause)
                 return
         if not self.ist_beendet:
-            self._panel_ausweichen()
             self._countdown_starten()
 
     def _alles_sofort(self) -> None:
@@ -572,6 +587,9 @@ class DemoTour(_DemoSchritteMixin, QObject):
         Mausereignisse (sie setzt Texte direkt), daher reicht die Art des Ereignisses.
         Reine Umschalttasten (Alt, Strg, Umschalt …, z. B. für Alt+Tab) zählen nicht."""
         typ = event.type()
+        if typ == QEvent.WindowActivate and obj is self._dialog and _lebt(self._panel):
+            # Das Erklärfenster liegt immer oben (UX-Test 12/2026, G2): Ein Klick ins Eingabefenster holte dieses davor.
+            QTimer.singleShot(0, self._panel, self._panel.raise_)
         if typ == QEvent.KeyPress and event.key() in _NUR_UMSCHALTTASTEN:
             return False
         if (
@@ -604,11 +622,10 @@ class DemoTour(_DemoSchritteMixin, QObject):
             row = tab.zeile_von(teilnehmer_id)
             return None if row is None else tab.zellrechteck(row, spalte)
 
+        zeile = tab.zeile_von(teilnehmer_id)
+        if zeile is not None:
+            tab.zeile_zeigen(zeile, spalte)
         self._markieren(tab.tabelle.viewport(), bereich)
-
-    def _panel_ausweichen(self) -> None:
-        if _lebt(self._panel):
-            self._panel.ausweichen(self._ziel if _lebt(self._ziel) else None)
 
     @staticmethod
     def _sichtbar_machen(widget: QWidget) -> None:
@@ -617,29 +634,26 @@ class DemoTour(_DemoSchritteMixin, QObject):
         eltern = widget.parentWidget()
         while eltern is not None:
             if isinstance(eltern, QScrollArea) and eltern.widget() is not None and eltern.widget().isAncestorOf(widget):
-                eltern.ensureWidgetVisible(widget)
+                # Zuerst die untere, dann die obere Kante: ensureWidgetVisible richtet sich in Textfeldern nur nach dem
+                # Schreibzeichen und ließ den unteren Rand abgeschnitten (UX-Test 12/2026, G2).
+                feld = QRect(widget.mapTo(eltern.widget(), QPoint(0, 0)), widget.size())
+                rand = min(12, max(0, (eltern.viewport().height() - feld.height()) // 2))
+                for punkt in (feld.bottomRight(), feld.topLeft()):
+                    eltern.ensureVisible(punkt.x(), punkt.y(), rand, rand)
             eltern = eltern.parentWidget()
 
-    def _reiter_zeigen(self, widget: QWidget) -> None:
-        """Wechselt den Reiter - vorher ungespeicherte Ergebnisse speichern, damit die
+    def _ansicht_zeigen(self, schluessel: str) -> None:
+        """Wechselt die Ansicht - vorher ungespeicherte Ergebnisse speichern, damit die
         Rückfrage beim Verlassen der Ergebniserfassung nicht erscheint. Bleibt trotzdem
         etwas ungespeichert (eigene, nicht speicherbare Eingabe), wird ohne Rückfrage
         gewechselt; die Eingaben bleiben ungespeichert stehen (sonst könnte ein „Abbrechen“
-        die Demo auf dem falschen Reiter weiterlaufen lassen)."""
+        die Demo in der falschen Ansicht weiterlaufen lassen)."""
         fenster = self._fenster
-        if fenster._tabs.currentWidget() is widget:
+        if fenster.rahmen.aktueller_schluessel() == schluessel:
             return
         if fenster.ergebnis_tab.hat_ungespeicherte_aenderungen():
-            fenster.ergebnis_tab.alle_speichern(dq_meldung=False)  # den Übertrag der DQ erklärt Schritt 9
-        if fenster.ergebnis_tab.hat_ungespeicherte_aenderungen():
-            fenster._tabs.blockSignals(True)
-            fenster._tabs.setCurrentWidget(widget)
-            fenster._tabs.blockSignals(False)
-            fenster._vorheriger_tab_index = fenster._tabs.currentIndex()
-            if widget is not fenster.ergebnis_tab and hasattr(widget, "aktualisieren"):
-                widget.aktualisieren()
-            return
-        fenster._tabs.setCurrentWidget(widget)
+            fenster.ergebnis_tab.aus_anderer_ansicht_speichern()
+        fenster.rahmen.oeffnen(schluessel, rueckfrage=False)
 
     def _dialog_zeigen(self, dialog: QDialog) -> None:
         """Zeigt einen Dialog der Demo nicht-modal; OK/Abbrechen sind gesperrt, weil die
@@ -650,10 +664,42 @@ class DemoTour(_DemoSchritteMixin, QObject):
         if knoepfe is not None:
             knoepfe.setEnabled(False)
         dialog.show()
-        bildschirm = self._fenster.screen().availableGeometry()
-        dialog.move(bildschirm.left() + 40, bildschirm.top() + 40)
+        self._dialog_einpassen(dialog)
         if _lebt(self._panel):
             self._panel.raise_()
+
+    #: Anteil des Bildschirms, den ein Eingabefenster dem Erklärfenster lässt, wenn beide nicht untereinander passen.
+    _ANTEIL_ERKLAERUNG = 0.42
+
+    def _dialog_einpassen(self, dialog: QDialog) -> None:
+        """Neben das Erklärfenster, wenn es dort hinpasst, sonst darüber: Das Erklärfenster bleibt unten links und wird
+        nur so niedrig wie nötig (sein Text rollt), das Eingabefenster so niedrig, dass sich beide nicht überdecken. Zum
+        erklärten Feld rollt es selbst (_sichtbar_machen). Vorher lag bei „Sehr groß“ das eine über dem anderen
+        (UX-Test 12/2026, G2)."""
+        frei = self._fenster.screen().availableGeometry()
+        rahmen = dialog.frameGeometry()
+        if not _lebt(self._panel):
+            dialog.move(frei.left() + 40, frei.top() + 40)
+            return
+        abstand = 12
+        erklaerung = self._panel.frameGeometry()
+        daneben = erklaerung.right() + 16
+        if daneben + rahmen.width() <= frei.right():
+            dialog.move(daneben, max(frei.top(), min(frei.top() + 40, frei.bottom() - rahmen.height())))
+            return
+        darueber = erklaerung.bottom() - frei.top() - 2 * abstand  # Platz für beide, wenn es unten bleibt
+        darunter = frei.bottom() - erklaerung.bottom() - 2 * abstand
+        if darunter > darueber:  # der Anwender hat das Erklärfenster nach oben geschoben
+            oben, platz = erklaerung.bottom() + abstand, darunter
+        else:
+            if rahmen.height() + erklaerung.height() > darueber:
+                self._panel.hoehe_begrenzen(max(darueber - rahmen.height(), int(darueber * self._ANTEIL_ERKLAERUNG)))
+            oben = frei.top() + abstand
+            platz = self._panel.frameGeometry().top() - abstand - oben
+        if rahmen.height() > platz:
+            dialog.resize(dialog.width(), platz - (rahmen.height() - dialog.height()))
+        links = min(erklaerung.left(), frei.right() - rahmen.width())
+        dialog.move(max(frei.left(), links), oben)
 
     def _dialog_ok_knopf(self) -> QWidget | None:
         knoepfe = self._dialog.findChild(QDialogButtonBox) if _lebt(self._dialog) else None
@@ -664,6 +710,8 @@ class DemoTour(_DemoSchritteMixin, QObject):
             self._dialog.hide()
             self._dialog.deleteLater()
         self._dialog = None
+        if _lebt(self._panel):
+            self._panel.hoehe_begrenzen(None)
 
     def _eintragen(self, feld: QWidget, wert) -> list[Callable[[], None]]:
         """Teilaktionen für ein Feld: markieren, dann Texte Zeichen für Zeichen tippen

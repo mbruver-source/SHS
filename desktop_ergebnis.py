@@ -1,5 +1,5 @@
 """
-Reiter Ergebniserfassung (Tabelle mit Delegates, Speichern, Abbruchgründe), seit 11.11.2026
+Ansicht „Ergebnisse eintragen“ (Tabelle mit Delegates, Speichern, Abbruchgründe), seit 11.11.2026
 aus app.py ausgelagert. Bewusst KEIN `import app` (siehe desktop_programm.py).
 """
 from __future__ import annotations
@@ -8,6 +8,7 @@ import contextlib
 import sqlite3
 
 from PySide6.QtCore import (
+    QEvent,
     QRect,
     Qt,
 )
@@ -21,14 +22,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableWidgetItem,
-    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -48,32 +51,40 @@ from db import (
     termine_ordner,
 )
 from shs_core import (
-    ABBRUCH_GRUENDE,
-    ABBRUCH_GRUENDE_2027,
     ANZEIGE_MAX,
     DQ_GRUENDE,
     SUCHE_MAX,
-    TEILBEWERTUNG_ZUSATZ,
     abbruch_statustext,
+    dq_wert,
 )
-from desktop_darstellung import (
-    _farbe,
-    _SCHRIFTSTUFEN,
-    schrift_faktor,
+from desktop_bausteine import zeile_halten
+from desktop_darstellung import _farbe, zeilen_melder
+from desktop_ergebnis_aufbau import (
+    KOPFNAMEN,
+    KOPFTEXTE,
+    ErgebnisKopf,
+    FeldHinweis,
+    MeldeLabel,
+    ergebnis_stil,
+    spaltenmasse,
 )
+from desktop_ergebnis_dq import UNVERAENDERT, _ErgebnisDqMixin, dq_aus_eingabe, start_kurz
+from desktop_ergebnis_eingabe import ErgebnisSuche, _ErgebnisEingabeMixin, _KlickWaechter
 from desktop_ergebnis_speichern import _ErgebnisSpeichernMixin
 from desktop_ergebnis_zellen import (
-    ABBRUCH_KURZTEXTE,
-    DQ_KURZTEXTE,
-    DQ_KURZTEXTE_ENG,
+    HUND_SPALTE,
+    NAME_SPALTE,
+    NR_SPALTE,
+    PRUEFUNG_SPALTE,
     _ABBRUCH_OHNE_GRUND,
     _NOTIZ_ROLLE,
     _NotizDialog,
-    _PUNKTE_EDITOR_STIL,
     _PUNKTESPALTEN,
     _SORTIERSPALTEN_AUS_STAMMDATEN,
     _UNGESPEICHERT_ROLLE,
+    _UNLESBAR_ROLLE,
     _ZU_HOCH_ROLLE,
+    _abbruch_bezeichnung,
     _abbruch_grund_aus_db,
     _ablehnungsgrund,
     _AbbruchDelegate,
@@ -84,9 +95,14 @@ from desktop_ergebnis_zellen import (
     _DqItem,
     _ErgebnisTabelle,
     _info_item,
+    _InfoDelegate,
     _PunkteDelegate,
     _PunkteFeld,
     _PunkteItem,
+    halbfett,
+    kleine_schrift,
+    unlesbar,
+    zeilenhoehe,
 )
 from desktop_gemeinsam import zugaengliche_namen_setzen
 from desktop_gemeinsam import (
@@ -94,29 +110,37 @@ from desktop_gemeinsam import (
     _Ablageort,
     _ablageort_ordner_oeffnen,
     _bewertungsbogen_fuer_teilnehmer,
+    _klartext_tooltip,
     _kontextmenue_aus_knoepfen,
     _name_passt,
     _ja_nein,
     _DQ_SPALTE,
     _ERGEBNIS_SPALTEN_JE_DISZIPLIN,
-    _ergebnis_spaltenbreiten_verteilen,
-    _responsive_schriftgroesse,
     _STATUS_SPALTE,
     symbol,
 )
+from desktop_rueckgaengig import RueckgaengigSpeicher
+
+#: Eintrag des Prüfungsfilters, der nichts ausblendet.
+_ALLE_PRUEFUNGEN = "Alle Prüfungen"
+#: Anfang des Grunds in „Eingaben verworfen“, wenn es zum Start keine Zeile mehr gibt.
+_MELDUNG_WEG = "Meldung inzwischen"
+#: Anleitung in der Fußzeile. UX-Test Web 19.11.2026 (A5): Wer die Richter im Web erfassen lassen will, suchte die
+#: Web-Knöpfe hier, deshalb nennt sie die Ansicht dafür. Die kurze Fassung gilt, wenn die lange nicht in zwei
+#: Zeilen passt.
+_ANLEITUNG = ("Startnummer suchen, Enter, Punkte eintippen. Nach dem letzten Feld geht Enter zurück zur Suche. "
+              "Strg+S speichert. Eingabe durch die Richter: Ansicht „Richter am Handy“.")
+_ANLEITUNG_KURZ = "Nummer, Enter, Punkte, Enter. Strg+S speichert. Im Web: Ansicht „Richter am Handy“."
 
 
-#: R6: höchster Schriftfaktor der Ergebnistabelle bei nicht maximiertem Fenster.
-#: Gekoppelt an die Stufe „Groß“, damit eine Änderung dort hier mitwirkt.
-_ERGEBNIS_FAKTOR_NICHT_MAXIMIERT = _SCHRIFTSTUFEN["gross"]["faktor"]
-
-
-class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
+class ErgebnisTab(_ErgebnisEingabeMixin, _ErgebnisSpeichernMixin, _ErgebnisDqMixin, QWidget):
     """Eine Zeile je Teilnehmer. Bei DK werden alle drei Disziplinen nebeneinander in
     derselben Zeile erfasst statt in drei getrennten Zeilen. Änderungen werden nicht
-    mehr sofort pro Zeile gespeichert, sondern gesammelt über einen einzigen
-    "Alle Ergebnisse speichern"-Button - noch nicht gespeicherte Zeilen werden dabei
+    mehr sofort pro Zeile gespeichert, sondern gesammelt über einen einzigen Knopf
+    („3 Änderungen speichern“) - noch nicht gespeicherte Zeilen werden dabei
     gelb hervorgehoben und im Status deutlich gekennzeichnet."""
+
+    eigener_titel = True  # die Knöpfe stehen neben der Überschrift (desktop_seitenleiste._Seite)
 
     def __init__(self, conn, parent=None, ablageort: _Ablageort | None = None):
         super().__init__(parent)
@@ -137,17 +161,27 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self._status_boxen_je_zeile: list[tuple[_DqItem, _AbbruchItem]] = []
         self._status_geladen_je_zeile: list[tuple[str | None, str | None]] = []
         # B4 (Marco 16.12.2026, „Getippte Punkte merken“): Punktetexte je Zeile, die beim Sperren (DQ, Abbruch
-        # ohne Grund) in den Zellen standen - die Rücknahme vor dem Speichern setzt sie wieder ein.
+        # ohne Grund) in den Zellen standen - die Rücknahme vor dem Speichern setzt sie wieder ein. Beim
+        # Speichern werden sie mitgeschrieben, nur nicht gewertet (Marco 23.12.2026).
         self._gesperrte_punkte: dict[int, dict[str, tuple[str, str]]] = {}
         # PO1-PO5: gilt für den geöffneten Termin die neue PO? Bei jedem Laden neu bestimmt.
         self._neue_po = False
-        # PO3: Namen der beim letzten Speichern automatisch mit disqualifizierten Starts.
-        self._auch_disqualifiziert: list[str] = []
-        # Zurückgezogene Starts, die nach einer DQ-Rücknahme disqualifiziert bleiben (Verifikation 16.12.2026).
-        self._zurueckgezogen_noch_dq: list[str] = []
-        # A1 (UX-Test 12/2026): teilnehmende Starts, die nach einer Rücknahme disqualifiziert bleiben.
-        self._teilnehmend_noch_dq: list[str] = []
-        self._dq_zurueckgenommen: list[int] = []
+        # Noch nicht gespeicherte DQ-Änderungen an Starts mit „keine Teilnahme“ (ID -> DQ-Wert); sie haben keine
+        # Zeile, eine Disqualifikation trifft sie aber mit (desktop_ergebnis_dq).
+        self._dq_ohne_zeile: dict[int, str | None] = {}
+        self._wer_ohne_zeile: dict[int, str] = {}  # „Nr. 1 – Aal, Max“ dazu, auch wenn die Meldung gelöscht wird
+        # Eingaben, die keine ganze Zahl sind („45,“), je (Teilnehmer-ID, Spalte); siehe punkte_setzen.
+        self._unlesbar: dict[tuple[int, int], str] = {}
+        # Texte zu solchen, deren Feld es nicht mehr gibt, bis sie in der Statuszeile standen.
+        self._unlesbar_entfallen: dict[tuple[int, int], str] = {}
+        # Nur in nach_zusage_speichern: Eingaben wie in eingaben_stand, die nicht gespeichert werden.
+        self._nicht_speichern: tuple = ({}, {}, {})
+        # Starts (IDs) mit solchen Punkten beim letzten _eingaben_je_id und ihr damals geladener Stand: Steht beim
+        # Neuaufbau etwas anderes in der Datei, gilt die Datei (_verdeckte_punkte_uebernehmen).
+        self._verdeckte_geladen: dict[int, dict[str, tuple[int | None, int | None]]] = {}
+        # Aus einem offenen Feld übernommene DQ-Auswahl (ID -> DQ-Wert), die wegen eines Lesefehlers noch nicht
+        # eingetragen ist; gilt als ungespeichert, alle_speichern versucht sie erneut.
+        self._dq_offen: dict[int, str | None] = {}
         self._zu_hoch_beim_speichern = False
         # Zählt jeden Neuaufbau der Zeilen (offene Punkte O7): Tests prüfen damit „nicht neu
         # aufgebaut“, ohne sich auf einzelne Eingabe-Widgets zu verlassen.
@@ -156,72 +190,91 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # _aus_editor markiert eine Übernahme aus dem Eingabefeld (siehe _zelle_geaendert).
         self._intern_tiefe = 0
         self._aus_editor = False
+        # Je Zeile (ungespeichert, fertig bewertet) und die Summen daraus, bei jeder Änderung mitgeführt statt
+        # neu gezählt; dazu der letzte Stand je Zeile für Rückgängig (_zeilenstand).
+        self._zustand_je_zeile: list[tuple[bool, bool]] = []
+        self._anzahl_ungespeichert = self._anzahl_fertig = self._anzahl_gezeigt = 0
+        self._stand_je_zeile: list[tuple | None] = []
+        self._baut_auf = False
+        self._rueckgaengig_zeigen = False  # „Rückgängig“ auch neben der Meldung in der Fußzeile
+        # Breite des längsten Eintrags der Namensspalte je Punkt Schriftgröße (siehe spaltenmasse).
+        self._name_bedarf = 0.0
 
         self._tabelle_aufbauen()
         self._filter_aufbauen()
         self._knoepfe_aufbauen()
         self._hinweise_aufbauen()
         zugaengliche_namen_setzen(self, {
-            "tabelle": "Ergebniserfassung",
-            "filter_combo": "Filter nach Art und Leistungsklasse",
-            "filter_startnummer": "Filter nach Startnummer",
-            "filter_name": "Suche nach Name oder Hund",
+            "tabelle": "Ergebnisse eintragen",
+            "filter_combo": "Filter nach Prüfung",
+            "filter_name": "Suche nach Name, Hund oder Startnummer",
         })
         self._layout_aufbauen()
+        self.setStyleSheet(ergebnis_stil())
         self.aktualisieren()
 
     def _tabelle_aufbauen(self) -> None:
-        spalten = ["Start-Nr.", "Name", "Hund", "Art/LK"]
-        for disziplin in ALLE_DISZIPLINEN:
-            # Build 1.0.66 (Marco 16.12.2026): dreizeilig, damit die Spalten bei 1400 px lesbar bleiben.
-            spalten += [f"{disziplin}\nSuche\n(0-{SUCHE_MAX})", f"{disziplin}\nAnzeige\n(0-{ANZEIGE_MAX})"]
-        spalten += ["Disqualifiziert", "Abbruch", "Status"]
-
-        self.tabelle = _ErgebnisTabelle(0, len(spalten))
-        self.tabelle.setHorizontalHeaderLabels(spalten)
-        self.tabelle.horizontalHeader().setStretchLastSection(True)
-        # Nutzerwunsch (22.09.): Spaltenüberschriften sollen bei schmalen Spalten nicht
-        # abgeschnitten werden. Qt rendert einen "\n" in einem Header-Label von sich aus
-        # bereits mehrzeilig (sizeHint/Höhe passen sich automatisch an - kein QHeaderView-
-        # API-Aufruf nötig, es gibt dort anders als bei QAbstractItemView kein setWordWrap()).
-        # Die Disziplin-Header oben nutzen deshalb "\n" statt " – " als Trenner; die
-        # Mindestspaltenbreite in _spaltenminima (von _spaltenbreiten_anpassen) orientiert sich entsprechend
-        # an der jeweils breitesten Headerzeile statt an festen Platzhaltern.
+        self.tabelle = _ErgebnisTabelle(0, len(KOPFTEXTE))
+        kopf = ErgebnisKopf(self.tabelle)
+        self.tabelle.setHorizontalHeader(kopf)
+        for spalte, text in KOPFTEXTE.items():
+            eintrag = QTableWidgetItem(text)
+            hoechstens = f" (höchstens {self._maximum_der_spalte(spalte)})" if spalte in _PUNKTESPALTEN else ""
+            eintrag.setToolTip(f"Nach {KOPFNAMEN[spalte]} sortieren{hoechstens}" if spalte != NAME_SPALTE else
+                               "Nach Name, Hund oder Prüfung sortieren: auf das Wort klicken")
+            eintrag.setData(Qt.AccessibleTextRole, KOPFNAMEN[spalte])
+            self.tabelle.setHorizontalHeaderItem(spalte, eintrag)
+        # Hund und Prüfung stehen in der zweiten Zeile der Namenszelle (_InfoDelegate); die Spalten bleiben für
+        # Sortieren und Vorlesen im Modell.
+        self.tabelle.setColumnHidden(HUND_SPALTE, True)
+        self.tabelle.setColumnHidden(PRUEFUNG_SPALTE, True)
+        self.tabelle.setShowGrid(False)  # die Delegates ziehen nur waagrechte Linien
+        self.tabelle.setFrameShape(QFrame.NoFrame)
+        self.tabelle.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.tabelle.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.tabelle.verticalHeader().setMinimumSectionSize(20)
+        self.leer_label = QLabel("Kein Treffer. Suche oder Filter ändern.", self.tabelle.viewport())
+        self.leer_label.setObjectName("ergebnisLeer")
+        self.leer_label.hide()
         # Die von Qt automatisch links angezeigte Zeilennummerierung (1, 2, 3, ...) ist
         # keine echte, überschriebene Spalte und trägt keine zusätzliche Information (die
         # Start-Nr. steht bereits in der ersten echten Spalte) - deshalb ausgeblendet,
-        # ebenso im Reiter "Teilnehmer" (siehe TeilnehmerTab).
+        # ebenso in der Ansicht "Teilnehmer" (siehe TeilnehmerTab).
         self.tabelle.verticalHeader().setVisible(False)
         # Infospalten (Start-Nr., Name, Hund, Prüfung) sind nur Anzeige (Flags ohne
         # ItemIsEditable). Bearbeiten (O8, Marco 18.10.2026): in einer markierten Zelle
-        # lostippen, Doppelklick, zweiter Klick oder F2; Enter übernimmt und bleibt in der
-        # Zelle, die Leertaste klappt die Auswahlliste „Abbruch“ (R7) bzw. „Disqualifiziert“
-        # auf (seit PO5 eine Auswahlliste statt eines Häkchens). Tab
+        # lostippen, Doppelklick, zweiter Klick, F2 oder Enter; Enter im Feld übernimmt und geht
+        # ins nächste Feld der Zeile (_PunkteDelegate), die Leertaste klappt die Auswahlliste
+        # „Abbruch“ (R7) bzw. „Disqualifiziert“ auf (seit PO5 eine Auswahlliste statt eines Häkchens). Tab
         # springt durch die bedienbaren Zellen (siehe _ErgebnisTabelle.moveCursor).
+        # Der zweite Klick kommt aus _ErgebnisTabelle.mouseReleaseEvent, nicht über SelectedClicked.
         self.tabelle.setEditTriggers(
-            QAbstractItemView.AnyKeyPressed | QAbstractItemView.DoubleClicked
-            | QAbstractItemView.SelectedClicked | QAbstractItemView.EditKeyPressed
+            QAbstractItemView.AnyKeyPressed | QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
         )
         self.tabelle.setTabKeyNavigation(True)
         self.tabelle.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tabelle.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.tabelle.setItemDelegate(_InfoDelegate(self.tabelle))
         punkte_delegate = _PunkteDelegate(self)
         for spalte in sorted(_PUNKTESPALTEN):
             self.tabelle.setItemDelegateForColumn(spalte, punkte_delegate)
         # PO5 (Marco 15.12.2026): Disqualifiziert mit Grund - Auswahlliste wie beim Abbruch.
-        self.tabelle.setItemDelegateForColumn(_DQ_SPALTE, _DqDelegate(
-            self.tabelle, neue_po=lambda: self._neue_po, disqualifizieren_bestaetigen=self._dq_rueckfrage))
-        self.tabelle.setItemDelegateForColumn(
-            _ABBRUCH_SPALTE, _AbbruchDelegate(self.tabelle, neue_po=lambda: self._neue_po))
+        self._grund_delegates = {
+            _DQ_SPALTE: _DqDelegate(self.tabelle, neue_po=lambda: self._neue_po, auswaehlen=self._dq_auswaehlen),
+            _ABBRUCH_SPALTE: _AbbruchDelegate(self.tabelle, neue_po=lambda: self._neue_po)}
+        for spalte, delegate in self._grund_delegates.items():
+            self.tabelle.setItemDelegateForColumn(spalte, delegate)
+        self.tabelle.dq_auswaehlen = self._dq_auswaehlen
+        self.tabelle.punkte_setzen = self.punkte_setzen
         # UX-Test 03.11.2026, X5: Die Abbruch-Auswahl öffnet schon beim ERSTEN Klick (vorher
         # markierte der erste Klick nur, 5 von 6 Personas suchten danach). Seit PO5 auch die
         # Auswahl „Disqualifiziert“.
         self.tabelle.clicked.connect(self._abbruch_mit_einem_klick)
         self.tabelle.itemChanged.connect(self._zelle_geaendert)
-        # Sortierpfeil wie im Teilnehmer-Reiter (Teil 3 Nr. 7) - die Richtung setzt
+        # Sortierpfeil wie in der Ansicht Teilnehmer (Teil 3 Nr. 7) - die Richtung setzt
         # _spalte_geklickt selbst, weil die Sortierung hier eigene Logik hat.
-        self.tabelle.horizontalHeader().setSortIndicatorShown(True)
-        self.tabelle.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
+        kopf.setSortIndicatorShown(True)
+        kopf.setSortIndicator(-1, Qt.AscendingOrder)
         # Nutzerwunsch (21.09., Rückmeldung zur Ergebniserfassung): "klappt gut, ggf. hier
         # auch Sortierungsfunktion" - Klick auf eine Spaltenüberschrift sortiert danach,
         # erneuter Klick auf dieselbe Spalte kehrt die Richtung um (wie in der
@@ -230,11 +283,11 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # Zeilennummer. Eigene Sortierlogik (siehe _spalte_geklickt/
         # _sortieren_und_neu_aufbauen), die vor dem Neuaufbau zuerst die aktuellen
         # (ggf. noch nicht gespeicherten) Werte je Teilnehmer-ID sichert.
-        self.tabelle.horizontalHeader().sectionClicked.connect(self._spalte_geklickt)
+        kopf.sectionClicked.connect(self._kopf_geklickt)
         self._sortierspalte: int | None = None
-        self._feldhoehe: int | None = None  # einmal bestimmt, siehe _zeilen_aufbauen
-        self._tabelle_pt: float | None = None  # zuletzt gesetzte Schriftgröße, siehe _spaltenbreiten_anpassen
         self._sortieraufsteigend = True
+        # Eingaben der letzten Spaltenberechnung; gleiche Eingaben rechnen nicht neu (_spaltenbreiten_anpassen).
+        self._masse_schluessel: tuple | None = None
 
     def _filter_aufbauen(self) -> None:
         self.filter_combo = QComboBox()
@@ -243,49 +296,113 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self.filter_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.filter_combo.currentTextChanged.connect(self._filter_anwenden)
 
-        self.filter_startnummer = QLineEdit()
-        self.filter_startnummer.setPlaceholderText("z.B. 13")
-        self.filter_startnummer.setMaximumWidth(80)
-        self.filter_startnummer.textChanged.connect(self._filter_anwenden)
-
-        # Marco 10.11.2026 (UI-Abgleich): Suche nach Name oder Hund, wie im Reiter Teilnehmer.
-        self.filter_name = QLineEdit()
-        self.filter_name.setPlaceholderText("Name oder Hund")
-        self.filter_name.setMaximumWidth(160)
+        # Ein Feld für Name, Hund und Startnummer (Entwurf 12/2026); nur Ziffern = genau diese Startnummer. Enter
+        # öffnet das erste Punktefeld des Treffers.
+        self.filter_name = ErgebnisSuche(lambda: self.rueck_btn.isEnabled())
+        self.filter_name.setPlaceholderText("Name, Hund oder Startnummer")
         self.filter_name.setClearButtonEnabled(True)
         self.filter_name.textChanged.connect(self._filter_anwenden)
+        self.filter_name.returnPressed.connect(self._zum_treffer)
+
+        self.chip_alle, self.chip_offen = QPushButton("Alle"), QPushButton("Nur offene")
+        self.chip_offen.setToolTip("Nur Starts, bei denen noch Punkte fehlen oder etwas nicht gespeichert ist. "
+                                   "Die Suche findet trotzdem alle.")
+        gruppe = QButtonGroup(self)
+        for chip in (self.chip_alle, self.chip_offen):
+            chip.setObjectName("ergebnisChip")
+            chip.setCheckable(True)
+            gruppe.addButton(chip)
+        self.chip_alle.setChecked(True)
+        self.chip_offen.toggled.connect(self._filter_anwenden)
+
+        self.zaehler_label = QLabel("")
+        self.zaehler_label.setObjectName("leise")
+        self.alle_zeigen_btn = QPushButton("Alle zeigen")
+        self.alle_zeigen_btn.setObjectName("ergebnisVerweis")
+        self.alle_zeigen_btn.clicked.connect(self._alle_zeigen)
+        self.alle_zeigen_btn.hide()
 
     def _knoepfe_aufbauen(self) -> None:
-        self.speichern_btn = speichern_btn = QPushButton("Alle Ergebnisse speichern")  # Attribut für die Demoprüfung
-        speichern_btn.setObjectName("primaerButton")  # Haupt-Aktion dieses Reiters, siehe _QSS_TEMPLATE
+        self.speichern_btn = speichern_btn = QPushButton("Alles gespeichert")  # Attribut für die Demoprüfung
+        speichern_btn.setObjectName("primaerButton")  # Haupt-Aktion dieser Ansicht, siehe _QSS_TEMPLATE
         # Lambda: clicked(bool) würde sonst als meldungen=False ankommen.
-        speichern_btn.clicked.connect(lambda: self.alle_speichern())
-        # UX-Test 02.10.2026, K11: Strg+S speichert wie der Button - nur solange der Fokus
-        # in diesem Reiter liegt (z. B. in einem Punktefeld). Über ein Lambda verbunden,
-        # damit Tests alle_speichern() per monkeypatch ersetzen können.
+        speichern_btn.clicked.connect(lambda: self._von_hand_speichern())
+        # UX-Test 02.10.2026, K11: Strg+S speichert wie der Button. Über ein Lambda verbunden,
+        # damit Tests alle_speichern() per monkeypatch ersetzen können. Kürzel des Fensters: Es wirkt nur, solange
+        # die Ansicht zu sehen ist, aber auch mit dem Fokus in der Seitenleiste. Dort liegt er nach der Wahl der
+        # Ansicht und nach einer Rückfrage; Strg+S tat dann nichts (UX-Test 24.12.2026).
         speichern_btn.setToolTip("Tastenkürzel: Strg+S")
         speichern_kuerzel = QShortcut(QKeySequence.Save, self)
-        speichern_kuerzel.setContext(Qt.WidgetWithChildrenShortcut)
-        speichern_kuerzel.activated.connect(lambda: self.alle_speichern())
+        speichern_kuerzel.setContext(Qt.WindowShortcut)
+        speichern_kuerzel.activated.connect(lambda: self._von_hand_speichern())
 
-        self.aktualisieren_btn = aktualisieren_btn = QPushButton("Liste aktualisieren")
+        self.rueck_btn = QPushButton("Rückgängig")
+        self.rueck_btn.clicked.connect(self.rueckgaengig)
+        self._rueckgaengig = RueckgaengigSpeicher(self.rueck_btn)
+        rueck_kuerzel = QShortcut(QKeySequence.Undo, self)
+        rueck_kuerzel.setContext(Qt.WindowShortcut)
+        rueck_kuerzel.activated.connect(self.rueckgaengig)
+
+        # „Liste neu laden“ und „Ordner öffnen“ stehen im Menü „Weitere Aktionen“; ihre Knöpfe sind nicht zu
+        # sehen und tragen wie beim Rechtsklickmenü nur Beschriftung und Funktion.
+        self.aktualisieren_btn = aktualisieren_btn = QPushButton("Liste neu laden", self)
+        aktualisieren_btn.hide()
         aktualisieren_btn.clicked.connect(self._aktualisieren_mit_rueckfrage)
         # Marco 10.11.2026 (UI-Abgleich): Bewertungsbogen der Zeile, in der man gerade steht,
-        # wie im Reiter Teilnehmer.
+        # wie in der Ansicht Teilnehmer.
         self.bewertungsbogen_btn = QPushButton("Bewertungsbogen (PDF)…")
         self.bewertungsbogen_btn.setToolTip("Bewertungsbogen für den Teilnehmer der aktuellen Zeile")
         self.bewertungsbogen_btn.setEnabled(False)
         self.bewertungsbogen_btn.clicked.connect(self._bewertungsbogen_exportieren)
-        self.ablageort_btn = QPushButton("Ablageort öffnen")
+        self.ablageort_btn = QPushButton("Ordner mit Ausdrucken öffnen", self)
+        self.ablageort_btn.hide()
         self.ablageort_btn.clicked.connect(lambda: _ablageort_ordner_oeffnen(self, self._ablageort))
+        self.aktionen_btn = QPushButton("Weitere Aktionen")
+        self.aktionen_btn.setMenu(self._aktionen_menue())
         self.tabelle.currentCellChanged.connect(lambda *_: self._bewertungsbogen_knopf_aktualisieren())
         _kontextmenue_aus_knoepfen(
             self.tabelle, [self.bewertungsbogen_btn, None, speichern_btn, aktualisieren_btn],
             allgemein=(speichern_btn, aktualisieren_btn), zusatz=self.notiz_menue_eintraege)
 
+    def _aktionen_menue(self) -> QMenu:
+        menue = QMenu(self)
+        menue.addAction(self.aktualisieren_btn.text(), self.aktualisieren_btn.click)
+        # O6: Sortieren nach jeder Spalte, auch mit der Tastatur.
+        sortieren = menue.addMenu("Sortieren nach")
+        self._sortieraktionen = {}
+        for spalte, name in KOPFNAMEN.items():
+            aktion = sortieren.addAction(name, lambda s=spalte: self._spalte_geklickt(s))
+            aktion.setCheckable(True)
+            self._sortieraktionen[spalte] = aktion
+        sortieren.aboutToShow.connect(self._sortiermenue_auffrischen)
+        menue.addSeparator()
+        # UX-Test 27.12.2026: Der Bericht nach „Ergebnisse der Richter holen“ war nach dem Schließen weg.
+        self.web_bericht_aktion = menue.addAction("Letzter Bericht vom Holen…", self._letzten_web_bericht_zeigen)
+        self.web_bericht_aktion.setEnabled(False)
+        menue.aboutToShow.connect(self._web_bericht_aktion_auffrischen)
+        menue.addAction(self.ablageort_btn.text(), self.ablageort_btn.click)
+        return menue
+
+    def _web_bericht_aktion_auffrischen(self) -> None:
+        import desktop_web  # erst hier: Beim Laden der Module bräuchten sich beide gegenseitig
+        self.web_bericht_aktion.setEnabled(desktop_web.gibt_letzten_bericht(self.conn))
+
+    def _letzten_web_bericht_zeigen(self) -> None:
+        import desktop_web
+        desktop_web.letzten_bericht_zeigen(self, self.conn)
+
+    def _sortiermenue_auffrischen(self) -> None:
+        for spalte, aktion in self._sortieraktionen.items():
+            aktion.setChecked(spalte == self._sortierspalte)
+
     def _hinweise_aufbauen(self) -> None:
-        self.status_label = QLabel("")
-        self.status_label.setTextFormat(Qt.PlainText)  # S-1: Meldungen immer als Klartext
+        self.feld_hinweis = FeldHinweis(self.tabelle)
+        self.tabelle.feld_geschlossen.connect(self.feld_hinweis.hide)
+        zeilen_melder.geaendert.connect(self._zeilen_gewechselt)
+        self.klick_waechter = _KlickWaechter(self)
+        self.tabelle.feld_geschlossen.connect(lambda: self.klick_waechter.wachen(False))
+        self.status_label = MeldeLabel()
+        self.status_label.geaendert.connect(self._fuss_auffrischen)
         # Eigenes Label für den Komma-Hinweis (N6): orange und fett über ein Stylesheet statt
         # Rich Text im status_label, das seit S-1 nur Klartext zeigt (Desktop-Prüfung
         # 14.10.2026, Teil 3 Nr. 2 - vorher stand das rohe <span…> in der Statuszeile).
@@ -295,8 +412,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self.hinweis_label.hide()
         self._eingabe_hinweis: str | None = None
         self._zu_hoch_hinweis: str | None = None  # Hinweis vom Tippen (T4), siehe _hinweise_zeigen
-        # N8: Meldung einer verworfenen Eingabe - alle_speichern stellt sie seiner eigenen voran.
-        self._verworfen_meldung: str | None = None
+        # Ergebnis eines Speicherns aus einer anderen Ansicht, bei dem etwas offen blieb; steht nach der Rückkehr da.
+        self._speichern_rest_meldung: str | None = None
         # UX-Test 03.11.2026, X7: eigenes Label für Werte über dem Maximum (je Teilnehmer-ID).
         self.zu_hoch_label = QLabel("")
         self.zu_hoch_label.setTextFormat(Qt.PlainText)
@@ -305,48 +422,99 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self._zu_hoch_je_teilnehmer: dict[int, str] = {}
 
     def _layout_aufbauen(self) -> None:
+        titel = QLabel("Ergebnisse eintragen")
+        titel.setObjectName("ansichtTitel")
+        zaehlung = QHBoxLayout()
+        zaehlung.setSpacing(4)
+        zaehlung.addWidget(self.zaehler_label)
+        zaehlung.addWidget(self.alle_zeigen_btn)
+        zaehlung.addStretch()
+        titelblock = QVBoxLayout()
+        titelblock.setSpacing(0)
+        titelblock.addWidget(titel)
+        titelblock.addLayout(zaehlung)
+        kopf_zeile = QHBoxLayout()
+        kopf_zeile.addLayout(titelblock, 1)
+        for knopf in (self.aktionen_btn, self.rueck_btn, self.speichern_btn):
+            kopf_zeile.addWidget(knopf, 0, Qt.AlignVCenter)
+
         filter_zeile = QHBoxLayout()
-        filter_zeile.addWidget(QLabel("Filter Art/LK:"))
-        filter_zeile.addWidget(self.filter_combo)
-        filter_zeile.addSpacing(16)
-        filter_zeile.addWidget(QLabel("Filter Start-Nr.:"))
-        filter_zeile.addWidget(self.filter_startnummer)
-        filter_zeile.addSpacing(16)
-        filter_zeile.addWidget(QLabel("Suche:"))
+        filter_zeile.setContentsMargins(10, 0, 10, 0)
         filter_zeile.addWidget(self.filter_name)
+        filter_zeile.addWidget(self.filter_combo)
         filter_zeile.addStretch()
+        filter_zeile.addWidget(self.chip_alle)
+        filter_zeile.addWidget(self.chip_offen)
+        karte = QFrame()
+        karte.setObjectName("karte")
+        inhalt = QVBoxLayout(karte)
+        inhalt.setContentsMargins(1, 7, 1, 1)
+        inhalt.setSpacing(6)
+        inhalt.addLayout(filter_zeile)
+        inhalt.addWidget(self.tabelle, 1)
 
-        # UX-Test Web 19.11.2026 (A5): Wer die Richter im Web erfassen lassen will, suchte die Web-Knöpfe
-        # hier; sie stehen im Reiter „Datensicherung“ (Gruppe „Web-Version“).
-        hinweis = QLabel(
-            "Gelb hervorgehobene Zeilen enthalten noch nicht gespeicherte Änderungen. "
-            "Der Filter blendet Zeilen nur aus, ungespeicherte Werte bleiben dabei erhalten. "
-            "Erfassung im Web (Richter am Tablet oder Handy): Reiter „Datensicherung“, Gruppe „Web-Version“."
-        )
-        hinweis.setWordWrap(True)
-        self.erklaerung_label = hinweis
-
-        button_zeile = QHBoxLayout()
-        button_zeile.addWidget(self.speichern_btn)
-        button_zeile.addWidget(self.aktualisieren_btn)
-        button_zeile.addWidget(self.bewertungsbogen_btn)
-        button_zeile.addWidget(self.ablageort_btn)
-        button_zeile.addStretch()
+        # Fußzeile: Anleitung, Meldung oder Hinweis zur Eingabe an derselben Stelle (_fuss_auffrischen), mit
+        # Platz für zwei Zeilen, damit die Tabelle dabei nicht springt.
+        self.erklaerung_label = QLabel(_ANLEITUNG)
+        self.erklaerung_label.setObjectName("leise")
+        self.erklaerung_label.setWordWrap(True)
+        self.meldung = QFrame()
+        self.meldung.setObjectName("ergebnisMeldung")
+        self.melde_rueck_btn = QPushButton("Rückgängig")
+        self.melde_rueck_btn.clicked.connect(self.rueckgaengig)
+        meldezeile = QHBoxLayout(self.meldung)
+        meldezeile.setContentsMargins(12, 2, 8, 2)
+        meldezeile.addWidget(self.status_label, 1)
+        meldezeile.addWidget(self.melde_rueck_btn)
+        self.meldung.hide()
+        self.fuss = QWidget()
+        fuss_inhalt = QVBoxLayout(self.fuss)
+        fuss_inhalt.setContentsMargins(0, 0, 0, 0)
+        for teil in (self.erklaerung_label, self.meldung, self.hinweis_label):
+            fuss_inhalt.addWidget(teil)
+        fuss_zeile = QHBoxLayout()
+        fuss_zeile.setSpacing(12)
+        fuss_zeile.addWidget(self.fuss, 1)
+        fuss_zeile.addWidget(self.bewertungsbogen_btn, 0, Qt.AlignVCenter)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(filter_zeile)
-        layout.addWidget(hinweis)
-        layout.addWidget(self.tabelle)
-        layout.addLayout(button_zeile)
+        layout.setSpacing(6)
+        layout.addLayout(kopf_zeile)
+        layout.addWidget(karte, 1)
         layout.addWidget(self.zu_hoch_label)
-        layout.addWidget(self.hinweis_label)
-        layout.addWidget(self.status_label)
+        layout.addLayout(fuss_zeile)
+
+        reihenfolge = (self.filter_name, self.filter_combo, self.chip_alle, self.chip_offen, self.tabelle,
+                       self.melde_rueck_btn, self.bewertungsbogen_btn, self.aktionen_btn, self.rueck_btn,
+                       self.speichern_btn, self.alle_zeigen_btn)
+        for vorher, nachher in zip(reihenfolge, reihenfolge[1:]):
+            QWidget.setTabOrder(vorher, nachher)
+
+    def _fuss_auffrischen(self) -> None:
+        """Zeigt in der Fußzeile den Hinweis zur Eingabe, sonst die letzte Meldung, sonst die Anleitung."""
+        hinweis = not self.hinweis_label.isHidden()
+        meldung = not hinweis and bool(self.status_label.text())
+        self.melde_rueck_btn.setVisible(self._rueckgaengig_zeigen and self.rueck_btn.isEnabled())
+        self.meldung.setVisible(meldung)
+        self.erklaerung_label.setVisible(not hinweis and not meldung)
+
+    def _von_hand_speichern(self) -> None:
+        """Knopf und Strg+S: Steht noch eine gewählte Disqualifikation in der offenen Auswahlliste, fragt sie wie
+        bei der Auswahl (Wechsel der Ansicht, Beenden und Demo rufen alle_speichern und fragen nie)."""
+        self.tabelle.offenen_editor_beenden(fragen=True)
+        self._dq_offen_nachholen(fragen=True)
+        self.alle_speichern()
+        self._unlesbar_entfallen.clear()
+        self._eingabe_hinweis_ausblenden()  # sonst verdeckt er, ob gespeichert wurde
 
     def hat_ungespeicherte_aenderungen(self) -> bool:
         """True, wenn mindestens eine Zeile von den zuletzt geladenen/gespeicherten
-        Werten abweicht - z.B. um beim Tabwechsel vor Datenverlust zu warnen. Ein offenes
-        Eingabefeld wird vorher übernommen."""
+        Werten abweicht - z.B. um beim Wechsel der Ansicht vor Datenverlust zu warnen. Ein offenes
+        Eingabefeld wird vorher übernommen. Zählt auch eine DQ-Änderung an einem zurückgezogenen Start, aber nicht,
+        was sich nicht speichern lässt, weil es keine ganze Zahl ist (abgelehnte_eingabe)."""
         self.tabelle.offenen_editor_beenden()
+        if self._dq_ohne_zeile or self._dq_offen:
+            return True
         for row in range(len(self._teilnehmer_je_zeile)):
             if self._zeile_ist_ungespeichert(row):
                 return True
@@ -372,9 +540,9 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         „keine Teilnahme“). Per Filter ausgeblendete Zeilen werden gefunden."""
         return next((row for row, t in enumerate(self._teilnehmer_je_zeile) if t["id"] == teilnehmer_id), None)
 
-    def zeile_zeigen(self, zeile: int) -> None:
-        """Scrollt die Zeile in den sichtbaren Bereich (Demoprüfung)."""
-        self.tabelle.scrollTo(self.tabelle.model().index(zeile, 0))
+    def zeile_zeigen(self, zeile: int, spalte: int = 0) -> None:
+        """Scrollt die Zeile (oder eine Zelle darin) in den sichtbaren Bereich (Demoprüfung)."""
+        self.tabelle.scrollTo(self.tabelle.model().index(zeile, spalte))
 
     def erfassbare_disziplinen(self, zeile: int) -> list[str]:
         """Disziplinen, für die die Zeile Punktezellen hat (ED: nur die eigene, DK: alle)."""
@@ -396,7 +564,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         return self._boxen_je_zeile[zeile][disziplin][self._FELDER.index(feld)]
 
     def punkte(self, zeile: int, disziplin: str) -> tuple[str, str]:
-        """(Suche, Anzeige) wie angezeigt (ein offenes Eingabefeld wird vorher übernommen)."""
+        """(Suche, Anzeige) der Zellen (ein offenes Eingabefeld wird vorher übernommen); bei einer Eingabe, die keine
+        ganze Zahl ist, der Wert darunter."""
         self.tabelle.offenen_editor_beenden()
         suche_feld, anzeige_feld = self._boxen_je_zeile[zeile][disziplin]
         return suche_feld.text(), anzeige_feld.text()
@@ -409,7 +578,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self.tabelle.offenen_editor_beenden()
         for feld, wert in (("suche", suche), ("anzeige", anzeige)):
             if wert is not None:
-                self._punktefeld(zeile, disziplin, feld).setText(str(wert))
+                self.punkte_setzen(zeile, self._punktefeld(zeile, disziplin, feld).column(), str(wert))
 
     def status(self, zeile: int) -> tuple[bool, bool]:
         """(Disqualifiziert, Abbruch) wie angezeigt."""
@@ -427,13 +596,16 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
     def status_setzen(self, zeile: int, dq: bool | str | None = None, abbruch: bool | str | None = None) -> None:
         """Setzt Disqualifiziert/Abbruch wie eine Auswahl des Anwenders (None = unverändert).
         Ein Code (Abbruch: shs_core.ALLE_ABBRUCH_CODES, R7; Disqualifiziert: DQ_GRUENDE, PO5)
-        wählt einen Grund, True/False wie ein Häkchen (True = ohne Grund)."""
+        wählt einen Grund, True/False wie ein Häkchen (True = ohne Grund). Eine Disqualifikation gilt ohne
+        Rückfrage auch für die weiteren betroffenen Starts (db_disqualifikation)."""
         self.tabelle.offenen_editor_beenden()
-        for box, wert in zip(self._status_boxen_je_zeile[zeile], (dq, abbruch)):
-            if isinstance(wert, str):
-                box.setGrund(wert)
-            elif wert is not None:
-                box.setChecked(wert)
+        dq_box, abbruch_box = self._status_boxen_je_zeile[zeile]
+        if dq is not None:
+            self._dq_setzen(self._teilnehmer_je_zeile[zeile]["id"], dq_aus_eingabe(dq, dq_box.grund()))
+        if isinstance(abbruch, str):
+            abbruch_box.setGrund(abbruch)
+        elif abbruch is not None:
+            abbruch_box.setChecked(abbruch)
 
     def _status_der_zeile(self, row: int) -> tuple[str | None, str | None]:
         """(DQ-Grund, Abbruchgrund) wie angezeigt - Vergleichsform zu
@@ -456,6 +628,13 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         """True, wenn die Zeile vom zuletzt gespeicherten Stand abweicht (gelb markiert)."""
         self.tabelle.offenen_editor_beenden()
         return self._zeile_ist_ungespeichert(zeile)
+
+    def offen_bei(self, teilnehmer_id: int) -> bool:
+        """Steht bei diesem Start etwas, das nicht gespeichert ist, auch wenn es keine ganze Zahl ist („45,“)?"""
+        zeile = self.zeile_von(teilnehmer_id)
+        return (teilnehmer_id in self._dq_offen or teilnehmer_id in self._dq_ohne_zeile
+                or zeile is not None and (self.zeile_ungespeichert(zeile) or bool(self._unlesbare_der_zeile(zeile)))
+                or any(tid == teilnehmer_id for tid, _spalte in self._unlesbar_entfallen))
 
     def zellzustand(self, zeile: int, disziplin: str, feld: str) -> dict:
         """Darstellungszustand einer Punktezelle: `zu_hoch` (roter Rahmen), `tooltip` und
@@ -486,26 +665,26 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
     def aktualisieren(self) -> None:
         """Baut die Tabelle komplett neu aus der Datenbank auf (verwirft dabei nicht
         gespeicherte Änderungen!) und aktualisiert den Filter. Wird beim ersten Öffnen
-        sowie über "Liste aktualisieren" aufgerufen. Die zuletzt per Spaltenklick
+        sowie über „Liste neu laden“ aufgerufen. Die zuletzt per Spaltenklick
         gewählte Sortierung bleibt dabei erhalten (siehe _zeilen_aufbauen)."""
         self._neu_laden()
 
     def aktualisieren_falls_geaendert(self) -> None:
         """Wie aktualisieren(), aber nur, wenn sich die Datenbank seit dem letzten Aufbau
-        geändert hat (für den Tabwechsel). Lasttest 16.10.2026: Der Neuaufbau kostete bei
+        geändert hat (für den Wechsel der Ansicht). Lasttest 16.10.2026: Der Neuaufbau kostete bei
         1000 Teilnehmern rund 5 s (damals ein Eingabefeld je Zelle; seit O8 deutlich weniger,
         siehe Fortschritt.md)."""
         stand = self._datenstand()
         if stand is not None and stand == self._geladener_datenstand:
             # Wie nach einem Neuaufbau: alte Status- und Komma-Hinweise ausblenden.
-            self.status_label.setText("")
             self._eingabe_hinweis_ausblenden()
+            self._status_nach_rueckkehr()
             return
         self.aktualisieren()
 
     def _datenstand(self) -> tuple[int, int] | None:
         """Kennung des Datenstands: total_changes zählt die geänderten Zeilen über diese
-        Verbindung (auch aus anderen Reitern, zurückgerollte eingeschlossen), PRAGMA
+        Verbindung (auch aus anderen Ansichten, zurückgerollte eingeschlossen), PRAGMA
         data_version die Commits anderer Verbindungen (z. B. einer zweiten
         Programminstanz). None, wenn die Datei gerade nicht lesbar ist (gesperrt, Stick
         abgezogen) - dann wird wie bisher neu aufgebaut, Fehler meldet der Neuaufbau."""
@@ -514,15 +693,32 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         except sqlite3.Error:
             return None
 
-    def _neu_laden(self, werte_override: dict | None = None, status_override: dict | None = None) -> None:
+    def _neu_laden(self, werte_override: dict | None = None, status_override: dict | None = None,
+                   dq_ohne_zeile: dict | None = None) -> list[str]:
         """Gemeinsamer Kern von aktualisieren() (ohne Overrides) und
-        aktualisieren_eingaben_erhalten() (mit den noch ungespeicherten Eingaben)."""
-        # Vor dem Lesen merken, damit eine Änderung während des Aufbaus beim nächsten
-        # Tabwechsel noch einen Neuaufbau auslöst.
-        self._geladener_datenstand = self._datenstand()
+        aktualisieren_eingaben_erhalten() (mit den noch ungespeicherten Eingaben). Liefert die verworfenen
+        Eingaben wie _zeilen_aufbauen."""
+        # Erst alles lesen, dann ändern: Nach einem Lesefehler passten sonst Zeilen und Eingaben nicht mehr zusammen.
+        # Der Datenstand gilt von vor dem Lesen, damit eine Änderung währenddessen beim nächsten Wechsel der
+        # Ansicht noch einen Neuaufbau auslöst.
+        datenstand = self._datenstand()
         # PO4: Abbruchgründe und ihre Einträge hängen vom Datum der Veranstaltung ab.
-        self._neue_po = neue_po_gilt_fuer_veranstaltung(self.conn)
-        self._teilnehmer_je_zeile = list_teilnehmer(self.conn, nur_teilnehmende=True)
+        neue_po = neue_po_gilt_fuer_veranstaltung(self.conn)
+        teilnehmer = list_teilnehmer(self.conn, nur_teilnehmende=True)
+        ergebnis_rows = ergebnisse_je_teilnehmer(self.conn)
+        pruefungen = alle_leistungsklassen(self.conn)
+
+        self._geladener_datenstand = datenstand
+        if werte_override is None:  # Eingaben verworfen
+            self._dq_offen.clear()
+            self._speichern_rest_meldung = None
+        self._neue_po = neue_po
+        zelle = self._gewaehlte_zelle()
+        bisherige = {t["id"]: t for t in self._teilnehmer_je_zeile}
+        unlesbare = self._unlesbare_texte()
+        self._teilnehmer_je_zeile = teilnehmer
+        in_tabelle = {t["id"] for t in teilnehmer}
+        self._wer_ohne_zeile.update({tid: start_kurz(t) for tid, t in bisherige.items() if tid not in in_tabelle})
         if self._sortierspalte in _SORTIERSPALTEN_AUS_STAMMDATEN:
             # Sortierung nach Stammdaten: vor dem Aufbau sortieren, dann nur EIN Aufbau
             # (Desktop-Prüfung 14.10.2026, Teil 3 Nr. 6).
@@ -530,7 +726,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 key=lambda t: self._sortierschluessel_teilnehmer(t, self._sortierspalte),
                 reverse=not self._sortieraufsteigend,
             )
-        verworfen = self._zeilen_aufbauen(werte_override, status_override)
+        status_eingaben = self._dq_nach_neuladen(status_override, dq_ohne_zeile, ergebnis_rows)
+        verworfen = self._zeilen_aufbauen(ergebnis_rows, werte_override, status_eingaben)
         # Codeprüfung 22.09., G9: list_teilnehmer() liefert immer die DB-Reihenfolge -
         # ohne erneutes Anwenden ging die per Spaltenklick gewählte Sortierung hier
         # verloren, während _sortierspalte/_sortieraufsteigend stehen blieben, sodass der
@@ -540,25 +737,34 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # werden; die Werte stammen hier frisch aus der DB (bzw. aus den Overrides), es geht
         # also nichts verloren.
         if self._sortierspalte is not None and self._sortierspalte not in _SORTIERSPALTEN_AUS_STAMMDATEN:
-            verworfen += self._sortieren_und_neu_aufbauen()
+            verworfen += self._sortieren_und_neu_aufbauen(ergebnis_rows)
+        self._unlesbare_ohne_feld_entfernen(unlesbare)
+        # Auch gemerkte Disqualifikationen zurückgezogener Starts, deren Meldung inzwischen gelöscht ist.
+        dq_entfallen = {tid: wert for tid, wert in (dq_ohne_zeile or {}).items() if tid not in ergebnis_rows}
+        dq_entfallen.update(self._dq_offen_ohne_zeile(ergebnis_rows))
+        verworfen += self._entfallene_eingaben(bisherige, ergebnis_rows, werte_override or {}, status_override or {},
+                                               dq_entfallen)
+        self._zelle_wieder_waehlen(zelle)
 
         # Filter-Auswahl beim Neuladen nach Möglichkeit beibehalten, statt immer auf
-        # "Alle" zurückzuspringen.
+        # "Alle Prüfungen" zurückzuspringen.
         bisherige_auswahl = self.filter_combo.currentText()
         self.filter_combo.blockSignals(True)
         self.filter_combo.clear()
-        self.filter_combo.addItem("Alle")
-        self.filter_combo.addItems(alle_leistungsklassen(self.conn))
+        self.filter_combo.addItem(_ALLE_PRUEFUNGEN)
+        self.filter_combo.addItems(pruefungen)
         index = self.filter_combo.findText(bisherige_auswahl)
         self.filter_combo.setCurrentIndex(index if index >= 0 else 0)
         self.filter_combo.blockSignals(False)
 
-        self.status_label.setText("")
+        self._rueckgaengig_leeren()
+        self._status_nach_rueckkehr()
         self._filter_anwenden()
-        self._verworfene_melden(verworfen)
+        return verworfen
 
     def _zeilen_aufbauen(
         self,
+        ergebnis_rows: dict[int, dict],
         werte_override: dict[int, dict[str, tuple[int | None, int | None]]] | None = None,
         status_override: dict[int, tuple[str | None, str | None]] | None = None,
     ) -> list[str]:
@@ -567,8 +773,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         aktualisieren() ohne Overrides und aktualisieren_eingaben_erhalten()) und
         _sortieren_und_neu_aufbauen(). Overrides sind nur die echten, noch nicht
         gespeicherten Abweichungen je Teilnehmer-ID (siehe _eingaben_je_id); alles andere
-        kommt frisch aus der DB. `werte_override`/`status_override` überschreiben dabei nur die ANGEZEIGTEN
-        Werte - `_geladen_je_zeile`/`_status_geladen_je_zeile` bleiben trotzdem auf dem
+        kommt aus `ergebnis_rows`, frisch aus der DB. `werte_override`/`status_override` überschreiben
+        dabei nur die ANGEZEIGTEN Werte - `_geladen_je_zeile`/`_status_geladen_je_zeile` bleiben trotzdem auf dem
         zuletzt aus der DB gelesenen (= gespeicherten) Stand, damit der
         "ungespeichert"-Vergleich (siehe _zeile_ist_ungespeichert) korrekt bleibt.
 
@@ -576,7 +782,6 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         Disqualifiziert/Abbruch gespeichert oder die Disziplin geändert ist - je Eintrag mit
         Grund (für _verworfene_melden)."""
         verworfen: list[str] = []
-        ergebnis_rows = ergebnisse_je_teilnehmer(self.conn)
         werte_override = werte_override or {}
         status_override = status_override or {}
         # Ein noch offenes Eingabefeld gehört zur alten Zeilenbelegung; übernommen ist es
@@ -606,12 +811,17 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         row, col = item.row(), item.column()
         if not 0 <= row < len(self._boxen_je_zeile):
             return
+        vorher = self._stand_je_zeile[row]
         if col in (_DQ_SPALTE, _ABBRUCH_SPALTE):
             self._status_umgeschaltet(row)
+            self._spaltenbreiten_anpassen()  # ein neuer Grund kann mehr Platz brauchen
         elif col in _PUNKTESPALTEN:
             # Die Übernahme aus dem Eingabefeld ist keine neue Eingabe - ein Komma-Hinweis
             # von gerade eben bleibt stehen (er geht, wenn die nächste Zelle bearbeitet wird).
             self._aktualisiere_zeilenstatus(row, hinweis_ausblenden=not self._aus_editor)
+        else:
+            return
+        self._eingabe_merken(row, col, vorher)
 
     @staticmethod
     def _maximum_der_spalte(spalte: int) -> int:
@@ -629,13 +839,36 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # X7: neu aufbauen - jede Zeile meldet sich beim Füllen selbst wieder an.
         self._zu_hoch_je_teilnehmer.clear()
         self._zu_hoch_label_zeigen()
+        self._zustand_je_zeile = [(False, False)] * len(self._teilnehmer_je_zeile)
+        self._anzahl_ungespeichert = self._anzahl_fertig = 0
+        self._stand_je_zeile = [None] * len(self._teilnehmer_je_zeile)
 
         self.tabelle.setRowCount(len(self._teilnehmer_je_zeile))
-        for row, t in enumerate(self._teilnehmer_je_zeile):
-            eintrag = self._zeile_fuellen(row, t, ergebnis_rows, werte_override, status_override)
-            if eintrag is not None:
-                verworfen.append(eintrag)
+        self._baut_auf = True  # Zähler und Knopf erst am Ende auffrischen
+        try:
+            for row, t in enumerate(self._teilnehmer_je_zeile):
+                eintrag = self._zeile_fuellen(row, t, ergebnis_rows, werte_override, status_override)
+                if eintrag is not None:
+                    verworfen.append(eintrag)
+        finally:
+            self._baut_auf = False
+        self._name_bedarf = self._namensbreite_je_punkt()
+        self._leiste_auffrischen()
         return verworfen
+
+    def _namensbreite_je_punkt(self) -> float:
+        """Breite des längsten Eintrags der Namensspalte je Punkt Schriftgröße; gemessen werden nur die
+        Einträge mit den meisten Zeichen."""
+        schrift = self.tabelle.font()
+        breiteste = 0
+        for metrik, texte in (
+            (QFontMetrics(halbfett(schrift)), {f"{t['nachname']}, {t['vorname']}" for t in self._teilnehmer_je_zeile}),
+            (QFontMetrics(kleine_schrift(schrift)),
+             {f"{t['rufname_hund']} · {leistungsklasse_label(t)}" for t in self._teilnehmer_je_zeile}),
+        ):
+            for text in sorted(texte, key=len, reverse=True)[:8]:
+                breiteste = max(breiteste, metrik.horizontalAdvance(text))
+        return breiteste / schrift.pointSizeF()
 
     def _zeile_fuellen(self, row: int, t: dict, ergebnis_rows, werte_override, status_override) -> str | None:
         """Füllt eine Zeile; liefert den Eintrag für die Meldung „verworfene Eingaben“ oder None."""
@@ -656,10 +889,14 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 # Disziplin hat keinen Platz mehr und wird gemeldet statt still verworfen.
                 gruende.append(f"{disziplin}: Disziplin inzwischen geändert")
 
-        self.tabelle.setItem(row, 0, _info_item(str(t["startnummer"] or "")))
-        self.tabelle.setItem(row, 1, _info_item(f"{t['nachname']}, {t['vorname']}"))
-        self.tabelle.setItem(row, 2, _info_item(t["rufname_hund"]))
-        self.tabelle.setItem(row, 3, _info_item(leistungsklasse_label(t)))
+        name, hund, pruefung = f"{t['nachname']}, {t['vorname']}", t["rufname_hund"], leistungsklasse_label(t)
+        self.tabelle.setItem(row, NR_SPALTE, _info_item(str(t["startnummer"] or "")))
+        name_item = _info_item(name)
+        name_item.setToolTip(_klartext_tooltip(f"{name}\n{hund} · {pruefung}"))  # die Spalte kann kürzen
+        name_item.setData(Qt.AccessibleTextRole, f"{name}, {hund}, {pruefung}")
+        self.tabelle.setItem(row, NAME_SPALTE, name_item)
+        self.tabelle.setItem(row, HUND_SPALTE, _info_item(hund))
+        self.tabelle.setItem(row, PRUEFUNG_SPALTE, _info_item(pruefung))
 
         boxen, geladen = self._punktezellen_fuellen(row, aktuell, zutreffende_disziplinen, punkte_override)
         self._boxen_je_zeile.append(boxen)
@@ -669,14 +906,29 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
 
         # Punkteeingabe sperren/leeren, wenn Disqualifiziert/Abbruch bereits gesetzt
         # ist (auch direkt nach dem Aufbau, nicht erst bei der nächsten Umschaltung).
-        if punkte_override and self._punkte_gesperrt((angezeigt_dq, angezeigt_abbruch)):
+        gesperrt = self._punkte_gesperrt((angezeigt_dq, angezeigt_abbruch))
+        if punkte_override and gesperrt and t["id"] in self._verdeckte_geladen:
+            gruende += self._verdeckte_punkte_uebernehmen(row, t["id"], punkte_override)
+        elif punkte_override and gesperrt:
             # Ungespeicherte Punkte, aber inzwischen DQ/Abbruch in der DB - die Eingabe
             # wird verworfen; der Aufrufer meldet das (Marco, 02.10.2026).
             gruende.append("inzwischen „Disqualifiziert“ oder „Abbruch“ gespeichert")
         eintrag = f"{nummer}{t['nachname']}, {t['vorname']} ({'; '.join(gruende)})" if gruende else None
-        self._punkteeingabe_sperren(row, self._punkte_gesperrt((angezeigt_dq, angezeigt_abbruch)))
+        self._punkteeingabe_sperren(row, gesperrt)
         self._aktualisiere_zeilenstatus(row)
         return eintrag
+
+    def _verdeckte_punkte_uebernehmen(self, row: int, tid: int, punkte_override: dict) -> list[str]:
+        """Merkt beim Neuaufbau (Sortieren, Neuladen) die Eingaben eines gesperrten Starts, die in den Zellen
+        noch stehen, wie beim Sperren. Sie sind danach nicht zu sehen: Hat sich der gespeicherte Stand seit dem
+        Laden geändert, gilt deshalb er, und die Eingabe wird verworfen. Liefert je Fall den Grund für die Meldung."""
+        geladen, vorher = self._geladen_je_zeile[row], self._verdeckte_geladen[tid]
+        geaendert = [d for d in self._boxen_je_zeile[row]
+                     if d in punkte_override and geladen[d] not in (vorher.get(d, geladen[d]), punkte_override[d])]
+        self._gesperrte_punkte[row] = {d: (suche.text(), anzeige.text())
+                                       for d, (suche, anzeige) in self._boxen_je_zeile[row].items()
+                                       if d not in geaendert}
+        return [f"{d}: inzwischen andere Punkte gespeichert" for d in geaendert]
 
     def _punktezellen_fuellen(
         self, row: int, aktuell: dict, zutreffende_disziplinen, punkte_override: dict
@@ -727,9 +979,9 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         # Grund (Abbruch seit R7, Disqualifiziert seit PO5) - _DqItem/_AbbruchItem.
         db_disqualifiziert = _dq_grund_aus_db(aktuell)
         db_abbruch = _abbruch_grund_aus_db(aktuell)  # R7: Grund statt Häkchen
-        angezeigt_dq, angezeigt_abbruch = status_override.get(
-            t["id"], (db_disqualifiziert, db_abbruch)
-        )
+        eingabe_dq, eingabe_abbruch = status_override.get(t["id"], (UNVERAENDERT, UNVERAENDERT))
+        angezeigt_dq = db_disqualifiziert if eingabe_dq is UNVERAENDERT else eingabe_dq
+        angezeigt_abbruch = db_abbruch if eingabe_abbruch is UNVERAENDERT else eingabe_abbruch
 
         dq_box = _DqItem(angezeigt_dq, neue_po=self._neue_po)
         self.tabelle.setItem(row, _DQ_SPALTE, dq_box)
@@ -745,183 +997,79 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
         self._spaltenbreiten_anpassen()
+        self._anleitung_anpassen()
+
+    def changeEvent(self, event) -> None:  # type: ignore[override]
+        super().changeEvent(event)
+        if event.type() == QEvent.FontChange and self.isVisible():  # andere Schriftstufe; sonst beim Anzeigen
+            self._spaltenbreiten_anpassen()
+            self._anleitung_anpassen()
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         """Nutzerwunsch (22.09.): Ergebniserfassung soll bei maximiertem Fenster ohne
         horizontales Scrollen auf den Bildschirm passen. Ein resizeEvent allein reicht nicht,
         weil dieser Tab beim Maximieren des Fensters inaktiv (nicht die aktuell sichtbare
-        QTabWidget-Seite) sein kann und dann kein zuverlässiges resizeEvent bekommt -
+        Ansicht) sein kann und dann kein zuverlässiges resizeEvent bekommt -
         showEvent fängt den späteren Wechsel zurück auf diesen Tab ab."""
         super().showEvent(event)
         self._spaltenbreiten_anpassen()
+        self._anleitung_anpassen()
+        if not event.spontaneous():  # Wechsel der Ansicht, nicht das Wiederherstellen des Fensters
+            self.filter_name.selectAll()
 
     def _spaltenbreiten_anpassen(self) -> None:
-        """Passt Schriftgröße und Spaltenbreiten der Ergebnistabelle an die aktuell
-        verfügbare Breite an (Nutzerwunsch 22.09.: bei maximiertem Fenster soll die Tabelle
-        ohne horizontales Scrollen auf den Bildschirm passen). Die Schriftgröße wird ZUERST
-        gesetzt, weil resizeColumnsToContents() danach bei genau dieser Schriftgröße misst.
+        """Passt Schriftgröße, Spaltenbreiten und Zeilenhöhe an die verfügbare Breite an (Nutzerwunsch 22.09.:
+        ohne Querrollen auf den Bildschirm); wer bei wenig Platz nachgibt, steht in spaltenmasse. Läuft auch nach
+        jeder Auswahl eines Grunds, deshalb bei unveränderten Eingaben ohne Wirkung."""
+        # Der senkrechte Rollbalken zählt immer mit: Er erscheint erst nach dem Ausmessen, und die Breiten
+        # sollen beim Filtern nicht springen.
+        platz = self.tabelle.width() - self.tabelle.verticalScrollBar().sizeHint().width()
+        schrift = QFont(self.font())
+        gruende = {spalte: self._grundformen(spalte) for spalte in self._grund_delegates}
+        schluessel = (platz, schrift.key(), self._name_bedarf, gruende, self._sortierspalte)
+        if schluessel == self._masse_schluessel:
+            return
+        self._masse_schluessel = schluessel
+        masse = spaltenmasse(platz, schrift, self._name_bedarf, gruende, self._sortierspalte)
+        schrift.setPointSizeF(masse.pt)
+        if self.tabelle.font() != schrift:
+            self.tabelle.setFont(schrift)
+        self._zeilenhoehe_anpassen()
+        kopf = self.tabelle.horizontalHeader()
+        # Fehlt der Platz, rollt die Tabelle quer; mit Strecken drückte Qt „Status“ auf den zu kleinen Rest.
+        kopf.setStretchLastSection(masse.passt)
+        for spalte, breite in masse.breiten.items():
+            self.tabelle.setColumnWidth(spalte, breite)
+            if self.tabelle.horizontalHeaderItem(spalte).text() != masse.koepfe[spalte]:
+                self.tabelle.horizontalHeaderItem(spalte).setText(masse.koepfe[spalte])
+        kopf.setFixedHeight(kopf.sizeHint().height())  # nach den Texten: Sie entscheiden über die Zahl der Zeilen
 
-        Wichtig: ResponsiveSchriftMixin (siehe dort) setzt bereits eine
-        "QHeaderView::section { font-size: ... }"-Regel auf HauptFenster selbst - die
-        kaskadiert auf JEDEN QHeaderView::section im Fenster, auch den dieser Tabelle. Ein
-        reines setFont() auf den Header würde gegen diese geerbte Stylesheet-Regel verlieren,
-        deshalb hier ein lokales Stylesheet direkt auf self.tabelle (überschreibt die von
-        HauptFenster geerbte Regel nur für diese Tabelle, andere Tabs bleiben unberührt)."""
-        breite = self.tabelle.viewport().width()
-        self._tabellenschrift_anpassen(breite)
-        self.tabelle.resizeColumnsToContents()
+    def _zeilenhoehe_anpassen(self) -> None:
+        kopf, hoehe = self.tabelle.verticalHeader(), zeilenhoehe(self.tabelle.font())
+        if kopf.defaultSectionSize() != hoehe:
+            kopf.setDefaultSectionSize(hoehe)
 
-        # Spalten 0..(_STATUS_SPALTE-1): Start-Nr./Name/Hund/Art-LK, alle Disziplin-
-        # Punktepaare sowie Disqualifiziert/Abbruch. Die Status-Spalte selbst bleibt außen
-        # vor - die bekommt den Restplatz (setStretchLastSection und ausdrücklich unten,
-        # siehe "Restplatz ausdrücklich an die Status-Spalte"), dafür wird ihr
-        # längster möglicher Inhalt ("nicht gespeichert" mit Symbol, siehe _aktualisiere_zeilenstatus)
-        # vorab von der verfügbaren Breite abgezogen, damit sie nicht auf (fast) 0
-        # zusammengedrückt wird.
-        # + Symbol (16) mit Abstand und Zellenrand. Ein längerer Status („Abbruch: <Grund>“, T3)
-        # endet bei wenig Platz mit „…“; der Grund steht ganz in der Spalte „Abbruch“ und im
-        # Tooltip (Nachtest 2, N2).
-        status_minimum = self.tabelle.fontMetrics().horizontalAdvance("nicht gespeichert") + 16 + 44
-        breite_fuer_fixspalten = max(breite - status_minimum, 0)
+    def _zeilen_gewechselt(self) -> None:
+        """Einstellung „Zeilen“ geändert: nur die Höhe, ein offenes Feld samt Eingabe und Hinweis bleibt stehen."""
+        zeile_halten(self.tabelle, self._zeilenhoehe_anpassen)
+        if not self.feld_hinweis.isHidden():
+            self._feldhinweis_zeigen(self._hinweis_zeile, self.feld_hinweis.text())
 
-        natuerlich, minima, harte_minima = self._spaltenminima()
+    def _grundformen(self, spalte: int) -> list[list[str]]:
+        """Eingetragene Gründe der Spalte, je Grund alle Formen, längste zuerst (siehe _AbbruchDelegate)."""
+        i = (_DQ_SPALTE, _ABBRUCH_SPALTE).index(spalte)
+        codes = {self._status_boxen_je_zeile[row][i].grund() for row in range(len(self._status_boxen_je_zeile))}
+        bezeichnung = _dq_bezeichnung if spalte == _DQ_SPALTE else _abbruch_bezeichnung
+        texte = {code: bezeichnung(code) for code in sorted(codes - {None})}
+        return [[text, *self._grund_delegates[spalte].kurzformen(code, text)] for code, text in texte.items()]
 
-        # Nachtest 2 (N1): Ist die Zelle leer, misst resizeColumnsToContents nur die Kopfzeile -
-        # die Abbruch-Spalte blieb dann so schmal („Verletzu…“), solange der Platz ohnehin reichte.
-        natuerlich = [max(n, m) for n, m in zip(natuerlich, minima)]
-        # Build 1.0.66 (Marco 16.12.2026): Seit B9e ist „Disqualifiziert“ mindestens so breit wie der längste
-        # Grund. Bei 1400 px (Laptop, nicht maximiert) reichte der Platz dann nicht, und die Punktespalten fielen
-        # auf ihr hartes Minimum - die Kopfzeilen waren unlesbar („ımmerfe che (0-6“). Wird es eng, gehen deshalb
-        # zuerst Disqualifiziert und Abbruch auf ihre Kurzform (voller Grund im Tooltip), erst danach schrumpfen
-        # die Punktespalten unter ihre Kopfzeile.
-        if sum(minima) > breite_fuer_fixspalten:
-            minima = [harte_minima[c] if c in (_DQ_SPALTE, _ABBRUCH_SPALTE) else m
-                      for c, m in enumerate(minima)]
-        ziel = _ergebnis_spaltenbreiten_verteilen(
-            natuerlich, minima, breite_fuer_fixspalten, harte_minima
-        )
-        for c, w in enumerate(ziel):
-            self.tabelle.setColumnWidth(c, w)
-        # Restplatz ausdrücklich an die Status-Spalte (Marco 09.10.2026): setStretchLastSection
-        # streckt nur bei einer Größenänderung neu. Nach einem Neuaufbau ohne Größenänderung
-        # (Speichern, "Liste aktualisieren") blieb sie sonst bei ihrer Inhaltsbreite stehen,
-        # und bei breiten Fenstern stand rechts eine graue Lücke.
-        # Nachtest 2 (N2): auch schmaler als ihr Inhalt (Text endet dann mit „…“) - sonst behielt
-        # sie die Breite von resizeColumnsToContents und ragte über den Rand.
-        rest = breite - sum(ziel)
-        self.tabelle.setColumnWidth(_STATUS_SPALTE, max(rest, 40))
-        # UX-Test 02.10.2026, K1: Zeilen mindestens so hoch wie ein Eingabefeld - sonst
-        # wurden eingetippte Punkte unten abgeschnitten.
-        if self._feldhoehe is None:
-            self._feldhoehe = QLineEdit().sizeHint().height()
-        feldhoehe = self._feldhoehe
-        kopf = self.tabelle.verticalHeader()
-        if kopf.defaultSectionSize() < feldhoehe + 4:
-            kopf.setDefaultSectionSize(feldhoehe + 4)
-
-    def _tabellenschrift_anpassen(self, breite: int) -> None:
-        """Schriftgröße der Tabelle (Kopf, Zellen) nach der verfügbaren Breite, siehe
-        _spaltenbreiten_anpassen."""
-        pt = _responsive_schriftgroesse(breite, schmal=1000, breit=1600, pt_schmal=7.5, pt_breit=9.5)
-        # Marcos Entscheidung R6 (UX-Test 03.11.2026, X2): bei „Sehr groß“ nur Faktor 1,15,
-        # solange das Fenster nicht maximiert ist - sonst schnitten die Kopfzeilen ab.
-        faktor = schrift_faktor()
-        if faktor > _ERGEBNIS_FAKTOR_NICHT_MAXIMIERT and not self.window().isMaximized():
-            pt = pt / faktor * _ERGEBNIS_FAKTOR_NICHT_MAXIMIERT
-
-        # Stylesheet nur bei geänderter Schriftgröße neu setzen (Teil 3 Nr. 6).
-        if self._tabelle_pt != round(pt, 1):
-            self._tabelle_pt = round(pt, 1)
-            self.tabelle.setStyleSheet(
-                f"QHeaderView::section {{ font-size: {pt:.1f}pt; }} "
-                f"QTableWidget::item {{ font-size: {pt:.1f}pt; }}"
-            )
-            # Schrift der Tabelle selbst: gilt für die Delegates und das Eingabefeld beim
-            # Bearbeiten (früher eine setFont-Schleife über alle Eingabefelder).
-            font = self.tabelle.font()
-            font.setPointSizeF(pt)
-            self.tabelle.setFont(font)
-
-    def _spaltenminima(self) -> tuple[list[int], list[int], list[int]]:
-        """Natürliche Breiten, Mindestbreiten und „harte“ Mindestbreiten der Spalten vor der
-        Status-Spalte (Eingabe für _ergebnis_spaltenbreiten_verteilen)."""
-        punktespalten = {c for paar in _ERGEBNIS_SPALTEN_JE_DISZIPLIN.values() for c in paar}
-        minimum_punkte = max(self.tabelle.fontMetrics().horizontalAdvance("88") + 24, 56)
-
-        # Nutzerwunsch (22.09.): Spaltenüberschriften sollen nicht mehr abgeschnitten
-        # werden - die bisherigen Minima (Zelleninhalt) orientierten sich nur am Zelleninhalt
-        # ("88" bzw. fix 44px für die Checkbox-Spalten), nicht am Headertext. Deshalb hier
-        # zusätzlich je Spalte die Breite der längsten Headerzeile ermitteln (bei den
-        # jetzt mehrzeiligen Disziplin-Headern mit "\n" die breitere der beiden Zeilen,
-        # bei einzeiligen wie "Disqualifiziert"/"Abbruch" die volle Textbreite, da dort
-        # mangels Leerzeichen kein Umbruch möglich ist) und als zusätzliche Untergrenze
-        # verwenden.
-        # Build 1.0.66: Die Kopfzeilen stehen laut Programm-Stylesheet halbfett (font-weight: 600); die
-        # fontMetrics() des Kopfes kennt das nicht und maß zu schmal - im Bild waren die Köpfe angeschnitten.
-        kopf_schrift = QFont(self.tabelle.font())
-        kopf_schrift.setWeight(QFont.Weight.DemiBold)
-        header_metriken = QFontMetrics(kopf_schrift)
-
-        def header_zeilen_breite(spalte: int) -> int:
-            text = self.tabelle.horizontalHeaderItem(spalte).text()
-            # Build 1.0.66: Rand (padding 6px je Seite) plus Luft; Platz für den Sortierpfeil nur in der
-            # Spalte, nach der gerade sortiert ist - pauschal 24 px je Spalte reichten bei 1400 px nicht.
-            reserve = 16 + (12 if spalte == self._sortierspalte else 0)
-            return max(header_metriken.horizontalAdvance(zeile) for zeile in text.split("\n")) + reserve
-
-        natuerlich = [self.tabelle.columnWidth(c) for c in range(_STATUS_SPALTE)]
-        minima = []
-        # CI-Regression (22.09.): auf CI/Linux fallen die Schriftmetriken für Headertexte
-        # teils ein paar Pixel breiter aus als lokal unter Windows - dort reichte die
-        # Summe der obigen (headertext-basierten) Minima bei 1300px knapp nicht mehr aus,
-        # obwohl lokal alles passte. harte_minima hält je Spalte den rein inhaltsbasierten
-        # Wert von vor dieser Headertext-Erweiterung vor - als Fallback für
-        # _ergebnis_spaltenbreiten_verteilen, falls die obigen Minima allein nicht reichen
-        # (dann ggf. minimal abgeschnittener Headertext statt Scrollbalken, siehe dortige
-        # Docstring-Erläuterung).
-        harte_minima = []
-        for c in range(_STATUS_SPALTE):
-            if c in punktespalten:
-                minima.append(max(minimum_punkte, header_zeilen_breite(c)))
-                harte_minima.append(minimum_punkte)
-            elif c == _DQ_SPALTE:
-                # PO5: Auswahlliste wie beim Abbruch (voller Grund auch im Tooltip).
-                # B9e (UX-Test 12/2026): „Sozialverträglichk…“ war bei großer Schrift abgeschnitten. Mindestbreite
-                # ist jetzt der längste Grund im PO-Wortlaut (wie beim Abbruch). Passen die Mindestbreiten aller
-                # Spalten nicht, bleibt die längste Kurzform (harte_minima; die Zelle zeigt dann DQ_KURZTEXTE).
-                metrik = self.tabelle.fontMetrics()
-                grund_breite = max(metrik.horizontalAdvance(text) for text, _ in DQ_GRUENDE.values()) + 48
-                # Build 1.0.66: je Grund die kürzeste Form (DQ_KURZTEXTE_ENG vor DQ_KURZTEXTE).
-                # Über alle Gründe: ein Grund ohne Kurzform zählt mit seinem vollen Text.
-                kuerzeste_dq = [DQ_KURZTEXTE_ENG.get(code, DQ_KURZTEXTE.get(code, text))
-                                for code, (text, _) in DQ_GRUENDE.items()]
-                kurz_breite = max(metrik.horizontalAdvance(text) for text in kuerzeste_dq) + 48
-                natuerlich[c] = max(natuerlich[c], grund_breite)
-                minima.append(max(grund_breite, header_zeilen_breite(c)))
-                harte_minima.append(kurz_breite)
-            elif c == _ABBRUCH_SPALTE:
-                # R7: Platz für den Grund ("Verletzung Hund").
-                # + Pfeil der offenen Auswahlliste (Verifikation R7, Befund 8).
-                # UX-Test 03.11.2026, X5: + Platz für den Pfeil der zugeklappten Zelle.
-                # UX-Test 2026-11, T3: längster Grund aus der Liste statt eines festen Textes
-                # (PO4: aus der alten und der neuen PO).
-                texte = [text for text, _ in (*ABBRUCH_GRUENDE.values(), *ABBRUCH_GRUENDE_2027.values())]
-                metrik = self.tabelle.fontMetrics()
-                abbruch_breite = max(metrik.horizontalAdvance(text) for text in texte) + 48
-                minima.append(max(abbruch_breite, header_zeilen_breite(c)))
-                # A6 (16.12.2026): Mit „(Teilbewertung)“ querscrollte die Tabelle bei 1280 px und „Sehr groß“
-                # (mit dem Programm-Stylesheet). Wird es eng, zeigt die Zelle den Grund ohne den Zusatz und
-                # zuletzt die Kurzform (_AbbruchDelegate.kurzformen, Build 1.0.66) - das harte Minimum ist
-                # deshalb die längste dieser kürzesten Formen.
-                kuerzeste = [ABBRUCH_KURZTEXTE.get(code, text.removesuffix(TEILBEWERTUNG_ZUSATZ))
-                             for code, (text, _) in (*ABBRUCH_GRUENDE.items(), *ABBRUCH_GRUENDE_2027.items())]
-                harte_minima.append(max(metrik.horizontalAdvance(text) for text in kuerzeste) + 48)
-            else:
-                # Start-Nr./Name/Hund/Art-LK: reiner Text ohne Eingabefeld, schrumpft nicht
-                # unter die eigene natürliche Breite (soll nicht abgeschnitten werden).
-                minima.append(natuerlich[c])
-                harte_minima.append(natuerlich[c])
-        return natuerlich, minima, harte_minima
+    def _anleitung_anpassen(self) -> None:
+        """Hält in der Fußzeile zwei Zeilen frei und nimmt die kurze Anleitung, wenn die lange nicht hineinpasst."""
+        masse = QFontMetrics(self.erklaerung_label.font())
+        breite = self.width() - self.bewertungsbogen_btn.sizeHint().width() - 40
+        zeilen = masse.boundingRect(QRect(0, 0, max(breite, 1), 1000), int(Qt.TextWordWrap), _ANLEITUNG).height()
+        self.erklaerung_label.setText(_ANLEITUNG if zeilen <= 2 * masse.lineSpacing() + 2 else _ANLEITUNG_KURZ)
+        self.fuss.setMinimumHeight(2 * masse.lineSpacing() + 6)
 
     def _spalte_geklickt(self, spalte: int) -> None:
         """Reagiert auf einen Klick auf eine Spaltenüberschrift: sortiert danach, erneuter
@@ -935,7 +1083,15 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         self.tabelle.horizontalHeader().setSortIndicator(
             spalte, Qt.AscendingOrder if self._sortieraufsteigend else Qt.DescendingOrder
         )
-        self._verworfene_melden(self._sortieren_und_neu_aufbauen())
+        zelle = self._gewaehlte_zelle()
+        verworfen = self._sortieren_und_neu_aufbauen()
+        self._zelle_wieder_waehlen(zelle)
+        self._filter_anwenden()
+        self._verworfene_melden(verworfen)
+
+    def _kopf_geklickt(self, spalte: int) -> None:
+        """Klick auf den Kopf: In der Namensspalte zählt das angeklickte Wort (Name, Hund oder Prüfung)."""
+        self._spalte_geklickt(self.tabelle.horizontalHeader().gemeinte_spalte(spalte))
 
     @staticmethod
     def _sortierschluessel_teilnehmer(t: dict, spalte: int):
@@ -973,11 +1129,14 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             return wert if wert is not None else -1
         return ""
 
-    def _sortieren_und_neu_aufbauen(self) -> list[str]:
+    def _sortieren_und_neu_aufbauen(self, ergebnis_rows: dict[int, dict] | None = None) -> list[str]:
         """Sortiert self._teilnehmer_je_zeile nach der zuletzt gewählten Spalte/Richtung
         und baut die Tabelle neu auf - sichert VORHER die aktuellen (ggf. noch nicht
         gespeicherten) Eingaben je Teilnehmer-ID, damit beim Neuaufbau keine ungespeicherte
-        Eingabe verloren geht (siehe Klassen-/Konstruktor-Docstring)."""
+        Eingabe verloren geht (siehe Klassen-/Konstruktor-Docstring). Ohne `ergebnis_rows`
+        liest sie die Ergebnisse neu."""
+        if ergebnis_rows is None:
+            ergebnis_rows = ergebnisse_je_teilnehmer(self.conn)
         werte_je_id, status_je_id = self._eingaben_je_id()
 
         reihenfolge = sorted(
@@ -985,11 +1144,34 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             key=lambda row: self._sortierschluessel_fuer_zeile(row, self._sortierspalte),
             reverse=not self._sortieraufsteigend,
         )
+        vorher = self._gespeicherter_stand()
         self._teilnehmer_je_zeile = [self._teilnehmer_je_zeile[i] for i in reihenfolge]
 
-        verworfen = self._zeilen_aufbauen(werte_je_id, status_je_id)
-        self._filter_anwenden()
+        verworfen = self._zeilen_aufbauen(ergebnis_rows, werte_je_id, status_je_id)
+        if self._gespeicherter_stand() != vorher:
+            self._rueckgaengig_leeren()  # inzwischen anderswo gespeichert: Zurücknehmen brächte alte Werte zurück
         return verworfen
+
+    def _gewaehlte_zelle(self) -> tuple[int, int] | None:
+        """Teilnehmer-ID und Spalte der gewählten Zelle; vor jedem Umordnen der Zeilen zu lesen."""
+        zeile = self.tabelle.currentRow()
+        if not 0 <= zeile < len(self._teilnehmer_je_zeile):
+            return None
+        return self._teilnehmer_je_zeile[zeile]["id"], self.tabelle.currentColumn()
+
+    def _zelle_wieder_waehlen(self, zelle: tuple[int, int] | None) -> None:
+        """Nach dem Umordnen bleibt die gewählte Zelle beim selben Start, nicht in derselben Zeile; gibt es ihn
+        nicht mehr, ist keine gewählt. Der sichtbare Ausschnitt bleibt stehen."""
+        rollbalken = self.tabelle.verticalScrollBar()
+        stelle = rollbalken.value()
+        zeile = self.zeile_von(zelle[0]) if zelle is not None else None
+        # Erst aufheben: Eine inzwischen gesperrte Zelle nimmt Qt nicht an, sonst bliebe ein fremder Start gewählt.
+        self.tabelle.setCurrentCell(-1, -1)
+        if zeile is not None:
+            self.tabelle.setCurrentCell(zeile, zelle[1])
+            if self.tabelle.currentRow() != zeile:
+                self.tabelle.setCurrentCell(zeile, NAME_SPALTE)
+        rollbalken.setValue(stelle)
 
     def _eingaben_je_id(self) -> tuple[dict, dict]:
         """Nur die tatsächlich noch NICHT gespeicherten Eingaben (Punkte je Disziplin,
@@ -998,16 +1180,24 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         gespeicherten Werte frisch aus der DB, ein unveränderter, aber veralteter
         Anzeigewert würde sonst als "ungespeichert" gelten und beim nächsten Speichern
         einen inzwischen anders gespeicherten Wert (z. B. aus dem Web zurückgeholte
-        Ergebnisse) überschreiben oder löschen (Befund Nachprüfung 02.10.2026)."""
+        Ergebnisse) überschreiben oder löschen (Befund Nachprüfung 02.10.2026). Aus demselben Grund steht
+        im Status UNVERAENDERT, wo nur der andere der beiden (Disqualifiziert, Abbruch) geändert ist."""
         self.tabelle.offenen_editor_beenden()
         werte_je_id: dict = {}
         status_je_id: dict = {}
+        self._verdeckte_geladen = {}
         for row, t in enumerate(self._teilnehmer_je_zeile):
             status = self._status_der_zeile(row)
             if status != self._status_geladen_je_zeile[row]:
-                status_je_id[t["id"]] = status
+                status_je_id[t["id"]] = tuple(UNVERAENDERT if neu == alt else neu for neu, alt in
+                                              zip(status, self._status_geladen_je_zeile[row]))
             if self._punkte_gesperrt(status):
-                continue  # Punktefelder sind gesperrt/geleert - nichts zu übernehmen
+                # Punktefelder sind gesperrt/geleert - nur gemerkte, noch offene Punkte übernehmen
+                offen = self._offene_verdeckte_punkte(row)
+                if offen:
+                    werte_je_id[t["id"]] = offen
+                    self._verdeckte_geladen[t["id"]] = dict(self._geladen_je_zeile[row])
+                continue
             geladen = self._geladen_je_zeile[row]
             for disziplin, (suche_feld, anzeige_feld) in self._boxen_je_zeile[row].items():
                 angezeigt = (self._feldwert(suche_feld), self._feldwert(anzeige_feld))
@@ -1015,33 +1205,75 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                     werte_je_id.setdefault(t["id"], {})[disziplin] = angezeigt
         return werte_je_id, status_je_id
 
-    def aktualisieren_eingaben_erhalten(self) -> None:
+    def aktualisieren_eingaben_erhalten(self, meldungen: bool = True) -> None:
         """Lädt die Teilnehmerliste neu aus der Datenbank, behält dabei aber noch nicht
         gespeicherte Eingaben bei (Befund aus der Verifikation "keine Teilnahme",
-        02.10.2026): Wurde beim Tabwechsel das Speichern abgelehnt, lud der Reiter vorher
+        02.10.2026): Wurde beim Wechsel das Speichern abgelehnt, lud die Ansicht vorher
         gar nicht neu - ein inzwischen als "keine Teilnahme" markierter (oder neu
-        angelegter) Teilnehmer blieb bis "Liste aktualisieren" fälschlich drin bzw.
-        fehlte. Eingaben zu Teilnehmern, die nicht mehr in der Liste stehen, entfallen."""
-        self._neu_laden(*self._eingaben_je_id())
+        angelegter) Teilnehmer blieb bis „Liste neu laden“ fälschlich drin bzw.
+        fehlte. Eingaben zu Teilnehmern, die nicht mehr in der Liste stehen, entfallen - außer (ab der neuen
+        PO) eine geänderte Disqualifikation, die auch zurückgezogene Starts trifft. Verworfenes nennt ein
+        Fenster, mit meldungen=False nur das Protokoll."""
+        werte, status = self._eingaben_je_id()
+        verworfen = self._neu_laden(werte, status, self._dq_ohne_zeile)
+        if meldungen:
+            self._verworfene_melden(verworfen)
+        else:
+            self._verworfene_protokollieren(len(set(verworfen)))
 
-    def _verworfene_melden(self, verworfen: list[str]) -> None:
-        """Hinweis, wenn beim Neuaufbau ungespeicherte Punkte verworfen wurden, weil für
-        den Teilnehmer inzwischen Disqualifiziert/Abbruch gespeichert oder die Disziplin
-        geändert ist (Grund steht je Eintrag dabei). Die Liste kommt als Rückgabewert aus
-        _zeilen_aufbauen (kein Zwischenzustand im Objekt)."""
+    def _entfallene_eingaben(self, bisherige: dict[int, dict], ergebnis_rows: dict[int, dict], werte: dict,
+                             status: dict, dq_entfallen: dict[int, str | None]) -> list[str]:
+        """Nach dem Neuaufbau: je Start, der keine Zeile mehr hat (Meldung zurückgezogen oder gelöscht), ein Eintrag
+        mit allen Eingaben, die damit entfallen (Marco 24.12.2026, vorher ohne Meldung). `bisherige`: Teilnehmer
+        der Zeilen vor dem Neuaufbau, `werte` und `status` wie in _eingaben_je_id, `dq_entfallen`: DQ-Werte ohne
+        Zeile, die nicht mehr gelten. Was schon genauso gespeichert ist oder in _dq_ohne_zeile weiter gilt, wird
+        nicht genannt."""
+        in_tabelle = {t["id"] for t in self._teilnehmer_je_zeile}
+        eintraege = []
+        for tid in dict.fromkeys((*bisherige, *dq_entfallen)):
+            if tid in in_tabelle:
+                continue
+            gespeichert = ergebnis_rows.get(tid, {})
+            teile = []
+            for disziplin, (suche, anzeige) in werte.get(tid, {}).items():
+                if gespeichert and (suche, anzeige) == tuple(gespeichert.get(s) for s in DISZIPLIN_SPALTEN[disziplin]):
+                    continue
+                punkte = "/".join("–" if wert is None else str(wert) for wert in (suche, anzeige))
+                teile.append(f"{disziplin} {'geleert' if punkte == '–/–' else punkte}")
+            dq, abbruch = status.get(tid, (UNVERAENDERT, UNVERAENDERT))
+            if tid in dq_entfallen or (dq is not UNVERAENDERT and tid not in self._dq_ohne_zeile
+                                       and dq != dq_wert(gespeichert)):
+                teile.append("Disqualifikation" if dq_entfallen.get(tid, dq) else "Rücknahme der Disqualifikation")
+            if abbruch is not UNVERAENDERT and abbruch != _abbruch_grund_aus_db(gespeichert):
+                grund = abbruch_statustext(abbruch)
+                teile.append("Rücknahme des Abbruchs" if not abbruch else f"Abbruch „{grund}“" if grund else "Abbruch")
+            if not teile:
+                continue
+            wer = self._wer_ohne_zeile.get(tid, "Zurückgezogener Start")
+            weg = "zurückgezogen" if tid in ergebnis_rows else "gelöscht"
+            eintraege.append(f"{wer}: {'; '.join(teile)} ({_MELDUNG_WEG} {weg})")
+        return eintraege
+
+    def _verworfene_melden(self, verworfen: list[str], was: str | None = None) -> None:
+        """Hinweis, wenn beim Neuaufbau ungespeicherte Eingaben verworfen wurden, weil für
+        den Teilnehmer inzwischen Disqualifiziert/Abbruch gespeichert, die Disziplin geändert,
+        bei einem disqualifizierten Start etwas anderes gespeichert oder die Meldung zurückgezogen
+        bzw. gelöscht ist (Grund steht je Eintrag dabei). Die Liste kommt als Rückgabewert aus _zeilen_aufbauen (kein
+        Zwischenzustand im Objekt). Beim Speichern ebenso für unzulässige Eingaben gesperrter Starts („45,“, 65)."""
         if not verworfen:
             return
         namen = "\n".join(dict.fromkeys(verworfen))
+        was = was or ("Eingaben" if _MELDUNG_WEG in namen else "Punkte")
         QMessageBox.information(
             self,
             "Eingaben verworfen",
-            "Folgende noch nicht gespeicherte Punkte wurden verworfen:\n\n" + namen,
+            f"Folgende noch nicht gespeicherte {was} wurden verworfen:\n\n" + namen,
         )
 
     def _aktualisieren_mit_rueckfrage(self) -> None:
-        """Reagiert auf den "Liste aktualisieren"-Button: warnt vorher, falls dabei
+        """Reagiert auf „Liste neu laden“: warnt vorher, falls dabei
         ungespeicherte Änderungen verloren gingen."""
-        if self.hat_ungespeicherte_aenderungen():
+        if self.hat_ungespeicherte_aenderungen() or self._unlesbare_texte():
             if not _ja_nein(
                 self,
                 "Ungespeicherte Änderungen",
@@ -1049,6 +1281,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 "verloren.\n\nTrotzdem aktualisieren?",
             ):
                 return
+        self._unlesbar.clear()
         self.aktualisieren()
 
     def _filter_anwenden(self) -> None:
@@ -1056,15 +1289,82 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         statt die Tabelle neu aufzubauen - so bleiben noch nicht gespeicherte
         Eingaben in ausgeblendeten Zeilen erhalten."""
         filter_wert = self.filter_combo.currentText()
-        filter_startnr = self.filter_startnummer.text().strip()
-        filter_name = self.filter_name.text()
+        suche = self.filter_name.text().strip()
+        nur_offene = self.chip_offen.isChecked() and not suche  # die Suche findet immer alle
+        self._anzahl_gezeigt = 0
         for row, t in enumerate(self._teilnehmer_je_zeile):
             passt = (
-                filter_wert in ("Alle", "") or leistungsklasse_label(t) == filter_wert
-            ) and (not filter_startnr or str(t["startnummer"] or "") == filter_startnr) and _name_passt(
-                filter_name, t["nachname"], t["vorname"], t["rufname_hund"])
+                filter_wert in (_ALLE_PRUEFUNGEN, "") or leistungsklasse_label(t) == filter_wert
+            ) and not (nur_offene and self._zustand_je_zeile[row][1])
+            if passt and suche.isdigit():  # genau diese Startnummer, bei „1“ nicht auch 10 bis 19
+                passt = str(t["startnummer"] or "") == suche
+            elif passt:
+                passt = _name_passt(suche, t["nachname"], t["vorname"], t["rufname_hund"])
             self.tabelle.setRowHidden(row, not passt)
+            self._anzahl_gezeigt += passt
+        aktuelle = self.tabelle.currentRow()
+        if aktuelle >= 0 and self.tabelle.isRowHidden(aktuelle):
+            # Sonst landete die nächste getippte Zahl ungesehen in der ausgeblendeten Zeile.
+            in_tabelle = self.tabelle.hat_fokus()
+            self.tabelle.setCurrentCell(-1, -1)
+            if in_tabelle:
+                self._zur_suche()
+        self._leer_label_zeigen()
+        self._leiste_auffrischen()
         self._bewertungsbogen_knopf_aktualisieren()
+
+    def _alle_zeigen(self) -> None:
+        """Hebt Suche, Prüfungsfilter und „Nur offene“ auf."""
+        self.filter_name.clear()
+        self.filter_combo.setCurrentIndex(0)
+        self.chip_alle.setChecked(True)
+        self.filter_name.setFocus()
+
+    def nur_offene_zeigen(self) -> None:
+        """Zeigt genau die Starts, bei denen noch etwas fehlt (Sprung aus der Rangliste)."""
+        self._alle_zeigen()
+        self.chip_offen.setChecked(True)
+
+    def anzahl_ungespeichert(self) -> int:
+        """Ungespeicherte Änderungen wie hat_ungespeicherte_aenderungen: ohne Zeilen, in denen nur etwas steht, das
+        keine ganze Zahl ist (das nennt abgelehnte_eingabe)."""
+        betroffen = {tid for tid, _spalte in self._unlesbar} - set(self._dq_offen)
+        zeilen = [zeile for tid in betroffen if (zeile := self.zeile_von(tid)) is not None]
+        return self._anzahl_offen() - sum(
+            1 for zeile in zeilen if self._zustand_je_zeile[zeile][0] and not self._zeile_ist_ungespeichert(zeile))
+
+    def _anzahl_offen(self) -> int:
+        """Gelbe Zeilen; auch Disqualifikationen zurückgezogener Starts und noch nicht eingetragene
+        Auswahlen zählen, letztere nur, wenn die Zeile nicht schon zählt."""
+        offen = sum(1 for tid in self._dq_offen
+                    if (zeile := self.zeile_von(tid)) is None or not self._zustand_je_zeile[zeile][0])
+        return self._anzahl_ungespeichert + len(self._dq_ohne_zeile) + offen
+
+    def _leer_label_zeigen(self) -> None:
+        leer = bool(self._teilnehmer_je_zeile) and not self._anzahl_gezeigt
+        if leer:
+            self.leer_label.adjustSize()
+            self.leer_label.move(16, 16)
+        self.leer_label.setVisible(leer)
+
+    def _leiste_auffrischen(self) -> None:
+        """Zähler unter der Überschrift, Knopf „n Änderungen speichern“ und „Nur offene“; ohne Durchlauf durch
+        die Zeilen, weil es nach jeder Eingabe läuft."""
+        if self._baut_auf:
+            return
+        alle, fertig, gezeigt = len(self._teilnehmer_je_zeile), self._anzahl_fertig, self._anzahl_gezeigt
+        gefiltert = gezeigt < alle
+        self.zaehler_label.setText(f"{fertig} von {alle} fertig bewertet" + (f" · {gezeigt} gezeigt" if gefiltert else ""))
+        self.alle_zeigen_btn.setVisible(gefiltert)
+        self.chip_alle.setText(f"Alle {alle}")
+        self.chip_offen.setText(f"Nur offene {alle - fertig}")
+        anzahl = self._anzahl_offen()
+        self.speichern_btn.setText("Alles gespeichert" if not anzahl else
+                                   f"{anzahl} Änderung{'en' if anzahl > 1 else ''} speichern")
+        if self.speichern_btn.property("erledigt") != (not anzahl):
+            self.speichern_btn.setProperty("erledigt", not anzahl)
+            self.speichern_btn.style().unpolish(self.speichern_btn)
+            self.speichern_btn.style().polish(self.speichern_btn)
 
     def _teilnehmer_der_aktuellen_zeile(self) -> dict | None:
         row = self.tabelle.currentRow()
@@ -1073,7 +1373,10 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         return self._teilnehmer_je_zeile[row]
 
     def _bewertungsbogen_knopf_aktualisieren(self) -> None:
-        self.bewertungsbogen_btn.setEnabled(self._teilnehmer_der_aktuellen_zeile() is not None)
+        t = self._teilnehmer_der_aktuellen_zeile()
+        self.bewertungsbogen_btn.setEnabled(t is not None)
+        nummer = f" Nr. {t['startnummer']}" if t is not None and t["startnummer"] is not None else ""
+        self.bewertungsbogen_btn.setText(f"Bewertungsbogen{nummer} (PDF)…")
 
     def _bewertungsbogen_exportieren(self) -> None:
         t = self._teilnehmer_der_aktuellen_zeile()
@@ -1131,7 +1434,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             QMessageBox.warning(self, "Notiz nicht gespeichert", str(fehler))
             return False
         if stand_vorher is not None and stand_vorher == self._geladener_datenstand:
-            # Eigene Änderung: beim nächsten Reiterwechsel nicht neu aufbauen (das verwürfe
+            # Eigene Änderung: beim nächsten Wechsel der Ansicht nicht neu aufbauen (das verwürfe
             # ungespeicherte Punkte), wie nach alle_speichern.
             self._geladener_datenstand = self._datenstand()
         with self._intern():
@@ -1145,7 +1448,11 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         """Liest eine Punktezelle als Zahl - leer (oder ein durch die Validierung noch
         unvollständiger Zwischenzustand) ergibt None, entspricht also "noch nicht
         eingetragen", ohne dass dafür ein Platzhalterwert im Feld stehen müsste."""
-        text = feld.text().strip()
+        return ErgebnisTab._textwert(feld.text())
+
+    @staticmethod
+    def _textwert(text: str) -> int | None:
+        text = text.strip()
         if not text:
             return None
         try:
@@ -1161,8 +1468,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             # (leerer) Inhalt sagt nichts über einen noch zu speichernden Punkte-Stand aus,
             # sonst würde eine bereits gespeicherte Disqualifiziert-/Abbruch-Zeile mit
             # weiterhin in der DB stehenden Punkten dauerhaft als "nicht gespeichert"
-            # markiert bleiben.
-            return status_geaendert
+            # markiert bleiben. Vorher getippte, noch offene Punkte zählen dagegen.
+            return status_geaendert or bool(self._offene_verdeckte_punkte(row))
         boxen = self._boxen_je_zeile[row]
         geladen = self._geladen_je_zeile[row]
         punkte_geaendert = any(
@@ -1170,6 +1477,16 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             for disziplin, (suche_feld, anzeige_feld) in boxen.items()
         )
         return punkte_geaendert or status_geaendert
+
+    def _offene_verdeckte_punkte(self, row: int) -> dict[str, tuple[int | None, int | None]]:
+        """Vor dem Sperren (Disqualifikation, nach alter PO Abbruch ohne Grund) getippte, noch nicht gespeicherte
+        Punkte (Suche, Anzeige) je Disziplin; leer bei allen übrigen Zeilen."""
+        if not self._punkte_gesperrt(self._status_der_zeile(row)):
+            return {}
+        gemerkt = {disziplin: (self._textwert(suche), self._textwert(anzeige))
+                   for disziplin, (suche, anzeige) in self._gesperrte_punkte.get(row, {}).items()}
+        return {disziplin: werte for disziplin, werte in gemerkt.items()
+                if werte != self._geladen_je_zeile[row][disziplin]}
 
     def _status_umgeschaltet(self, row: int) -> None:
         """Reagiert auf eine Änderung von Disqualifiziert (Auswahlliste, PO5) bzw. Abbruch
@@ -1180,7 +1497,8 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         Bleibt die Zeile offen (z. B. ein Abbruchgrund gewählt oder gewechselt), bleiben
         ungespeicherte Eingaben unangetastet (Verifikation R7, Befund 1).
         B4 (Marco 16.12.2026): Getippte, noch nicht gespeicherte Punkte merkt sich die Zeile beim Sperren und
-        setzt sie bei der Rücknahme wieder ein (gespeichert wird bei DQ weiter ohne sie)."""
+        setzt sie bei der Rücknahme wieder ein. Seit 23.12.2026 (Marco) werden sie mitgespeichert, nur nicht
+        gewertet."""
         sperren = self._punkte_gesperrt(self._status_der_zeile(row))
         war_gesperrt = not any(f.isEnabled() for paar in self._boxen_je_zeile[row].values() for f in paar)
         with self._intern():
@@ -1208,20 +1526,17 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         """B4 (UX-Test 12/2026, Marco 16.12.2026): Wer in der Auswahlliste „Disqualifiziert“ wählt, während
         in der Zeile Punkte stehen, wird vorher gefragt (Vorgabe „Nein“) - die Disqualifikation leert die
         Punktezellen, versehentlich gesetzt musste man sie sonst vom Richterzettel neu eintippen. Nur bei
-        der Auswahl von Hand (_DqDelegate); status_setzen fragt nicht. True = disqualifizieren."""
-        if not 0 <= row < len(self._boxen_je_zeile):
-            return True
-        punkte = []
-        for disziplin, (suche_feld, anzeige_feld) in self._boxen_je_zeile[row].items():
-            suche, anzeige = suche_feld.text().strip(), anzeige_feld.text().strip()
-            if suche or anzeige:
-                punkte.append(f"{disziplin} {suche or '–'}/{anzeige or '–'}")
+        der Auswahl von Hand (_dq_auswaehlen); status_setzen fragt nicht. Sind weitere Starts betroffen, steht
+        der Satz stattdessen in deren Rückfrage (_dq_umfang_fragen). True = disqualifizieren."""
+        punkte = self._punktetext(row)
         if not punkte:
             return True
         # Wortlaut Marco 16.12.2026: gespeicherte Punkte bleiben erhalten und zählen nach einer Rücknahme wieder.
-        return _ja_nein(self, "Disqualifizieren",
-                        f"Die eingetragenen Punkte ({', '.join(punkte)}) werden bei einer Disqualifikation nicht "
-                        "gewertet. Nimmst du die Disqualifikation zurück, zählen sie wieder. Disqualifizieren?")
+        ja = _ja_nein(self, "Disqualifizieren",
+                      f"Die eingetragenen Punkte ({punkte}) werden bei einer Disqualifikation nicht "
+                      "gewertet. Nimmst du die Disqualifikation zurück, zählen sie wieder. Disqualifizieren?")
+        self.tabelle.setFocus()  # wie nach _dq_fenster
+        return ja
 
     def _punkteeingabe_sperren(self, row: int, sperren: bool) -> None:
         """Sperrt (und leert) die Punktezellen einer Zeile, solange Disqualifiziert
@@ -1242,78 +1557,86 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 suche_feld.setEnabled(not sperren)
                 anzeige_feld.setEnabled(not sperren)
 
-    def _eingabe_abgelehnt(self, feld: "_PunkteFeld", maximum: int) -> None:
-        """Hinweis, wenn der Validator ein Zeichen ablehnt (Komma, Buchstabe, dritte
-        Ziffer) - sonst wirkt es, als würde die Eingabe einfach verschluckt. Seit dem Nachtest 2
-        (N8) wird die Zelle dann nicht übernommen; der Hinweis nennt den Grund."""
-        if feld.ersetzt_noch_den_wert():
-            # Noch nichts getippt und der Wert ganz markiert: das Zeichen fällt einfach weg, die
-            # Zahl danach ersetzt den Wert wie gewohnt - nur der Hinweis erscheint (Verifikation
-            # B14). Steht der Cursor hinter dem Wert, gilt das nicht (QS B22, K1).
-            feld.selectAll()
-            hinweis = (f"Nur ganze Punkte von 0 bis {maximum} eingeben - das Zeichen wurde nicht "
-                       "übernommen.")
-        else:
-            feld.ablehnen(_ablehnungsgrund(feld.letzte_taste))
-            hinweis = (f"Nur ganze Punkte von 0 bis {maximum} eingeben ({feld.abgelehnt_grund}) - diese "
-                       "Eingabe wird nicht übernommen, der bisherige Wert bleibt. Feld leeren oder Esc "
-                       "und neu eingeben.")
-        QToolTip.showText(feld.mapToGlobal(feld.rect().bottomLeft()), hinweis, feld)
+    def _zeichen_weggefallen(self, feld: _PunkteFeld) -> None:
+        """Hinweis, wenn ein unpassendes erstes Zeichen wegfällt (Verifikation B14) - sonst wirkt es verschluckt."""
+        self._feldhinweis_zeigen(feld.zeile, f"Nur ganze Punkte von 0 bis {feld.maximum}.")
         # UX-Nachtest 03.10.2026, N6 (ersetzt den 8-Sekunden-Timer aus U5b): der Hinweis wurde
         # leicht übersehen - er steht orange und fett über der Statuszeile, seit dem UX-Test
         # 03.11.2026 (X8) bis die nächste Zelle bearbeitet wird. Seit der Desktop-Prüfung
         # (14.10.2026, Teil 3 Nr. 2) in einem eigenen Label als Klartext mit Stylesheet, damit
         # Statusmeldungen davon unberührt bleiben und kein Rich Text nötig ist.
-        self._eingabe_hinweis = hinweis
+        self._eingabe_hinweis = (f"Nur ganze Punkte von 0 bis {feld.maximum} eingeben - das Zeichen wurde nicht "
+                                 "übernommen.")
         self._hinweise_zeigen()
 
-    def _eingabe_verworfen(self, zeile: int, bisher: str) -> None:
-        """N8: Meldung in der Statuszeile, wenn eine Zelle mit abgelehntem Zeichen nicht
-        übernommen wurde - der Hinweis darüber verschwindet mit der nächsten Zelle."""
-        t = self._teilnehmer_je_zeile[zeile]
-        nr = t.get("startnummer")
-        wer = f"Nr. {nr} {t['nachname']}" if nr is not None else t["nachname"]
-        self._verworfen_meldung = (
-            f"{wer}: Eingabe nicht übernommen (unzulässiges Zeichen) - es bleibt "
-            + (f"„{bisher}“." if bisher else "das leere Feld.")
-        )
-        self.status_label.setText(self._verworfen_meldung)
+    def _status_nach_rueckkehr(self) -> None:
+        """Leert die Statuszeile; Eingaben, deren Feld es nicht mehr gibt, und ein unvollständiges Speichern aus
+        einer anderen Ansicht nennt sie noch."""
+        entfallen = self._unlesbar_meldung(self._unlesbar_entfallen)
+        self.status_label.setText(self._speichern_rest_meldung or entfallen or "")
+        if self.isVisible():
+            self._speichern_rest_meldung = None
+            self._unlesbar_entfallen.clear()
 
-    def _wert_beim_tippen_pruefen(self, feld: QLineEdit, maximum: int, text: str) -> None:
-        """T4: roter Rahmen am offenen Eingabefeld und Klartext, solange der getippte Wert über
-        dem Maximum liegt. Die Eingabe bleibt möglich (beim Speichern wird sie abgelehnt)."""
-        if text.isdigit() and int(text) > maximum:
-            feld.setStyleSheet(f"{_PUNKTE_EDITOR_STIL} border: 2px solid {_farbe('fehler').name()};")
-            hinweis = f"Höchstens {maximum} Punkte - {text} ist zu hoch und lässt sich so nicht speichern."
-            QToolTip.showText(feld.mapToGlobal(feld.rect().bottomLeft()), hinweis, feld)
-            self._zu_hoch_hinweis = hinweis
-            self._hinweise_zeigen()
-        else:
-            feld.setStyleSheet(_PUNKTE_EDITOR_STIL)
+    def _feldhinweis_zeigen(self, zeile: int, text: str) -> None:
+        """Kurzer Hinweis neben dem Feld der Zeile, über Disqualifiziert, Abbruch und Status; der volle Text steht in
+        der Fußzeile."""
+        self._hinweis_zeile = zeile
+        bereich = self.zellrechteck(zeile, _DQ_SPALTE).united(self.zellrechteck(zeile, _STATUS_SPALTE))
+        bereich = bereich.intersected(self.tabelle.viewport().rect())
+        if bereich.width() > 80:  # sonst quer aus dem Bild gerollt
+            self.feld_hinweis.zeigen(bereich, text)
+
+    def _feldhinweis_zusatz(self, zusatz: str) -> None:
+        """Ergänzt den gezeigten Hinweis, wenn jemand den unzulässigen Wert verlassen will."""
+        if not self.feld_hinweis.isHidden() and zusatz not in self.feld_hinweis.text():
+            self.feld_hinweis.zeigen(self.feld_hinweis.geometry().adjusted(-2, -2, 4, 2),
+                                     f"{self.feld_hinweis.text()} {zusatz}")
+
+    def _wert_beim_tippen_pruefen(self, feld: _PunkteFeld, text: str) -> None:
+        """T4: roter Rahmen am offenen Eingabefeld und Klartext, solange der getippte Text keine ganze Zahl ist oder
+        über dem Maximum liegt. Die Eingabe bleibt möglich (gespeichert wird sie nicht)."""
+        unzulaessig, maximum = feld.unzulaessig(), feld.maximum
+        self.klick_waechter.wachen(unzulaessig)
+        feld.rahmen_setzen(rot=unzulaessig)
+        if not unzulaessig:
+            self.feld_hinweis.hide()
             self._zu_hoch_beim_tippen_ausblenden()
+            return
+        if unlesbar(text):
+            self._feldhinweis_zeigen(feld.zeile, f"Nur ganze Punkte von 0 bis {maximum}.")
+            self._zu_hoch_hinweis = (f"Nur ganze Punkte von 0 bis {maximum} eingeben ({_ablehnungsgrund(text)}) - "
+                                     f"„{text}“ lässt sich nicht speichern. Feld leeren oder Esc und neu eingeben.")
+        else:
+            self._feldhinweis_zeigen(feld.zeile, f"Höchstens {maximum} Punkte.")
+            self._zu_hoch_hinweis = (f"Höchstens {maximum} Punkte - {text} ist zu hoch und lässt sich so nicht "
+                                     "speichern.")
+        self._hinweise_zeigen()
 
     def _zu_hoch_beim_tippen_ausblenden(self) -> None:
-        """Nimmt nur den Hinweis aus _wert_beim_tippen_pruefen weg; ein Komma-Hinweis (X8) bleibt
-        stehen - bei „6,5“ wird aus der 5 erst 65, danach muss der Komma-Hinweis noch da sein."""
+        """Nimmt nur den Hinweis aus _wert_beim_tippen_pruefen weg; der auf ein weggefallenes erstes Zeichen (X8)
+        bleibt stehen."""
         if self._zu_hoch_hinweis is not None:
             self._zu_hoch_hinweis = None
             self._hinweise_zeigen()
 
     def _hinweise_zeigen(self) -> None:
-        """Zeigt den Hinweis vom Tippen (rot) und den Komma-Hinweis (orange) im hinweis_label,
+        """Zeigt den Hinweis vom Tippen (rot) und den auf ein weggefallenes Zeichen (orange) im hinweis_label,
         beide untereinander, wenn beides zutrifft."""
         texte = [t for t in (self._zu_hoch_hinweis, self._eingabe_hinweis) if t is not None]
         if not texte:
             self.hinweis_label.clear()
             self.hinweis_label.hide()
+            self._fuss_auffrischen()
             return
         farbe = _farbe("fehler" if self._zu_hoch_hinweis is not None else "warnung")
         self.hinweis_label.setStyleSheet(f"color: {farbe.name()}; font-weight: bold;")
         self.hinweis_label.setText("\n".join(texte))
         self.hinweis_label.show()
+        self._fuss_auffrischen()
 
     def _eingabe_hinweis_ausblenden(self) -> None:
-        """Nimmt den Komma-Hinweis und den Hinweis vom Tippen wieder weg."""
+        """Nimmt beide Hinweise aus _hinweise_zeigen wieder weg."""
         if self._eingabe_hinweis is not None or self._zu_hoch_hinweis is not None:
             self._eingabe_hinweis = None
             self._zu_hoch_hinweis = None
@@ -1329,16 +1652,32 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         with self._intern():
             self._zeilenstatus_setzen(row)
         self._zu_hoch_merken(row)
+        self._stand_je_zeile[row] = self._zeilenstand(row)
+        self._leiste_auffrischen()
+
+    def _zustand_merken(self, row: int, ungespeichert: bool, fertig: bool) -> None:
+        """Führt die Zähler der ungespeicherten und der fertig bewerteten Zeilen mit."""
+        vorher_ungespeichert, vorher_fertig = self._zustand_je_zeile[row]
+        self._anzahl_ungespeichert += ungespeichert - vorher_ungespeichert
+        self._anzahl_fertig += fertig - vorher_fertig
+        self._zustand_je_zeile[row] = (ungespeichert, fertig)
+
+    def _fehlende_felder(self, row: int) -> int:
+        """Leere Punktefelder der Zeile; 0 bei Disqualifiziert oder Abbruch, dort muss nichts mehr hinein."""
+        if any(self._status_der_zeile(row)):
+            return 0
+        return sum(self._feldwert(feld) is None for paar in self._boxen_je_zeile[row].values() for feld in paar)
 
     def _abbruch_mit_einem_klick(self, index) -> None:
         if index.column() not in (_ABBRUCH_SPALTE, _DQ_SPALTE):
             return
         flags = index.flags()
         if flags & Qt.ItemIsEnabled and flags & Qt.ItemIsEditable:
+            self.tabelle.setCurrentIndex(index)  # das offene Feld gehört immer zur gewählten Zelle
             self.tabelle.edit(index)
 
     def _zu_hoch_merken(self, row: int) -> None:
-        """UX-Test 03.11.2026, X7: Zum roten Rahmen eines Werts über dem Maximum gehört ein
+        """UX-Test 03.11.2026, X7: Zum roten Rahmen eines unzulässigen Werts gehört ein
         sichtbarer Klartext (vorher nur Tooltip und erst beim Speichern eine Meldung). Gemerkt
         je Teilnehmer-ID (übersteht Sortieren), angezeigt im eigenen zu_hoch_label - getrennt
         vom Komma-Hinweis, damit sich beide nicht gegenseitig überschreiben."""
@@ -1351,7 +1690,9 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 ("Suche", "Anzeige"), _ERGEBNIS_SPALTEN_JE_DISZIPLIN[disziplin], (SUCHE_MAX, ANZEIGE_MAX)
             ):
                 item = self.tabelle.item(row, spalte)
-                if item is not None and item.data(_ZU_HOCH_ROLLE):
+                if item is not None and item.data(_UNLESBAR_ROLLE):
+                    zu_hoch.append(f"{disziplin} {teil} „{item.data(_UNLESBAR_ROLLE)}“ ist keine ganze Zahl")
+                elif item is not None and item.data(_ZU_HOCH_ROLLE):
                     zu_hoch.append(f"{disziplin} {teil} höchstens {maximum} Punkte "
                                    f"(eingegeben: {self._feldwert(item)})")
         if zu_hoch:
@@ -1368,16 +1709,19 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             self.zu_hoch_label.clear()
             self.zu_hoch_label.hide()
             return
+        # B9e (UX-Test 12/2026): Ein unmöglicher Wert steht meist schon so auf dem Richterzettel, „45,“ dagegen nicht.
+        zu_hoch = any(" höchstens " in eintrag for eintrag in eintraege)
+        rat = "beim Richter nachfragen und korrigieren" if zu_hoch else "berichtigen oder löschen"
         if len(eintraege) > 3:
             eintraege = eintraege[:3] + [f"… und {len(eintraege) - 3} weitere"]
         self.zu_hoch_label.setStyleSheet(f"color: {_farbe('fehler').name()}; font-weight: bold;")
-        # B9e (UX-Test 12/2026): Ein unmöglicher Wert steht meist schon so auf dem Richterzettel.
-        self.zu_hoch_label.setText("Rot umrandet, so nicht speicherbar - bitte beim Richter nachfragen und "
-                                   "korrigieren: " + "; ".join(eintraege))
+        self.zu_hoch_label.setText(f"Rot umrandet, so nicht speicherbar - bitte {rat}: " + "; ".join(eintraege))
         self.zu_hoch_label.show()
 
     def _zeilenstatus_setzen(self, row: int) -> None:
-        ungespeichert = self._zeile_ist_ungespeichert(row)
+        unlesbare = self._unlesbare_der_zeile(row)
+        ungespeichert, fehlende = self._zeile_ist_ungespeichert(row) or bool(unlesbare), self._fehlende_felder(row)
+        self._zustand_merken(row, ungespeichert, not ungespeichert and not fehlende)
         pinsel = QBrush(_farbe("ungespeichert_bg" if ungespeichert else "zeile_bg"))
         maximum_je_spalte = {}
         for disziplin in self._boxen_je_zeile[row]:
@@ -1394,13 +1738,19 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
                 item.setBackground(pinsel)
             maximum = maximum_je_spalte.get(col)
             if maximum is not None:
-                wert = self._feldwert(item)
-                zu_hoch = wert is not None and wert > maximum
-                if bool(item.data(_ZU_HOCH_ROLLE)) != zu_hoch:
-                    item.setData(_ZU_HOCH_ROLLE, zu_hoch)
+                wert, text = self._feldwert(item), unlesbare.get(col)
+                if item.data(_UNLESBAR_ROLLE) != text:
+                    item.setData(_UNLESBAR_ROLLE, text)
+                    item.setData(Qt.AccessibleTextRole, text)
+                zu_hoch = text is None and wert is not None and wert > maximum
+                rot = zu_hoch or text is not None
+                if bool(item.data(_ZU_HOCH_ROLLE)) != rot:
+                    item.setData(_ZU_HOCH_ROLLE, rot)
                 if bool(item.data(_UNGESPEICHERT_ROLLE)) != ungespeichert:
                     item.setData(_UNGESPEICHERT_ROLLE, ungespeichert)
                 teile = [f"Höchstens {maximum} Punkte."] if zu_hoch else []
+                if text is not None:
+                    teile.append(f"„{text}“ ist keine ganze Zahl.")
                 notiz = item.data(_NOTIZ_ROLLE)
                 if notiz:  # B20: Notiz der Disziplin (nur an der Suche-Zelle)
                     teile.append(f"Notiz: {notiz}")
@@ -1423,9 +1773,13 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
             elif self._zeile_ist_leer(row):
                 # UX-Test 02.10.2026, K1: vorher stand auch bei noch leeren Zeilen
                 # "gespeichert" - das wirkte, als seien schon Ergebnisse eingetragen.
-                status_item.setText("noch kein Ergebnis")
+                status_item.setText("offen")
                 status_item.setIcon(QIcon())
-                status_item.setForeground(_farbe("gedaempft"))
+            elif fehlende:
+                # Entwurf 12/2026: Eine halb eingetragene Zeile ist gespeichert, aber nicht fertig.
+                status_item.setText("1 Feld fehlt" if fehlende == 1 else f"{fehlende} Felder fehlen")
+                status_item.setIcon(QIcon())
+                tooltip = "gespeichert, aber noch nicht vollständig"
             else:
                 text = self._gespeicherter_status_text(row)
                 if text == "gespeichert":
@@ -1476,6 +1830,7 @@ class ErgebnisTab(_ErgebnisSpeichernMixin, QWidget):
         """Färbt alle Zeilen nach einem Wechsel des Designs neu - bewusst
         OHNE aktualisieren(), das die Tabelle aus der DB neu aufbauen und damit
         ungespeicherte Eingaben verwerfen würde."""
+        self.setStyleSheet(ergebnis_stil())
         for row in range(self.tabelle.rowCount()):
             for col in range(self.tabelle.columnCount()):
                 item = self.tabelle.item(row, col)

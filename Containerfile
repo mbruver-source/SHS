@@ -40,7 +40,7 @@ RUN python tools/drittlizenzen.py web THIRD_PARTY_LICENSES.txt && rm -r tools sy
 # Desktop-Version, sichtbar in der Fußzeile jeder Web-Seite (siehe templates/base.html).
 # db.py ist seit 11.11.2026 eine Fassade über die Schichtmodule db_*.py (Liste ausdrücklich,
 # damit db_import.py/db_sicherung.py - Desktop, brauchen pypdf/pyzipper - nicht mitkommen).
-COPY db.py db_verbindung.py db_stamm.py db_ergebnisse.py db_zeitplan.py db_termine.py db_web.py db_sync.py ./
+COPY db.py db_verbindung.py db_stamm.py db_ergebnisse.py db_zeitplan.py db_disqualifikation.py db_termine.py db_web.py db_web_basis.py db_sync.py web_beleg.py ./
 COPY shs_core.py app_web.py version.py ./
 # Sammel-PDF der Bewertungsbögen (app_web.ergebnis_boegen_pdf, Import erst beim Aufruf): pdf_export.py
 # importiert nur reportlab, db, lr_abrechnung (nur Standardbibliothek) und shs_core; die Schriften
@@ -53,6 +53,11 @@ COPY static/ ./static/
 # MIT-Lizenz des Programms; die Seite /lizenzen (app_web.py) zeigt sie zusammen mit
 # THIRD_PARTY_LICENSES.txt an (Marco 01.11.2026).
 COPY LICENSE ./
+
+# Versionsangabe am Image (build-container.yml übergibt sie). Die Container-Verwaltung des Programms prüft sie zusammen mit
+# version.py im Image; ein lokal ohne diese Angabe gebautes Image trägt ein leeres Label.
+ARG SHS_VERSION=""
+LABEL org.opencontainers.image.version="${SHS_VERSION}"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1

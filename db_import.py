@@ -14,7 +14,8 @@ import os
 import re
 import sqlite3
 import unicodedata
-from dataclasses import dataclass, field
+import zipfile
+from dataclasses import dataclass, field, replace
 
 from db import (
     ALLE_DISZIPLINEN,
@@ -43,7 +44,7 @@ from db import (
     pruefungs_kuerzel,
     datum_anzeige,
 )
-from lr_abrechnung import abrechnungszeilen, zahl_text
+from lr_abrechnung import abrechnungszeilen, satz_text, zahl_text
 
 # Nutzerwunsch (20.09., Anmerkung zum Programm, Abschnitt "Teilnehmer"): Meldeformulare
 # nicht mehr von Hand abtippen müssen. Die Desktop-Anwendung selbst hat keinen eigenen
@@ -64,6 +65,59 @@ CSV_IMPORT_SPALTEN = [
     "halter_plz", "halter_ort", "halter_mitgliedsverein", "halter_mitgliedsnummer",
     "halter_lu_nr",
 ]
+
+#: Beschriftung (wie im Teilnehmerfenster) und Erklärung je Spalte für das Fenster „Aufbau der CSV-Datei“ (desktop_csv_aufbau.py), Reihenfolge
+#: wie CSV_IMPORT_SPALTEN. Ob eine Spalte Pflicht ist, steht nicht hier, sondern in CSV_PFLICHTSPALTEN (csv_pflicht).
+_NUR_EIGENTUEMER = "nur wenn der Hund nicht dem Hundeführer gehört"
+CSV_SPALTEN_ERKLAERUNG = {
+    "nachname": ("Nachname", ""),
+    "vorname": ("Vorname", ""),
+    "rufname_hund": ("Rufname Hund", ""),
+    "art": ("Art", "ED (Einzeldisziplin) oder DK (Dreikampf)"),
+    "stufe": ("Leistungsklasse", "1, 2 oder 3"),
+    "disziplin": ("Disziplin", "Trümmerfeld, Flächensuche oder Behältnisstrecke"),
+    "verein": ("Verein", ""),
+    "zwingername": ("Zwingername", ""),
+    "geschlecht": ("Geschlecht", "Hündin oder Rüde"),
+    "rasse": ("Rasse", ""),
+    "schulterhoehe_cm": ("Widerristhöhe (cm)", "ganze Zahl, z. B. 45"),
+    "chip_nr": ("Chip-Nr.", "Chip- oder Tätowiernummer"),
+    "tollwutimpfung_bis": ("Tollwutimpfung gültig bis", "TT.MM.JJJJ"),
+    "geburtsdatum": ("Geburtsdatum", "vom Hundeführer, TT.MM.JJJJ"),
+    "verband": ("Verband", "z. B. VDH"),
+    "mitgliedsnummer": ("Mitgliedsnummer", ""),
+    "wurftag": ("Wurftag", "TT.MM.JJJJ"),
+    "strasse": ("Straße", ""),
+    "hausnummer": ("Hausnummer", ""),
+    "plz": ("PLZ", ""),
+    "ort": ("Ort", ""),
+    "email": ("E-Mail", ""),
+    "telefon": ("Telefonnummer", ""),
+    "halter_vorname": ("Vorname (Halter)", _NUR_EIGENTUEMER),
+    "halter_nachname": ("Name (Halter)", _NUR_EIGENTUEMER),
+    "halter_strasse": ("Straße (Halter)", _NUR_EIGENTUEMER),
+    "halter_hausnummer": ("Hausnummer (Halter)", _NUR_EIGENTUEMER),
+    "halter_plz": ("PLZ (Halter)", _NUR_EIGENTUEMER),
+    "halter_ort": ("Ort (Halter)", _NUR_EIGENTUEMER),
+    "halter_mitgliedsverein": ("Mitgliedsverein (Halter)", _NUR_EIGENTUEMER),
+    "halter_mitgliedsnummer": ("Mitgl.-Nr. (Halter)", _NUR_EIGENTUEMER),
+    "halter_lu_nr": ("LU-Nr. (Halter)", _NUR_EIGENTUEMER),
+}
+
+
+@dataclass
+class AnmeldungOhnePruefung:
+    """Ein lesbares Anmeldeformular, in dem nur die Prüfung fehlt, zum Ergänzen im Teilnehmerfenster."""
+    datei: str
+    #: alle Angaben, geprüft und bereinigt wie beim Import; Art, LK und Disziplin sind bedeutungslos
+    teilnehmer: NeuerTeilnehmer
+    #: ausgefüllte Gegenstände je LK-Block des Formulars
+    gegenstaende: dict[int, list[str]]
+    wer: str  # „Rex (Anna Muster)“
+
+
+class PruefungFehlt(ValueError):
+    """Im Formular ist keine Prüfung angekreuzt."""
 
 
 @dataclass
@@ -91,6 +145,9 @@ class CsvImportErgebnis:
     # nennt - beim Formular-Import steht sonst nur der Dateiname da. Getrennt vom Fehlertext, damit Rat und
     # Vergleich (rat_bei_ablehnung) unverändert über den Grund laufen.
     fehler_wer: dict[int, str] = field(default_factory=dict)
+    # Marco 24.12.2026 (Frage 70): Anmeldeformulare, in denen nur die Prüfung fehlt. Nicht angelegt; die Oberfläche
+    # bietet an, sie zu ergänzen.
+    ohne_pruefung: list[AnmeldungOhnePruefung] = field(default_factory=list)
 
 
 # UX-Test 02.10.2026, U4/K8: CSV- und OMA-Import lehnen wie der PDF-Import Meldungen für
@@ -99,7 +156,7 @@ class CsvImportErgebnis:
 # da, damit er nicht zum bloßen Freischalten verleitet.
 _KEINE_ANGEBOTE_HINWEIS = (
     "In diesem Termin sind keine angebotenen Prüfungen hinterlegt - es wurde daher nicht "
-    "geprüft, ob die importierten Prüfungen angeboten werden (Reiter „Verwaltung“ → "
+    "geprüft, ob die importierten Prüfungen angeboten werden („Termindaten“ → "
     "„Veranstaltungsdaten bearbeiten…“)."
 )
 
@@ -131,9 +188,15 @@ _RAT_JE_GRUND = (
     ("Hündin und Rüde sind beide angekreuzt",
      "Rat: Das Geschlecht des Hundes erfragen und den Teilnehmer von Hand anlegen."),
     ("kein SHS-Anmeldeformular",
-     "Rat: Das Anmeldeformular aus dem Reiter „Ausdrucke/Export“ verschicken – andere PDFs lassen sich nicht einlesen."),
+     "Rat: Das Anmeldeformular aus der Ansicht „Ausdrucke“ verschicken – andere PDFs lassen sich nicht einlesen."),
     ("keine Formularfelder",
-     "Rat: Das Anmeldeformular aus dem Reiter „Ausdrucke/Export“ verschicken – andere PDFs lassen sich nicht einlesen."),
+     "Rat: Das Anmeldeformular aus der Ansicht „Ausdrucke“ verschicken – andere PDFs lassen sich nicht einlesen."),
+    ("das ist eine CSV-Datei",
+     "Rat: Listen liest du unter „Teilnehmerliste (CSV-Datei)“ mit „CSV-Datei einlesen…“ ein."),
+    ("das ist ein OMA-Export",
+     "Rat: Den Export der Online-Meldeannahme liest du mit „OMA-Export importieren…“ ein."),
+    ("keine PDF-Datei",  # Excel und .ods
+     "Rat: Als CSV speichern und unter „Teilnehmerliste (CSV-Datei)“ mit „CSV-Datei einlesen…“ einlesen."),
     ("keine lesbare PDF-Datei",
      "Rat: Die Datei erneut schicken lassen; sie ist vermutlich beschädigt."),
     ("Datei konnte nicht gelesen werden",
@@ -178,7 +241,7 @@ def _ohne_werte_in_anfuehrungszeichen(text: str) -> str:
 
 #: Nachtest 2 (N11): Gegenstände stehen weder in der CSV-Liste noch im OMA-Export.
 _GEGENSTAENDE_NACHTRAGEN = (
-    "Die Gegenstände stehen nicht in der Liste – bis zum Prüfungstag im Reiter „Teilnehmer“ "
+    "Die Gegenstände stehen nicht in der Liste – bis zum Prüfungstag unter „Teilnehmer“ "
     "über „Bearbeiten…“ nachtragen (bis dahin zeigt die Spalte „Anmerkungen“ „Gegenstand noch offen“)."
 )
 
@@ -191,7 +254,7 @@ def _nicht_angeboten_text(bezeichnung: str, formular: bool = False) -> str:
 
 
 _NICHT_ANGEBOTEN_HINWEIS = (
-    "Nur falls eine Prüfung doch angeboten werden soll: Reiter „Verwaltung“ → "
+    "Nur falls eine Prüfung doch angeboten werden soll: „Termindaten“ → "
     "„Veranstaltungsdaten bearbeiten…“."
 )
 
@@ -453,6 +516,54 @@ def _excel_verdacht(zeile: dict, bezeichnung: str) -> list[str]:
 CSV_PFLICHTSPALTEN = ["nachname", "vorname", "rufname_hund", "art", "stufe"]
 
 
+def csv_pflicht(spalte: str) -> str:
+    """„Pflicht“, „Pflicht bei ED“ (disziplin: nur bei Einzeldisziplin nötig) oder "" für freiwillige Spalten."""
+    if spalte in CSV_PFLICHTSPALTEN:
+        return "Pflicht"
+    return "Pflicht bei ED" if spalte == "disziplin" else ""
+
+
+#: Dateifilter für Meldelisten: Tabellendateien sind wählbar, damit die Meldung _tabellendatei_text erklären kann,
+#: warum sie nicht gehen - sonst fehlt die Datei im Dialog einfach (Marco 23.12.2026).
+LISTEN_ENDUNGEN = "*.csv *.txt *.xlsx *.xls *.xlsm *.ods"
+
+
+def _tabellendatei_art(pfad: str) -> str | None:
+    """„Excel-Datei“ bzw. „OpenDocument-Tabelle (.ods)“, wenn der Inhalt eine Tabellendatei ist, sonst None.
+    Entscheidend ist der Inhalt, nicht der Name (eine .xlsx heißt nach dem Umbenennen .csv). Gelesen werden nur
+    Anfang und Inhaltsverzeichnis, damit auch eine sehr große Datei das Fenster nicht festhält."""
+    with open(pfad, "rb") as datei:
+        anfang = datei.read(8192)
+        if anfang.startswith(b"PK\x03\x04"):  # ZIP: .xlsx/.xlsm, .ods - aber auch .docx
+            if b"mimetypeapplication/vnd.oasis.opendocument.spreadsheet" in anfang[:200]:
+                return "OpenDocument-Tabelle (.ods)"
+            try:  # nur die Einträge der Datei selbst, nicht die eines eingebetteten Dokuments
+                with zipfile.ZipFile(datei) as archiv:
+                    namen = archiv.namelist()
+            except Exception:  # beschädigt oder unvollständig: dann zählt nur der Anfang
+                return "Excel-Datei" if b"xl/workbook" in anfang else None
+            return "Excel-Datei" if any(name.startswith("xl/workbook") for name in namen) else None
+        if anfang.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):  # altes Office-Format: .xls, .doc, .ppt
+            sektor = 1 << min(int.from_bytes(anfang[30:32], "little"), 12)
+            datei.seek((int.from_bytes(anfang[48:52], "little") + 1) * sektor)
+            verzeichnis = datei.read(8192)
+            fremd = any(name.encode("utf-16-le") in verzeichnis for name in ("WordDocument", "PowerPoint Document"))
+            return None if fremd and "Workbook".encode("utf-16-le") not in verzeichnis else "Excel-Datei"
+    return None
+
+
+def _tabellendatei_text(pfad: str, was_tun: str, was_tun_ods: str | None = None) -> str | None:
+    """Meldung für eine Excel- oder OpenDocument-Datei an der Stelle einer Meldeliste, sonst None; `was_tun_ods`
+    ersetzt `was_tun` bei .ods. Vor der Größenprüfung aufrufen: bei einer großen Excel-Datei wäre „zu groß“ der
+    falsche Grund."""
+    art = _tabellendatei_art(pfad)
+    if art is None:
+        return None
+    if was_tun_ods and art != "Excel-Datei":
+        was_tun = was_tun_ods
+    return f"Das ist eine {art}. {was_tun} Es wurde nichts importiert."
+
+
 # Sicherheitskorrektur I-9: Größengrenzen vor dem Lesen. Eine Meldeliste mit tausend Teilnehmern ist
 # rund 300 KB groß, ein ausgefülltes Anmeldeformular unter 1 MB; größere Dateien sind keine solchen
 # und würden das Fenster lange festhalten.
@@ -463,7 +574,35 @@ MAX_FORMULAR_BYTES = 5 * 1024 * 1024
 def _zu_gross_text(groesse: int, hoechstens: int, art: str) -> str:
     megabyte = f"{groesse / (1024 * 1024):.1f}".replace(".", ",")
     return (f"Die Datei ist zu groß ({megabyte} MB, höchstens {hoechstens // (1024 * 1024)} MB) - "
-            f"das ist keine {art} dieses Programms.")
+            f"das ist {art} dieses Programms.")
+
+
+_DATEI_LEER = "Die Datei ist leer. Es wurde nichts importiert."
+
+
+def _meldeliste_art(text: str) -> str | None:
+    """„OMA-Export“ oder „CSV-Datei“, wenn am Anfang von `text` die Kopfzeile einer solchen Liste steht, sonst None."""
+    zeilen = [zeile.casefold() for zeile in text[:4000].splitlines() if zeile.strip()][:2]
+    if any("starter_nachname" in zeile for zeile in zeilen):
+        return "OMA-Export"
+    for zeile in zeilen:
+        if len({spalte.strip(' "') for spalte in re.split(r"[;,\t]", zeile)} & set(CSV_PFLICHTSPALTEN)) >= 2:
+            return "CSV-Datei"
+    return None
+
+
+def _keine_pdf_art(pfad: str) -> str | None:
+    """Art einer Meldeliste (Excel, .ods, CSV, OMA-Export), die statt eines Anmeldeformulars gewählt wurde, sonst
+    None. Für CSV zählt die Kopfzeile oder die Endung, solange die Datei keine PDF ist."""
+    if art := _tabellendatei_art(pfad):
+        return art
+    with open(pfad, "rb") as datei:
+        anfang = datei.read(4096)
+    if not anfang.strip() or b"%PDF-" in anfang:
+        return None
+    kodierung = "utf-16" if anfang[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return (_meldeliste_art(anfang.decode(kodierung, errors="replace"))
+            or ("CSV-Datei" if pfad.lower().endswith(".csv") else None))
 
 
 def _liste_als_text(pfad: str) -> tuple[str | None, int]:
@@ -509,9 +648,18 @@ def importiere_teilnehmer_aus_csv(conn: sqlite3.Connection, pfad: str) -> CsvImp
     # UX-Test 02.10.2026, U10/N1: Excel speichert auf deutschem Windows mit Semikolon und
     # (bei "CSV (Trennzeichen-getrennt)") in Windows-1252 - beides wird jetzt erkannt,
     # statt mit "nicht UTF-8-kodiert" abzubrechen (wie beim OMA-Import).
+    abbruch = _tabellendatei_text(
+        pfad, "Bitte als CSV speichern (in Excel: Datei → Speichern unter → Dateityp „CSV“) und dann die CSV-Datei "
+        "einlesen.",
+        "Bitte als CSV speichern (in LibreOffice: Datei → Speichern unter → Dateityp „Text CSV“) und dann die "
+        "CSV-Datei einlesen.")
+    if abbruch:
+        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=abbruch)
     text, groesse = _liste_als_text(pfad)
     if text is None:
-        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=_zu_gross_text(groesse, MAX_LISTE_BYTES, "Meldeliste"))
+        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=_zu_gross_text(groesse, MAX_LISTE_BYTES, "keine Meldeliste"))
+    if not text.strip():
+        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=_DATEI_LEER)
     # Leerzeilen vor der Kopfzeile überspringen (Zeilennummern in Meldungen bleiben die der Datei).
     rest = text.lstrip("\r\n")
     fuehrende_leerzeilen = len(re.findall(r"\r\n|\r|\n", text[: len(text) - len(rest)]))
@@ -703,10 +851,17 @@ def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImp
 
     Kodierung: die OMA liefert Windows-1252; UTF-8 (auch mit BOM) wird ebenfalls erkannt.
     Zeilennummern in den Meldungen beziehen sich auf die Datei (inkl. Metazeile/Kopf)."""
+    # Nicht „als CSV speichern“: Excel trennt dann mit Semikolon, der OMA-Export mit Tabulator.
+    abbruch = _tabellendatei_text(
+        pfad, "Bitte die Datei einlesen, die die OMA erzeugt hat, ohne sie vorher in Excel zu speichern.")
+    if abbruch:
+        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=abbruch)
     text, groesse = _liste_als_text(pfad)
     if text is None:
-        return CsvImportErgebnis(importiert=0, fehler=[
-            _zu_gross_text(groesse, MAX_LISTE_BYTES, "OMA-Liste") + " Es wurde nichts importiert."])
+        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=(
+            _zu_gross_text(groesse, MAX_LISTE_BYTES, "keine OMA-Liste") + " Es wurde nichts importiert."))
+    if not text.strip():
+        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=_DATEI_LEER)
 
     # Bewusst zeilenweise mit split("\t") statt csv.reader (Verifikation 25.09.): der
     # OMA-Export kennt keine Anführungszeichen, und so gibt es weder das Feldgrößen-Limit
@@ -727,10 +882,12 @@ def importiere_teilnehmer_aus_oma(conn: sqlite3.Connection, pfad: str) -> CsvImp
         kopf_index.setdefault(spalte, index)
     fehlend = [spalte for spalte in OMA_PFLICHTSPALTEN if spalte not in kopf_index]
     if fehlend:
-        return CsvImportErgebnis(importiert=0, fehler=[
-            "Die Datei ist kein OMA-Export (fehlende Spalte(n): " + ", ".join(fehlend) + "). "
-            "Es wurde nichts importiert."
-        ])
+        meldung = ("Die Datei ist kein OMA-Export (fehlende Spalte(n): " + ", ".join(fehlend) + "). "
+                   "Es wurde nichts importiert.")
+        if _meldeliste_art(text) == "CSV-Datei":
+            meldung += (" Die Datei sieht aus wie eine Teilnehmerliste – dafür bitte den Knopf "
+                        "„CSV-Datei einlesen…“ verwenden.")
+        return CsvImportErgebnis(importiert=0, fehler=[], abbruch=meldung)
 
     vorhandene = _vorhandene_meldungen(conn)
     angebotene = {p.kuerzel for p in angebotene_pruefungen(get_veranstaltung(conn))}
@@ -879,8 +1036,8 @@ def _formular_angebot_pruefen(teilnehmer: NeuerTeilnehmer, angebotene: set[str])
         # Zweite Verifikation 28.09.2026, N1: eigene Meldung statt der Vermutung "Formular
         # eines anderen Termins?", wenn im Termin noch gar nichts hinterlegt ist.
         raise ValueError(
-            "in diesem Termin sind noch keine angebotenen Prüfungen hinterlegt (Reiter "
-            "„Verwaltung“ → „Veranstaltungsdaten bearbeiten…“)"
+            "in diesem Termin sind noch keine angebotenen Prüfungen hinterlegt ("
+            "„Termindaten“ → „Veranstaltungsdaten bearbeiten…“)"
         )
     kuerzel = pruefungs_kuerzel(teilnehmer.art, teilnehmer.stufe, teilnehmer.disziplin)
     if kuerzel not in angebotene:
@@ -914,7 +1071,7 @@ def _dreikampf_und_einzeldisziplin(angekreuzt: list[str]) -> list | None:
 
 #: A5: Rat im Hinweis zu Dreikampf + Einzeldisziplin; die Abschlussmeldung erkennt den Hinweis daran (A2: dann
 #: steht die Startnummern-Frage auf „Nein“).
-DK_UND_ED_RAT = "bitte mit dem Teilnehmer klären und eine überzählige Meldung im Reiter „Teilnehmer“ löschen"
+DK_UND_ED_RAT = "bitte mit dem Teilnehmer klären und eine überzählige Meldung unter „Teilnehmer“ löschen"
 #: A5: Hinweis im Import-Ergebnis, wenn Dreikampf und Einzeldisziplin auf einem Formular angekreuzt sind.
 _DK_UND_ED_HINWEIS = ("{pruefungen} angekreuzt – laut Prüfungsordnung nicht zulässig (" + _PO2027_MEHRERE_PRUEFUNGEN
                       + "). Übernommen wie angekreuzt: " + DK_UND_ED_RAT)
@@ -968,7 +1125,7 @@ def _anmeldeformular_zu_teilnehmer(werte: dict, neue_po: bool = False,
         if name.startswith(ANMELDEFORMULAR_PRUEFUNG_PRAEFIX) and _pdf_angekreuzt(werte, name)
     ]
     if not angekreuzt:
-        raise ValueError("keine Prüfung angekreuzt")
+        raise PruefungFehlt("keine Prüfung angekreuzt")
     zwei_ed = _zwei_einzeldisziplinen(angekreuzt) if neue_po else None
     dk_und_ed = _dreikampf_und_einzeldisziplin(angekreuzt) if neue_po else None
     if dk_und_ed is not None:
@@ -1025,6 +1182,48 @@ def _anmeldeformular_zu_teilnehmer(werte: dict, neue_po: bool = False,
         zuordnung = pruefung.disziplin if pruefung.art == "ED" and gegenstand else None
         setattr(teilnehmer, f"gegenstand_{nummer}_disziplin", zuordnung)
     return [teilnehmer], hinweise + _kennzeichnung_hinweis(werte, 0)
+
+
+def _anmeldung_ohne_pruefung(datei: str, werte: dict, neue_po: bool) -> AnmeldungOhnePruefung:
+    """Die übrigen Angaben eines Formulars ohne angekreuzte Prüfung, gelesen und geprüft wie beim Import (gleiche
+    Bereinigung und Längen, auch bei den Gegenständen). Wirft ValueError, wenn noch mehr fehlt oder nicht stimmt."""
+    teilnehmer = _formular_teilnehmer(werte, ALLE_PRUEFUNGEN[0])
+    gegenstaende = {}
+    for stufe in (1, 2, 3):
+        block = [g for g in _formular_gegenstaende(werte, stufe, neue_po) if g]
+        for gegenstand in block:
+            pruefe_teilnehmer_werte(replace(teilnehmer, gegenstand_1=gegenstand))
+        if block:
+            gegenstaende[stufe] = block
+    return AnmeldungOhnePruefung(datei, teilnehmer, gegenstaende, _formular_wer(werte))
+
+
+def _ohne_schon_gemeldete(offene: list[AnmeldungOhnePruefung], vorhandene: dict[tuple, list[str | None]],
+                          uebersprungen: list[str]) -> list[AnmeldungOhnePruefung]:
+    """Lässt Formulare ohne Prüfung weg, deren Hund mit demselben Hundeführer schon gemeldet ist oder schon in einem
+    früheren Formular ohne Prüfung stand - sonst entstünde beim erneuten Einlesen eine zweite Meldung."""
+    neu: list[AnmeldungOhnePruefung] = []
+    gemerkt: dict[tuple, list[str | None]] = {}
+    for offen in offene:
+        t = offen.teilnehmer
+        person_hund = _meldungs_schluessel(t.nachname, t.vorname, t.rufname_hund, "", 0, None)
+        meldungen = [s[3:] for s in vorhandene
+                     if s[:3] == person_hund[:3] and _bereits_gemeldet(vorhandene, s, t.chip_nr)]
+        wer = f"{offen.datei}: {kurzer_text(t.vorname)} {kurzer_text(t.nachname)} mit {kurzer_text(t.rufname_hund)}"
+        if meldungen:
+            # Nach genau einer Einzeldisziplin kann eine zweite gemeint sein; nach einem Dreikampf oder zwei
+            # Einzeldisziplinen ist keine weitere möglich (24.12.2026).
+            zweite = len(meldungen) == 1 and meldungen[0][0] == "ED"
+            uebersprungen.append(
+                f"{wer} ist bereits gemeldet ({', '.join(pruefung_bezeichnung(*m) for m in meldungen)}), im Formular "
+                "ist keine Prüfung angekreuzt"
+                + (". Ist eine zweite Disziplin gemeint, bitte von Hand anlegen" if zweite else ""))
+        elif _bereits_gemeldet(gemerkt, person_hund, t.chip_nr):
+            uebersprungen.append(f"{wer} steht schon in einem anderen dieser Formulare")
+        else:
+            _meldung_merken(gemerkt, person_hund, t.chip_nr)
+            neu.append(offen)
+    return neu
 
 
 def _kennzeichnung_hinweis(werte: dict, index: int | None) -> list[_FormularHinweis]:
@@ -1110,7 +1309,7 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
     Meldung = ein Teilnehmer; ab der neuen PO (Veranstaltung ab 01.01.2027) bei zwei verschiedenen
     Einzeldisziplinen zwei Teilnehmer (Marco 15.12.2026). Wie beim CSV-/OMA-Import bricht eine fehlerhafte Datei den
     Import nicht ab: sie wird mit "<Dateiname>: <Grund>" in `fehler` gemeldet, die übrigen
-    werden trotzdem importiert. Bereits vorhandene Meldungen (gleicher Name, Hund, Art, LK
+    werden trotzdem importiert. Fehlt nur die Prüfung, steht das Formular in `ohne_pruefung`. Bereits vorhandene Meldungen (gleicher Name, Hund, Art, LK
     und Disziplin ohne abweichende Kennzeichnung, _bereits_gemeldet - auch aus einer früheren Datei
     desselben Aufrufs) landen in
     `uebersprungen`, so lässt sich ein Ordner mit Nachzüglern gefahrlos erneut einlesen."""
@@ -1122,16 +1321,21 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
     nicht_angeboten = False
     uebersprungen: list[str] = []
     hinweise: list[str] = []
+    ohne_pruefung: list[AnmeldungOhnePruefung] = []
     importiert = 0
     for pfad in pfade:
         name = os.path.basename(pfad)
         try:
             groesse = os.path.getsize(pfad)
+            keine_pdf = _keine_pdf_art(pfad)  # vor der Größe: „zu groß“ wäre bei einer Excel-Datei der falsche Grund
         except OSError as exc:
             fehler.append(f"{name}: Datei konnte nicht gelesen werden ({exc.strerror or exc})")
             continue
+        if keine_pdf:
+            fehler.append(f"{name}: das ist {'ein' if keine_pdf == 'OMA-Export' else 'eine'} {keine_pdf}, keine PDF-Datei")
+            continue
         if groesse > MAX_FORMULAR_BYTES:
-            fehler.append(f"{name}: {_zu_gross_text(groesse, MAX_FORMULAR_BYTES, 'Anmeldeformular')}")
+            fehler.append(f"{name}: {_zu_gross_text(groesse, MAX_FORMULAR_BYTES, 'kein Anmeldeformular')}")
             continue
         try:
             werte = _pdf_feldwerte(pfad)
@@ -1194,6 +1398,13 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
                 raise
         except (ValueError, OverflowError, sqlite3.IntegrityError) as exc:
             wer = _formular_wer(werte)
+            if isinstance(exc, PruefungFehlt) and angebotene:
+                try:
+                    ohne_pruefung.append(_anmeldung_ohne_pruefung(name, werte, neue_po))
+                    continue
+                except (ValueError, OverflowError) as weiterer:
+                    if wer:  # ein leeres Formular braucht nur einen Grund
+                        exc = f"{exc}; außerdem: {weiterer}"
             if wer:
                 # B2: auch für die schon vorher angefügte Zeile „ließ sich nicht wieder entfernen“.
                 for index in range(fehler_anfang, len(fehler) + 1):
@@ -1210,6 +1421,7 @@ def importiere_anmeldeformular_pdf(conn: sqlite3.Connection, pfade: list[str]) -
     return CsvImportErgebnis(
         importiert=importiert, fehler=fehler, uebersprungen=uebersprungen,
         hinweise=_hinweise_ergaenzen(hinweise, nicht_angeboten), gelesen=len(pfade), fehler_wer=fehler_wer,
+        ohne_pruefung=_ohne_schon_gemeldete(ohne_pruefung, vorhandene, uebersprungen),
     )
 
 
@@ -1382,7 +1594,7 @@ def exportiere_abrechnung_csv(conn: sqlite3.Connection, pfad: str) -> int:
         for z in zeilen:
             schreiber.writerow([
                 _csv_zelle_absichern(datum), _csv_zelle_absichern(z.name), _csv_zelle_absichern(zweck.strip()),
-                zahl_text(z.km, 1).replace(".", ""), zahl_text(z.km_satz, 2).replace(".", ""),
+                zahl_text(z.km, 1).replace(".", ""), satz_text(z.km_satz),
                 zahl_text(z.fahrtkosten, 2).replace(".", ""), zahl_text(z.pauschale, 2).replace(".", ""),
                 zahl_text(z.summe, 2).replace(".", ""), "Ausgabe",
             ])
@@ -1391,7 +1603,7 @@ def exportiere_abrechnung_csv(conn: sqlite3.Connection, pfad: str) -> int:
 
 def schreibe_csv_vorlage(pfad: str) -> None:
     """UX-Test 02.10.2026, U10: leere Vorlage (nur Kopfzeile, Excel-freundlich) für eine
-    Teilnehmerliste, die z. B. der Schriftführer ausfüllt und die dann über "CSV
-    importieren…" eingelesen wird."""
+    Teilnehmerliste, die z. B. der Schriftführer ausfüllt und die dann über
+    „CSV-Datei einlesen…“ eingelesen wird."""
     with open(pfad, "w", newline="", encoding="utf-8-sig") as datei:
         csv.writer(datei, delimiter=";").writerow(CSV_IMPORT_SPALTEN)

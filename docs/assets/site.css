@@ -205,8 +205,9 @@ p { margin: 0; }
 .funktion p { color: var(--tinte-2); font-size: 0.93rem; margin-top: 0.45rem; }
 
 .bilder { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.5rem; margin-top: 2.5rem; align-items: start; }
+.bild-breit { margin: 2.5rem 0 0; }
 .bilder figure { margin: 0; }
-.bilder figcaption { font-size: 0.88rem; color: var(--tinte-2); margin-top: 0.6rem; }
+.bilder figcaption, .bild-breit figcaption { font-size: 0.88rem; color: var(--tinte-2); margin-top: 0.6rem; }
 
 /* Zweispaltige Inhaltsblöcke */
 .zwei { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem; }

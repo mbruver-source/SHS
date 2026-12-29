@@ -7,9 +7,9 @@ from __future__ import annotations
 import os
 import sys
 import pytest
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QFont, QKeySequence, QPalette
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QMenu, QMessageBox, QPushButton
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt
+from PySide6.QtGui import QFont, QKeySequence, QPalette, QShortcut
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QMessageBox, QPushButton
 from app import HauptFenster, StartDialog
 from desktop_dialoge import HilfeDialog, TeilnehmerDialog, VeranstaltungsDialog
 from db import (
@@ -28,7 +28,7 @@ from desktop_dialoge import (
 )
 import desktop_programm
 from desktop_programm import VERSION, VersionDialog
-from desktop_verwaltung import DatensicherungTab
+from desktop_verwaltung import DatensicherungTab, Wiederherstellung
 from desktop_gemeinsam import symbol
 from gui_hilfen import *  # noqa: F401,F403
 
@@ -43,7 +43,7 @@ from gui_hilfen import *  # noqa: F401,F403
 
 def test_qss_enthaelt_kernselektoren():
     qss = _erzeuge_qss()
-    assert "QTabBar::tab:selected" in qss
+    assert "#seitenleiste QPushButton:checked" in qss  # aktuelle Ansicht, siehe desktop_seitenleiste
     assert "QPushButton#primaerButton" in qss
     assert "#2A3035" in qss  # Schiefer, Standard seit Marco 21.11.2026
     assert "#D7DDDA" in _erzeuge_qss("dunkel")  # heller Schiefer als Akzent im dunklen Design
@@ -71,10 +71,11 @@ def test_programmsymbol_und_selbsttest_schritt(qtbot, tmp_path, monkeypatch):
     assert "FEHLER  Programmsymbol" in protokoll.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("wechsel, speichern, auswahl", [
-    ("_design_wechseln", "app._design_speichern", "kontrast"),
+@pytest.mark.parametrize("knoepfe, speichern, auswahl", [
+    ("design_knoepfe", "_design_speichern", "kontrast"),
+    ("schrift_knoepfe", "_schriftstufe_speichern", "gross"),
 ])
-def test_ansicht_wechseln_zeigt_wartecursor(qtbot, termin, monkeypatch, wechsel, speichern, auswahl):
+def test_darstellung_wechseln_zeigt_wartecursor(qtbot, termin, monkeypatch, knoepfe, speichern, auswahl):
     # Lasttest 16.10.2026: bei 1000 Teilnehmern dauert der Wechsel rund 3 s.
     from PySide6.QtCore import Qt as QtCore_Qt
     conn, pfad = termin
@@ -88,11 +89,11 @@ def test_ansicht_wechseln_zeigt_wartecursor(qtbot, termin, monkeypatch, wechsel,
         cursor_waehrenddessen.append(cursor.shape() if cursor is not None else None)
 
     # Speichern abgeklemmt: der Test darf die echte Einstellung (Registry) nicht ändern.
-    monkeypatch.setattr(speichern, gespeichert.append)
-    monkeypatch.setattr("app._darstellung_anwenden", cursor_merken)
+    monkeypatch.setattr(f"desktop_einstellungen.{speichern}", gespeichert.append)
+    monkeypatch.setattr("desktop_einstellungen._darstellung_anwenden", cursor_merken)
     monkeypatch.setattr(fenster, "_farben_auffrischen", cursor_merken)
 
-    getattr(fenster, wechsel)(auswahl)
+    getattr(fenster.einstellungen_ansicht, knoepfe)[auswahl].click()
 
     assert gespeichert == [auswahl]
     assert cursor_waehrenddessen == [QtCore_Qt.WaitCursor, QtCore_Qt.WaitCursor]
@@ -104,7 +105,7 @@ def test_ansicht_wechseln_zeigt_wartecursor(qtbot, termin, monkeypatch, wechsel,
 
 def test_hilfe_suche_markiert_und_springt_weiter(qtbot):
     """UX-Test 2026-11, T8: Das Suchfeld markiert alle Treffer, Enter springt zum nächsten
-    und am Ende wieder an den Anfang; ohne Treffer steht „nichts gefunden“."""
+    und am Ende wieder an den Anfang; ohne Treffer steht „Nichts gefunden“ unter dem Suchfeld."""
     dialog = HilfeDialog()
     qtbot.addWidget(dialog)
     dialog.show()
@@ -119,12 +120,63 @@ def test_hilfe_suche_markiert_und_springt_weiter(qtbot):
         dialog.weitersuchen()
     assert dialog.anzeige.textCursor().selectionStart() == erste  # wieder von vorn
     dialog.suchfeld.setText("xyzgibtsnicht")
-    assert dialog.anzeige.extraSelections() == [] and dialog.treffer_label.text() == "nichts gefunden"
+    assert dialog.anzeige.extraSelections() == [] and dialog.treffer_label.text() == ""
+    assert dialog.inhalt.kein_treffer.isVisible()
     vorher = dialog.anzeige.textCursor().position()
     dialog.weitersuchen()  # ohne Treffer kein Sprung an den Anfang
     assert dialog.anzeige.textCursor().position() == vorher
     dialog.suchfeld.clear()
-    assert dialog.treffer_label.text() == ""
+    assert dialog.treffer_label.text() == "" and dialog.inhalt.kein_treffer.isHidden()
+
+
+def test_hilfe_suche_ohne_treffer_bleibt_stehen(qtbot):
+    """UX-Test 12/2026, G7: „Kuchenbuffet“ sprang beim Tippen zu einer Stelle mit „ku“ und ließ sie markiert."""
+    dialog = HilfeDialog()
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    anzeige, balken = dialog.anzeige, dialog.anzeige.verticalScrollBar()
+    anzeige.document().size()
+    balken.setValue(balken.maximum() // 2)
+    stelle = balken.value()
+    besucht = set()
+    for ende in range(1, len("Kuchenbuffet") + 1):
+        dialog.suchfeld.setText("Kuchenbuffet"[:ende])
+        besucht.add(balken.value())
+    assert len(besucht) > 1  # die ersten Buchstaben führen woanders hin
+    assert balken.value() == stelle
+    assert not anzeige.textCursor().hasSelection() and anzeige.extraSelections() == []
+    hinweis = dialog.inhalt.kein_treffer
+    assert hinweis.text() == ("Nichts gefunden zu „Kuchenbuffet“. Versuche ein kürzeres oder anderes Wort, oder schau "
+                              "oben in der Hilfe unter „Inhalt“.")
+    # mehrere Wörter: das längste, das es gibt, als Vorschlag; Eingaben nie als HTML (S-1)
+    dialog.suchfeld.setText("<b>Startnummer</b> xyzgibtsnicht")
+    assert hinweis.text() == ("Nichts gefunden zu „<b>Startnummer</b> xyzgibtsnicht“. Suche nur nach einem Wort, "
+                              "z. B. „Startnummer“.")
+    assert hinweis.textFormat() == Qt.PlainText
+    dialog.suchfeld.setText("x" * 200)
+    assert len(hinweis.text()) < 170
+    # Mit Enter zu einem Treffer geblättert: Das ist jetzt die gelesene Stelle.
+    dialog.suchfeld.setText("Startnummer")
+    assert hinweis.isHidden()
+    dialog.weitersuchen()
+    dialog.weitersuchen()
+    stelle = balken.value()
+    dialog.suchfeld.setText("Startnummerxyz")
+    assert balken.value() == stelle and not anzeige.textCursor().hasSelection()
+
+
+def test_hilfe_erklaert_die_abkuerzungen(qtbot):
+    """UX-Test 12/2026, G10: eine kurze Liste, die auch die Suche findet."""
+    dialog = HilfeDialog()
+    qtbot.addWidget(dialog)
+    text = dialog.anzeige.toPlainText()
+    for kuerzel, bedeutung in (("PO", "Prüfungsordnung"), ("LK", "Leistungsklasse"), ("DK", "Dreikampf"),
+                               ("ED", "Einzeldisziplin"), ("HF", "Hundeführer"), ("OMA", "Online-Meldeannahme"),
+                               ("CSV", "eine einfache Tabellendatei"), ("PDF", "eine Datei zum Ansehen")):
+        stelle = text.index(f"{kuerzel} – {bedeutung}")
+        dialog.suchfeld.setText(kuerzel)
+        assert stelle in [a.cursor.selectionStart() for a in dialog.anzeige.extraSelections()], kuerzel
 
 
 @pytest.mark.parametrize("modulname", ["app", "desktop_darstellung", "desktop_gemeinsam", "desktop_web"])
@@ -151,10 +203,10 @@ def test_einstellungen_der_tests_landen_nicht_in_der_registry(qtbot, modulname):
 ])
 def test_hilfe_po_stand_oben_nach_termin_datum(qtbot, neue_po, erwartet, nicht):
     """Marco 15.12.2026: Abschnitt „PO Stand“ als erster Punkt der Hilfe mit der für den Termin gültigen PO;
-    ohne Termin beide Fassungen. Der Sprung zum Abschnitt des Reiters stimmt trotz des neuen Abschnitts."""
+    ohne Termin beide Fassungen. Der Sprung zum Abschnitt der Ansicht stimmt trotz des neuen Abschnitts."""
     from desktop_hilfe import _hilfe_anker, _hilfe_mit_po_stand
 
-    dialog = HilfeDialog(abschnitt='Reiter "Teilnehmer"', neue_po=neue_po)
+    dialog = HilfeDialog(abschnitt="teilnehmer", neue_po=neue_po)
     qtbot.addWidget(dialog)
     text = " ".join(dialog.anzeige.toPlainText().split())
     assert erwartet in text and nicht not in text
@@ -165,10 +217,10 @@ def test_hilfe_po_stand_oben_nach_termin_datum(qtbot, neue_po, erwartet, nicht):
     po_stand = html.index("<h3>PO Stand</h3>")
     assert po_stand < html.index("Was ist ab 01.01.2027 anders?") < html.index("<h3>", po_stand + 1)
     import re
-    titel = re.findall(r"<h3>(.*?)</h3>", html)
+    titel = re.findall(r"<h3[^>]*>(.*?)</h3>", html)
     assert titel[0] == "PO Stand"
-    anker = _hilfe_anker('Reiter "Teilnehmer"', html)
-    assert 'Reiter "Teilnehmer"' in titel[int(anker.removeprefix("abschnitt"))]
+    anker = _hilfe_anker("teilnehmer", html)
+    assert titel[int(anker.removeprefix("abschnitt"))] == "Teilnehmer"
 
 
 def test_hilfe_suche_behandelt_pc_computer_rechner_gleich(qtbot):
@@ -192,12 +244,17 @@ def test_hilfe_suche_behandelt_pc_computer_rechner_gleich(qtbot):
     assert _such_muster("PCR") == "PCR"  # nur ganze Wörter
 
 
-def test_hilfe_uebersicht_nennt_mindestens_noetige_richter():
-    """UX-Test 2026-12, B6: Die Hilfe zum Reiter „Übersicht“ spricht wie der Reiter von mindestens nötigen Richtern
-    und nennt den Hinweis zu weniger als 8 Starts ausdrücklich kein Verbot."""
+def _hilfe_abschnitt(schluessel: str) -> str:
+    """HTML des Hilfe-Abschnitts einer Ansicht (Schlüssel laut desktop_seitenleiste)."""
     from desktop_hilfe import _HILFE_HTML
 
-    abschnitt = " ".join(_HILFE_HTML.split('<h3>Reiter "Übersicht"</h3>')[1].split("<h3>")[0].split())
+    return _HILFE_HTML.split(f'<h3 id="{schluessel}">')[1].split("</h3>", 1)[1].split("<h3")[0]
+
+
+def test_hilfe_uebersicht_nennt_mindestens_noetige_richter():
+    """UX-Test 2026-12, B6: Die Hilfe zu „Richter & Behältnisse“ spricht wie die Ansicht von mindestens nötigen
+    Richtern und nennt den Hinweis zu weniger als 8 Starts ausdrücklich kein Verbot."""
+    abschnitt = " ".join(_hilfe_abschnitt("bedarf").split())
     assert "Anzahl benötigter Richter" not in abschnitt
     assert "mindestens nötigen Richter" in abschnitt and "weniger als 8 Starts" in abschnitt
     assert "kein Verbot, das Programm sperrt nichts" in abschnitt
@@ -206,10 +263,7 @@ def test_hilfe_uebersicht_nennt_mindestens_noetige_richter():
 def test_hilfe_formular_import_ohne_widerspruch_zur_neuen_po():
     """UX-Test 2026-12, B9e: „kreuzen genau eine Prüfung an“ stand im selben Absatz wie die 2027-Regel mit zwei
     Einzeldisziplinen. Jetzt ein eigener Absatz, der beide Fassungen nennt."""
-    from desktop_hilfe import _HILFE_HTML
-
-    abschnitt = _HILFE_HTML.split('<h3>Reiter "Formular-Import"</h3>')[1].split("<h3>")[0]
-    flach = " ".join(abschnitt.split())
+    flach = " ".join(_hilfe_abschnitt("meldungen").split())
     assert "genau eine Prüfung an" not in flach
     assert ("<b>Wie viele Prüfungen je Formular:</b> Bei Prüfungen bis 31.12.2026 genau eine. Ab der "
             "Prüfungsordnung 2027 dürfen auch zwei verschiedene Einzeldisziplinen angekreuzt sein") in flach
@@ -222,10 +276,9 @@ def test_hilfe_formular_import_ohne_widerspruch_zur_neuen_po():
 def test_hilfe_nennt_gruende_wie_die_auswahllisten():
     """UX-Test 2026-12, A6: Die Hilfe zur Ergebniserfassung nennt die Gründe mit den Listentexten aus shs_core
     statt der alten Kurznamen („Sozialverträglichkeit“, „Fehlverhalten HF“)."""
-    from desktop_hilfe import _HILFE_HTML
     from shs_core import ABBRUCH_GRUENDE_2027, DQ_GRUENDE
 
-    abschnitt = " ".join(_HILFE_HTML.split('<h3>Reiter "Ergebniserfassung"</h3>')[1].split("<h3>")[0].split())
+    abschnitt = " ".join(_hilfe_abschnitt("ergebnisse").split())
     for liste, _eintrag in DQ_GRUENDE.values():
         assert f'"{liste}"' in abschnitt, liste
     assert f'"{ABBRUCH_GRUENDE_2027["fehlverhalten"][0]}"' in abschnitt
@@ -236,7 +289,7 @@ def test_hilfe_nennt_gruende_wie_die_auswahllisten():
 def test_hilfe_suche_bevorzugt_wortanfaenge_und_kennt_tastenkuerzel(qtbot):
     """Nachtest 2, N6: „USB“ findet „USB-Stick“, nicht „ausbalancierten“; erst ohne solche
     Treffer zählen Wortteile. Abschnitt „Tastenkürzel“ und USB-Stick bei der Sicherung."""
-    from desktop_dialoge import _HILFE_HTML, _hilfe_anker
+    from desktop_dialoge import _hilfe_anker
 
     dialog = HilfeDialog()
     qtbot.addWidget(dialog)
@@ -268,30 +321,25 @@ def test_hilfe_suche_bevorzugt_wortanfaenge_und_kennt_tastenkuerzel(qtbot):
     dialog.suchfeld.setText("(")
     assert dialog.anzeige.extraSelections() and dialog.treffer_label.text().endswith("Treffer")
     dialog.suchfeld.setText("c++")
-    assert dialog.treffer_label.text() == "nichts gefunden"
+    assert dialog.inhalt.kein_treffer.text().startswith("Nichts gefunden zu „c++“.")
 
     assert _hilfe_anker("Tastenkürzel") is not None
-    assert "USB-Stick" in _HILFE_HTML.split('<h3>Reiter "Datensicherung"</h3>')[1].split("<h3>")[0]
+    assert "USB-Stick" in _hilfe_abschnitt("sicherung")
 
 
-def test_hilfe_knopf_oeffnet_beim_aktuellen_reiter(qtbot, termin, monkeypatch):
-    """Nachtest 2, N6: Der Knopf „Hilfe“ öffnet wie F1 beim Abschnitt des Reiters."""
+def test_hilfe_oeffnet_beim_abschnitt_der_letzten_ansicht(qtbot, termin):
+    """Nachtest 2, N6: „Hilfe“ in der Seitenleiste zeigt den Abschnitt der Ansicht, aus der man kommt."""
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    abschnitte = []
-    echt = HilfeDialog.__init__
-
-    def _init(self, parent=None, abschnitt=None, neue_po=None):
-        abschnitte.append(abschnitt)
-        assert neue_po is False  # „PO Stand“: Testtermin ohne Datum, gilt als bisherige PO
-        echt(self, parent, abschnitt, neue_po)
-
-    monkeypatch.setattr(HilfeDialog, "__init__", _init)
-    monkeypatch.setattr(HilfeDialog, "exec", lambda self: 0)
-    fenster._tabs.setCurrentWidget(fenster.zeitplan_tab)
-    next(b for b in fenster.findChildren(QPushButton) if b.text() == "Hilfe").click()
-    assert abschnitte == ['Reiter "Zeitplan"']
+    fenster.show()
+    qtbot.waitExposed(fenster)
+    fenster.rahmen.oeffnen("zeitplan")
+    fenster.rahmen.seitenleiste.knopf("hilfe").click()
+    assert fenster.rahmen.aktueller_schluessel() == "hilfe"
+    anzeige = fenster.hilfe_ansicht.anzeige
+    qtbot.waitUntil(lambda: anzeige.verticalScrollBar().value() > 0, timeout=WARTEZEIT_MS)
+    assert anzeige.cursorForPosition(QPoint(10, 10)).block().text() == "Zeitplan"
 
 
 _PO_NEU = "Für diesen Termin gilt die VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS), gültig ab 01.01.2027."
@@ -303,8 +351,8 @@ _PO_ALT = "Für diesen Termin gilt die VDH-Prüfungsordnung Spürhundesport, gü
     ("2026-12-31", False, _PO_ALT, _PO_NEU),
 ])
 def test_hilfe_knopf_zeigt_po_stand_nach_termin_datum(qtbot, termin, monkeypatch, datum, neue_po, erwartet, nicht):
-    """„PO Stand“ (Marco 15.12.2026): Der Knopf „Hilfe“ liest beim Klick das Prüfungsdatum des offenen
-    Termins; ab 01.01.2027 zeigt die Hilfe die neue PO, am 31.12.2026 noch die bisherige."""
+    """„PO Stand“ (Marco 15.12.2026): „Hilfe“ (Seitenleiste und F1) liest beim Öffnen das Prüfungsdatum des
+    offenen Termins; ab 01.01.2027 zeigt die Hilfe die neue PO, am 31.12.2026 noch die bisherige."""
     from db import set_veranstaltung
 
     conn, pfad = termin
@@ -314,16 +362,21 @@ def test_hilfe_knopf_zeigt_po_stand_nach_termin_datum(qtbot, termin, monkeypatch
     gesehen = []
     echt = HilfeDialog.__init__
 
-    def _init(self, parent=None, abschnitt=None, neue_po=None):
-        echt(self, parent, abschnitt, neue_po)
+    def _init(self, parent=None, abschnitt=None, neue_po=None, datum_unlesbar=False):
+        echt(self, parent, abschnitt, neue_po, datum_unlesbar)
         gesehen.append((neue_po, " ".join(self.anzeige.toPlainText().split())))
 
     monkeypatch.setattr(HilfeDialog, "__init__", _init)
     monkeypatch.setattr(HilfeDialog, "exec", lambda self: 0)
-    next(b for b in fenster.findChildren(QPushButton) if b.text() == "Hilfe").click()
+    f1 = next(k for k in fenster.findChildren(QShortcut) if k.key() == QKeySequence(QKeySequence.HelpContents))
+    f1.activated.emit()
     assert len(gesehen) == 1
     po, text = gesehen[0]
     assert po is neue_po
+    assert erwartet in text and nicht not in text
+
+    fenster.rahmen.seitenleiste.knopf("hilfe").click()
+    text = " ".join(fenster.hilfe_ansicht.anzeige.toPlainText().split())
     assert erwartet in text and nicht not in text
 
 
@@ -331,10 +384,10 @@ def test_hilfe_knopf_zeigt_po_stand_nach_termin_datum(qtbot, termin, monkeypatch
     ("2027-01-01", _PO_NEU, _PO_ALT),
     ("2026-12-31", _PO_ALT, _PO_NEU),
 ])
-def test_menue_po_stand_zeigt_po_nach_termin_datum(qtbot, termin, monkeypatch, datum, erwartet, nicht):
-    """Marco 16.12.2026: „PO Stand“ ist der erste Eintrag im Menü „Hilfe“ (der Abschnitt im Hilfe-Fenster
-    war nicht zu sehen, weil die Hilfe beim Reiter öffnet). Das Fenster nennt die PO des offenen Termins,
-    gelesen beim Klick; im Startbildschirm ohne Termin beide Fassungen."""
+def test_knopf_po_stand_zeigt_po_nach_termin_datum(qtbot, termin, monkeypatch, datum, erwartet, nicht):
+    """Marco 16.12.2026: „PO Stand“ steht als Knopf über der Hilfe (der Abschnitt im Text ist nicht zu sehen,
+    weil die Hilfe bei der letzten Ansicht öffnet). Das Fenster nennt die PO des offenen Termins, gelesen
+    beim Öffnen der Hilfe; im Startbildschirm ohne Termin beide Fassungen."""
     from PySide6.QtWidgets import QMessageBox
 
     from app import StartDialog
@@ -347,9 +400,11 @@ def test_menue_po_stand_zeigt_po_nach_termin_datum(qtbot, termin, monkeypatch, d
     gesehen = []
     monkeypatch.setattr(QMessageBox, "exec", lambda meldung: gesehen.append(
         (meldung.windowTitle(), " ".join(meldung.text().replace("<br>", " ").split()))) or 0)
-    hilfe = next(m for m in fenster.menuBar().findChildren(QMenu) if m.title() == "&Hilfe")
-    assert hilfe.actions()[0].text() == "PO Stand"
-    hilfe.actions()[0].trigger()
+    hilfe_knopf = fenster.rahmen.seitenleiste.knopf("hilfe")
+    po_knopf = fenster.hilfe_ansicht.po_stand_btn
+    assert po_knopf.text() == "PO Stand"
+    hilfe_knopf.click()
+    po_knopf.click()
     assert len(gesehen) == 1
     titel, text = gesehen[0]
     assert titel == "PO Stand" and erwartet in text and nicht not in text
@@ -363,91 +418,86 @@ def test_menue_po_stand_zeigt_po_nach_termin_datum(qtbot, termin, monkeypatch, d
     # Funktionstest 16.12.2026 (N1): ein nicht lesbares Datum (alte Versionen) wird genannt.
     conn.execute("UPDATE veranstaltung SET datum = ?", ("Anfang Januar",))
     conn.commit()
-    hilfe.actions()[0].trigger()
+    fenster.rahmen.oeffnen("ueberblick")
+    hilfe_knopf.click()
+    po_knopf.click()
     assert gesehen[-1][1].startswith("<b>Das Prüfungsdatum dieses Termins ist nicht lesbar.</b>")
     assert _PO_ALT in gesehen[-1][1]
 
     start = StartDialog()
     qtbot.addWidget(start)
-    start_hilfe = next(m for m in start.findChildren(QMenu) if m.title() == "&Hilfe")
-    assert start_hilfe.actions()[0].text() == "PO Stand"
-    start_hilfe.actions()[0].trigger()
+    monkeypatch.setattr(HilfeDialog, "exec", lambda dialog: dialog.inhalt.po_stand_btn.click() or 0)
+    start.hilfe_btn.click()
+    assert len(gesehen) == 3
     assert "Maßgeblich ist das Prüfungsdatum des Termins." in gesehen[-1][1] and "Für diesen Termin" not in gesehen[-1][1]
 
 
-def test_f1_oeffnet_hilfe_beim_aktuellen_reiter(qtbot, termin, monkeypatch):
-    """UX-Test 2026-11, T8: F1 („Hilfe → Hilfe anzeigen“) öffnet die Hilfe beim Abschnitt des
-    aktuellen Reiters; jeder Reiter hat einen Abschnitt."""
+def test_f1_oeffnet_hilfe_bei_der_aktuellen_ansicht(qtbot, termin, monkeypatch):
+    """UX-Test 2026-11, T8: F1 öffnet die Hilfe beim Abschnitt der aktuellen Ansicht; jede Ansicht hat
+    einen Abschnitt."""
     from desktop_dialoge import _hilfe_anker
 
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    for i in range(fenster._tabs.count()):
-        assert _hilfe_anker(f'Reiter "{fenster._tabs.tabText(i)}"') is not None, fenster._tabs.tabText(i)
+    assert len(fenster.rahmen.schluessel()) == 15
+    for schluessel in fenster.rahmen.schluessel():
+        assert _hilfe_anker(schluessel) is not None, schluessel
 
     gezeigt = []
 
     def _exec(dialog):
-        from PySide6.QtCore import QPoint
-
         dialog.show()
         qtbot.waitUntil(lambda: dialog.anzeige.verticalScrollBar().value() > 0, timeout=WARTEZEIT_MS)
-        # Oben im sichtbaren Bereich steht der Abschnitt des Reiters (nicht ein Nachbar).
+        # Oben im sichtbaren Bereich steht der Abschnitt der Ansicht (nicht ein Nachbar).
         oben = dialog.anzeige.cursorForPosition(QPoint(10, 10)).block().text()
         gezeigt.append(oben)
         return 0
 
     monkeypatch.setattr(HilfeDialog, "exec", _exec)
-    fenster._tabs.setCurrentWidget(fenster.zeitplan_tab)
-    aktion = next(a for m in fenster.menuBar().findChildren(QMenu) if m.title() == "&Hilfe"
-                  for a in m.actions() if a.text() == "Hilfe anzeigen")
-    assert aktion.shortcut() == QKeySequence(QKeySequence.HelpContents)
-    aktion.trigger()
-    assert gezeigt == ['Reiter "Zeitplan"']
+    fenster.rahmen.oeffnen("zeitplan")
+    f1 = [k for k in fenster.findChildren(QShortcut) if k.key() == QKeySequence(QKeySequence.HelpContents)]
+    assert len(f1) == 1
+    f1[0].activated.emit()
+    assert gezeigt == ["Zeitplan"]
 
 
-def test_hilfe_button_ist_sichtbar_und_oeffnet_hilfedialog(qtbot, termin, monkeypatch):
-    """Funktionaler Test für den Hilfe-Button: existiert im Fenster, ist sichtbar und
-    öffnet beim Klick den HilfeDialog. Ergänzt (ersetzt aber nicht vollständig) den
-    manuellen Test auf Windows - der ursprüngliche Bug (Button unsichtbar auf einer
-    leeren QMenuBar) war an die native Windows-Menüleisten-Darstellung gekoppelt und
-    lässt sich auf einem headless Linux-Runner nicht zuverlässig nachstellen. Die
-    jetzige Umsetzung (Button in der normalen Kopfzeile statt Ecken-Widget einer
-    Menüleiste) macht dieses spezielle Problem aber ohnehin strukturell unmöglich."""
+def test_hilfe_knopf_ist_sichtbar_und_oeffnet_die_hilfe(qtbot, termin):
+    """Der Knopf „Hilfe“ der Seitenleiste ist da, sichtbar und öffnet beim Klick die Ansicht „Hilfe“. (Der
+    ursprüngliche Fehler - Knopf unsichtbar auf einer leeren QMenuBar - ist ohne Menüleiste nicht möglich.)"""
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
 
-    hilfe_buttons = [b for b in fenster.findChildren(QPushButton) if b.text() == "Hilfe"]
+    hilfe_buttons = [b for b in fenster.findChildren(QPushButton) if b.text().strip() == "Hilfe"]
     assert len(hilfe_buttons) == 1
     hilfe_btn = hilfe_buttons[0]
     assert hilfe_btn.isVisible()
     assert hilfe_btn.height() > 0
 
-    geoeffnet = {}
-    monkeypatch.setattr(HilfeDialog, "exec", lambda self: geoeffnet.setdefault("ja", True))
-
     qtbot.mouseClick(hilfe_btn, Qt.MouseButton.LeftButton)
 
-    assert geoeffnet.get("ja") is True
+    assert fenster.rahmen.aktueller_schluessel() == "hilfe"
+    assert fenster.hilfe_ansicht.anzeige.isVisible()
+    assert "Erste Schritte" in fenster.hilfe_ansicht.anzeige.toPlainText()
 
 
 # --- Version-Button ---------------------------------------------------------------
 
 
 def test_version_button_ist_sichtbar_und_oeffnet_versiondialog(qtbot, termin, monkeypatch):
-    """Analog zu test_hilfe_button_...: der Version-Button neben "Hilfe" existiert,
-    ist sichtbar, zeigt die aktuelle Version im Text und öffnet den VersionDialog."""
+    """Die Einstellungen (früher ein Knopf neben „Hilfe“) nennen die aktuelle Version; der Knopf daneben
+    ist sichtbar und öffnet den VersionDialog."""
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
+    fenster.rahmen.oeffnen("einstellungen")
 
-    version_buttons = [b for b in fenster.findChildren(QPushButton) if b.text() == f"Version {VERSION}"]
-    assert len(version_buttons) == 1
-    version_btn = version_buttons[0]
+    assert fenster.einstellungen_ansicht.version_label.text() == f"Version {VERSION}"
+    assert fenster.einstellungen_ansicht.version_label.isVisible()
+    version_btn = fenster.einstellungen_ansicht.version_btn
     assert version_btn.isVisible()
     assert version_btn.height() > 0
 
@@ -644,18 +694,18 @@ def test_versiondialog_enter_nach_updatesuche_kopiert_keine_diagnose(qtbot, monk
 
 def test_versiondialog_fehlerknoepfe_in_eigenem_bereich(qtbot):
     """UX-Test 2026-11, T9: Diagnose und Protokoll-Ordner stehen im Bereich „Für Fehlermeldungen“."""
-    from PySide6.QtWidgets import QGroupBox
+    from desktop_bausteine import Karte
 
     dialog = VersionDialog()
     qtbot.addWidget(dialog)
-    bereich = next(g for g in dialog.findChildren(QGroupBox) if g.title() == "Für Fehlermeldungen")
+    bereich = next(k for k in dialog.findChildren(Karte) if k.titel_label.text() == "Für Fehlermeldungen")
     knoepfe = {b.text() for b in bereich.findChildren(QPushButton)}
     assert knoepfe == {"Diagnose kopieren", "Protokoll-Ordner öffnen"}
 
 
-def test_hilfe_menue_nach_updates_suchen_prueft_sofort(qtbot, termin, monkeypatch):
-    """UX-Test 2026-11, T9: „Hilfe → Nach Updates suchen…“ öffnet das Versionsfenster und
-    startet die Suche gleich."""
+def test_einstellungen_nach_updates_suchen_prueft_sofort(qtbot, termin, monkeypatch):
+    """UX-Test 2026-11, T9: „Einstellungen → Nach Updates suchen…“ (früher im Menü „Hilfe“) öffnet das
+    Versionsfenster und startet die Suche gleich."""
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
@@ -668,21 +718,15 @@ def test_hilfe_menue_nach_updates_suchen_prueft_sofort(qtbot, termin, monkeypatc
         return 0
 
     monkeypatch.setattr(VersionDialog, "exec", _exec)
-    hilfe = next(m for m in fenster.menuBar().findChildren(QMenu) if m.title() == "&Hilfe")
-    aktionen = {a.text(): a for a in hilfe.actions()}
-    assert [a.text() for a in hilfe.actions()] == [
-        "PO Stand", "Hilfe anzeigen", "Nach Updates suchen…", "Version und Lizenzen"]
-    aktionen["Nach Updates suchen…"].trigger()
+    einstellungen = fenster.einstellungen_ansicht
+    assert einstellungen.updates_btn.text() == "Nach Updates suchen…"
+    einstellungen.updates_btn.click()
     assert len(geoeffnet) == 1
 
-    # Die beiden anderen Einträge öffnen Hilfe bzw. Versionsfenster (ohne Suche).
+    # Der andere Knopf öffnet dasselbe Fenster ohne Suche.
     monkeypatch.setattr(VersionDialog, "exec", lambda dialog: geoeffnet.append(dialog) or 0)
-    aktionen["Version und Lizenzen"].trigger()
+    einstellungen.version_btn.click()
     assert len(geoeffnet) == 2 and geoeffnet[-1]._updates_btn.isEnabled()
-    hilfe_geoeffnet = []
-    monkeypatch.setattr(HilfeDialog, "exec", lambda dialog: hilfe_geoeffnet.append(dialog) or 0)
-    aktionen["Hilfe anzeigen"].trigger()
-    assert len(hilfe_geoeffnet) == 1
 
 
 def test_versiondialog_lizenz_zeile_und_button_oeffnet_lizenzdialog(qtbot, monkeypatch):
@@ -741,6 +785,8 @@ def test_klartext_fuer_typische_datenbankfehler():
     assert "Ordner fehlt" in _klartext_fehler(_sqlite3.OperationalError("unable to open database file"))
     assert "(Technisch: database is locked)" in _klartext_fehler(_sqlite3.OperationalError("database is locked"))
     assert _klartext_fehler(_sqlite3.OperationalError("no such table: x")) == "no such table: x"
+    assert _klartext_fehler(_sqlite3.DatabaseError("file is not a database")).startswith(
+        "Die Datei ist beschädigt oder keine Termin-Datei.")
     assert _klartext_fehler(ValueError("readonly")) == "readonly"
 
 
@@ -792,23 +838,22 @@ def test_url_oeffnen_meldet_fehlschlag(qtbot, monkeypatch):
     assert len(meldungen) == 1
 
 
-def test_reiterwechsel_bei_schreibfehler_wechselt_trotzdem(qtbot, termin, monkeypatch):
-    """Der Reiterwechsel läuft trotz Schreibfehler weiter; die Eingaben bleiben ungespeichert
-    stehen (vorher blieb _vorheriger_tab_index stehen und der neue Reiter lud nicht neu)."""
+def test_ansichtswechsel_bei_schreibfehler_wechselt_trotzdem(qtbot, termin, monkeypatch):
+    """Der Wechsel läuft trotz Schreibfehler weiter; die Eingaben bleiben ungespeichert stehen."""
     conn, pfad = termin
     _teilnehmer_anlegen(conn, nachname="Zorn", startnummer=1, disziplin="Flächensuche")
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     tab = fenster.ergebnis_tab
-    fenster._tabs.setCurrentWidget(tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     tab.punkte_eintragen(0, "Flächensuche", "58", "38")
     monkeypatch.setattr("desktop_ergebnis_speichern.eintragen_ergebnis", _schreibfehler)
     ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *a, **k: None)
     rueckfragen_beantworten(monkeypatch, QMessageBox.Yes)
 
-    fenster._tabs.setCurrentIndex(0)
+    fenster.rahmen.oeffnen("teilnehmer")
 
-    assert fenster._vorheriger_tab_index == 0
+    assert fenster.rahmen.aktueller_schluessel() == "teilnehmer"
     assert tab.hat_ungespeicherte_aenderungen()
 
 
@@ -895,9 +940,9 @@ def test_ja_nein_setzt_vorgabe_und_wertet_antwort_aus(monkeypatch):
 def test_dialoge_werden_nach_exec_freigegeben_und_wartecursor_zurueckgesetzt(qtbot, monkeypatch):
     """Desktop-Prüfung 14.10.2026, Teil 2 Nr. 9, Teil 6 Nr. 7/8: Dialoge bleiben nicht als
     Kinder liegen; der Wartecursor wird auch bei einem Fehler zurückgesetzt."""
-    import app
     from PySide6.QtWidgets import QApplication, QWidget
 
+    import desktop_einstellungen
     import desktop_gemeinsam
 
     eltern = QWidget()
@@ -911,7 +956,7 @@ def test_dialoge_werden_nach_exec_freigegeben_und_wartecursor_zurueckgesetzt(qtb
     monkeypatch.setattr(VersionDialog, "exec", lambda self: QDialog.Rejected)
     fenster = QWidget()
     qtbot.addWidget(fenster)
-    app.HauptFenster._version_anzeigen(fenster)
+    desktop_einstellungen.EinstellungenAnsicht._version_anzeigen(fenster)
     qtbot.waitUntil(lambda: not fenster.findChildren(VersionDialog), timeout=WARTEZEIT_MS)
 
     with pytest.raises(RuntimeError):
@@ -921,18 +966,20 @@ def test_dialoge_werden_nach_exec_freigegeben_und_wartecursor_zurueckgesetzt(qtb
     assert QApplication.overrideCursor() is None
 
 
-def test_reiterwechsel_abbrechen_bleibt_in_der_ergebniserfassung(qtbot, termin, monkeypatch):
+def test_ansichtswechsel_abbrechen_bleibt_bei_den_ergebnissen(qtbot, termin, monkeypatch):
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    assert fenster.rahmen.oeffnen("ergebnisse")
     monkeypatch.setattr(type(fenster.ergebnis_tab), "hat_ungespeicherte_aenderungen", lambda self: True)
     rueckfragen_beantworten(monkeypatch, QMessageBox.Cancel)
 
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    fenster.rahmen.seitenleiste.knopf("teilnehmer").click()
 
-    assert fenster._tabs.currentWidget() is fenster.ergebnis_tab
-    assert fenster._tabs.widget(fenster._vorheriger_tab_index) is fenster.ergebnis_tab
+    assert fenster.rahmen.aktueller_schluessel() == "ergebnisse"
+    assert fenster.rahmen.aktuelle_ansicht() is fenster.ergebnis_tab
+    assert fenster.rahmen.seitenleiste.knopf("ergebnisse").isChecked()
+    assert not fenster.rahmen.seitenleiste.knopf("teilnehmer").isChecked()
 
 
 # --- Sicherheitskorrektur Q-1 (07.10.2026), Details folgen ----
@@ -964,8 +1011,8 @@ def test_q1_offener_termin_wird_erkannt(qtbot, tmp_path, monkeypatch):
     qtbot.addWidget(tab)
     abgefragt = []
     monkeypatch.setattr(
-        tab, "_konflikt_abfragen",
-        lambda name, ist_offener_termin=False: abgefragt.append((name, ist_offener_termin)) or "ueberspringen",
+        Wiederherstellung, "_konflikt_abfragen",
+        lambda _self, name, ist_offener_termin=False: abgefragt.append((name, ist_offener_termin)) or "ueberspringen",
     )
 
     tab._sicherung_wiederherstellen()
@@ -981,9 +1028,9 @@ def test_q1_wiederherstellen_neue_eintraege_kollidieren_nicht(tmp_path):
     assert entscheidungen == {"A.sqlite": "A.sqlite", "a.sqlite": "a (2).sqlite"}
 
 
-def test_ansicht_menue_schriftgroesse_vergroessert_und_bleibt_gespeichert(qtbot, termin, darstellung_speicher):
-    """UX-Test 03.11.2026, X2: „Ansicht → Schriftgröße“ vergrößert die Anwendungsschrift und
-    die an die Breite angepassten Beschriftungen; „Normal“ stellt den Ausgangswert wieder her."""
+def test_einstellungen_schriftgroesse_vergroessert_und_bleibt_gespeichert(qtbot, termin, darstellung_speicher):
+    """UX-Test 03.11.2026, X2: „Einstellungen → Schriftgröße“ vergrößert die Anwendungsschrift (Grundschrift
+    11 pt, Marco 23.12.2026) samt Seitenleiste und Knöpfen; „Normal“ stellt den Ausgangswert wieder her."""
     import desktop_darstellung as darstellung
 
     conn, pfad = termin
@@ -991,37 +1038,45 @@ def test_ansicht_menue_schriftgroesse_vergroessert_und_bleibt_gespeichert(qtbot,
     qtbot.addWidget(fenster)
     fenster.resize(1400, 820)
     fenster.show()
-    assert set(fenster._schrift_actions) == {"normal", "gross", "sehr_gross"}
-    assert fenster._schrift_actions["normal"].isChecked()
+    knoepfe = fenster.einstellungen_ansicht.schrift_knoepfe
+    assert set(knoepfe) == {"normal", "gross", "sehr_gross"}
+    assert knoepfe["normal"].isChecked()
     _darstellung_anwenden(QApplication.instance())
     basis = QApplication.instance().font().pointSizeF()
-    label_pt = fenster._schrift_pt
+    assert basis == pytest.approx(11, abs=0.1)
 
-    fenster._schrift_actions["sehr_gross"].trigger()
+    def beschriftungen():
+        return [w.fontInfo().pointSizeF() for w in (
+            fenster.rahmen.seitenleiste.knopf("teilnehmer"), fenster.teilnehmer_tab.hinzufuegen_btn)]
+
+    vorher = beschriftungen()
+    assert vorher == pytest.approx([basis, basis], abs=0.5)
+
+    knoepfe["sehr_gross"].click()
     assert darstellung_speicher["schrift"] == "sehr_gross"
     assert darstellung.schrift_faktor() == 1.3
     assert QApplication.instance().font().pointSizeF() == pytest.approx(basis * 1.3, abs=0.1)
-    assert fenster._schrift_pt == pytest.approx(label_pt * 1.3, abs=0.1)
+    assert beschriftungen() == pytest.approx([pt * 1.3 for pt in vorher], abs=0.8)
 
-    fenster._schrift_actions["normal"].trigger()
+    knoepfe["normal"].click()
     assert QApplication.instance().font().pointSizeF() == pytest.approx(basis, abs=0.1)
-    assert fenster._schrift_pt == pytest.approx(label_pt, abs=0.1)
+    assert beschriftungen() == pytest.approx(vorher, abs=0.1)
 
 
-def test_ansicht_menue_hat_design_ohne_akzentfarbe(qtbot, termin, darstellung_speicher):
-    """Marco 21.11.2026 („Schiefer und Signal“): ein Untermenü „Design“ mit drei Einträgen,
-    die frühere Akzentfarb-Wahl ist entfallen."""
+def test_einstellungen_haben_design_ohne_akzentfarbe(qtbot, termin, darstellung_speicher):
+    """Marco 21.11.2026 („Schiefer und Signal“): „Design“ mit drei Einträgen (seit der Seitenleiste unter
+    „Einstellungen“), die frühere Akzentfarb-Wahl ist entfallen."""
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
 
-    assert set(fenster._design_actions) == {"schiefer", "dunkel", "kontrast"}
+    einstellungen = fenster.einstellungen_ansicht
+    assert set(einstellungen.design_knoepfe) == {"schiefer", "dunkel", "kontrast"}
     assert not hasattr(fenster, "_theme_actions")
-    assert fenster._design_actions["schiefer"].isChecked()
-    from PySide6.QtWidgets import QMenu
-    untermenues = [m.title() for m in fenster.menuBar().findChildren(QMenu)]
-    assert "Design" in untermenues
-    assert "Akzentfarbe" not in untermenues and "Hintergrund" not in untermenues
+    assert [name for name, knopf in einstellungen.design_knoepfe.items() if knopf.isChecked()] == ["schiefer"]
+    texte = [label.text() for label in einstellungen.findChildren(QLabel)]
+    assert "Design" in texte
+    assert "Akzentfarbe" not in texte and "Hintergrund" not in texte
 
 
 def test_designwechsel_setzt_stylesheet_und_speichert(qtbot, termin, darstellung_speicher):
@@ -1032,13 +1087,13 @@ def test_designwechsel_setzt_stylesheet_und_speichert(qtbot, termin, darstellung
     qtbot.addWidget(fenster)
     qapp = QApplication.instance()
 
-    fenster._design_actions["dunkel"].trigger()
+    fenster.einstellungen_ansicht.design_knoepfe["dunkel"].click()
     assert darstellung_speicher["design"] == "dunkel"
     assert qapp.styleSheet() == _erzeuge_qss("dunkel")
     assert darstellung._aktueller_stil.lower() == "fusion"
     assert darstellung._aktives_design == "dunkel"
 
-    fenster._design_actions["schiefer"].trigger()
+    fenster.einstellungen_ansicht.design_knoepfe["schiefer"].click()
     assert qapp.styleSheet() == _erzeuge_qss("schiefer")
     assert darstellung._aktives_design == "schiefer"
     assert darstellung._aktueller_stil == darstellung._ursprung_stil
@@ -1058,7 +1113,7 @@ def test_designwechsel_behaelt_ungespeicherte_ergebnisse(qtbot, termin, darstell
     tab.punkte_eintragen(0, "Flächensuche", "58", "38")
     assert tab.zeile_ungespeichert(0)
 
-    fenster._design_actions["dunkel"].trigger()
+    fenster.einstellungen_ansicht.design_knoepfe["dunkel"].click()
 
     assert tab.punkte(0, "Flächensuche") == ("58", "38")
     assert tab.zeile_ungespeichert(0)
@@ -1079,9 +1134,9 @@ def test_rueckweg_zu_schiefer_stellt_ursprungsstil_her(qtbot, termin, darstellun
     darstellung._darstellung_anwenden(qapp)  # Ursprung erfassen
     monkeypatch.setattr(darstellung, "_ursprung_stil", "windows")
 
-    fenster._design_actions["dunkel"].trigger()
+    fenster.einstellungen_ansicht.design_knoepfe["dunkel"].click()
     assert darstellung._aktueller_stil == "fusion"
-    fenster._design_actions["schiefer"].trigger()
+    fenster.einstellungen_ansicht.design_knoepfe["schiefer"].click()
     assert darstellung._aktueller_stil == "windows"
     qapp.setStyleSheet("")
     assert qapp.style().name().lower() == "windows"
@@ -1689,9 +1744,9 @@ def test_schriftwechsel_rechnet_alle_ergebnistabellen_neu(qtbot, termin, monkeyp
     for fenster in (erstes, zweites):
         monkeypatch.setattr(fenster.ergebnis_tab, "_spaltenbreiten_anpassen",
                             lambda f=fenster: aufrufe.append(f))
-    monkeypatch.setattr("app._schriftstufe_speichern", lambda stufe: None)
-    monkeypatch.setattr("app.HauptFenster._darstellung_neu_anwenden", lambda self: None)
-    erstes._schrift_wechseln("normal")
+    monkeypatch.setattr("desktop_einstellungen._schriftstufe_speichern", lambda stufe: None)
+    monkeypatch.setattr("desktop_einstellungen._darstellung_anwenden", lambda qapp: None)
+    erstes.einstellungen_ansicht.schrift_knoepfe["normal"].click()
     assert erstes in aufrufe and zweites in aufrufe
 
 
@@ -1740,6 +1795,12 @@ def test_fenster_passt_sich_nach_schriftwechsel_dem_bildschirm_an(qtbot, termin,
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
+    # Fester Bildschirm: Der offscreen-Bildschirm (800x800) ist kleiner als das Fenster beim Start.
+    class _Bildschirm:
+        def availableGeometry(self):
+            return QRect(0, 0, 1366, 728)
+
+    monkeypatch.setattr(fenster, "screen", _Bildschirm)
     frei = fenster.screen().availableGeometry()
     monkeypatch.setattr(fenster, "minimumSizeHint", lambda: QSize(100, 100))
     zu_gross = QRect(frei.x(), frei.y(), frei.width() + 200, frei.height())
@@ -1782,8 +1843,8 @@ def test_fenster_passt_sich_nach_schriftwechsel_dem_bildschirm_an(qtbot, termin,
     # Jeder Darstellungswechsel stößt die Anpassung an.
     angestossen = []
     monkeypatch.setattr(fenster, "_an_bildschirm_anpassen", lambda: angestossen.append(True))
-    monkeypatch.setattr("app._schriftstufe_speichern", lambda stufe: None)
-    fenster._schrift_wechseln("normal")
+    monkeypatch.setattr("desktop_einstellungen._schriftstufe_speichern", lambda stufe: None)
+    fenster.einstellungen_ansicht.schrift_knoepfe["normal"].click()
     qtbot.waitUntil(lambda: bool(angestossen), timeout=2000)
 
 
@@ -1906,7 +1967,7 @@ def test_web_screenshot_skript_erzeugt_alle_web_bilder(tmp_path):
 # --- Erscheinungsbild „Beagle“: Kopfbalken, Symbole, kurze Hinweise (Marco 01.11.2026) ------
 
 
-def test_kopfbalken_zeigt_termin_und_aktualisiert_teilnehmerzahl(qtbot, termin, monkeypatch):
+def test_seitenleiste_zeigt_termin_und_aktualisiert_teilnehmerzahl(qtbot, termin, monkeypatch):
     conn, pfad = termin
     set_veranstaltung(conn, "Musterverein", "2026-11-14", ort="Musterstadt")
     _teilnehmer_anlegen(conn, nachname="Eins", startnummer=1)
@@ -1915,37 +1976,46 @@ def test_kopfbalken_zeigt_termin_und_aktualisiert_teilnehmerzahl(qtbot, termin, 
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
 
-    kopf = fenster.kopf
-    assert kopf.objectName() == "kopfBalken"
-    assert kopf.titel_label.text() == "Musterverein"
-    # Nur Teilnehmende zählen („keine Teilnahme“ nicht).
-    assert kopf.unterzeile_label.text() == "Sa 14.11.2026  ·  Musterstadt  ·  1 Start · 1 Hund · 1 Hundeführer"
+    kopf = fenster.rahmen.seitenleiste
+    assert kopf.objectName() == "seitenleiste"
+    assert kopf.verein_label.text() == "Musterverein"
+    assert kopf.termin_label.text() == "Sa 14.11.2026\nMusterstadt · PO 2022"
+    # Nur Teilnehmende zählen („keine Teilnahme“ nicht) - die Zahlen stehen neben dem Titel von
+    # „Teilnehmer“ und im Überblick.
+    assert fenster.rahmen.zusatz("teilnehmer") == "1 Start · 1 Hund · 1 Hundeführer"
+    assert fenster.ueberblick_ansicht.starts_kachel.toolTip() == "1 Start · 1 Hund · 1 Hundeführer"
     assert not kopf.bild_label.pixmap().isNull()
 
-    # Anlegen über den Reiter „Teilnehmer“ - der Kopf zählt sofort mit.
+    # Anlegen über „Teilnehmer“ - der Zusatz zählt sofort mit.
     def _anlegen(_dialog):
         _teilnehmer_anlegen(conn, nachname="Drei", startnummer=3)
         return QDialog.Accepted
 
     ueberall_ersetzen(monkeypatch, "_ausfuehren", _anlegen)
     fenster.teilnehmer_tab._teilnehmer_hinzufuegen()
-    assert kopf.unterzeile_label.text().endswith("2 Starts · 2 Hunde · 2 Hundeführer")
+    assert fenster.rahmen.zusatz("teilnehmer") == "2 Starts · 2 Hunde · 2 Hundeführer"
 
-    # Geänderte Veranstaltungsdaten (Reiter „Verwaltung“) landen ebenfalls im Kopf.
+    # Geänderte Veranstaltungsdaten („Termindaten“) landen ebenfalls im Kopf der Seitenleiste.
     set_veranstaltung(conn, "Anderer Verein", "2026-11-15", ort="Neustadt")
-    fenster.verwaltung_tab.veranstaltung_geaendert.emit()
-    assert kopf.titel_label.text() == "Anderer Verein"
-    assert kopf.unterzeile_label.text().startswith("So 15.11.2026  ·  Neustadt")
+    fenster.termindaten_ansicht.veranstaltung_geaendert.emit()
+    assert kopf.verein_label.text() == "Anderer Verein"
+    assert kopf.termin_label.text().startswith("So 15.11.2026\nNeustadt")
 
 
-def test_kopfbalken_aktualisiert_beim_reiterwechsel(qtbot, termin):
+@pytest.mark.parametrize("ziel", ["ueberblick", "teilnehmer"])
+def test_teilnehmerzahl_stimmt_nach_dem_ansichtswechsel(qtbot, termin, ziel):
+    """Überall, wo die Zahlen zu sehen sind (Überblick, Teilnehmer), sind sie nach dem Wechsel aktuell."""
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    assert fenster.kopf.unterzeile_label.text().endswith("0 Starts · 0 Hunde · 0 Hundeführer")
-    _teilnehmer_anlegen(conn, nachname="Still", startnummer=1)  # z. B. aus dem Formular-Import
-    fenster._tabs.setCurrentWidget(fenster.zeitplan_tab)
-    assert fenster.kopf.unterzeile_label.text().endswith("1 Start · 1 Hund · 1 Hundeführer")
+    assert fenster.rahmen.zusatz("teilnehmer") == "0 Starts · 0 Hunde · 0 Hundeführer"
+    assert fenster.ueberblick_ansicht.starts_kachel.toolTip() == "0 Starts · 0 Hunde · 0 Hundeführer"
+    fenster.rahmen.oeffnen("meldungen")
+    _teilnehmer_anlegen(conn, nachname="Still", startnummer=1)  # z. B. aus „Meldungen einlesen“
+    fenster.rahmen.oeffnen(ziel)
+    gezeigt = {"ueberblick": fenster.ueberblick_ansicht.starts_kachel.toolTip(),
+               "teilnehmer": fenster.rahmen.zusatz("teilnehmer")}[ziel]
+    assert gezeigt == "1 Start · 1 Hund · 1 Hundeführer"
 
 
 def test_startdialog_enter_im_suchfeld_oeffnet_markierten_termin(qtbot, tmp_path, monkeypatch):
@@ -1956,6 +2026,7 @@ def test_startdialog_enter_im_suchfeld_oeffnet_markierten_termin(qtbot, tmp_path
     monkeypatch.setattr(start, "_neuer_termin", lambda: neu.append(True))
     start.show()
     qtbot.waitExposed(start)
+    start.tabelle.clearSelection()  # beim Start ist der oberste Termin markiert
     assert start.neu_btn.isDefault() and not start.oeffnen_btn.isDefault()
     start.suche_feld.setFocus()
     qtbot.keyClick(start.suche_feld, Qt.Key_Return)  # nichts markiert: Enter legt einen neuen Termin an
@@ -1978,14 +2049,15 @@ def test_beenden_nach_loeschen_nennt_meldungen_und_rueckgaengig(qtbot, termin, m
     über `geloeschte_meldungen` (hier ersetzt); ohne sie bleibt der allgemeine Satz."""
     from app import beenden_nach_loeschen_text
 
-    schluss = ("\n\nBis zum Beenden holst du sie im Reiter „Teilnehmer“ mit „Rückgängig“ (Strg+Z) zurück, "
-               "danach nicht mehr.\n\nProgramm trotzdem beenden?")
+    schluss = ("\n\nBis zum Beenden holst du sie unter „Teilnehmer“ mit „Löschen rückgängig“ (Strg+Z) zurück, "
+               "danach geht das nicht mehr. Das gilt nur für das letzte Löschen und nur, bis du "
+               "Startnummern vergibst, tauschst oder zurücksetzt.\n\nProgramm trotzdem beenden?")
     assert beenden_nach_loeschen_text([]) == "Du hast Teilnehmer gelöscht." + schluss
     eine = {"startnummer": 7, "vorname": "Anna", "nachname": "Adler", "rufname_hund": "Bello"}
-    assert beenden_nach_loeschen_text([eine]) == "Du hast diese Meldung gelöscht:\n• Start-Nr. 7: Anna Adler mit Bello" + schluss
+    assert beenden_nach_loeschen_text([eine]) == "Du hast zuletzt diese Meldung gelöscht:\n• Start-Nr. 7: Anna Adler mit Bello" + schluss
     viele = [dict(eine, startnummer=nr) for nr in range(1, 12)] + [{"nachname": "Berg", "startnummer": None}]
     text = beenden_nach_loeschen_text(viele)
-    assert text.startswith("Du hast diese Meldungen gelöscht:\n• Start-Nr. 1: Anna Adler mit Bello\n")
+    assert text.startswith("Du hast zuletzt diese Meldungen gelöscht:\n• Start-Nr. 1: Anna Adler mit Bello\n")
     assert "• Start-Nr. 10: Anna Adler mit Bello\n… und 2 weitere" + schluss == text.split("\n", 10)[-1]
 
     conn, pfad = termin
@@ -1998,7 +2070,7 @@ def test_beenden_nach_loeschen_nennt_meldungen_und_rueckgaengig(qtbot, termin, m
     fragen = []
     ueberall_ersetzen(monkeypatch, "_ja_nein", lambda parent, titel, text: fragen.append((titel, text)) or False)
     assert fenster._beenden_vorbereiten() is False
-    assert fragen == [("Beenden nach dem Löschen", "Du hast diese Meldung gelöscht:\n• ohne Start-Nr.: Berg" + schluss)]
+    assert fragen == [("Beenden nach dem Löschen", "Du hast zuletzt diese Meldung gelöscht:\n• ohne Start-Nr.: Berg" + schluss)]
 
 
 def test_kopf_zaehlt_starts_hunde_und_hundefuehrer():
@@ -2021,14 +2093,32 @@ def test_kopf_zaehlt_starts_hunde_und_hundefuehrer():
     assert kopf_zaehlung([]) == "0 Starts · 0 Hunde · 0 Hundeführer"
 
 
-def test_kopfbalken_knoepfe_mit_symbolen_und_demo_kennzeichnung(qtbot, termin):
+def test_seitenleiste_knoepfe_mit_symbolen_und_demo_kennzeichnung(qtbot, termin):
+    from desktop_seitenleiste import ANDERER_TERMIN, ANSICHTEN, ANSICHTEN_UNTEN
+
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad, demo=True)
     qtbot.addWidget(fenster)
-    texte = {b.text(): b for b in fenster.kopf.findChildren(QPushButton)}
-    assert set(texte) == {"Anderen Termin öffnen…", "Checkliste", f"Version {VERSION}", "Demoprüfung", "Hilfe"}
-    assert all(not knopf.icon().isNull() for knopf in texte.values())
-    assert fenster.kopf.unterzeile_label.text().startswith("DEMO")
+    leiste = fenster.rahmen.seitenleiste
+    eintraege = [*ANSICHTEN, ANDERER_TERMIN, *ANSICHTEN_UNTEN]
+    assert len(eintraege) == 16
+    for eintrag in eintraege:
+        knopf = leiste.knopf(eintrag.schluessel)
+        assert knopf.text().strip() == eintrag.titel.replace("&", "&&")
+        assert not knopf.icon().isNull(), eintrag.titel
+    # Die übrigen Knöpfe des früheren Kopfbalkens: Demoprüfung in der Hilfe, Version in den Einstellungen.
+    assert fenster.demo_btn.text() == "Demoprüfung" and not fenster.demo_btn.icon().isNull()
+    assert fenster.einstellungen_ansicht.version_label.text() == f"Version {VERSION}"
+    assert leiste.termin_label.text().startswith("DEMO")
+
+
+def test_startdialog_kopf_knoepfe_mit_symbolen(qtbot, monkeypatch):
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
+    start = StartDialog()
+    qtbot.addWidget(start)
+    texte = {b.text(): b for b in start.kopf.findChildren(QPushButton)}
+    assert set(texte) == {"Einstellungen", "Hilfe"}
+    assert all(not knopf.icon().isNull() for knopf in (*texte.values(), start.demo_btn))
 
 
 def test_kopf_unterzeile_fehlende_und_unlesbare_angaben():
@@ -2040,15 +2130,28 @@ def test_kopf_unterzeile_fehlende_und_unlesbare_angaben():
     assert kopf_unterzeile("31.02.2026", "", 1) == "31.02.2026  ·  1 Teilnehmer"
 
 
-def test_kopfbalken_titel_reiner_text(qtbot):
+def test_kopf_titel_reiner_text(qtbot, conn):
     """S-1: Vereinsname aus der Termin-Datei nie als HTML deuten."""
     from desktop_gemeinsam import KopfBalken
+    from desktop_seitenleiste import Seitenleiste
+    from desktop_ueberblick import UeberblickAnsicht
 
-    kopf = KopfBalken()
+    kopf = KopfBalken('<img src="x.png">Verein', "<b>Ort</b>")
     qtbot.addWidget(kopf)
-    kopf.termin_setzen('<img src="x.png">Verein', "2026-11-14", "<b>Ort</b>", 1)
     assert kopf.titel_label.textFormat() == Qt.PlainText
     assert kopf.unterzeile_label.textFormat() == Qt.PlainText
+
+    leiste = Seitenleiste()
+    qtbot.addWidget(leiste)
+    leiste.termin_setzen('<img src="x.png">Verein', ["Sa 14.11.2026", "<b>Ort</b>"])
+    assert leiste.verein_label.text() == '<img src="x.png">Verein'
+    set_veranstaltung(conn, "HSV", "2026-11-14")
+    _teilnehmer_anlegen(conn, nachname="<b>Fett</b>", startnummer=None)
+    ueberblick = UeberblickAnsicht(conn)
+    qtbot.addWidget(ueberblick)
+    assert any("<b>Fett</b>" in z.erklaerung_label.text() for z in ueberblick.zeilen)
+    for label in (leiste.verein_label, leiste.termin_label, *ueberblick.findChildren(QLabel)):
+        assert label.textFormat() == Qt.PlainText
 
 
 def test_jedes_verwendete_symbol_ist_aufgefuehrt():
@@ -2064,16 +2167,33 @@ def test_jedes_verwendete_symbol_ist_aufgefuehrt():
     muster = re.compile(
         r'(?:symbol|symbol_html|symbol_png)\(\s*"([a-z-]+)"'
         r'|(?:symbol_setzen|knopf_hinzufuegen)\([^,()]+,\s*"([a-z-]+)"'
+        r'|Ansicht\("[a-z_]+",\s*"[^"]+",\s*"([a-z-]+)"'  # Seitenleiste
     )
     namen = set()
     for datei in [ordner / "app.py", *ordner.glob("desktop_*.py")]:
         for treffer in muster.findall(datei.read_text(encoding="utf-8")):
             namen.update(n for n in treffer if n)
     # Dazu die Namen, die erst zur Laufzeit gewählt werden ("a" if … else "b").
-    assert {"chevron-down", "chevron-right", "check", "school"} <= namen
+    assert {"chevron-down", "chevron-right", "check", "school", "menue-ueberblick", "menue-hilfe"} <= namen
     assert namen <= set(gemeinsam.SYMBOL_NAMEN), namen - set(gemeinsam.SYMBOL_NAMEN)
     for name in gemeinsam.SYMBOL_NAMEN:
         assert (ordner / "symbole" / f"{name}.svg").is_file(), name
+
+
+def test_benutzerordner_der_tests_ist_ein_temp_ordner():
+    """Auch Unterprozesse (Screenshot-Skript) und späte Aufrufe nach einem Test schreiben nichts ins echte Profil."""
+    import subprocess
+    from pathlib import Path
+
+    import conftest
+
+    heim = os.path.normcase(conftest._HEIM)
+    assert os.path.normcase(os.path.expanduser("~")) == os.path.normcase(str(Path.home())) == heim
+    befehl = "import desktop_darstellung as d; print(d._haken_pfad())"
+    lauf = subprocess.run([sys.executable, "-c", befehl], cwd=Path(__file__).resolve().parent, capture_output=True,
+                          text=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=60)
+    assert os.path.normcase(os.path.normpath(lauf.stdout.strip())) == os.path.join(
+        heim, "SHS-Pruefungsprogramm".lower() if os.name == "nt" else "SHS-Pruefungsprogramm", "haken.png"), lauf.stderr
 
 
 def test_symbol_png_schreibt_bild_im_programmordner():
@@ -2098,7 +2218,7 @@ def test_kleinigkeiten_vor_dem_build_1_0_53(qtbot, conn, monkeypatch, tmp_path):
     import desktop_demo
     from PySide6.QtWidgets import QListWidget, QWidget
 
-    monkeypatch.setattr("app.liste_termine", lambda: [])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
     start = StartDialog()
     qtbot.addWidget(start)
     assert not start.tabelle.verticalHeader().isVisible() and start.tabelle.verticalHeader().isHidden()
@@ -2143,8 +2263,8 @@ def test_kurze_hinweise_mit_vollem_tooltip(qtbot, termin):
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     erwartet = {
-        fenster.zeitplan_tab: "Je Richter eine eigene Spalte mit frei sortierbarer Abfolge",
-        fenster.verwaltung_tab: "Über „Veranstaltungsdaten bearbeiten…“ lassen sich Verein",
+        fenster.zeitplan_tab: "LK ist die Leistungsklasse, DK der Dreikampf, ED eine einzelne Disziplin.",
+        fenster.termindaten_ansicht: "Über „Veranstaltungsdaten bearbeiten…“ lassen sich Verein",
         fenster.datensicherung_tab: "Sichert bzw. liest ALLE Termine aus dem gemeinsamen Termine-Ordner",
     }
     for tab, anfang in erwartet.items():
@@ -2163,6 +2283,63 @@ def test_kurze_hinweise_mit_vollem_tooltip(qtbot, termin):
     assert huelle.findChild(QLabel, "kurzHinweis").toolTip() == "<p>a &lt;b&gt; &amp; c</p>"
 
 
+def _hinweis_bedarf(ansicht) -> tuple[int, int]:
+    """Tatsächliche und nötige Höhe der Hinweiszeile einer Ansicht."""
+    (hinweis,) = ansicht.findChildren(QLabel, "kurzHinweis")
+    mindest, hoehe = hinweis.minimumHeight(), hinweis.height()
+    hinweis.setMinimumHeight(0)
+    bedarf = hinweis.heightForWidth(hinweis.width())
+    hinweis.setMinimumHeight(mindest)
+    return hoehe, bedarf
+
+
+def test_hinweiszeile_wird_wieder_niedriger(qtbot, termin, darstellung_speicher):
+    """Beim ersten Öffnen mit großer Schrift und nach „Sehr groß“ und zurück blieb die Zeile zu hoch."""
+    import desktop_darstellung as darstellung
+
+    darstellung_speicher["schrift"] = "sehr_gross"
+    darstellung._darstellung_anwenden(QApplication.instance())
+    fenster = HauptFenster(*termin)
+    qtbot.addWidget(fenster)
+    fenster.resize(1093, 614)
+    fenster.show()
+    ansichten = ("sicherung", "termindaten", "zeitplan", "abrechnung")
+    for stufe in ("sehr_gross", "normal"):
+        fenster.einstellungen_ansicht.schrift_knoepfe[stufe].click()
+        for schluessel in ansichten:
+            fenster.rahmen.oeffnen(schluessel)
+            qtbot.wait(20)
+            hoehe, bedarf = _hinweis_bedarf(fenster.rahmen.ansicht(schluessel))
+            assert abs(hoehe - bedarf) <= 2, (stufe, schluessel, hoehe, bedarf)
+
+
+def test_hinweiszeile_misst_sich_nicht_im_kreis(qtbot):
+    from desktop_gemeinsam import kurzer_hinweis
+
+    huelle = kurzer_hinweis("Ein längerer Hinweis, der bei wenig Platz umbricht. " * 3, "lang")
+    qtbot.addWidget(huelle)
+    huelle.resize(300, 200)
+    huelle.show()
+    hinweis = huelle.findChild(QLabel, "kurzHinweis")
+    schmal = hinweis.minimumHeight()
+    huelle.resize(1600, 200)
+    qtbot.wait(20)
+    assert hinweis.minimumHeight() < schmal
+    groessen = []
+
+    class Zaehler(QObject):
+        def eventFilter(self, _objekt, event):  # noqa: N802
+            if event.type() in (QEvent.Resize, QEvent.LayoutRequest):
+                groessen.append(event.type())
+            return False
+
+    zaehler = Zaehler()
+    for teil in (huelle, hinweis):
+        teil.installEventFilter(zaehler)
+    qtbot.wait(50)
+    assert groessen == []
+
+
 def test_designwechsel_faerbt_kopf_und_knopfsymbole_um(qtbot, termin, darstellung_speicher):
     import desktop_darstellung as darstellung
 
@@ -2170,12 +2347,12 @@ def test_designwechsel_faerbt_kopf_und_knopfsymbole_um(qtbot, termin, darstellun
     darstellung._darstellung_anwenden(QApplication.instance())  # gespeichert: "schiefer"
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    wechseln = fenster.wechseln_btn
+    wechseln = fenster.rahmen.seitenleiste.knopf("anderer_termin")
     schiefer_kopf = darstellung._DESIGNS["schiefer"]["KOPF_TEXT"]
-    assert wechseln.icon().cacheKey() == symbol("folder-open", schiefer_kopf).cacheKey()
+    assert wechseln.icon().cacheKey() == symbol("menue-termin-oeffnen", schiefer_kopf, 20).cacheKey()
 
-    fenster._design_actions["kontrast"].trigger()
-    assert wechseln.icon().cacheKey() == symbol("folder-open", "#FFFFFF").cacheKey()
+    fenster.einstellungen_ansicht.design_knoepfe["kontrast"].click()
+    assert wechseln.icon().cacheKey() == symbol("menue-termin-oeffnen", "#FFFFFF", 20).cacheKey()
     ki = fenster.formular_import_tab._ki_umschalter
     kontrast_knopf = darstellung._DESIGNS["kontrast"]["TEXT_BUTTON"]
     assert ki.icon().cacheKey() == symbol("chevron-right", kontrast_knopf).cacheKey()
@@ -2259,7 +2436,7 @@ def test_beagle_zaehler_haengt_am_kopfbild_des_hauptfensters(qtbot, termin):
     qtbot.addWidget(fenster)
     zaehler = fenster._beagle_zaehler
     assert isinstance(zaehler, desktop_beagle.BeagleKlickZaehler)
-    assert zaehler._bild is fenster.kopf.bild_label and zaehler.parent() is fenster
+    assert zaehler._bild is fenster.rahmen.seitenleiste.bild_label and zaehler.parent() is fenster
     for _ in range(desktop_beagle.KLICKS):
         zaehler.klick()
     assert zaehler.explosion is not None
@@ -2330,12 +2507,13 @@ def test_beagle_langer_takt_groessenaenderung_neustart_und_ohne_bild(qtbot, term
     assert leer.beendet and not leer._takt.isActive() and not leer.isVisible()
 
 
-def test_reiterbezeichnungen_sind_fett():
+def test_aktuelle_ansicht_ist_fett():
     from desktop_darstellung import _erzeuge_qss, _DESIGN_DEFAULT
 
     qss = _erzeuge_qss(_DESIGN_DEFAULT)
-    block = qss.split("QTabBar::tab {", 1)[1].split("}", 1)[0]
-    assert "font-weight: 600" in block
+    for selektor in ("#seitenleiste QPushButton:checked {", "#seitenleiste QLabel#seitenGruppe {"):
+        block = qss.split(selektor, 1)[1].split("}", 1)[0]
+        assert "font-weight: 600" in block, selektor
 
 
 def test_programmschrift_wird_angewendet_und_schriftstufen_wirken(qapp, darstellung_speicher, monkeypatch):
@@ -2388,3 +2566,117 @@ def test_ziffern_gleich_breit(qapp, monkeypatch):
 
     monkeypatch.delattr(QFont, "setFeature")
     assert darstellung.ziffern_gleich_breit(schrift) == schrift
+
+
+@pytest.mark.parametrize("design", ["schiefer", "dunkel", "kontrast"])
+def test_feld_mit_cursor_sieht_nicht_gesperrt_aus(qtbot, darstellung_speicher, design):
+    """UX-Test 24.12.2026: Das Feld mit Cursor war grau gefüllt, dunkler als ein gesperrtes. Es bleibt gefüllt wie
+    die übrigen und hat einen Rahmen von 2 px; dabei ändern sich weder Größe noch Lage des Textes."""
+    from PySide6.QtWidgets import (
+        QComboBox, QDateEdit, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+
+    import desktop_darstellung as darstellung
+
+    darstellung_speicher["design"] = design
+    darstellung._darstellung_anwenden(QApplication.instance())
+    fenster = QWidget()
+    qtbot.addWidget(fenster)
+    layout = QVBoxLayout(fenster)
+    felder = [QLineEdit("Muster"), QComboBox(), QSpinBox(), QDateEdit(), QPlainTextEdit("Muster")]
+    felder[1].addItem("Muster")
+    gesperrt = QLineEdit("Muster")
+    gesperrt.setEnabled(False)
+    letzter = QPushButton("OK")
+    for feld in (*felder, gesperrt, letzter):
+        layout.addWidget(feld)
+    fenster.resize(400, 420)
+    fenster.show()
+    fenster.activateWindow()
+    qtbot.waitUntil(fenster.isActiveWindow)
+
+    def farbe(feld, x, y):
+        bild = feld.grab().toImage()  # hat bei Windows-Skalierung (z. B. 125 %) mehr Pixel als das Feld
+        faktor = bild.devicePixelRatio()
+        return bild.pixelColor(int((x + 0.5) * faktor), int((y + 0.5) * faktor)).name().upper()
+
+    flaeche, rahmen = darstellung._farbe("FLAECHE").name().upper(), darstellung._farbe("LINK").name().upper()
+    letzter.setFocus()
+    ohne = [(f.sizeHint(), farbe(f, 5, f.height() // 2)) for f in felder]
+    grau = farbe(gesperrt, 5, gesperrt.height() // 2)
+    for feld, (groesse, fuellung) in zip(felder, ohne):
+        mitte = feld.height() // 2
+        text_ohne = feld.cursorRect().topLeft() if hasattr(feld, "cursorRect") else None
+        feld.setFocus()
+        qtbot.waitUntil(feld.hasFocus)
+        art = type(feld).__name__
+        assert farbe(feld, 5, mitte) == fuellung == flaeche != grau, art
+        assert farbe(feld, 0, mitte) == farbe(feld, 1, mitte) == rahmen, art
+        assert farbe(feld, 2, mitte) == flaeche, art
+        assert feld.sizeHint() == groesse, art
+        if isinstance(feld, QPlainTextEdit):
+            assert feld.cursorRect().topLeft() == text_ohne
+        letzter.setFocus()
+
+
+@pytest.mark.parametrize("schrift", ["normal", "gross", "sehr_gross"])
+@pytest.mark.parametrize("design", ["schiefer", "dunkel", "kontrast"])
+def test_zahlenfeld_hat_rahmen_auch_um_die_pfeile(qtbot, darstellung_speicher, design, schrift):
+    """Bilder zum Handbuch 25.12.2026: Die Pfeilknöpfe überdeckten den Rahmen rechts, oben und unten. Er läuft jetzt
+    durchgehend um Feld und Pfeile, auch gesperrt (dann grau gefüllt), am Ende des Bereichs und mit Cursor."""
+    from PySide6.QtWidgets import QDateEdit, QDoubleSpinBox, QPushButton, QSpinBox, QVBoxLayout, QWidget
+
+    import desktop_darstellung as darstellung
+
+    darstellung_speicher.update(design=design, schrift=schrift)
+    darstellung._darstellung_anwenden(QApplication.instance())
+    fenster = QWidget()
+    qtbot.addWidget(fenster)
+    layout = QVBoxLayout(fenster)
+    felder = [QSpinBox(), QDoubleSpinBox(), QDateEdit()]
+    gesperrt = [QSpinBox(), QDoubleSpinBox(), QDateEdit()]
+    am_ende = QSpinBox()
+    am_ende.setValue(am_ende.maximum())
+    letzter = QPushButton("OK")
+    for feld in (*felder, *gesperrt, am_ende, letzter):
+        layout.addWidget(feld)
+    for feld in gesperrt:
+        feld.setEnabled(False)
+    fenster.resize(400, 560)
+    fenster.show()
+    fenster.activateWindow()
+    qtbot.waitUntil(fenster.isActiveWindow)
+    letzter.setFocus()
+
+    def pruefen(feld, rahmen, flaeche, dicke):
+        bild = feld.grab().toImage()
+        faktor = bild.devicePixelRatio()
+        breite, hoehe = feld.width(), feld.height()
+
+        def farbe(x, y):
+            return bild.pixelColor(int((x + 0.5) * faktor), int((y + 0.5) * faktor)).name().upper()
+
+        # Je Linie des Rahmens (oben und unten über den Pfeilen, rechts neben ihnen) die vorkommenden Farben
+        linien = [{farbe(x, y) for x in range(breite - 24, breite - 5)}
+                  for y in (*range(dicke), *range(hoehe - dicke, hoehe))]
+        linien += [{farbe(breite - 1 - i, y) for y in range(5, hoehe - 5)} for i in range(dicke)]
+        art = f"{type(feld).__name__}, Rahmen {dicke}"
+        soll = darstellung._farbe(rahmen).name().upper()
+        fuellung = darstellung._farbe(flaeche).name().upper()
+        if faktor == int(faktor):
+            assert linien == [{soll}] * len(linien), art
+        else:
+            # Bei Windows-Skalierung wie 125 % verteilt sich eine Linie auf zwei Bildpunkte und mischt sich mit der
+            # Fläche, bei jedem Feld. Sie muss trotzdem durchgehend sein und darf nirgends in der Fläche verschwinden.
+            assert linien[0] == {soll}, art
+            assert all(len(linie) == 1 and linie != {fuellung} for linie in linien), art
+        # Zwischen Zahl und Pfeilen kein Strich, hinter den Pfeilen dieselbe Farbe wie im Feld
+        assert {farbe(x, hoehe // 2) for x in (*range(breite - 23, breite - 18), breite - 4)} == {fuellung}, art
+
+    for feld in (*felder, am_ende):
+        pruefen(feld, "RAND", "FLAECHE", 1)
+    for feld in gesperrt:
+        pruefen(feld, "RAND", "FLAECHE_DISABLED", 1)
+    for feld in felder:
+        feld.setFocus()
+        qtbot.waitUntil(feld.hasFocus)
+        pruefen(feld, "LINK", "FLAECHE", 2)

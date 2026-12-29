@@ -33,6 +33,22 @@ class TestPostgresConnectionWrapper(unittest.TestCase):
         self.assertEqual(gesendete_params, ("X",))
         self.assertEqual(cur.lastrowid, 42)
 
+    def test_rowcount_kommt_vom_echten_cursor(self):
+        """startnummern_entfernen prüft damit, ob jede Nummer noch passt; ohne die Eigenschaft brach es
+        gegen PostgreSQL mit AttributeError ab (27.12.2026)."""
+        self.roh_cursor.rowcount = 1
+        self.assertEqual(self.conn.execute("UPDATE teilnehmer SET startnummer = NULL").rowcount, 1)
+        self.assertEqual(db.startnummern_entfernen(self.conn, {1: 5, 2: 7}), 2)
+        self.roh_conn.commit.assert_called_once()
+        self.roh_cursor.rowcount = 0
+        self.assertEqual(db.startnummern_entfernen(self.conn, {1: 5}), 0)
+        self.roh_conn.rollback.assert_called_once()
+
+    def test_fehlende_teilnehmer_iteriert_nicht_ueber_den_cursor(self):
+        """_PostgresCursor ist anders als sqlite3.Cursor nicht iterierbar (27.12.2026)."""
+        self.roh_cursor.fetchall.side_effect = [[{"id": 1}], [{"id": 1, "nachname": "A"}, {"id": 2, "nachname": "B"}]]
+        self.assertEqual([t["id"] for t in db.fehlende_teilnehmer(self.conn, self.conn)], [2])
+
     def test_teilnehmer_wiederherstellen_setzt_die_alte_id_mit_overriding_system_value(self):
         """id ist in PostgreSQL GENERATED ALWAYS: ohne OVERRIDING SYSTEM VALUE scheitert das
         Rückgängig nach dem Löschen (CI-Fehler 11.11.2026)."""
@@ -42,6 +58,93 @@ class TestPostgresConnectionWrapper(unittest.TestCase):
         sqls = [c[0][0] for c in self.roh_cursor.execute.call_args_list]
         insert = next(s for s in sqls if s.startswith("INSERT INTO teilnehmer"))
         self.assertIn(") OVERRIDING SYSTEM VALUE VALUES (", insert)
+
+    def test_zeitplan_stand_herstellen_setzt_die_alten_ids_mit_overriding_system_value(self):
+        richter = {"id": 3, "name": "Anna", "reihenfolge": 0}
+        vorher = {"richter": [richter], "eintraege": [], "zeitplan_start": "09:00", "dk_mindestabstand": None,
+                  "zeitplan_standard_dauer": None, "zeitplan_disziplin_einzeln": None, "starts": []}
+        nachher = {**vorher, "richter": []}
+        self.roh_cursor.fetchone.return_value = {"id": 3}
+        with patch("db_zeitplan.zeitplan_stand", return_value=nachher):
+            self.assertTrue(db.zeitplan_stand_herstellen(self.conn, vorher, nachher))
+        sqls = [c[0][0] for c in self.roh_cursor.execute.call_args_list]
+        insert = next(s for s in sqls if s.startswith("INSERT INTO zeitplan_richter"))
+        self.assertIn(") OVERRIDING SYSTEM VALUE VALUES (", insert)
+
+    def _sqls(self) -> list[str]:
+        return [c[0][0] for c in self.roh_cursor.execute.call_args_list]
+
+    def test_termin_loeschen_nimmt_zuerst_den_registry_eintrag(self):
+        """Der Registry-Eintrag entscheidet, wer von zwei gleichzeitig Löschenden der erste ist."""
+        for zeile, geloescht in (({"schema_name": "termin_5"}, True), (None, False)):
+            with self.subTest(geloescht=geloescht):
+                self.roh_cursor.execute.reset_mock()
+                self.roh_cursor.fetchone.return_value = zeile
+                self.assertIs(db.loesche_termin_postgres(self.conn, "termin_5"), geloescht)
+                registry, schema = self._sqls()[-2:]
+                self.assertTrue(registry.startswith("DELETE FROM termin_registry"))
+                self.assertEqual(schema, "DROP SCHEMA IF EXISTS termin_5 CASCADE")
+                self.roh_conn.commit.assert_called()
+
+    def test_termin_und_kennung_des_hochladens_entstehen_zusammen(self):
+        """In einer Anweisung: Es gibt keinen Augenblick, in dem der Termin da ist und die Kennung fehlt."""
+        self.roh_cursor.fetchone.return_value = {"id": 5, "erstellt_am": "x"}
+        with patch("db_web._richte_schema_im_aktuellen_suchpfad_ein"):
+            termin = db.erstelle_termin_postgres(self.conn, "ab" * 32)
+        self.assertEqual(termin.upload_kennung, "ab" * 32)
+        einfuegen, = [a.args for a in self.roh_cursor.execute.call_args_list if a.args[0].startswith("INSERT INTO termin_registry")]
+        self.assertEqual(tuple(einfuegen[1]), (5, "termin_5", "ab" * 32))
+
+    @staticmethod
+    def _fehler(code):
+        fehler = RuntimeError("Datenbankfehler")
+        fehler.pgcode = code  # wie psycopg2.Error; None ohne Antwort des Servers (Verbindung weg)
+        return fehler
+
+    def test_terminliste_wertet_nur_fehlende_oder_beschaedigte_tabellen_als_nicht_lesbar(self):
+        faelle = {code: True for code in ("42P01", "42703", "42501", "3F000", "58P01", "XX001", "XX002")}
+        faelle.update(dict.fromkeys(("55P03", "40P01", "40001", "57014", "57P01", "53300", "08006", "25P02", "XX000", None), False))
+        for code, unlesbar in faelle.items():
+            with self.subTest(code):
+                def ausfuehren(sql, params=()):
+                    if "FROM veranstaltung" in sql:
+                        raise self._fehler(code)
+                self.roh_cursor.execute.side_effect = ausfuehren
+                self.roh_cursor.fetchall.return_value = [{"id": 5, "schema_name": "termin_5", "erstellt_am": "x", "upload_kennung": None}]
+                self.roh_cursor.fetchone.return_value = {"vorhanden": 1}
+                if unlesbar:
+                    with self.assertLogs(level="ERROR"):
+                        self.assertFalse(db.liste_termine_postgres(self.conn)[0].lesbar)
+                else:  # vorübergehend: Fehler, nicht „beschädigt“
+                    with self.assertRaises(RuntimeError):
+                        db.liste_termine_postgres(self.conn)
+
+    def test_terminliste_laesst_gerade_geloeschten_termin_aus(self):
+        """Scheitert das Lesen, weil der Termin eben gelöscht wurde, fehlt er in der Liste; sonst steht er als nicht
+        lesbar darin, damit er sich löschen lässt und die übrigen Termine erreichbar bleiben."""
+        for noch_da in (False, True):
+            with self.subTest(noch_da=noch_da):
+                def ausfuehren(sql, params=()):
+                    if "FROM veranstaltung" in sql:
+                        raise self._fehler("42P01")
+                self.roh_cursor.execute.side_effect = ausfuehren
+                self.roh_cursor.fetchall.return_value = [{"id": 5, "schema_name": "termin_5", "erstellt_am": "x", "upload_kennung": None}]
+                self.roh_cursor.fetchone.return_value = {"vorhanden": 1} if noch_da else None
+                if noch_da:
+                    with self.assertLogs(level="ERROR"):
+                        termin, = db.liste_termine_postgres(self.conn)
+                    self.assertEqual((termin.schema_name, termin.lesbar, termin.verein), ("termin_5", False, None))
+                else:
+                    self.assertEqual(db.liste_termine_postgres(self.conn), [])
+                self.assertTrue(any(s.startswith("ROLLBACK TO SAVEPOINT") for s in self._sqls()))
+
+    def test_termin_aus_registry_liest_keine_tabellen_des_termins(self):
+        self.roh_cursor.fetchone.return_value = {"id": 5, "schema_name": "termin_5", "erstellt_am": "x"}
+        termin = db.termin_aus_registry(self.conn, "termin_5")
+        self.assertEqual((termin.id, termin.schema_name, termin.lesbar), (5, "termin_5", False))
+        self.assertFalse([s for s in self._sqls() if "veranstaltung" in s or "teilnehmer" in s or "ergebnisse" in s])
+        self.roh_cursor.fetchone.return_value = None
+        self.assertIsNone(db.termin_aus_registry(self.conn, "termin_6"))
 
     def test_insert_in_andere_tabelle_bekommt_kein_returning(self):
         cur = self.conn.execute("INSERT INTO ergebnisse (teilnehmer_id) VALUES (?)", (1,))
@@ -123,6 +226,19 @@ class TestPostgresConnectionWrapper(unittest.TestCase):
         self.assertEqual(cur.fetchall(), [{"id": 1}, {"id": 2}])
 
 
+class TestErgebnisseSperren(unittest.TestCase):
+    def test_postgres_sperrt_in_fester_reihenfolge(self):
+        roh_conn = MagicMock()
+        db.ergebnisse_sperren(db._PostgresConnection(roh_conn))
+        gesendet = [call.args[0] for call in roh_conn.cursor.return_value.execute.call_args_list]
+        self.assertEqual(gesendet, ["SELECT teilnehmer_id FROM ergebnisse ORDER BY teilnehmer_id FOR UPDATE"])
+
+    def test_andere_verbindungen_bleiben_unberuehrt(self):
+        conn = MagicMock()
+        db.ergebnisse_sperren(conn)
+        conn.execute.assert_not_called()
+
+
 class TestBenutzerLoeschenSperrtAdminZeilenBeiPostgres(unittest.TestCase):
     """QS-Review (19./20.09.): db.benutzer_loeschen() muss beim Löschen eines Admin-Kontos
     gegen eine ECHTE _PostgresConnection zuerst 'SELECT ... FOR UPDATE' auf den
@@ -196,11 +312,23 @@ class TestVerbindePostgresServerPasswort(unittest.TestCase):
         fake = MagicMock()
         roh_cursor = fake.connect.return_value.cursor.return_value
         roh_cursor.fetchone.return_value = {
-            "registry": True, "zugangscode": True, "benutzer": True, "benutzer_index": True
+            "registry": True, "zugangscode": True, "upload_kennung": True, "benutzer": True, "benutzer_index": True
         }
         with patch.dict(sys.modules, {"psycopg2": fake, "psycopg2.extras": fake.extras}):
             db.verbinde_postgres_server("postgresql://shs@db:5432/shs", password)
         return fake.connect.call_args
+
+    def test_aeltere_registry_bekommt_nur_die_fehlende_spalte(self):
+        """Sonst kein ALTER: Es wartet auf jede offene Transaktion."""
+        for fehlt in (True, False):
+            fake = MagicMock()
+            cursor = fake.connect.return_value.cursor.return_value
+            cursor.fetchone.return_value = {
+                "registry": True, "zugangscode": True, "upload_kennung": not fehlt, "benutzer": True, "benutzer_index": True}
+            with patch.dict(sys.modules, {"psycopg2": fake, "psycopg2.extras": fake.extras}):
+                db.verbinde_postgres_server("postgresql://shs@db:5432/shs", "x")
+            aendern = [a.args[0] for a in cursor.execute.call_args_list if "ALTER" in a.args[0]]
+            self.assertEqual(aendern, ["ALTER TABLE public.termin_registry ADD COLUMN IF NOT EXISTS upload_kennung TEXT"] * fehlt)
 
     def test_passwort_wird_als_schluesselwort_weitergegeben(self):
         aufruf = self._verbinden("p@ss/wort:mit%sonderzeichen")

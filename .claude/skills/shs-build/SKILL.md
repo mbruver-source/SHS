@@ -25,11 +25,13 @@ Lege für die Schritte eine Aufgabenliste an und hake sie einzeln ab.
 ## 2. Dokumente und Screenshots nachziehen (vor dem Versionsbump)
 
 - `docs/HANDBUCH.md`: neue oder geänderte Funktionen und Bedienung.
-- `docs/bilder/`: Desktop-Screenshots mit `PY tools/screenshots.py` neu erzeugen (alle 17
-  Bilder, feste Testdaten; einzelne mit `--nur name1,name2`, Namen siehe `BILDER` im Skript).
-  Die Web-Bilder (`handbuch_web_*.png`, 7 Stück) mit `PY tools/web_screenshots.py` (braucht Edge).
+- `docs/bilder/`: Desktop-Screenshots mit `PY tools/screenshots.py` neu erzeugen (alle 26
+  Bilder, feste Testdaten; einzelne mit `--nur name1,name2`, Namen mit `--liste`; Probelauf in einen
+  anderen Ordner mit `--ziel ORDNER`, anderer Prüfungstag mit `--pruefungstag JJJJ-MM-TT`).
+  Die Web-Bilder (`handbuch_web_*.png`, 8 Stück) mit `PY tools/web_screenshots.py` (braucht Edge,
+  gleiche Schalter).
   Danach jedes geänderte Bild ansehen (`git status docs/bilder`). Neue Oberflächen im Skript
-  ergänzen statt Ad-hoc-Code zu schreiben. Von Hand bleiben: Web-Bilder,
+  ergänzen statt Ad-hoc-Code zu schreiben. Von Hand bleiben:
   `handbuch_anmeldeformular`, `bewertungsbogen`, `handbuch_edge_download_1`/`_2`,
   `handbuch_smartscreen_1`/`_2`, `handbuch_setup_1` bis `_3`, `handbuch_github_assets`
   (Ausschnitt „Assets“ der Release-Seite; zeigt vor dem Build zwangsläufig die vorige

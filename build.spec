@@ -79,6 +79,9 @@ a = Analysis(
         # OFFEN B14 (Marco 01.11.2026): eigene MIT-Lizenz für das Lizenzfenster
         # (desktop_programm.LizenzDialog); der Selbsttest prüft beide Lizenzdateien.
         ("LICENSE", "."),
+        # Einstellung des HTTPS-Proxys für die Container-Verwaltung (desktop_container.py, nur Windows genutzt);
+        # der Selbsttest prüft sie.
+        ("Caddyfile", "."),
     ],
     # pyzipper (Datensicherung, siehe db_sicherung.py) importiert pycryptodomex für die
     # AES-Verschlüsselung - PyInstaller bringt dafür über pyinstaller-hooks-contrib

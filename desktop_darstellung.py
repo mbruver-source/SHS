@@ -13,11 +13,13 @@ pdf_export); keines dieser Module importiert app.
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import time
+from contextlib import contextmanager
 
-from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtCore import QObject, QPointF, QSettings, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -42,11 +44,7 @@ gewählten Designs (_DESIGNS unten) ersetzt; str.format() geht hier nicht, da da
 Stylesheet selbst voller literaler {}-Blockklammern ist. Standard ist "schiefer". RAND ist
 der Rand von Bedienelementen (mindestens 3:1), TRENNER die ruhigere Linie zwischen
 Tabellenzellen und um Bereiche. Global über QApplication.setStyleSheet() gesetzt
-(siehe _darstellung_anwenden(), aufgerufen aus main() in app.py) - HauptFenster &
-Dialoge setzen zusätzlich per ResponsiveSchriftMixin
-eine eigene, nähere QHeaderView::section-/QLabel-Regel NUR für font-size bei
-Größenänderung; das überschreibt hier absichtlich nichts anderes, da beide Regelsätze
-unterschiedliche Eigenschaften des Selektors setzen. */
+(siehe _darstellung_anwenden(), aufgerufen aus main() in app.py). */
 
 QMainWindow, QDialog {
     background: @@HINTERGRUND@@;
@@ -58,34 +56,117 @@ QLabel {
     color: @@TEXT@@;
 }
 
-/* Reiter (Teilnehmer/Zeitplan/.../Datensicherung) */
-QTabWidget::pane {
-    border: 1px solid @@TRENNER@@;
-    background: @@HINTERGRUND@@;
-    top: -1px;
+/* Rahmen des Hauptfensters (desktop_seitenleiste, seit 23.12.2026 statt der Reiter): dunkle
+Seitenleiste, Überschrift der Ansicht und Bausteine für Karten. Schriftgrößen (PT_…) folgen
+der Grundschrift und der gewählten Stufe, siehe _schriftgroessen(). */
+#seitenleiste {
+    background: @@KOPF@@;
 }
-/* Reiter durchsichtig: sonst übermalen sie die obere Rahmenlinie des Inhaltsbereichs
-(top: -1px), und die Linie erscheint nur in den Lücken (Marco, 16.10.2026). */
-QTabBar::tab {
+#leistenBereich, #leistenBereich QScrollBar {
+    background: @@KOPF@@;
+}
+#seitenleiste QLabel {
+    color: @@KOPF_TEXT2@@;
     background: transparent;
-    color: @@TEXT_GEDAEMPFT@@;
-    padding: 8px 16px;
+}
+#seitenleiste QLabel#seitenVerein, #seitenleiste QLabel#seitenGruppe {
+    color: @@KOPF_TEXT@@;
+    font-weight: 600;
+}
+#seitenleiste QPushButton {
+    background: transparent;
+    color: @@KOPF_TEXT@@;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    padding: 0px 8px;
+    text-align: left;
+    font-weight: 400;
+    outline: none;
+}
+#seitenleiste QPushButton:hover {
+    background: @@KOPF_HOVER@@;
+}
+#seitenleiste QPushButton:checked {
+    background: @@KOPF_HOVER@@;
+    font-weight: 600;
+}
+#seitenleiste QPushButton:focus {
+    border-color: @@FOKUS_DUNKEL@@;
+}
+#seitenleiste QPushButton:disabled {
+    color: @@KOPF_TEXT2@@;
+    border: 1px dashed @@KOPF_RAND@@;
+}
+#seitenleiste QPushButton#seitenDemo {
+    border: 1px solid @@KOPF_RAND@@;
+    text-align: center;
+}
+#seitenleiste QPushButton#seitenDemo:focus {
+    border: 2px solid @@FOKUS_DUNKEL@@;
+}
+#seitenleiste QFrame#seitenTrenner {
+    background: @@KOPF_RAND@@;
     border: none;
-    border-bottom: 3px solid transparent;
-    margin-right: 2px;
+}
+QLabel#ansichtTitel {
+    color: @@TEXT_STARK@@;
+    font-size: @@PT_TITEL@@pt;
     font-weight: 600;
 }
-QTabBar::tab:selected {
-    color: @@TEXT_STARK@@;
-    font-weight: 600;
-    border-bottom: 3px solid @@AKZENT@@;
+QFrame#karte {
+    background: @@KARTE@@;
+    border: 1px solid @@TRENNER@@;
+    border-radius: 12px;
 }
-QTabBar::tab:hover:!selected {
-    color: @@TEXT_STARK@@;
+QLabel#kartenTitel {
+    font-size: @@PT_KARTE@@pt;
+    font-weight: 600;
+}
+QLabel#leise {
+    color: @@TEXT_GEDAEMPFT@@;
+}
+QLabel#zeilenTitel {
+    font-weight: 600;
+}
+QFrame#trennlinie {
+    background: @@TRENNER@@;
+    border: none;
+}
+QFrame#rollRahmen {
+    background: transparent;
+    border: 3px solid @@LINK@@;
+    border-radius: 6px;
+}
+QFrame#karte QCheckBox, QFrame#karte QRadioButton, QFrame#karte #leseText {
+    border: 2px solid transparent;
+    border-radius: 6px;
+    outline: none;
+}
+QFrame#karte QCheckBox:focus, QFrame#karte QRadioButton:focus, QFrame#karte #leseText:focus {
+    border-color: @@LINK@@;
+}
+QToolButton#kategorieKopf {
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    padding: 4px 2px;
+    font-size: @@PT_KARTE@@pt;
+    font-weight: 600;
+    text-align: left;
+}
+QToolButton#kategorieKopf:hover {
+    background: @@FLAECHE_HOVER@@;
+}
+QToolButton#kategorieKopf:focus {
+    border-color: @@LINK@@;
+}
+QLabel#kopfTitel {
+    font-size: @@PT_KOPF@@pt;
+    font-weight: bold;
 }
 
-/* Schaltflächen: neutral/sekundär als Standard; die jeweilige Haupt-Aktion eines
-Reiters/Dialogs trägt objectName "primaerButton" (siehe z.B. TeilnehmerTab) und wird
+/* Schaltflächen: neutral/sekundär als Standard; die jeweilige Haupt-Aktion einer
+Ansicht/eines Dialogs trägt objectName "primaerButton" (siehe z.B. TeilnehmerTab) und wird
 in der Akzentfarbe hervorgehoben - ebenso automatisch jeder Dialog-Default-Button (die "OK"-Schaltfläche
 einer QDialogButtonBox, über die Qt-eigene :default-Pseudoklasse, ohne dass jeder
 Dialog einzeln angepasst werden muss). */
@@ -93,8 +174,10 @@ QPushButton {
     background: @@FLAECHE@@;
     color: @@TEXT_BUTTON@@;
     border: 1px solid @@RAND@@;
-    border-radius: 4px;
+    border-radius: 8px;
     padding: 6px 14px;
+    font-weight: 600;
+    outline: none;
 }
 QPushButton:hover {
     background: @@FLAECHE_HOVER@@;
@@ -106,6 +189,10 @@ QPushButton:disabled {
     color: @@TEXT_DISABLED@@;
     background: @@FLAECHE_DISABLED@@;
     border-color: @@RAND_DISABLED@@;
+}
+/* Nur die Farbe: Weitere Angaben nähmen dem Menü seine gewohnte Form. Ohne diese Regel gilt die Schriftfarbe von QWidget. */
+QMenu::item:disabled {
+    color: @@TEXT_DISABLED@@;
 }
 QPushButton#primaerButton, QPushButton:default:enabled {
     background: @@AKZENT@@;
@@ -121,22 +208,168 @@ QPushButton#primaerButton:pressed, QPushButton:default:enabled:pressed {
     background: @@AKZENT_PRESSED@@;
     border-color: @@AKZENT_PRESSED@@;
 }
+QPushButton#primaerButton:disabled {
+    color: @@TEXT_DISABLED@@;
+    background: @@FLAECHE_DISABLED@@;
+    border-color: @@RAND_DISABLED@@;
+}
+/* Tastaturrahmen: 2 px statt 1 px, dafür innen 1 px weniger, damit nichts springt. */
+QPushButton:focus {
+    border: 2px solid @@LINK@@;
+    padding: 5px 13px;
+}
+QPushButton#primaerButton:focus, QPushButton:default:enabled:focus {
+    border: 2px solid @@FOKUS_HAUPT@@;
+    padding: 5px 13px;
+}
+QPushButton::menu-indicator {
+    image: url("@@PFEIL_RUNTER@@");
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    right: 10px;
+    width: 10px;
+    height: 10px;
+}
+QPushButton[mitMenue="ja"] {
+    padding-right: 20px;
+}
+QPushButton[mitMenue="ja"]:focus {
+    padding-right: 19px;
+}
+
+/* Bausteine der Ansichten (desktop_bausteine) */
+QPushButton#linkKnopf {
+    background: transparent;
+    border: 2px solid transparent;
+    padding: 5px 6px;
+    text-decoration: underline;
+}
+QPushButton#linkKnopf:hover {
+    background: @@FLAECHE_HOVER@@;
+}
+QPushButton#linkKnopf:focus {
+    border-color: @@LINK@@;
+}
+QPushButton#chip {
+    background: @@HINTERGRUND@@;
+    border: 2px solid @@SCHILD_RAND@@;
+    border-radius: 14px;
+    padding: 4px 12px;
+    font-weight: 400;
+}
+QPushButton#chip:hover {
+    background: @@FLAECHE_HOVER@@;
+}
+QPushButton#chip:checked {
+    background: @@AKZENT@@;
+    color: @@AKZENT_TEXT@@;
+    border-color: @@AKZENT@@;
+}
+QPushButton#chip:focus {
+    border-color: @@LINK@@;
+}
+QPushButton#chip:checked:focus {
+    border-color: @@FOKUS_HAUPT@@;
+}
+QPushButton#kachel {
+    background: @@KARTE@@;
+    border: 1px solid @@TRENNER@@;
+    border-radius: 12px;
+    padding: 0px;
+}
+QPushButton#kachel:hover {
+    border-color: @@RAND@@;
+}
+QPushButton#kachel[zustand="offen"] {
+    border-left: 5px solid @@SIGNAL_RAND@@;
+}
+QPushButton#kachel:focus {
+    border: 2px solid @@LINK@@;
+}
+QPushButton#kachel[zustand="offen"]:focus {
+    border-left: 5px solid @@SIGNAL_RAND@@;
+}
+QLabel#kachelWert {
+    font-size: @@PT_ZAHL@@pt;
+    font-weight: 600;
+}
+QProgressBar#fortschritt {
+    background: @@BALKEN_GRUND@@;
+    border: 1px solid @@BALKEN_RAND@@;
+    border-radius: 4px;
+}
+QProgressBar#fortschritt::chunk {
+    background: @@BALKEN_WERT@@;
+    border-radius: 3px;
+}
+QFrame#hinweisZeile {
+    background: @@BAND_HELL@@;
+    border: 1px solid @@SCHILD_RAND@@;
+    border-radius: 10px;
+}
+QFrame#hinweisZeile QLabel {
+    color: @@BAND_TEXT@@;
+}
+QFrame#hinweisZeile[art="ruhig"] {
+    background: @@KARTE@@;
+}
+QFrame#hinweisZeile[art="ruhig"] QLabel {
+    color: @@TEXT@@;
+}
+QFrame#fussLeiste {
+    background: @@KARTE@@;
+    border: 1px solid @@TRENNER@@;
+    border-radius: 10px;
+}
+QFrame#meldung {
+    background: @@MELDUNG_GRUND@@;
+    border: none;
+    border-radius: 8px;
+}
+QPushButton#meldungKnopf {
+    background: transparent;
+    color: @@FOKUS_DUNKEL@@;
+    border: 2px solid transparent;
+    padding: 3px 8px;
+    text-decoration: underline;
+}
+QPushButton#meldungKnopf:hover {
+    background: @@KOPF_HOVER@@;
+}
+QPushButton#meldungKnopf:focus {
+    border-color: @@FOKUS_DUNKEL@@;
+}
 
 /* Eingabefelder */
-QLineEdit, QComboBox, QSpinBox, QDateEdit {
+QLineEdit, QComboBox, QAbstractSpinBox {
     background: @@FLAECHE@@;
     border: 1px solid @@RAND@@;
     border-radius: 4px;
     padding: 4px 8px;
     color: @@TEXT@@;
 }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus {
-    border: 1px solid @@LINK@@;
-    background: @@HINTERGRUND@@;
+/* Im Fokus nur der Rahmen: Grau gefüllt sah das Feld mit Cursor aus wie ein gesperrtes (UX-Test 24.12.2026). Der Rahmen
+   ist 1 px breiter, der Innenabstand 1 px schmaler. */
+QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {
+    border: 2px solid @@LINK@@;
+    padding: 3px 7px;
 }
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {
+QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {
     color: @@TEXT_DISABLED@@;
     background: @@FLAECHE_DISABLED@@;
+}
+/* Ohne eigene Regel zeichnet Qt den Rahmen mehrzeiliger Felder bei Faktor 1.5 nur teilweise. Oben und unten nur der
+   Abstand, den der breitere Rahmen im Fokus braucht: Das Textdokument bringt selbst 4 px mit. */
+QPlainTextEdit {
+    background: @@FLAECHE@@;
+    border: 1px solid @@RAND@@;
+    border-radius: 4px;
+    padding: 1px 4px;
+    color: @@TEXT@@;
+}
+QPlainTextEdit:focus {
+    border: 2px solid @@LINK@@;
+    padding: 0px 3px;
 }
 QComboBox::drop-down {
     border: none;
@@ -154,55 +387,56 @@ QComboBox::down-arrow:disabled {
 }
 /* Pfeilknöpfe der Zahlenfelder (Marco 01.11.2026, Erscheinungsbild „Beagle“): Sobald das
 Feld selbst einen Rahmen aus dem Stylesheet hat, zeichnet Qt die Knöpfe nur noch als flache
-Kästchen ohne Pfeil. Deshalb eigene Knöpfe und Pfeile als Bild (_pfeile_bereitstellen()). */
-QSpinBox, QDateEdit {
+Kästchen ohne Pfeil. Deshalb eigene Knöpfe und Pfeile als Bild (_pfeile_bereitstellen()).
+Die Knöpfe sind durchsichtig und lassen außen 2 px frei (so breit ist der Rahmen mit Cursor): Der Rahmen des Feldes
+läuft auch um die Pfeile, wie bei den Auswahlfeldern. QAbstractSpinBox gilt auch für Kommazahlen und Datumsfelder. */
+QAbstractSpinBox {
     padding-right: 22px;
 }
-QSpinBox::up-button, QDateEdit::up-button {
+QAbstractSpinBox:focus {
+    padding-right: 21px;
+}
+QAbstractSpinBox::up-button {
     subcontrol-origin: border;
     subcontrol-position: top right;
-    width: 20px;
+    width: 18px;
+    margin: 2px 2px 0px 0px;
     border: none;
-    border-left: 1px solid @@RAND@@;
-    border-top-right-radius: 4px;
-    background: @@FLAECHE@@;
+    border-top-right-radius: 2px;
+    background: transparent;
 }
-QSpinBox::down-button, QDateEdit::down-button {
+QAbstractSpinBox::down-button {
     subcontrol-origin: border;
     subcontrol-position: bottom right;
-    width: 20px;
+    width: 18px;
+    margin: 0px 2px 2px 0px;
     border: none;
-    border-left: 1px solid @@RAND@@;
-    border-bottom-right-radius: 4px;
-    background: @@FLAECHE@@;
+    border-bottom-right-radius: 2px;
+    background: transparent;
 }
-QSpinBox::up-button:hover, QSpinBox::down-button:hover,
-QDateEdit::up-button:hover, QDateEdit::down-button:hover {
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {
     background: @@FLAECHE_HOVER@@;
 }
-QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
-QDateEdit::up-button:pressed, QDateEdit::down-button:pressed {
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {
     background: @@FLAECHE_PRESSED@@;
 }
-QSpinBox::up-arrow, QDateEdit::up-arrow {
+QAbstractSpinBox::up-arrow {
     image: url("@@PFEIL_HOCH@@");
     width: 10px;
     height: 10px;
 }
-QSpinBox::down-arrow, QDateEdit::down-arrow {
+QAbstractSpinBox::down-arrow {
     image: url("@@PFEIL_RUNTER@@");
     width: 10px;
     height: 10px;
 }
-QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off,
-QDateEdit::up-arrow:disabled, QDateEdit::up-arrow:off {
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {
     image: url("@@PFEIL_HOCH_AUS@@");
 }
-QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off,
-QDateEdit::down-arrow:disabled, QDateEdit::down-arrow:off {
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {
     image: url("@@PFEIL_RUNTER_AUS@@");
 }
-QCheckBox {
+QCheckBox, QRadioButton {
     color: @@TEXT@@;
     spacing: 6px;
 }
@@ -232,6 +466,17 @@ QHeaderView::section {
     border-bottom: 1px solid @@RAND@@;
     font-weight: 600;
 }
+QTableWidget[inKarte="ja"] {
+    border: 2px solid transparent;
+    border-radius: 6px;
+    outline: none;
+}
+QTableWidget[inKarte="ja"] QHeaderView {
+    background: @@TABELLE_ALT@@;
+}
+QTableWidget[inKarte="ja"]:focus {
+    border-color: @@LINK@@;
+}
 QTableCornerButton::section {
     background: @@TABELLE_ALT@@;
     border: none;
@@ -249,24 +494,25 @@ QScrollBar::handle {
 QScrollBar::handle:hover {
     background: @@SCROLL_HOVER@@;
 }
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0;
+    height: 0;
+}
 
-/* Kopfbalken mit Beagle und Termin-Angaben (desktop_gemeinsam.KopfBalken), Menüleiste im
-selben Ton, Gruppen als helle Karten und der kurze Hinweis mit Hilfe-Symbol
-(desktop_gemeinsam.kurzer_hinweis) - Marco 01.11.2026, seit 21.11.2026 in Schiefer. Rand und
-Hover im Kopf sind feste Farben statt durchscheinender, damit „Hoher Kontrast“ einen
-klaren weißen Rand bekommt. */
-QMenuBar {
-    background: @@KOPF@@;
-    color: @@KOPF_TEXT@@;
+/* Spalten im Zeitplan: vier Knöpfe nebeneinander, deshalb schmalere Ränder. */
+#richterSpalte QPushButton {
+    padding-left: 8px;
+    padding-right: 8px;
 }
-QMenuBar::item {
-    background: transparent;
-    color: @@KOPF_TEXT@@;
-    padding: 4px 10px;
+#richterSpalte QPushButton:focus {
+    padding-left: 7px;
+    padding-right: 7px;
 }
-QMenuBar::item:selected {
-    background: @@KOPF_HOVER@@;
-}
+
+/* Kopfbalken des Startdialogs (desktop_gemeinsam.KopfBalken), Gruppen als helle Karten und
+der kurze Hinweis mit Hilfe-Symbol (desktop_gemeinsam.kurzer_hinweis) - Marco 01.11.2026,
+seit 21.11.2026 in Schiefer. Rand und Hover im Kopf sind feste Farben statt
+durchscheinender, damit „Hoher Kontrast“ einen klaren weißen Rand bekommt. */
 #kopfBalken {
     background: @@KOPF@@;
 }
@@ -291,11 +537,9 @@ QMenuBar::item:selected {
     background: @@KOPF_HOVER@@;
     border-color: @@KOPF_TEXT2@@;
 }
-/* Gesperrt (z. B. „Anderen Termin öffnen…“ während der Demo): gestrichelter Rand, damit es
-auch in „Hoher Kontrast“ (Unterzeile ebenfalls weiß) erkennbar bleibt. */
-#kopfBalken QPushButton:disabled {
-    color: @@KOPF_TEXT2@@;
-    border: 1px dashed @@KOPF_RAND@@;
+#kopfBalken QPushButton:focus {
+    border: 2px solid @@FOKUS_DUNKEL@@;
+    padding: 5px 11px;
 }
 QGroupBox {
     background: @@KARTE@@;
@@ -348,6 +592,21 @@ QCheckBox::indicator:checked:disabled, QAbstractItemView::indicator:checked:disa
     background: @@TEXT_DISABLED@@;
     border-color: @@TEXT_DISABLED@@;
     image: url("@@HAKEN_AUS_BILD@@");
+}
+QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid @@TEXT_GEDAEMPFT@@;
+    border-radius: 8px;
+    background: @@FLAECHE@@;
+}
+QRadioButton::indicator:hover {
+    border-color: @@AKZENT@@;
+}
+QRadioButton::indicator:checked {
+    width: 6px;
+    height: 6px;
+    border: 5px solid @@AKZENT@@;
 }
 """
 
@@ -493,7 +752,7 @@ def _pfeile_bereitstellen(design: dict) -> None:
             _pfeile_geschrieben.add(pfad)
 
 
-# Designs (Menü Ansicht -> Design). Die Großbuchstaben-Schlüssel füllen die gleichnamigen
+# Designs (Einstellungen -> Design). Die Großbuchstaben-Schlüssel füllen die gleichnamigen
 # @@...@@-Platzhalter in _QSS_TEMPLATE; Standard ist "schiefer" (Marco 21.11.2026,
 # Erscheinungsbild „Schiefer und Signal“; ersetzt „Beagle“, „Hell“ und die Akzentfarb-Wahl,
 # siehe _ALTE_DESIGNS). Der Akzent gehört seitdem zum Design und ist in vier Aufgaben
@@ -504,10 +763,13 @@ def _pfeile_bereitstellen(design: dict) -> None:
 # - LINK: Links, Fokusrahmen der Eingabefelder und Punktezellen (QPalette.Link);
 # - AUSWAHL: Hintergrund markierter Zeilen.
 # RAND ist der Rand von Bedienelementen (mindestens 3:1 zu Fläche und Grund), TRENNER die
-# ruhigere Linie zwischen Tabellenzellen, um Reiter-Inhalt und Gruppen. KOPF, KOPF_TEXT,
-# KOPF_TEXT2 (Unterzeile), KOPF_RAND und KOPF_HOVER färben Menüleiste und Kopfbalken, KARTE
-# Tabellen und Gruppen (QGroupBox), GRUPPE_TITEL deren Überschrift. "eigene_haken": True hängt
-# _QSS_CHECKBOX_ZUSATZ an. Die Kleinbuchstaben-Farbschlüssel (ok, warnung, fehler,
+# ruhigere Linie zwischen Tabellenzellen, um Karten und Gruppen. KOPF, KOPF_TEXT,
+# KOPF_TEXT2 (Unterzeile), KOPF_RAND und KOPF_HOVER färben Seitenleiste und Kopfbalken,
+# FOKUS_DUNKEL den Fokusrahmen dort, KARTE Tabellen, Karten und Gruppen (QGroupBox),
+# GRUPPE_TITEL deren Überschrift. Für desktop_bausteine: FOKUS_HAUPT ist der Fokusrahmen auf der Akzentfläche,
+# SIGNAL_RAND der linke Rand einer Kachel, BAND_/ROT_/GUT_ Fläche und Schrift der Schilder und Hinweise,
+# SCHILD_RAND deren Rand, BALKEN_ der Fortschrittsbalken, MELDUNG_ die Meldung in der Fußleiste. "eigene_haken": True hängt _QSS_CHECKBOX_ZUSATZ an.
+# Die Kleinbuchstaben-Farbschlüssel (ok, warnung, fehler,
 # gedaempft, ungespeichert_bg, gesperrt_bg, zeile_bg) sind semantische Farben für Stellen, an
 # denen der Code selbst färbt (Tabellenzellen, HTML-Labels) - abgerufen über _farbe(), das
 # auch die Großbuchstaben-Schlüssel liefert (FLAECHE, RAND …, für die selbst gezeichneten
@@ -544,6 +806,7 @@ _DESIGNS: dict[str, dict] = {
         "KOPF_TEXT2": "#B9C1BC",
         "KOPF_RAND": "#6E777C",
         "KOPF_HOVER": "#3B434A",
+        "FOKUS_DUNKEL": "#FFD43B",
         "KARTE": "#FFFFFF",
         "GRUPPE_TITEL": "#2A3035",
         "AKZENT": "#2A3035",
@@ -553,6 +816,21 @@ _DESIGNS: dict[str, dict] = {
         "HAKEN_AUS": "#1B2220",
         "LINK": "#2A3035",
         "AUSWAHL": "#DCE2E5",
+        # Bausteine
+        "FOKUS_HAUPT": "#FFD43B",
+        "SIGNAL_RAND": "#FFD43B",
+        "BAND_HELL": "#FFF0B3",
+        "BAND_TEXT": "#5A3A00",
+        "ROT_HELL": "#FBE9E7",
+        "ROT_TEXT": "#A3221B",
+        "GUT_HELL": "#E2F1E7",
+        "GUT_TEXT": "#1F6338",
+        "SCHILD_RAND": "#C9CFCB",
+        "BALKEN_GRUND": "#DFE3DF",
+        "BALKEN_RAND": "#C9CFCB",
+        "BALKEN_WERT": "#2A7A47",
+        "MELDUNG_GRUND": "#1B2220",
+        "MELDUNG_TEXT": "#FFFFFF",
         "ok": "#2A7A47",
         "warnung": "#B33A0A",  # Signal, dunkle Stufe für Schrift
         "fehler": "#B3261E",
@@ -588,6 +866,7 @@ _DESIGNS: dict[str, dict] = {
         "KOPF_TEXT2": "#A7B1AC",
         "KOPF_RAND": "#4F585D",
         "KOPF_HOVER": "#2A3135",
+        "FOKUS_DUNKEL": "#FFD43B",
         "KARTE": "#20262A",
         "GRUPPE_TITEL": "#DCE2DF",
         # Heller Schiefer mit dunkler Schrift: ein Akzent, der weiße Schrift trüge, wäre
@@ -599,6 +878,21 @@ _DESIGNS: dict[str, dict] = {
         "HAKEN_AUS": "#FFFFFF",
         "LINK": "#C9D3CE",
         "AUSWAHL": "#34404A",
+        # Bausteine
+        "FOKUS_HAUPT": "#A33408",
+        "SIGNAL_RAND": "#FF9A5C",
+        "BAND_HELL": "#4A3D12",
+        "BAND_TEXT": "#FFE08A",
+        "ROT_HELL": "#4A2320",
+        "ROT_TEXT": "#FFB3AC",
+        "GUT_HELL": "#1F3B2A",
+        "GUT_TEXT": "#8FD6A8",
+        "SCHILD_RAND": "#434C52",
+        "BALKEN_GRUND": "#343C41",
+        "BALKEN_RAND": "#4F585D",
+        "BALKEN_WERT": "#6FCF97",
+        "MELDUNG_GRUND": "#394147",
+        "MELDUNG_TEXT": "#FFFFFF",
         "ok": "#6FCF97",
         "warnung": "#FF9A5C",
         "fehler": "#FF7B72",
@@ -635,6 +929,7 @@ _DESIGNS: dict[str, dict] = {
         "KOPF_TEXT2": "#FFFFFF",
         "KOPF_RAND": "#FFFFFF",
         "KOPF_HOVER": "#333333",
+        "FOKUS_DUNKEL": "#FFD43B",
         "KARTE": "#FFFFFF",
         "GRUPPE_TITEL": "#000000",
         "AKZENT": "#000000",
@@ -644,6 +939,21 @@ _DESIGNS: dict[str, dict] = {
         "HAKEN_AUS": "#FFFFFF",
         "LINK": "#000000",
         "AUSWAHL": "#D9D9D9",
+        # Bausteine
+        "FOKUS_HAUPT": "#FFD43B",
+        "SIGNAL_RAND": "#8A4B00",
+        "BAND_HELL": "#FFF0B3",
+        "BAND_TEXT": "#3D2700",
+        "ROT_HELL": "#FFFFFF",
+        "ROT_TEXT": "#8C0014",
+        "GUT_HELL": "#FFFFFF",
+        "GUT_TEXT": "#004D1F",
+        "SCHILD_RAND": "#1B1B1B",
+        "BALKEN_GRUND": "#FFFFFF",
+        "BALKEN_RAND": "#1B1B1B",
+        "BALKEN_WERT": "#0B6B2E",
+        "MELDUNG_GRUND": "#000000",
+        "MELDUNG_TEXT": "#FFFFFF",
         "ok": "#0B6B2E",
         "warnung": "#8A4B00",
         "fehler": "#B00020",
@@ -673,6 +983,8 @@ def _erzeuge_qss(design_name: str = _DESIGN_DEFAULT) -> str:
     for schluessel, wert in design.items():
         if schluessel.isupper():
             text = text.replace(f"@@{schluessel}@@", wert)
+    for platzhalter, faktor in _SCHRIFT_GROESSEN.items():
+        text = text.replace(f"@@{platzhalter}@@", f"{GRUNDSCHRIFT_PT * faktor * _schrift_faktor:.1f}")
     return text
 
 
@@ -710,9 +1022,13 @@ def _design_speichern(design_name: str) -> None:
     QSettings(_SETTINGS_ORG, _SETTINGS_APP).setValue(_SETTINGS_KEY_DESIGN, design_name)
 
 
-# UX-Test 03.11.2026, X2: Schriftgröße in drei Stufen (Menü „Ansicht → Schriftgröße“). Der
-# Faktor wirkt auf die Anwendungsschrift und auf die an die Fensterbreite angepassten
-# Beschriftungen (desktop_gemeinsam._responsive_schriftgroesse).
+#: Grundschrift im ganzen Programm (Marco, neue Oberfläche 12/2026) - unabhängig von der Vorgabe des Systems.
+GRUNDSCHRIFT_PT = 11.0
+#: Größere Schriften im Stylesheet, als Vielfaches der Grundschrift (Platzhalter in _QSS_TEMPLATE).
+_SCHRIFT_GROESSEN = {"PT_TITEL": 1.75, "PT_KARTE": 1.15, "PT_KOPF": 1.3, "PT_ZAHL": 1.9}
+
+# UX-Test 03.11.2026, X2: Schriftgröße in drei Stufen (Einstellungen → „Schriftgröße“). Der
+# Faktor wirkt auf die Anwendungsschrift und die Größen in _SCHRIFT_GROESSEN.
 _SCHRIFTSTUFEN = {
     "normal": {"anzeigename": "Normal", "faktor": 1.0},
     "gross": {"anzeigename": "Groß", "faktor": 1.15},
@@ -721,7 +1037,7 @@ _SCHRIFTSTUFEN = {
 _SCHRIFT_DEFAULT = "normal"
 _SETTINGS_KEY_SCHRIFT = "darstellung/schrift"
 _schrift_faktor = 1.0
-_basis_schrift_pt: float | None = None  # Anwendungsschrift beim ersten Anwenden (Faktor 1)
+_basis_schrift_pt: float | None = None  # GRUNDSCHRIFT_PT ab dem ersten Anwenden
 
 
 # Schrift der Oberfläche (Marco 21.11.2026, „Schiefer und Signal“): mitgeliefert im Ordner
@@ -770,6 +1086,19 @@ def _programmschrift_anwenden(app: QApplication) -> None:
     app.setFont(schrift)
 
 
+#: Für diese Klassen bringt Windows eine eigene Schrift mit (Segoe UI 9 pt); `app.setFont` allein ändert sie nicht.
+_KLASSEN_MIT_SYSTEMSCHRIFT = ("QAbstractItemView", "QMenu", "QMenuBar", "QMessageBox", "QTipLabel", "QStatusBar",
+                              "QDockWidgetTitle")
+
+
+def _klassenschriften_angleichen(app: QApplication) -> None:
+    """Tabellen, Menüs, Meldungen und Hinweise bekommen dieselbe Schrift wie der Rest (Marco 23.12.2026: 11 pt im
+    ganzen Programm). Offscreen gibt es keine abweichenden Klassenschriften, dort passiert nichts."""
+    for klasse in _KLASSEN_MIT_SYSTEMSCHRIFT:
+        if QApplication.font(klasse) != app.font():
+            app.setFont(app.font(), klasse)
+
+
 def ziffern_gleich_breit(schrift: QFont) -> QFont:
     """Kopie der Schrift mit Ziffern gleicher Breite (OpenType tnum, ab Qt 6.7), damit Punkte
     in Tabellenspalten untereinander stehen. Bewusst nicht für die ganze Anwendung: dort
@@ -793,6 +1122,51 @@ def _gespeicherte_schriftstufe_lesen() -> str:
 
 def _schriftstufe_speichern(stufe: str) -> None:
     QSettings(_SETTINGS_ORG, _SETTINGS_APP).setValue(_SETTINGS_KEY_SCHRIFT, stufe)
+
+
+#: Zeilenhöhe der Tabellen (Marco 24.12.2026, Einstellungen → „Zeilen“). Schrift und Klickflächen bleiben.
+_ZEILENSTUFEN = {"normal": {"anzeigename": "Normal"}, "kompakt": {"anzeigename": "Kompakt"}}
+_ZEILEN_DEFAULT = "normal"
+_SETTINGS_KEY_ZEILEN = "darstellung/zeilen"
+_zeilen_kompakt = False
+
+
+class _ZeilenMelder(QObject):
+    #: Die Zeilenhöhe hat gewechselt; zeilen_kompakt() liefert schon den neuen Stand.
+    geaendert = Signal()
+
+
+zeilen_melder = _ZeilenMelder()
+
+
+def zeilen_kompakt() -> bool:
+    """Gilt die Zeilenhöhe „Kompakt“? Einzige Quelle für alle Tabellen, gesetzt von zeilen_anwenden."""
+    return _zeilen_kompakt
+
+
+def _gespeicherte_zeilen_lesen() -> str:
+    wert = QSettings(_SETTINGS_ORG, _SETTINGS_APP).value(_SETTINGS_KEY_ZEILEN, _ZEILEN_DEFAULT)
+    return wert if isinstance(wert, str) and wert in _ZEILENSTUFEN else _ZEILEN_DEFAULT
+
+
+def _zeilen_speichern(stufe: str) -> None:
+    QSettings(_SETTINGS_ORG, _SETTINGS_APP).setValue(_SETTINGS_KEY_ZEILEN, stufe)
+
+
+def zeilen_anwenden() -> None:
+    """Übernimmt die gespeicherte Zeilenhöhe. Die Tabellen folgen über `zeilen_melder`, ohne neu zu laden und ohne
+    dass Qt jedes Widget neu gestaltet."""
+    global _zeilen_kompakt
+    kompakt = _gespeicherte_zeilen_lesen() == "kompakt"
+    if kompakt != _zeilen_kompakt:
+        _zeilen_kompakt = kompakt
+        zeilen_melder.geaendert.emit()
+
+
+def zeilen_waehlen(stufe: str) -> None:
+    """Speichert die Zeilenhöhe („normal“, „kompakt“) und übernimmt sie sofort."""
+    _zeilen_speichern(stufe)
+    zeilen_anwenden()
 
 
 # Stil, mit dem die Anwendung gestartet ist - beim ersten _darstellung_anwenden()
@@ -838,28 +1212,43 @@ def _design_palette(design: dict) -> QPalette:
     return palette
 
 
+@contextmanager
+def _ohne_speicherbereinigung():
+    """Beim Umgestalten geht Qt über alle Widgets und ruft dabei Python auf (sizeHint, resizeEvent). Räumt Python in
+    diesem Moment ein schon geschlossenes Fenster ab, stürzt das Programm ab (Windows, 25.12.2026)."""
+    lief = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if lief:
+            gc.enable()
+
+
+@_ohne_speicherbereinigung()
 def _darstellung_anwenden(app: QApplication) -> None:
-    """Wendet gespeichertes Design und Schriftgröße auf die ganze Anwendung an."""
+    """Wendet gespeichertes Design, Schriftgröße und Zeilenhöhe auf die ganze Anwendung an."""
     global _aktives_design, _ursprung_stil, _aktueller_stil, _schrift_faktor, _basis_schrift_pt
     if _basis_schrift_pt is None:
-        _basis_schrift_pt = app.font().pointSizeF()
+        _basis_schrift_pt = GRUNDSCHRIFT_PT
         _programmschrift_anwenden(app)
+    zeilen_anwenden()
+    # Erst leeren, am Ende einmal setzen: Tauscht Qt ein Stylesheet direkt aus, gestaltet es jedes Widget so oft neu,
+    # wie es Ebenen über sich hat - mit den verschachtelten Ansichten rund viermal so langsam.
+    app.setStyleSheet("")
     _schrift_faktor = _SCHRIFTSTUFEN[_gespeicherte_schriftstufe_lesen()]["faktor"]
     schrift = app.font()
     ziel_pt = round(_basis_schrift_pt * _schrift_faktor, 1)
-    if _basis_schrift_pt > 0 and schrift.pointSizeF() != ziel_pt:
+    if schrift.pointSizeF() != ziel_pt:
         schrift.setPointSizeF(ziel_pt)
         app.setFont(schrift)
     design_name = _gespeichertes_design_lesen()
     design = _DESIGNS[design_name]
 
     if _ursprung_stil is None:
-        # Stylesheet kurz entfernen, damit style() den echten Basis-Stil liefert.
-        stylesheet = app.styleSheet()
-        app.setStyleSheet("")
+        # Ohne Stylesheet (oben geleert) liefert style() den echten Basis-Stil.
         _ursprung_stil = app.style().name()
         _aktueller_stil = _ursprung_stil
-        app.setStyleSheet(stylesheet)
 
     # Native Windows-Stile ignorieren eine dunkle Palette bei Menüs/Popups teilweise,
     # Fusion zeichnet alles aus der Palette - deshalb nur für dunkle Designs.
@@ -886,3 +1275,4 @@ def _darstellung_anwenden(app: QApplication) -> None:
     _pfeile_bereitstellen(design)
     _aktives_design = design_name
     app.setStyleSheet(_erzeuge_qss(design_name))
+    _klassenschriften_angleichen(app)  # zuletzt: setStyle und setStyleSheet holen die Schriften des Systems zurück

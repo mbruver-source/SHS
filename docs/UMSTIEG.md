@@ -4,7 +4,8 @@ Diese Anleitung ist für Vereine, die ihre Prüfungen bisher mit der LibreOffice
 **„SHS Prüfungsprogramm“** und den Serienbrief-Vorlagen für die Bewertungsbögen organisieren.
 
 **Kurz gesagt:** Die Regeln bleiben gleich, der Ablauf wird einfacher. Du arbeitest nicht mehr
-in Tabellenblättern und Formeln, sondern in Reitern mit Eingabemasken. Die Bewertungsbögen
+in Tabellenblättern und Formeln, sondern in übersichtlichen Ansichten mit Eingabemasken, die links in
+einer Seitenleiste stehen. Die Bewertungsbögen
 entstehen direkt aus dem Programm, ohne Serienbrief.
 
 ## Was gleich bleibt
@@ -32,16 +33,16 @@ entstehen direkt aus dem Programm, ohne Serienbrief.
 | Bisher (LibreOffice) | Jetzt (SHS-Prüfungsprogramm) |
 |---|---|
 | Eine `.ods`-Datei je Termin kopieren und selbst verwalten | **Terminübersicht beim Start:** Termin anlegen, öffnen, löschen. Das Programm verwaltet die Dateien selbst. |
-| „Mein Verein_Veranstaltung“ | Beim Anlegen des Termins bzw. Reiter **„Verwaltung“** → „Veranstaltungsdaten bearbeiten…“ |
-| „Prüfungsteilnehmer“ (Stammdaten) | Reiter **„Teilnehmer“** mit Eingabemaske und Pflichtfeld-Prüfung |
-| „Prüfungsteilnehmer“ (Punkte eintragen) | Reiter **„Ergebniserfassung“**, eine Zeile je Teilnehmer |
-| „Übersicht Teilnehmer & LK“ | Reiter **„Übersicht“**, inklusive Bedarf an Leistungsrichtern |
-| „Hilfstabelle Rankingliste“ | Reiter **„Auswertung“**, wird automatisch berechnet |
-| „Statistikblatt 1+2“ | Reiter **„Ausdrucke/Export“** → Statistik (PDF) |
-| „Druck_LU“, „Ergebnisliste für Verein“ | Reiter **„Ausdrucke/Export“** → Etiketten bzw. Ergebnisliste (PDF) |
-| „Übertrag für Serienbriefe“ → `SHS Bewertungsbögen_Serienbrief.ods` → 12 Serienbrief-Vorlagen | Reiter **„Ausdrucke/Export“** → Bewertungsbögen (PDF). **Kein Kopieren und kein Serienbrief mehr.** |
-| „Zeitplan“ (von Hand gepflegte Liste) | Reiter **„Zeitplan“**: Planung je Leistungsrichter mit automatischem Vorschlag, Zeiten werden berechnet |
-| Datei selbst kopieren/sichern | Reiter **„Datensicherung“**: alle Termine als eine ZIP-Datei, auf Wunsch mit Passwort |
+| „Mein Verein_Veranstaltung“ | Beim Anlegen des Termins bzw. Ansicht **„Termindaten“** → „Veranstaltungsdaten bearbeiten…“ |
+| „Prüfungsteilnehmer“ (Stammdaten) | Ansicht **„Teilnehmer“** mit Eingabemaske und Pflichtfeld-Prüfung |
+| „Prüfungsteilnehmer“ (Punkte eintragen) | Ansicht **„Ergebnisse eintragen“**, eine Zeile je Teilnehmer |
+| „Übersicht Teilnehmer & LK“ | Ansicht **„Richter & Behältnisse“**, inklusive Bedarf an Leistungsrichtern |
+| „Hilfstabelle Rankingliste“ | Ansicht **„Rangliste“**, wird automatisch berechnet |
+| „Statistikblatt 1+2“ | Ansicht **„Ausdrucke“** → Statistik (PDF) |
+| „Druck_LU“, „Ergebnisliste für Verein“ | Ansicht **„Ausdrucke“** → Etiketten bzw. Ergebnisliste (PDF) |
+| „Übertrag für Serienbriefe“ → `SHS Bewertungsbögen_Serienbrief.ods` → 12 Serienbrief-Vorlagen | Ansicht **„Ausdrucke“** → Bewertungsbögen (PDF). **Kein Kopieren und kein Serienbrief mehr.** |
+| „Zeitplan“ (von Hand gepflegte Liste) | Ansicht **„Zeitplan“**: Planung je Leistungsrichter mit automatischem Vorschlag, Zeiten werden berechnet |
+| Datei selbst kopieren/sichern | Ansicht **„Datensicherung“**: alle Termine als eine ZIP-Datei, auf Wunsch mit Passwort |
 
 So sieht ein Bewertungsbogen aus, den das Programm direkt erzeugt, ohne Serienbrief:
 
@@ -49,23 +50,23 @@ So sieht ein Bewertungsbogen aus, den das Programm direkt erzeugt, ohne Serienbr
 
 **Neu hinzugekommen:**
 
-- Teilnehmer aus einem früheren Termin übernehmen (Reiter „Teilnehmer“ → „Aus anderem
+- Teilnehmer aus einem früheren Termin übernehmen („Teilnehmer“ → „Weitere Aktionen“ → „Aus anderem
   Termin importieren…“). Wer regelmäßig startet, muss nicht jedes Mal neu erfasst werden.
 - Ausfüllbares Anmeldeformular (PDF) je Termin erzeugen und die zurückgeschickten Formulare
-  direkt einlesen (Reiter „Ausdrucke/Export“ und „Formular-Import“).
-- Andere Meldeformulare mit Hilfe einer KI einlesen (Reiter „Formular-Import“).
-- Disqualifikation und Abbruch werden in der Ergebniserfassung eigens erfasst.
-- Nicht erschienene Teilnehmer per „Keine Teilnahme“ markieren (Reiter „Teilnehmer“). Sie
+  direkt einlesen (Ansicht „Meldungen einlesen“).
+- Andere Meldeformulare mit Hilfe einer KI einlesen (Ansicht „Meldungen einlesen“).
+- Disqualifikation und Abbruch werden bei den Ergebnissen eigens erfasst.
+- Nicht erschienene Teilnehmer per „Keine Teilnahme“ markieren (Ansicht „Teilnehmer“). Sie
   fallen dann aus Zeitplan, Wertung und Ausdrucken heraus, ohne gelöscht zu werden.
 - Startnummern-Bereiche je Prüfung; fehlende Startnummern werden auf einen Klick vergeben.
-- Teilnehmerlisten aus Excel einlesen (als CSV gespeichert) und die Teilnehmerliste als CSV für
-  Excel speichern (Reiter „Formular-Import“ bzw. „Ausdrucke/Export“).
+- Teilnehmerlisten als CSV-Datei einlesen (aus Excel vorher als CSV speichern) und die Teilnehmerliste
+  als CSV speichern (Ansicht „Meldungen einlesen“ bzw. „Ausdrucke“).
 - Der Zeitplan warnt, wenn ein Dreikampf-Team zur selben Zeit an zwei Stellen steht.
 - Ergebniseingabe durch mehrere Richter gleichzeitig im Browser (optional, siehe
   [README_CONTAINER.md](../README_CONTAINER.md)).
 
 **Weggefallen:** Ergebnisse, Ranglisten und Statistik gibt es nicht mehr als Tabellenkalkulation
-(`.ods`/`.xlsx`), sondern als PDF. Nur die Teilnehmerliste lässt sich als CSV für Excel speichern.
+(`.ods`/`.xlsx`), sondern als PDF. Nur die Teilnehmerliste lässt sich als CSV speichern.
 
 ## Was mit deinen alten Daten passiert
 
@@ -75,8 +76,8 @@ sollen nicht ungeprüft mitwandern.
 
 - **Alte `.ods`-Dateien** kannst du weiterhin mit LibreOffice öffnen, zum Nachschauen oder
   für Nachfragen. Löschen, sobald sie nicht mehr gebraucht werden.
-- **Für einen neuen Termin** erfasst du die Teilnehmer im Programm: von Hand, über den
-  Formular-Import aus den Meldeformularen oder ab dem zweiten Termin per Übernahme aus dem
+- **Für einen neuen Termin** erfasst du die Teilnehmer im Programm: von Hand, über
+  „Meldungen einlesen“ aus den Meldeformularen oder ab dem zweiten Termin per Übernahme aus dem
   vorherigen.
 
 ## Empfohlener Umstieg in 5 Schritten
@@ -95,9 +96,9 @@ sollen nicht ungeprüft mitwandern.
 4. **Ersten echten Termin anlegen:** Veranstaltungsdaten und angebotene Prüfungen eintragen,
    Anmeldeformular (PDF) verschicken und die zurückgeschickten Formulare einlesen oder
    Teilnehmer von Hand erfassen, Zeitplan erstellen, Bewertungsbögen drucken.
-5. **Am Prüfungstag:** Ergebnisse im Reiter „Ergebniserfassung“ eintragen und regelmäßig auf
-   „Alle Ergebnisse speichern“ klicken. Danach Ergebnisliste, Etiketten und Statistik im
-   Reiter „Ausdrucke/Export“ erzeugen. Zum Schluss eine **Datensicherung** erstellen.
+5. **Am Prüfungstag:** Punkte in der Ansicht „Ergebnisse eintragen“ eingeben und regelmäßig
+   speichern (Knopf oben rechts oder **Strg+S**). Danach Ergebnisliste, Etiketten und Statistik unter
+   „Ausdrucke“ erzeugen. Zum Schluss eine **Datensicherung** erstellen.
 
 Wenn du beim ersten echten Termin auf Nummer sicher gehen willst: Die alte Datei parallel
 bereithalten. Nötig sollte das nicht sein.
@@ -106,10 +107,10 @@ bereithalten. Nötig sollte das nicht sein.
 
 **Brauche ich am Prüfungstag Internet?**
 Nein. Das Programm arbeitet vollständig offline. Internet brauchst du nur für die
-Update-Suche und für den (optionalen) Formular-Import per KI.
+Update-Suche und für das (optionale) Einlesen von Meldeformularen per KI.
 
 **Kann ich das Programm auf mehreren Rechnern nutzen?**
-Ja. Übertragen kannst du die Termine über den Reiter „Datensicherung“: auf Rechner A eine
+Ja. Übertragen kannst du die Termine über die Ansicht „Datensicherung“: auf Rechner A eine
 Sicherung erstellen, auf Rechner B wiederherstellen. Gleichzeitig am selben Termin arbeiten
 geht mit der Desktop-App nicht, dafür gibt es die optionale Web-Version.
 
@@ -123,13 +124,13 @@ Das Programm richtet sich nach dem Datum der Prüfung: Bis 31.12.2026 gilt die b
 Prüfungsordnung vom 01.07.2022, für Prüfungen ab dem 01.01.2027 die neue VDH PO-SHS (z. B.
 Gleichstand über die Suchleistung statt Stechen, bis zu zwei Einzeldisziplinen je Hund,
 Abbruch immer mit Teilbewertung). Du musst dafür nichts umstellen. Welche Fassung gilt, steht
-oben im Hilfe-Fenster unter „PO Stand“; die Änderungen beschreibt das
+oben in der Hilfe unter „PO Stand“; die Änderungen beschreibt das
 [Benutzerhandbuch](HANDBUCH.md). Kommen weitere Änderungen, passt sie ein Update an. Fragen
 und Hinweise bitte über die [Issues](https://github.com/mbruver-source/SHS/issues).
 
 **Wo finde ich Hilfe zur Bedienung?**
 Ausführlich im [Benutzerhandbuch](HANDBUCH.md) (auch als [PDF](HANDBUCH.pdf)), kurz im Programm
-oben über den Button **„Hilfe“**, mit einem Abschnitt je Reiter.
+unter **„Hilfe“** (unten in der Seitenleiste) oder mit **F1**, mit einem Abschnitt je Ansicht.
 
 **Ich habe einen Fehler gefunden oder einen Wunsch.**
 Bitte über die [Issues](https://github.com/mbruver-source/SHS/issues/new/choose) mit der

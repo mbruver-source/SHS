@@ -58,9 +58,28 @@ Verwaltungssoftware für Spürhundsport-Prüfungen (SHS) eines Vereins. Bevor du
    Agenten-Typ `verifikation` nutzen.
 
 Kein Subagent nimmt eigenständig Code-Änderungen an bereits abgeschlossenen, vom Nutzer
-freigegebenen Ständen vor. Etablierter Prozess: jeder QS-/Sicherheits-Befund wird einzeln mit
-dem Nutzer besprochen und erst nach seinem expliziten Go umgesetzt - das gilt für jede
-Sitzung und jeden Subagent gleichermaßen, auch für automatisierte/geplante Läufe.
+freigegebenen Ständen vor. Etablierter Prozess: QS-/Sicherheits-Befunde werden mit dem Nutzer
+besprochen und erst nach seinem expliziten Go umgesetzt - das gilt für jede Sitzung und jeden
+Subagent gleichermaßen, auch für automatisierte/geplante Läufe. Ausnahme: der
+nächste Abschnitt.
+
+## Was die Hauptsitzung selbst entscheidet (Marco 24.12.2026, fest seit 29.12.2026)
+
+Marco möchte nur noch Fragen bekommen, die wirklich seine sind. Entschieden wird nach Art der Frage,
+nicht nach gefühlter Sicherheit. Gilt für die laufende Arbeit an einem Auftrag von Marco und nur für die
+Hauptsitzung; Subagents melden Fragen weiter an sie.
+
+- **Selbst entscheiden:** Wortlaut, Anordnung, Tastenkürzel; klare Fehler und fehlende Hinweise (ohne Sperre);
+  Kleinigkeiten, die zu früheren Entscheidungen passen; technische Umsetzung und Tests.
+- **Marco fragen:** Prüfungsordnung, Bewertung und Ablauf am Prüfungstag, soweit nicht schon beantwortet;
+  Sperren und Regeln, die Ergebnisse oder Gebühren ändern; Umfang, Release und Veröffentlichung; Datenverlust,
+  Sicherheit und jedes Risiko, das akzeptiert statt behoben werden soll; Abweichungen von einer früheren
+  Entscheidung. **Im Zweifel fragen.**
+- **Vorher nachsehen:** PO, `OFFEN.md`, `entscheidungen/`, Historie und Handbuch. Was dort beantwortet ist, wird
+  nicht gefragt, sondern mit Fundstelle übernommen.
+- **Festhalten:** Jede selbst getroffene Entscheidung kommt mit kurzer Begründung in eine Liste (beim laufenden
+  Umbau im Einbauplan, sonst in `Fortschritt.md`). Marco sieht die Liste vor dem Build und kann alles ändern.
+- **Unverändert:** Push, Tag, Build, Versionsbump und die Regeln zu Sicherheitsfunden (siehe unten).
 
 Die Agenten-Typen haben kein Edit- oder Write-Werkzeug und ändern deshalb keinen Code. Sie
 liefern Befunde nur als Antwort; Berichte legt die Hauptsitzung ab (Sicherheitsberichte in
@@ -140,7 +159,7 @@ melden:
 ## Tests lokal ausführen (ohne PySide6/psycopg2/pytest)
 
 ```
-python3 -m unittest test_db test_db_fassade test_db_postgres_wrapper test_backup test_pdf_export test_app_web test_bump_version test_shs_core test_bewertung_referenz test_altversionen test_drittlizenzen test_agents_spiegel test_web_sync test_ende_zu_ende_web test_lr_abrechnung test_monat_verschieben test_pruefkasten test_funde_durchsicht2 test_zeitplan_hundefuehrer
+python3 -m unittest test_db test_db_fassade test_db_postgres_wrapper test_backup test_pdf_export test_app_web test_bump_version test_shs_core test_bewertung_referenz test_altversionen test_drittlizenzen test_agents_spiegel test_web_sync test_ende_zu_ende_web test_lr_abrechnung test_monat_verschieben test_pruefkasten test_funde_durchsicht2 test_zeitplan_hundefuehrer test_zeitplan_verteilung test_lasttest_web test_web_oberflaeche test_container_verwaltung
 ```
 
 Lokal unter Windows immer den Anaconda-Python nehmen: `C:\Users\mbruv\anaconda3\python.exe`

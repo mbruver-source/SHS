@@ -12,6 +12,10 @@ Nimmt man dort einen Abbruch oder eine Disqualifikation zurück und setzt sie oh
 Version wieder den alten Grund aus der neuen Spalte; bei „Fehlverhalten“ zählt dann wieder die Teilbewertung.
 Das bleibt so. Das Handbuch rät, alle Vereins-PCs vor der ersten Prüfung nach der neuen PO zu aktualisieren.
 
+Nachtrag 23.12.2026: Der zurückgekehrte Grund bestimmt auch, welche Starts eine spätere Änderung trifft. Steht dort
+wieder „unsportliches Verhalten“, zählt bei Rücknahme und Grundwechsel die Person statt des Hundes. Die Rückfrage
+nennt die betroffenen Starts vorher; an der Entscheidung ändert das nichts.
+
 ## Grund
 
 Ältere Versionen werten Termine ab 2027 ohnehin nicht nach der neuen PO; ein gemischter Betrieb über den

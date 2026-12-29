@@ -48,6 +48,8 @@ def dezimal_lesen(text, maximum: Decimal | None = None, tausenderpunkt: bool = F
     if not roh:
         return None
     if "," in roh:
+        if "." in roh[roh.index(","):]:
+            return None  # „1,200.50“ ist nicht 1,2005
         roh = roh.replace(".", "").replace(",", ".")
     elif tausenderpunkt and re.fullmatch(r"[1-9]\d{0,2}(\.\d{3})+", roh):
         roh = roh.replace(".", "")
@@ -62,6 +64,33 @@ def dezimal_lesen(text, maximum: Decimal | None = None, tausenderpunkt: bool = F
     if maximum is not None and wert > maximum:
         return None
     return wert
+
+
+def gebuehr_text(wert: str | None) -> str:
+    """Prüfungsgebühr so, wie sie angezeigt und gedruckt wird: der eingetragene Text mit „€“ dahinter, unverändert
+    und ohne Umrechnung; "" ohne Eintrag."""
+    text = str(wert or "").strip()
+    return text if not text or text.endswith("€") else f"{text} €"
+
+
+def gebuehr_betrag(wert: str | None) -> Decimal | None:
+    """Eingetragene Prüfungsgebühr als Betrag („12“, „12,5“, „12.50 €“, „12,-“, „1.200,50“, „1 200.50“), sonst None. Nur
+    für den Hinweis am Feld und die Summen der Übersicht für die Prüfungsleitung; am Start selbst steht gebuehr_text.
+    Nicht geraten wird, was sich auch anders lesen lässt: „1,200.50“, „1,200“, „12 50“, „12.50,00“."""
+    roh = re.sub(r",[-–]{1,2}$", "", str(wert or "").strip().removesuffix("€").strip())
+    roh = re.sub(r"\s*([.,])\s*", r"\1", roh.strip())
+    # Tausender stehen in Dreiergruppen mit Punkt oder Leerzeichen; „1,200“ könnte englisch 1.200 heißen.
+    if (not re.fullmatch(r"(\d*|\d{1,3}(\s\d{3})+)([.,]\d*)?|[1-9]\d{0,2}(\.\d{3})+(,\d*)?", roh)
+            or re.fullmatch(r"[1-9]\d{0,2},\d{3}", roh)):
+        return None
+    betrag = dezimal_lesen(roh, Decimal(10**9), tausenderpunkt=True)
+    return None if betrag is None else betrag.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def gebuehr_ist_betrag(text: str) -> bool:
+    """Ist die eingetragene Prüfungsgebühr ein Betrag in üblicher Schreibweise?
+    Nur für den Hinweis am Feld (Frage 67, 24.12.2026), gesperrt oder umgerechnet wird nichts."""
+    return gebuehr_betrag(text) is not None
 
 
 def km_lesen(text) -> Decimal | None:
@@ -87,6 +116,23 @@ def zahl_text(wert: Decimal, stellen: int) -> str:
 
 def euro_text(wert: Decimal) -> str:
     return f"{zahl_text(wert, 2)} €"
+
+
+def _satz_stellen(wert: Decimal) -> int:
+    """Zwei Nachkommastellen, bei einem genaueren Satz (0,355) so viele, wie er hat. Ab der siebten ändert sich
+    selbst bei 10.000 km kein Cent mehr; überlange Zahlen aus fremden Dateien enden dort."""
+    return min(max(2, -wert.normalize().as_tuple().exponent), 6)
+
+
+def satz_text(wert: Decimal) -> str:
+    """Satz je km oder Tagespauschale zum Anzeigen und Drucken, ohne Währung: „0,30“, „50,00“, „0,355“. Nie gerundet:
+    Kilometer mal gezeigter Satz muss die Fahrtkosten ergeben."""
+    return zahl_text(wert, _satz_stellen(wert))
+
+
+def satz_eingabe(wert: Decimal | None) -> str:
+    """Speicherform eines Satzes wie bei eingabe_text („0,4“), aber ungerundet."""
+    return "" if wert is None else eingabe_text(wert, _satz_stellen(wert))
 
 
 def km_text(wert: Decimal) -> str:

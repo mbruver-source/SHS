@@ -1,47 +1,55 @@
-## Was ist neu in 1.0.66
+## Was ist neu in 1.0.67
 
-### Neue Prüfungsordnung ab 01.01.2027: bitte vorher aktualisieren
+### Neue Oberfläche
 
-Ab dem 01.01.2027 gilt die neue VDH-Prüfungsordnung Spürhundsport (VDH PO-SHS). Das Programm kennt sie
-**ab dieser Version (1.0.66)**; ältere Versionen werten auch Termine ab 2027 nach der bisherigen PO. Diese
-Version kennt beide Fassungen und wählt selbst nach dem **Prüfungsdatum des Termins**: Termine bis 31.12.2026 werden
-wie bisher gewertet, Termine ab 01.01.2027 nach der neuen PO. Umstellen musst du nichts. Welche Fassung
-für einen Termin gilt, zeigt **„Hilfe → PO Stand“**, beim Anlegen auch die Zeile unter dem Datum.
+Das Programm sieht neu aus und ist einfacher zu bedienen. Links steht jetzt eine **Seitenleiste** in der Reihenfolge eines
+Prüfungstermins: Vorbereiten, Prüfungstag, Abschluss. Der neue **Überblick** zeigt, was als Nächstes ansteht. Alle bisherigen
+Funktionen sind noch da; wo etwas hingekommen ist, steht in der Hilfe unter „Früher hier, jetzt dort“.
 
-**Vor der ersten Prüfung 2027 bitte aktualisieren:**
-- **Alle PCs, auf denen ihr dieselben Termine bearbeitet.** Ältere Versionen werten Termine ab 2027 noch
-  nach der bisherigen PO und kennen die neuen Abbruch- und Disqualifikationsgründe nicht.
-- **Den Web-Server**, falls Richter die Ergebnisse im Browser eintragen (neues Container-Image), damit
-  Bogen und Ergebnistabelle die neuen Gründe und Verleitungen zeigen.
-- **Anmeldeformulare** für Prüfungen ab 2027 mit dieser Version neu erzeugen: Sie erlauben zwei
-  Einzeldisziplinen je Hund.
+- **Ergebnisse eintragen:** Startnummer tippen, Enter, Punkte tippen. Gelb heißt „noch nicht gespeichert“, halbe Eingaben bleiben
+  rot stehen, und die letzte Eingabe lässt sich vor dem Speichern zurücknehmen.
+- **Zeitplan:** Blöcke lassen sich mit der Maus verschieben, auch zu einem anderen Richter. Eine feste Mittagspause teilt eine laufende
+  Prüfung zwischen zwei Teams. „Automatisch verteilen“ vermeidet Überschneidungen besser.
+- **Startfenster:** „Sicherung wiederherstellen…“ geht direkt, auch auf einem neuen Rechner ohne Termin.
+- Das Programmfenster öffnet sich maximiert.
 
-**Was sich ab 2027 im Programm ändert:**
-- **Zwei Einzeldisziplinen oder ein Dreikampf je Hund** (keine Mischung). Für die zweite Disziplin gibt
-  es in der Teilnehmerliste „Weitere Disziplin für diesen Hund…“; Formular- und CSV-Import nehmen zwei
-  Einzeldisziplinen an, die Teilnehmerliste weist auf unzulässige Meldungen hin, und „Automatisch
-  verteilen…“ legt die Starts eines Hundes nicht übereinander.
-- **Derselbe Hund** wird an Chip- oder Tätowiernummer erkannt, sonst an Hundeführer und Rufname. Trag
-  die Chipnummer deshalb möglichst bei jeder Meldung ein.
-- **Disqualifikation gilt für alle Starts des Hundes an diesem Tag.** Das Programm überträgt sie und
-  sagt dir, welche Starts betroffen sind. Als Gründe stehen die der PO zur Auswahl.
-- **Jeder Abbruch endet mit einer Teilbewertung** der bis dahin erbrachten Punkte, mit dem Eintrag für
-  die Leistungsurkunde. Neu ist der Grund „Fehlverhalten des Hundes/Hundeführers“.
-- **Kein Stechen mehr:** Bei gleicher Endpunktzahl entscheiden die Suchpunkte, sonst teilen sich die
-  Teams den Platz. Auswertung und Ergebnisliste nennen das.
-- **Freitagsprüfungen:** Der Zeitplan weist darauf hin, wenn eine Prüfung an einem Freitag vor 12:00
-  Uhr beginnt.
-- **Ummeldung** in eine andere Leistungsklasse weniger als 6 Tage vor der Prüfung: Das Programm fragt
-  nach.
-- **Bewertungsbogen** (Papier und Web) mit den neuen Verleitungen je Disziplin und Leistungsklasse; der
-  Behältnis-Bedarf rechnet in LK 3 mit den materialähnlichen Gegenständen.
-- Die **Demoprüfung** lässt sich wahlweise nach der neuen PO vorführen.
+### Disqualifikation ab 01.01.2027: bitte aktualisieren
 
-### Weitere Verbesserungen
-- Der Kopf des Hauptfensters zählt Starts, Hunde und Hundeführer getrennt.
-- Die Ergebnisliste hat eine Spalte „Hund“.
-- Ein neuer Termin kann Richter und Angebot aus einem früheren Termin übernehmen.
-- Web: Suche nach Startnummer, Zählstand „bewertet/offen“, Fehlermeldungen springen zur betroffenen
-  Zeile, am Handy bleibt die Tabelle lesbar.
-- Bei großen Prüfungen sind Import, Ansichtswechsel und Web-Export spürbar schneller.
-- **Sicherheit:** weitere Absicherung bei der Anzeige importierter Namen.
+Bei Prüfungen ab 2027 gilt eine Disqualifikation wegen **unsportlichen Verhaltens des Hundeführers** für alle Starts dieser Person,
+auch mit einem zweiten Hund. Das Programm nennt die betroffenen Starts und fragt nach. Version 1.0.66 überträgt sie nur auf die
+Starts desselben Hundes. Aktualisiert deshalb alle PCs und den Web-Server vor der ersten Prüfung 2027.
+
+### Richter tragen am Handy ein
+
+Unter Windows richtet das Programm die Web-Version jetzt selbst ein: Ansicht **„Richter am Handy“**, einmal zu Hause mit Internet
+vorbereiten, am Prüfungstag nur noch „Starten“. Fehlende Hilfsprogramme (WSL, Podman) installiert es nach Rückfrage. Es lädt
+immer die Web-Version, die zum installierten Programm passt.
+
+- Die Seiten am Handy sind neu gestaltet. Richter können wählen, welche Disziplin sie richten, und sehen dann nur ihre Starts.
+- Beim Holen der Ergebnisse gilt der Wert, der geändert wurde, am PC oder im Web. Haben beide denselben Wert geändert, gilt das Web,
+  und der Bericht nennt beide Werte.
+
+### Ausdrucke
+
+- Chipnummernliste mit Kästchen „Geprüft“, Ergebnisliste mit Verein und Richtern im Kopf.
+- Im Anmeldeformular lässt sich der Name in das Unterschriftsfeld tippen.
+- Der Bewertungsbogen nennt den Gegenstand der Behältnisstrecke immer, auch lange Namen vollständig.
+
+### Behobene Fehler aus früheren Versionen
+
+- Änderungen an Termindaten, Checkliste, Startzeit im Zeitplan und Abrechnung gingen beim Schließen verloren, wenn danach nichts anderes
+  gespeichert wurde.
+- Wer in der Ergebnistabelle eine Ziffer auf einem Feld mit „–“ tippte, konnte Punkte eines anderen Starts überschreiben.
+- Das Holen aus dem Web überschrieb Änderungen am PC ohne Hinweis.
+- Punkte für Starter ohne Startnummer kamen beim Holen nicht an. Das Programm warnt jetzt vor dem Veröffentlichen und ordnet beim
+  Holen über Name, Hund und Prüfung zu, wenn das eindeutig ist.
+- Speicherten zwei Personen im Web denselben Start, gingen Punkte der einen ohne Hinweis verloren.
+- „Termin löschen“ und „Benutzer löschen“ im Web fragten nicht nach.
+- „Ergebnisse wiederherstellen…“ konnte Punkte in einen inzwischen umgemeldeten Start schreiben.
+- Nach einem Klick auf ein schon gewähltes Punktefeld ging die erste getippte Ziffer verloren.
+- **Sicherheit:** weitere Absicherungen der Web-Version und beim Einlesen von Dateien.
+
+### Vor dem Aktualisieren
+
+- Aktualisiert nicht während einer laufenden Prüfung.
+- Nutzt ihr die Web-Version: vorher alle Ergebnisse holen, danach offene Seiten auf den Handys neu laden.

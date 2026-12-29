@@ -19,9 +19,8 @@ Fundstellen:
 
 ## C13: Richter-Bedarf-PDF ragt ca. 2 mm in den Rand
 
-Seit 25.09.2026.
-
-Richter-Bedarf-PDF ragt ca. 2 mm in den Rand
+Seit 25.09.2026. **Behoben 23.12.2026** (ausgeliefert mit 1.0.67): Alle Tabellen der PDF sind höchstens 174 mm breit
+(Satzbreite), geprüft in `test_leistungsrichter_bedarf_bleibt_in_den_seitenraendern`.
 
 Fundstellen:
 
@@ -155,7 +154,7 @@ Fundstellen:
 
 Seit 05.11.2026.
 
-UX-Test 2026-11, R-B26 (feste Pause): Pläne über Mitternacht, Mindestabstands-Wartezeit bleibt vor einer festen Pause stehen, feste Uhrzeit beim Bearbeiten nicht änderbar (entfernen und neu anlegen)
+UX-Test 2026-11, R-B26 (feste Pause): Pläne über Mitternacht, Mindestabstands-Wartezeit bleibt vor einer festen Pause stehen, ~~feste Uhrzeit beim Bearbeiten nicht änderbar~~ (behoben 25.12.2026)
 
 Fundstellen:
 
@@ -179,6 +178,33 @@ Bei Schrift „Sehr groß“ auf 1366 px Breite bleiben die Richter-Spalten ab d
 Mindestbreite von 300 px; die Knöpfe darin werden gequetscht. Abhilfe ohne Datenrisiko: „Groß
 anzeigen“ zeigt eine Spalte über die ganze Breite.
 
+Geändert 24.12.2026 (Marco): Mit der neuen Oberfläche rückt „Offene Starts“ bei Platzmangel als Zeile unter die Spalten. Bei „Normal“
+und „Groß“ sind auf 1366 px drei Spalten ganz zu sehen, bei „Sehr groß“ zwei, dann wird seitlich gerollt.
+
 Fundstellen:
 
 - historie/2026-11.md „21.11.2026: Wünsche 3 und 5, Großansicht im Zeitplan …“
+
+## C51: Sicherungsvermerk bei außerhalb ersetzter Termin-Datei
+
+Seit 25.12.2026 (Marco).
+
+Ersetzt jemand eine Termin-Datei im Windows-Explorer durch eine andere mit demselben Namen, kann das Programm dafür ein falsches
+„zuletzt gesichert“ anzeigen. Eine Bindung an Verein und Prüfungsdatum würde den Vermerk schon verlieren, wenn nur das Datum
+geändert wird; das käme häufiger vor.
+
+## C52: Halbe Eingaben beim Herunterfahren und beschädigte Dateien
+
+Seit 24.12.2026 (Marco).
+
+Fährt Windows herunter und lässt keine Rückfrage zu, geht eine halbe Eingabe wie „45,“ verloren (gültige Punkte werden gespeichert).
+Bei beschädigten Termin-Dateien bleiben sehr seltene Fehler im Zeitplan. Beim Schließen durch den Nutzer und beim Verlassen des Felds
+bleibt eine halbe Eingabe dagegen rot stehen und wird gemeldet.
+
+## C53: Verteilen und große Web-Termine langsamer als in 1.0.66
+
+Seit 29.12.2026 (Marco: „So lassen“).
+
+„Automatisch verteilen…“ braucht mit 5 Richtern bei 200 Teilnehmern 0,2 s (vorher 0,05 s), bei 1000 Teilnehmern 1,3 s (vorher 0,3 s),
+weil es Überschneidungen besser vermeidet. Viele Web-Seiten brauchen bei 1000 Starts und 8 Richtern 0,1 bis 0,3 s mehr, bei 60 Starts
+kaum; dafür geht keine Eingabe mehr unbemerkt verloren.

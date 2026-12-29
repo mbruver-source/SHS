@@ -194,6 +194,9 @@ jobs:
           context: .
           file: Containerfile
           push: true
+          # Label org.opencontainers.image.version, geprüft von container_verwaltung.py
+          build-args: |
+            SHS_VERSION=${{ steps.version.outputs.version }}
           tags: |
             ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
             ${{ env.IMAGE }}:latest

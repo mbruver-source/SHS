@@ -3,8 +3,14 @@ db_sicherung.py). Reine Logik-/Dateisystem-Tests ohne Qt, im selben Stil wie tes
 (unittest, tempfile.TemporaryDirectory) - decken sowohl den unverschlüsselten Weg
 (Standard-`zipfile`) als auch den AES-256-verschlüsselten Weg (`pyzipper`) ab."""
 
+import contextlib
+import dataclasses
+import datetime
 import os
 import pathlib
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -13,21 +19,33 @@ from unittest.mock import patch
 
 import pyzipper
 
+import checkliste
+import db
+import db_sicherung
+import db_web_basis
+import web_beleg
 from db import (
     NeuerTeilnehmer,
     add_teilnehmer,
+    eintragen_ergebnis,
     init_db,
     list_teilnehmer,
     set_veranstaltung,
 )
 from db_sicherung import (
+    AufhebenFehlgeschlagenError,
+    Fassung,
     PasswortFalschError,
     TeilweiseWiederhergestelltError,
     _ist_sicherer_dateiname,
     eindeutigen_dateinamen_finden,
+    fassung_im_ordner,
+    fassung_in_sicherung,
+    fassungen_vergleich,
     sicherung_erstellen,
     sicherung_inhalt,
     sicherung_wiederherstellen,
+    was_wegfaellt,
 )
 
 
@@ -129,6 +147,26 @@ class TestSicherungErstellen(unittest.TestCase):
         self.assertEqual(anzahl, 2)
         with zipfile.ZipFile(ziel) as zf:
             self.assertEqual(sorted(zf.namelist()), ["a.sqlite", "b.sqlite"])
+
+    def test_vergleichsbasis_zum_web_ist_dabei(self):
+        """Was das Programm zuletzt im Web gesehen hat, gehört zur Termin-Datei: Nach dem Einspielen passt es zu deren Werten."""
+        import db
+
+        pfad = _termin_anlegen(self.ordner, "a.sqlite")
+        conn = init_db(str(pfad))
+        db.basis_schreiben(conn, "kennung", {7: db.Basiszeile(1, {"dq": (1, None)})})
+        conn.commit()
+        erwartet = db.basis_lesen(conn)
+        conn.close()
+        ziel = str(self.ziel_ordner / "sicherung.zip")
+        sicherung_erstellen(ziel, ordner=self.ordner)
+        pfad.unlink()
+        sicherung_wiederherstellen(ziel, {"a.sqlite": "a.sqlite"}, ordner=self.ordner)
+        conn = init_db(str(pfad))
+        danach = db.basis_lesen(conn)
+        conn.close()
+        self.assertEqual(len(erwartet["kennung"]), 1)
+        self.assertEqual(danach, erwartet)
 
     def test_mit_passwort_erzeugt_verschluesseltes_zip(self):
         _termin_anlegen(self.ordner, "a.sqlite")
@@ -360,21 +398,32 @@ class TestSicherungMomentaufnahme(unittest.TestCase):
         self.assertEqual(journal.read_bytes(), journal_vorher)
 
     def test_gesperrte_datei_wird_ohne_endloses_warten_roh_gesichert(self):
-        """Verifikation O1: backup() wartete bei einer exklusiv gesperrten Quelle endlos."""
+        """Verifikation O1: backup() wartete bei einer exklusiv gesperrten Quelle endlos. Gemessen wird deshalb nicht die Dauer (auf einem
+        ausgelasteten Rechner zu lang), sondern dass es endet, solange die Sperre noch besteht."""
         import sqlite3
-        import time
+        import threading
         from contextlib import closing
         pfad = _termin_anlegen(self.ordner, "a.sqlite")
         with closing(sqlite3.connect(pfad)) as andere:
             andere.execute("BEGIN EXCLUSIVE")
             andere.execute("UPDATE veranstaltung SET verein = 'gesperrt'")
-            roh = []
-            beginn = time.monotonic()
-            sicherung_erstellen(str(self.ziel), ordner=self.ordner, roh_gesichert=roh)
-            dauer = time.monotonic() - beginn
-            andere.rollback()
+            roh, fehler = [], []
+
+            def sichern():
+                try:
+                    sicherung_erstellen(str(self.ziel), ordner=self.ordner, roh_gesichert=roh)
+                except BaseException as e:  # noqa: BLE001 - gehört in den Test, nicht in den Thread
+                    fehler.append(e)
+
+            faden = threading.Thread(target=sichern, daemon=True)
+            faden.start()
+            faden.join(180)
+            wartet_noch = faden.is_alive()
+            andere.rollback()  # auch dann, damit der Thread die Dateien loslässt
+            faden.join(180)
+        self.assertFalse(wartet_noch, "wartet, solange die Datei gesperrt ist")
+        self.assertEqual(fehler, [])
         self.assertEqual(roh, ["a.sqlite"])
-        self.assertLess(dauer, 15)
 
     def test_scheitert_das_zurueckschreiben_des_journals_bleibt_kein_halber_termin(self):
         """QS 19.10.2026: Termin-Datei und Journal werden als Einheit ersetzt."""
@@ -432,6 +481,46 @@ class TestSicherungMomentaufnahme(unittest.TestCase):
                     str(self.ziel), {"a.sqlite": "a.sqlite", "b.sqlite": "b.sqlite"}, ordner=self.zurueck)
         self.assertEqual(kontext.exception.geschrieben, ["a.sqlite"])
         self.assertEqual(sorted(p.name for p in self.zurueck.iterdir()), ["a.sqlite"])
+
+    def test_nicht_loeschbare_temp_datei_verdeckt_den_teilfehler_nicht(self):
+        """27.12.2026: Hält z. B. ein Virenscanner die Temp-Datei fest, bleibt die Meldung, was schon ersetzt ist."""
+        for name in ("a.sqlite", "b.sqlite"):
+            _termin_anlegen(self.ordner, name)
+        sicherung_erstellen(str(self.ziel), ordner=self.ordner)
+        ersetzen, loeschen = os.replace, os.remove
+
+        def b_gesperrt(quelle, ziel):
+            if pathlib.Path(ziel).name == "b.sqlite":
+                raise PermissionError(13, "gesperrt", str(ziel))
+            ersetzen(quelle, ziel)
+
+        def temp_gesperrt(pfad):
+            if str(pfad).endswith(".tmp"):
+                raise PermissionError(13, "gesperrt", str(pfad))
+            loeschen(pfad)
+
+        with patch("db_sicherung.os.replace", b_gesperrt), patch("db_sicherung.os.remove", temp_gesperrt):
+            with self.assertRaises(TeilweiseWiederhergestelltError) as kontext:
+                sicherung_wiederherstellen(
+                    str(self.ziel), {"a.sqlite": "a.sqlite", "b.sqlite": "b.sqlite"}, ordner=self.zurueck)
+        self.assertEqual(kontext.exception.geschrieben, ["a.sqlite"])
+
+    def test_einspruch_vor_dem_ersetzen_aendert_nichts(self):
+        for name in ("a.sqlite", "b.sqlite"):
+            _termin_anlegen(self.ordner, name)
+        sicherung_erstellen(str(self.ziel), ordner=self.ordner)
+        (self.zurueck / "a.sqlite").write_text("alt")
+        gesehen = []
+
+        def einspruch():
+            gesehen.append(sorted(p.suffix for p in self.zurueck.iterdir()))
+            raise RuntimeError("geändert")
+
+        with self.assertRaisesRegex(RuntimeError, "geändert"):
+            sicherung_wiederherstellen(str(self.ziel), {"a.sqlite": "a.sqlite", "b.sqlite": "b.sqlite"},
+                                       ordner=self.zurueck, vor_dem_ersetzen=einspruch)
+        self.assertEqual(gesehen, [[".sqlite", ".tmp", ".tmp"]])  # erst, wenn alles entpackt ist
+        self.assertEqual({p.name: p.read_text() for p in self.zurueck.iterdir()}, {"a.sqlite": "alt"})
 
     def test_altes_journal_am_ziel_wird_beim_wiederherstellen_entfernt(self):
         """Marco 19.10.2026: SQLite würde ein altes Journal neben dem Ziel sonst auf die
@@ -604,6 +693,128 @@ class TestSicherungInhalt(unittest.TestCase):
             zf.writestr("../../boese.sqlite", "fake-inhalt")
         with self.assertRaises(ValueError):
             sicherung_inhalt(self.zip_pfad)
+
+
+class TestVermerkInDerSicherung(unittest.TestCase):
+    """Ein wiederhergestellter Termin meldet nicht „keine Datensicherung“ (Nacharbeit zu Marco 24.12.2026, 15/24)."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        basis = pathlib.Path(self._tmpdir.name)
+        self.ordner = basis / "termine"
+        self.ordner.mkdir()
+        self.zip_pfad = str(basis / "s.zip")
+
+    def _vermerk(self, name: str):
+        """(Tag der Sicherung, Stand unverändert?) nach dem Öffnen."""
+        conn = init_db(str(self.ordner / name))
+        try:
+            veranstaltung = db.get_veranstaltung(conn)
+            return (checkliste.ausdrucke_lesen(veranstaltung).get("sicherung"),
+                    checkliste.sicherung_stand(veranstaltung) == db.termin_stand(conn))
+        finally:
+            conn.close()
+
+    def _aendern(self, name: str, sql: str) -> None:
+        with contextlib.closing(sqlite3.connect(self.ordner / name)) as conn:
+            conn.execute(sql)
+            conn.commit()
+
+    def test_ueberschreiben_und_kopie_auch_mit_passwort(self):
+        heute = datetime.date.today()
+        for passwort in (None, "geheim"):
+            with self.subTest(passwort=passwort):
+                original = _termin_anlegen(self.ordner, "a.sqlite")
+                _termin_anlegen(self.ordner, "b.sqlite")
+                vorher = original.read_bytes()
+                sicherung_erstellen(self.zip_pfad, passwort=passwort, ordner=self.ordner)
+                self.assertEqual(original.read_bytes(), vorher)  # der Termin selbst bleibt unberührt
+                self._aendern("a.sqlite", "UPDATE teilnehmer SET vorname = 'Neu'")
+                andere = (self.ordner / "b.sqlite").read_bytes()
+                sicherung_wiederherstellen(self.zip_pfad, {"a.sqlite": "kopie.sqlite"}, passwort, self.ordner)
+                sicherung_wiederherstellen(self.zip_pfad, {"a.sqlite": "a.sqlite"}, passwort, self.ordner)
+                self.assertEqual((self.ordner / "b.sqlite").read_bytes(), andere)
+                for name in ("a.sqlite", "kopie.sqlite"):
+                    self.assertEqual(self._vermerk(name), (heute, True))
+                self._aendern("a.sqlite", "UPDATE teilnehmer SET vorname = 'Neu'")
+                self.assertEqual(self._vermerk("a.sqlite"), (heute, False))
+                for datei in self.ordner.iterdir():
+                    datei.unlink()
+
+    def test_aeltere_datei_ohne_die_spalte_bleibt_wie_sie_ist(self):
+        _termin_anlegen(self.ordner, "alt.sqlite")
+        self._aendern("alt.sqlite", "ALTER TABLE veranstaltung DROP COLUMN ausdrucke")
+        sicherung_erstellen(self.zip_pfad, ordner=self.ordner)
+        sicherung_wiederherstellen(self.zip_pfad, {"alt.sqlite": "neu.sqlite"}, ordner=self.ordner)
+        self.assertEqual(self._vermerk("neu.sqlite"), (None, False))
+
+    def test_nicht_lesbare_datei_kommt_unveraendert_zurueck(self):
+        (self.ordner / "kaputt.sqlite").write_bytes(b"kein Termin")
+        sicherung_erstellen(self.zip_pfad, ordner=self.ordner)
+        sicherung_wiederherstellen(self.zip_pfad, {"kaputt.sqlite": "neu.sqlite"}, ordner=self.ordner)
+        self.assertEqual((self.ordner / "neu.sqlite").read_bytes(), b"kein Termin")
+
+    def test_vermerk_der_sicherung_mit_arbeitsgrenze(self):
+        """An der Grenze kommt der Termin ohne Vermerk, aber vollständig ins ZIP."""
+        _termin_anlegen(self.ordner, "a.sqlite")
+        roh: list[str] = []
+        with patch("db_termine._LESE_HOECHSTSCHRITTE", 0), patch("db_termine._LESE_SCHRITTWEITE", 1):
+            sicherung_erstellen(self.zip_pfad, ordner=self.ordner, roh_gesichert=roh)
+        self.assertEqual(roh, [])
+        sicherung_wiederherstellen(self.zip_pfad, {"a.sqlite": "neu.sqlite"}, ordner=self.ordner)
+        with (contextlib.closing(sqlite3.connect(self.ordner / "a.sqlite")) as alt,
+              contextlib.closing(sqlite3.connect(self.ordner / "neu.sqlite")) as neu):
+            self.assertEqual(list(neu.iterdump()), list(alt.iterdump()))
+        self.assertEqual(self._vermerk("neu.sqlite"), (None, False))
+
+    def test_grosser_termin_bleibt_weit_unter_der_arbeitsgrenze(self):
+        """Fast 1000 Starts mit Ergebnissen: höchstens ein Drittel der Grenze."""
+        import db_termine  # noqa: PLC0415
+        _termin_anlegen(self.ordner, "a.sqlite")
+        with contextlib.closing(init_db(str(self.ordner / "a.sqlite"))) as conn:
+            for nummer in range(1, 1000):
+                conn.execute("INSERT INTO teilnehmer (nachname, vorname, rufname_hund, art, stufe, disziplin, startnummer)"
+                             " VALUES (?, 'V', 'H', 'ED', 1, 'Trümmerfeld', ?)", (f"M{nummer}", nummer))
+            conn.execute("INSERT INTO ergebnisse (teilnehmer_id, suche_truemmerfeld, anzeige_truemmerfeld) "
+                         "SELECT id, 50, 30 FROM teilnehmer WHERE id NOT IN (SELECT teilnehmer_id FROM ergebnisse)")
+            conn.commit()
+        with patch("db_termine._LESE_HOECHSTSCHRITTE", db_termine._LESE_HOECHSTSCHRITTE // 3):
+            sicherung_erstellen(self.zip_pfad, ordner=self.ordner)
+        sicherung_wiederherstellen(self.zip_pfad, {"a.sqlite": "neu.sqlite"}, ordner=self.ordner)
+        self.assertEqual(self._vermerk("neu.sqlite"), (datetime.date.today(), True))
+
+    def test_datei_mit_fremdem_trigger_bleibt_ohne_vermerk(self):
+        _termin_anlegen(self.ordner, "a.sqlite")
+        self._aendern("a.sqlite", "CREATE TRIGGER t AFTER UPDATE ON veranstaltung BEGIN DELETE FROM teilnehmer; END")
+        sicherung_erstellen(self.zip_pfad, ordner=self.ordner)
+        sicherung_wiederherstellen(self.zip_pfad, {"a.sqlite": "neu.sqlite"}, ordner=self.ordner)
+        with contextlib.closing(sqlite3.connect(self.ordner / "neu.sqlite")) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM teilnehmer").fetchone()[0], 1)
+        self.assertEqual(self._vermerk("neu.sqlite"), (None, False))
+
+    def test_einzelne_teile_zurueckholen_ist_eine_aenderung(self):
+        """Gelöschte Teilnehmer oder Ergebnisse aus einer Kopie: Der Stand weicht von der Sicherung ab, es sei
+        denn, er ist danach wieder genau der gesicherte."""
+        _termin_anlegen(self.ordner, "a.sqlite")
+        with contextlib.closing(init_db(str(self.ordner / "a.sqlite"))) as conn:
+            tid = list_teilnehmer(conn)[0]["id"]
+            db.eintragen_ergebnis(conn, tid, "Flächensuche", 50, 30)
+            kopie = db.teilnehmer_sichern(conn, tid)
+            quelle = init_db(":memory:")
+            self.addCleanup(quelle.close)
+            conn.backup(quelle)
+            mit_ergebnis = db.termin_stand(conn)
+            db.eintragen_ergebnis(conn, tid, "Flächensuche", 40, 20)
+            anderes_ergebnis = db.termin_stand(conn)
+            db.ergebnis_werte_wiederherstellen(conn, quelle, [(tid, w) for w in db.ERGEBNIS_WERTE])
+            self.assertNotEqual(db.termin_stand(conn), anderes_ergebnis)
+            self.assertEqual(db.termin_stand(conn), mit_ergebnis)
+            db.delete_teilnehmer(conn, tid)
+            geloescht = db.termin_stand(conn)
+            self.assertTrue(db.teilnehmer_wiederherstellen(conn, kopie))
+            self.assertNotEqual(db.termin_stand(conn), geloescht)
+            self.assertEqual(db.termin_stand(conn), mit_ergebnis)
 
 
 class TestSicherungWiederherstellen(unittest.TestCase):
@@ -1126,8 +1337,8 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
         alt.execute("CREATE TABLE ergebnisse (teilnehmer_id INTEGER PRIMARY KEY, suche_truemmerfeld INTEGER, "
                     "anzeige_truemmerfeld INTEGER, disqualifiziert INTEGER, abbruch INTEGER)")
         alt.execute("INSERT INTO ergebnisse VALUES (?, 40, 20, 1, 1)", (tid,))
-        alt.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund)")
-        alt.execute("INSERT INTO teilnehmer VALUES (?, 'Albers', 'Anna', 'Aika')", (tid,))
+        alt.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund, art, stufe, disziplin)")
+        alt.execute("INSERT INTO teilnehmer VALUES (?, 'Albers', 'Anna', 'Aika', 'ED', 1, 'Trümmerfeld')", (tid,))
         unterschiede = ergebnis_unterschiede(alt, conn)
         werte = {w["schluessel"] for w in unterschiede[0]["werte"]}
         self.assertEqual(werte, {"Trümmerfeld", "disqualifiziert"})  # Abbruch (ohne Grund-Spalte) und Stechen fehlen
@@ -1153,8 +1364,8 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
         alt.execute("CREATE TABLE ergebnisse (teilnehmer_id INTEGER PRIMARY KEY, suche_truemmerfeld INTEGER, "
                     "anzeige_truemmerfeld INTEGER, disqualifiziert INTEGER, abbruch INTEGER, abbruch_grund TEXT)")
         alt.execute("INSERT INTO ergebnisse VALUES (?, NULL, NULL, 0, 1, 'krankheit')", (tid,))
-        alt.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund)")
-        alt.execute("INSERT INTO teilnehmer VALUES (?, 'Muster', 'Ina', 'Rex')", (tid,))
+        alt.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund, art, stufe, disziplin)")
+        alt.execute("INSERT INTO teilnehmer VALUES (?, 'Muster', 'Ina', 'Rex', 'ED', 1, 'Trümmerfeld')", (tid,))
         werte = {w["schluessel"] for w in ergebnis_unterschiede(alt, conn)[0]["werte"]}
         self.assertEqual(werte, {"abbruch"})  # dq_grund fehlt in der Kopie und wird übersprungen
         self.assertEqual(ergebnis_werte_wiederherstellen(conn, alt, [(tid, "abbruch")]), 1)
@@ -1177,9 +1388,9 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
             ("Albers", "Berta", "Aika", False),
             ("Albers", "Anna", "Bruno", False),
         )
-        for nachname, vorname, hund, erwartet in faelle:
+        for nr, (nachname, vorname, hund, erwartet) in enumerate(faelle):
             with self.subTest(nachname=nachname, vorname=vorname, hund=hund):
-                conn, _pfad = self._termin(f"Aktuell-{nachname.strip()}-{vorname}-{hund}")
+                conn, _pfad = self._termin(f"Aktuell-{nr}")
                 tid = add_teilnehmer(conn, NeuerTeilnehmer(
                     nachname="Albers", vorname="Anna", rufname_hund="Aika", art="ED", stufe=1,
                     disziplin="Trümmerfeld"))
@@ -1187,8 +1398,8 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
                 kopie = sqlite3.connect(":memory:")
                 self.addCleanup(kopie.close)
                 kopie.row_factory = sqlite3.Row
-                kopie.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund)")
-                kopie.execute("INSERT INTO teilnehmer VALUES (?, ?, ?, ?)", (tid, nachname, vorname, hund))
+                kopie.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund, art, stufe, disziplin)")
+                kopie.execute("INSERT INTO teilnehmer VALUES (?, ?, ?, ?, 'ED', 1, 'Trümmerfeld')", (tid, nachname, vorname, hund))
                 kopie.execute("CREATE TABLE ergebnisse (teilnehmer_id INTEGER PRIMARY KEY, "
                               "suche_truemmerfeld INTEGER, anzeige_truemmerfeld INTEGER)")
                 kopie.execute("INSERT INTO ergebnisse VALUES (?, 40, 20)", (tid,))
@@ -1227,8 +1438,8 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
         kopie = sqlite3.connect(":memory:")
         self.addCleanup(kopie.close)
         kopie.row_factory = sqlite3.Row
-        kopie.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund)")
-        kopie.execute("INSERT INTO teilnehmer VALUES (?, 'Albers', 'Anna', 'Aika')", (tid,))
+        kopie.execute("CREATE TABLE teilnehmer (id INTEGER PRIMARY KEY, nachname, vorname, rufname_hund, art, stufe, disziplin)")
+        kopie.execute("INSERT INTO teilnehmer VALUES (?, 'Albers', 'Anna', 'Aika', 'ED', 1, 'Trümmerfeld')", (tid,))
         kopie.execute("CREATE TABLE ergebnisse (teilnehmer_id INTEGER PRIMARY KEY, "
                       "suche_truemmerfeld, anzeige_truemmerfeld)")
         kopie.execute("INSERT INTO ergebnisse VALUES (?, 30.5, 20)", (tid,))
@@ -1291,7 +1502,8 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
         self.assertIsNone(kopie_abweichung(termin("Gleich", "eigener  verein", "2026-11-20"), eigen))
         self.assertIsNone(kopie_abweichung(termin("Leer1", "x", "2026-11-20"), termin("Leer2", "x", "2026-11-20")))
         andere_datum = kopie_abweichung(termin("Datum", "Eigener Verein", "2026-12-24"), eigen)
-        self.assertIn("2026-12-24", andere_datum)
+        self.assertIn("24.12.2026", andere_datum)
+        self.assertNotIn("2026-12-24", andere_datum)
         andere_verein = kopie_abweichung(termin("Verein", "Fremdverein", "2026-11-20"), eigen)
         self.assertIn("Fremdverein", andere_verein)
         nullbreit = chr(0x200B)
@@ -1306,6 +1518,907 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
         self.assertNotIn(nullbreit, lang)
         self.assertLess(len(lang), 250)
         self.assertIn("…", lang)
+
+
+class TestVorDemUeberschreibenAufheben(unittest.TestCase):
+    """UX-Test 12/2026, N-2: Der vorhandene Termin wird vor dem Überschreiben immer als Kopie aufgehoben."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.basis = pathlib.Path(tmp.name)
+        self.ordner = self.basis / "Termine"
+        self.ordner.mkdir()
+        self.auto = self.basis / "Auto-Sicherung"
+        self.zip = str(self.basis / "s.zip")
+        self.a = _termin_anlegen(self.ordner, "A.sqlite", "Alt")
+        self.b = _termin_anlegen(self.ordner, "B.sqlite", "Alt")
+        sicherung_erstellen(self.zip, ordner=self.ordner)
+        for pfad in (self.a, self.b):
+            with contextlib.closing(init_db(str(pfad))) as conn:
+                set_veranstaltung(conn, verein="Bestand", datum="2026-09-19")
+
+    def _zurueck(self, *namen, **mehr):
+        aufgehoben = {}
+        try:
+            sicherung_wiederherstellen(self.zip, {n: n for n in namen}, ordner=self.ordner, aufgehoben=aufgehoben, **mehr)
+        finally:
+            self.aufgehoben = {name: pathlib.Path(pfad) for name, pfad in aufgehoben.items()}
+
+    @staticmethod
+    def _verein(pfad):
+        with contextlib.closing(sqlite3.connect(pfad)) as conn:
+            return conn.execute("SELECT verein FROM veranstaltung").fetchone()[0]
+
+    def _kopien(self):
+        return sorted(p.name for p in self.auto.iterdir()) if self.auto.exists() else []
+
+    def test_jeder_ueberschriebene_termin_hat_eine_kopie(self):
+        self._zurueck("A.sqlite", "B.sqlite")
+        self.assertEqual(set(self.aufgehoben), {"A.sqlite", "B.sqlite"})
+        for name, kopie in self.aufgehoben.items():
+            self.assertRegex(kopie.name, rf"^{name[0]}_\d{{4}}-\d\d-\d\d_\d{{6}}_vor-Ueberschreiben\.sqlite$")
+            self.assertEqual((kopie.parent, self._verein(kopie), self._verein(self.ordner / name)), (self.auto, "Bestand", "Alt"))
+
+    def test_neuer_termin_braucht_keine_kopie(self):
+        sicherung_wiederherstellen(self.zip, {"A.sqlite": "A (2).sqlite"}, ordner=self.ordner)
+        self.assertEqual(self._kopien(), [])
+
+    def test_aenderungen_im_wal_sind_in_der_kopie(self):
+        """Die Hauptdatei kennt sie noch nicht; danach darf die alte -wal nicht auf die neue Datei zurückspielen."""
+        skript = ("import os, sqlite3, sys; c = sqlite3.connect(sys.argv[1], isolation_level=None); "
+                  "c.execute('PRAGMA journal_mode=WAL'); c.execute('PRAGMA wal_autocheckpoint=0'); "
+                  "c.execute(\"UPDATE veranstaltung SET verein = 'nur im WAL'\"); os._exit(0)")
+        subprocess.run([sys.executable, "-c", skript, str(self.a)], check=True)
+        self.assertGreater(os.path.getsize(f"{self.a}-wal"), 0)
+        self.assertNotIn(b"nur im WAL", self.a.read_bytes())
+        self._zurueck("A.sqlite")
+        self.assertEqual(self._verein(self.aufgehoben["A.sqlite"]), "nur im WAL")
+        self.assertEqual(self._verein(self.a), "Alt")
+        self.assertEqual(sorted(p.name for p in self.ordner.iterdir()), ["A.sqlite", "B.sqlite"])
+
+    def test_liegengebliebenes_journal_wird_in_der_kopie_zurueckgespielt(self):
+        TestSicherungMomentaufnahme._halb_geschrieben(self, self.a)
+        self._zurueck("A.sqlite")
+        self.assertEqual(self._verein(self.aufgehoben["A.sqlite"]), "Bestand")
+        self.assertEqual(self._verein(self.a), "Alt")
+
+    def test_beschaedigter_termin_wird_roh_aufgehoben(self):
+        self.a.write_bytes(b"kaputt")
+        self._zurueck("A.sqlite")
+        self.assertEqual(self.aufgehoben["A.sqlite"].read_bytes(), b"kaputt")
+        self.assertEqual(self._verein(self.a), "Alt")
+
+    def _nichts_geaendert(self):
+        self.assertEqual([self._verein(p) for p in (self.a, self.b)], ["Bestand"] * 2)
+        self.assertEqual(sorted(p.name for p in self.ordner.iterdir()), ["A.sqlite", "B.sqlite"])
+        self.assertEqual((self._kopien(), self.aufgehoben), ([], {}))
+
+    def test_gesperrter_termin_wird_nicht_ueberschrieben(self):
+        echt = db_sicherung.oeffne_termin_lesend
+
+        def ungeduldig(pfad):
+            conn = echt(pfad)
+            conn.execute("PRAGMA busy_timeout = 0")
+            return conn
+
+        with contextlib.closing(sqlite3.connect(self.b, isolation_level=None)) as sperre:
+            sperre.execute("BEGIN EXCLUSIVE")
+            with patch("db_sicherung.oeffne_termin_lesend", ungeduldig), self.assertRaises(AufhebenFehlgeschlagenError) as k:
+                self._zurueck("A.sqlite", "B.sqlite")
+            sperre.execute("ROLLBACK")
+        self.assertEqual(k.exception.ziel, "B.sqlite")
+        self._nichts_geaendert()
+
+    def test_schreibfehler_verhindert_das_ueberschreiben(self):
+        """Volle Platte: weder das SQLite-Backup noch die Kopie Byte für Byte gelingt; halbe Kopien bleiben nicht liegen."""
+        def voll(_quelle, ziel):
+            ziel.write(b"halb")
+            raise OSError(28, "No space left on device")
+
+        self.b.write_bytes(self.b.read_bytes()[:100] + b"\xff" * 5000)  # nicht lesbar, deshalb Byte für Byte
+        vorher = self.b.read_bytes()
+        with patch("db_sicherung.shutil.copyfileobj", voll), self.assertRaises(AufhebenFehlgeschlagenError) as k:
+            self._zurueck("A.sqlite", "B.sqlite")
+        self.assertIsInstance(k.exception.ursache, OSError)
+        self.assertEqual((self._verein(self.a), self.b.read_bytes(), self._kopien()), ("Bestand", vorher, []))
+
+    def test_ordner_nicht_anlegbar(self):
+        self.auto.write_text("eine Datei statt eines Ordners")
+        with self.assertRaises(AufhebenFehlgeschlagenError):
+            self._zurueck("A.sqlite")
+        self.assertEqual(self._verein(self.a), "Bestand")
+
+    def test_einspruch_kommt_nach_dem_aufheben(self):
+        """Eine Änderung während des Kopierens fällt so noch auf; die Kopie wird dann nicht gebraucht."""
+        gesehen = []
+
+        def einspruch():
+            gesehen.extend(self._kopien())
+            raise RuntimeError("geändert")
+
+        with self.assertRaises(RuntimeError):
+            self._zurueck("A.sqlite", vor_dem_ersetzen=einspruch)
+        self.assertEqual(len(gesehen), 1)
+        self._nichts_geaendert()
+
+    def test_teilfehler_behaelt_nur_die_kopie_des_ersetzten(self):
+        echt = os.replace
+
+        def b_gesperrt(quelle, ziel):
+            if pathlib.Path(ziel).name == "B.sqlite" and str(quelle).endswith(".tmp"):
+                raise PermissionError(13, "gesperrt", str(ziel))
+            echt(quelle, ziel)
+
+        with patch("db_sicherung.os.replace", b_gesperrt), self.assertRaises(TeilweiseWiederhergestelltError):
+            self._zurueck("A.sqlite", "B.sqlite")
+        self.assertEqual([self._verein(p) for p in (self.a, self.b)], ["Alt", "Bestand"])
+        self.assertEqual((list(self.aufgehoben), len(self._kopien())), (["A.sqlite"], 1))
+
+    def test_normale_kopien_verdraengen_sie_nicht(self):
+        self._zurueck("A.sqlite")
+        kopie = self.aufgehoben["A.sqlite"]
+        with contextlib.closing(init_db(str(self.a))) as conn:
+            for tag in range(1, 16):
+                for loeschen in (False, True):
+                    self.assertIsNotNone(db_sicherung.auto_sicherung_erstellen(
+                        conn, str(self.a), ordner=self.auto, vor_loeschen=loeschen,
+                        jetzt=datetime.datetime(2030, 1, tag, 12)))
+        self.assertEqual((self._verein(kopie), len(self._kopien())), ("Bestand", 16))
+
+    def test_uhr_ging_vor_neue_kopie_bleibt(self):
+        """Kopien mit Datum aus der Zukunft: Die gerade angelegte ist dem Namen nach die älteste."""
+        self.auto.mkdir()
+        for tag in range(1, 7):
+            alt = self.auto / f"A_2099-01-{tag:02}_120000_vor-Ueberschreiben.sqlite"
+            alt.write_bytes(b"x%d" % tag)
+            os.utime(alt, (datetime.datetime(2099, 1, tag, 12).timestamp(),) * 2)
+        self._zurueck("A.sqlite")
+        self.assertEqual(self._verein(self.aufgehoben["A.sqlite"]), "Bestand")
+        self.assertEqual(len(self._kopien()), 5)
+
+    def test_kopie_bleibt_wenn_auch_das_zuruecklegen_scheitert(self):
+        """Doppelfehler: Einsetzen und Zurücklegen gehen nicht. Dann ist die Kopie der einzige brauchbare Stand."""
+        TestSicherungMomentaufnahme._halb_geschrieben(self, self.a)
+        echt = os.replace
+
+        def scheitert(quelle, ziel):
+            if str(quelle).endswith((".tmp", ".alt")):
+                raise PermissionError(13, "gesperrt", str(ziel))
+            echt(quelle, ziel)
+
+        with patch("db_sicherung.os.replace", scheitert), self.assertRaises(PermissionError):
+            self._zurueck("A.sqlite")
+        self.assertEqual(self._verein(self.aufgehoben["A.sqlite"]), "Bestand")
+
+    def test_behaelt_die_letzten_fuenf_und_jede_weiterbearbeitete(self):
+        self.auto.mkdir()
+        for tag in range(1, 8):
+            alt = self.auto / f"A_2026-01-{tag:02}_120000_vor-Ueberschreiben.sqlite"
+            alt.write_bytes(b"x%d" % tag)
+            zeit = datetime.datetime(2026, 1, tag, 12).timestamp() + (86400 if tag == 1 else 0)
+            os.utime(alt, (zeit, zeit))
+        fremd = self.auto / "A_Finale_2026-01-01_120000_vor-Ueberschreiben.sqlite"
+        fremd.write_bytes(b"x")
+        self._zurueck("A.sqlite")
+        tage = [n[10:12] for n in self._kopien() if n.startswith("A_2026-01-")]
+        self.assertEqual(tage, ["01", "04", "05", "06", "07"])
+        self.assertTrue(fremd.exists() and self.aufgehoben["A.sqlite"].exists())
+
+    def _aendern(self, sql, *werte):
+        with contextlib.closing(sqlite3.connect(self.a)) as conn:
+            conn.execute(sql, werte)
+            conn.commit()
+
+    def test_wiederholen_verdraengt_den_eigenen_stand_nicht(self):
+        """S3: Ab dem zweiten Mal ist der überschriebene Stand der aus der Sicherung; alle gleichen belegen einen Platz."""
+        self._zurueck("A.sqlite")
+        eigener = self.aufgehoben["A.sqlite"]
+        for _mal in range(8):
+            self._zurueck("A.sqlite")
+            self.assertTrue(self.aufgehoben["A.sqlite"].exists())
+        self.assertEqual((self._verein(eigener), len(self._kopien())), ("Bestand", 2))
+
+    def test_hin_und_her_verdraengt_nichts(self):
+        """S3: A, B, A, B: Auch nicht unmittelbar aufeinander folgende gleiche Stände zählen einmal."""
+        self._zurueck("A.sqlite")
+        self.aufgehoben["A.sqlite"].unlink()
+        for nr in range(8):
+            self._aendern("UPDATE veranstaltung SET verein = ?", f"Stand {nr % 3}")
+            self._zurueck("A.sqlite")
+        self.assertEqual(sorted(self._verein(self.auto / k) for k in self._kopien()), ["Stand 0", "Stand 1", "Stand 2"])
+
+    def test_jeder_unterschied_zaehlt_als_anderer_stand(self):
+        """S3: auch einer nur in den Haken der Checkliste oder im Bericht über das Geholte."""
+        for sql in ("SELECT 1", "UPDATE veranstaltung SET checkliste = 'x'", "CREATE TABLE web_bericht (id, teilnehmer_id, zeilen)",
+                    "INSERT INTO web_bericht VALUES (1, 1, 'x')"):
+            sicherung_wiederherstellen(self.zip, {"A.sqlite": "A.sqlite"}, ordner=self.ordner)
+            self._aendern(sql)
+            sicherung_erstellen(self.zip, ordner=self.ordner)
+        self._zurueck("A.sqlite")
+        self.assertEqual(len({db_sicherung._inhalt_abdruck(self.auto / k) for k in self._kopien()}), 5)
+        self.assertEqual(len(self._kopien()), 5)
+
+    def test_abdruck_im_zweifel_ohne_ergebnis(self):
+        vorher = self.a.read_bytes(), os.stat(self.a).st_mtime_ns
+        self.assertEqual(db_sicherung._inhalt_abdruck(self.a), db_sicherung._inhalt_abdruck(self.b))
+        self.assertEqual((self.a.read_bytes(), os.stat(self.a).st_mtime_ns), vorher)
+        (self.ordner / "A.sqlite-journal").write_bytes(b"offen")
+        self.assertIsNone(db_sicherung._inhalt_abdruck(self.a))
+        self.assertIsNone(db_sicherung._inhalt_abdruck(self.ordner / "fehlt.sqlite"))
+
+    def test_falsch_gehende_uhr(self):
+        """S4: Die Uhr springt nach dem dritten Mal um Jahre zurück und später wieder vor. Es bleiben die zuletzt wirklich angelegten."""
+        jahre = [2027, 2027, 2027, 2020, 2020, 2020, 2027]
+
+        class Uhr(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.datetime(jahr, 3, 6, 12, nr)
+
+        for nr, jahr in enumerate(jahre):
+            self._aendern("UPDATE veranstaltung SET verein = ?", f"Stand {nr}")
+            with patch("db_sicherung.datetime.datetime", Uhr):
+                self._zurueck("A.sqlite")
+        self.assertEqual(sorted(self._verein(self.auto / k) for k in self._kopien()), [f"Stand {n}" for n in range(2, 7)])
+
+    def test_nicht_ersetzbar_heisst_es_wurde_nichts_ersetzt(self):
+        """S7: Die Ausnahme sagt das nur, wenn nachweislich alles beim Alten ist."""
+        def gesperrt(quelle, ziel):
+            raise PermissionError(13, "gesperrt", str(ziel))
+
+        with patch("db_sicherung.os.replace", gesperrt), self.assertRaises(db_sicherung.NichtsErsetztError) as k:
+            self._zurueck("A.sqlite", "B.sqlite")
+        self.assertEqual(k.exception.ziel, "A.sqlite")
+        self._nichts_geaendert()
+
+        def zerstoert(quelle, ziel):
+            os.remove(self.b)
+            raise PermissionError(13, "gesperrt", str(ziel))
+
+        with patch("db_sicherung.os.replace", zerstoert), self.assertRaises(PermissionError) as k:
+            self._zurueck("A.sqlite", "B.sqlite")
+        self.assertNotIsInstance(k.exception, db_sicherung.NichtsErsetztError)
+
+    def test_reine_vermerke_machen_keinen_anderen_stand(self):
+        """T4: Sicherungstag, Web-Stand und „geholt“ zählen nicht mit; alles, was jemand eingetragen hat, und Unbekanntes schon."""
+        abdruck = db_sicherung._inhalt_abdruck
+        vorher = abdruck(self.a)
+        gesichert = checkliste.ausdrucke_als_text({"sicherung": datetime.date(2027, 3, 1)}, "summe")
+        self._aendern("UPDATE veranstaltung SET ausdrucke = ?", gesichert)
+        self.assertEqual(abdruck(self.a), vorher)
+        for tabelle in db_sicherung._WEB_VERMERKE:
+            self._aendern(f"CREATE TABLE {tabelle.decode()} (termin TEXT)")
+            self._aendern(f"INSERT INTO {tabelle.decode()} VALUES ('t')")
+        self.assertEqual(abdruck(self.a), vorher)
+        gesehen = {vorher}
+        for sql in ("UPDATE veranstaltung SET checkliste = 'x'",
+                    "UPDATE veranstaltung SET ausdrucke = '{\"startliste\": \"2027-03-01\"}'",
+                    "UPDATE veranstaltung SET ausdrucke = 'unlesbar'",
+                    "UPDATE veranstaltung SET lr_abrechnung = 'x'", "UPDATE veranstaltung SET ort = 'x'",
+                    "UPDATE teilnehmer SET bezahlt = 1", "UPDATE ergebnisse SET disqualifiziert = 1",
+                    "INSERT INTO zeitplan_richter (name, reihenfolge) VALUES ('Bernd', 1)",
+                    "CREATE TABLE web_bericht (id, teilnehmer_id, zeilen)", "INSERT INTO web_bericht VALUES (1, 1, 'x')",
+                    "CREATE TABLE neu (x)", "INSERT INTO neu VALUES (1)"):
+            with self.subTest(sql):
+                self._aendern(sql)
+                self.assertNotIn(abdruck(self.a), gesehen)
+                gesehen.add(abdruck(self.a))
+
+    def test_jede_web_tabelle_ist_eingeordnet(self):
+        """Kommt eine dazu, ist zu entscheiden, ob sie ein reiner Vermerk ist. Bis dahin zählt sie als Unterschied."""
+        alle = {web_beleg.TABELLE, web_beleg.TABELLE_STARTER, *db_web_basis._BASIS_TABELLEN}
+        self.assertEqual(alle - {t.decode() for t in db_sicherung._WEB_VERMERKE}, {"web_bericht", "web_bericht_letzter"})
+
+    def test_vermerke_dazwischen_verdraengen_den_eigenen_stand_nicht(self):
+        self._zurueck("A.sqlite")
+        eigener = self.aufgehoben["A.sqlite"]
+        for tag in range(1, 9):
+            self._aendern("UPDATE veranstaltung SET ausdrucke = ?",
+                          checkliste.ausdrucke_als_text({"sicherung": datetime.date(2027, 3, tag)}, f"summe {tag}"))
+            self._zurueck("A.sqlite")
+        self.assertEqual((self._verein(eigener), len(self._kopien())), ("Bestand", 2))
+
+
+class TestUnterbrochenesErsetzen(unittest.TestCase):
+    """Nacharbeit 15: Nach einem Absturz mitten im Ersetzen wird nur hingewiesen, geschrieben erst nach einem Klick."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.basis = pathlib.Path(tmp.name)
+        self.ordner = self.basis / "Termine"
+        self.ordner.mkdir()
+        self.auto = self.basis / "Auto-Sicherung"
+        self.a = _termin_anlegen(self.ordner, "A.sqlite", "Alt")
+        self.zip = str(self.basis / "s.zip")
+        sicherung_erstellen(self.zip, ordner=self.ordner)
+        self._verein_setzen(self.a, "Bestand")
+
+    def _verein_setzen(self, pfad, verein):
+        with contextlib.closing(sqlite3.connect(pfad)) as conn:
+            conn.execute("UPDATE veranstaltung SET verein = ?", (verein,))
+            conn.commit()
+
+    _verein = staticmethod(TestVorDemUeberschreibenAufheben._verein)
+
+    def _alles(self, ordner=None):
+        return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in (ordner or self.ordner).iterdir()}
+
+    def _hinweise(self, *unlesbar):
+        vorher = self._alles()
+        gefunden = db_sicherung.unterbrochene_ersetzungen(self.ordner, unlesbar)
+        self.assertEqual(self._alles(), vorher, "Suchen darf nichts ändern")
+        return [(u.name, self._verein(u.kopie)) for u in gefunden]
+
+    def _abgebrochen(self, name="A.sqlite", kopie=True):
+        """Wie nach einem Absturz zwischen dem Beiseitelegen und dem Einsetzen."""
+        if kopie:
+            db_sicherung._vor_ueberschreiben_aufheben(self.ordner / name, self.auto)
+        os.rename(self.ordner / name, self.ordner / f".{name}.x1.alt")
+        (self.ordner / f".{name}.x3.tmp").write_bytes(b"neu")
+
+    def test_fehlender_termin_mit_kopie(self):
+        self.assertEqual(self._hinweise(), [])
+        self._abgebrochen()
+        self.assertEqual(self._hinweise(), [("A.sqlite", "Bestand")])
+        self.assertEqual(db_sicherung.unterbrochene_ersetzungen(self.basis / "gibt es nicht"), [])
+
+    def test_mehrere_termine(self):
+        for name in ("B.sqlite", "C.sqlite"):
+            _termin_anlegen(self.ordner, name, f"Verein {name[0]}")
+            self._abgebrochen(name)
+        self.assertEqual(self._hinweise(), [("B.sqlite", "Verein B"), ("C.sqlite", "Verein C")])
+
+    def test_kein_hinweis_ohne_grund(self):
+        with self.subTest("keine Kopie"):
+            self._abgebrochen(kopie=False)
+            self.assertEqual(self._hinweise(), [])
+        with self.subTest("Termin da und lesbar"):
+            os.rename(self.ordner / ".A.sqlite.x1.alt", self.a)
+            db_sicherung._vor_ueberschreiben_aufheben(self.a, self.auto)
+            (self.ordner / ".A.sqlite.x1.alt").write_bytes(b"alt")
+            self.assertEqual(self._hinweise(), [])
+        with self.subTest("leerer Rest: noch nichts beiseitegelegt"):
+            self.a.unlink()
+            (self.ordner / ".A.sqlite.x1.alt").write_bytes(b"")
+            self.assertEqual(self._hinweise(), [])
+        with self.subTest("kein Rest: mit Absicht weg"):
+            (self.ordner / ".A.sqlite.x1.alt").unlink()
+            self.assertEqual(self._hinweise(), [])
+
+    def test_unlesbarer_termin_braucht_eine_lesbare_kopie(self):
+        self._abgebrochen()
+        self.a.write_bytes(b"kaputt")
+        self.assertEqual(self._hinweise(), [])
+        self.assertEqual(self._hinweise("A.sqlite"), [("A.sqlite", "Bestand")])
+        kopie, = self.auto.iterdir()
+        kopie.write_bytes(b"auch kaputt")
+        self.assertEqual(db_sicherung.unterbrochene_ersetzungen(self.ordner, ["A.sqlite"]), [])
+
+    def test_juengste_kopie_auch_wenn_weiterbearbeitet(self):
+        for verein in ("eins", "zwei"):
+            self._verein_setzen(self.a, verein)
+            juengste = db_sicherung._vor_ueberschreiben_aufheben(self.a, self.auto)
+        self._abgebrochen(kopie=False)
+        self.assertEqual(self._hinweise(), [("A.sqlite", "zwei")])
+        self._verein_setzen(juengste, "weitergearbeitet")
+        os.utime(juengste, (4e9, 4e9))
+        self.assertEqual(self._hinweise(), [("A.sqlite", "weitergearbeitet")])
+
+    def test_eine_aeltere_weiterbearbeitete_kopie_zaehlt_nicht(self):
+        aeltere = db_sicherung._vor_ueberschreiben_aufheben(self.a, self.auto)
+        self._verein_setzen(aeltere, "alt, weitergearbeitet")
+        os.utime(aeltere, (4e9, 4e9))
+        self._verein_setzen(self.a, "zuletzt")
+        self._abgebrochen()
+        self.assertEqual(self._hinweise(), [("A.sqlite", "zuletzt")])
+
+    def test_waehrend_ein_anderes_fenster_ersetzt(self):
+        """Dessen Zwischenstand ist kein Abbruch, und seine Dateien bleiben liegen. Ein echter zweiter Prozess, der dann abstürzt."""
+        self._abgebrochen()
+        skript = ("import pathlib, sys, db_sicherung\n"
+                  "with db_sicherung._wiederherstellen_sperre(pathlib.Path(sys.argv[1])):\n"
+                  "    print('da', flush=True); sys.stdin.read()")
+        with subprocess.Popen([sys.executable, "-c", skript, str(self.ordner)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              cwd=os.path.dirname(os.path.abspath(db_sicherung.__file__))) as anderes:
+            try:
+                self.assertEqual(anderes.stdout.readline().strip(), b"da")
+                self.assertEqual(self._hinweise(), [])
+                vorher = self._alles()
+                self.assertFalse(db_sicherung.reste_entfernen(self.a))
+                self.assertEqual(self._alles(), vorher)
+            finally:
+                anderes.kill()
+        self.assertEqual(self._hinweise(), [("A.sqlite", "Bestand")])
+        self.assertTrue(db_sicherung.reste_entfernen(self.a))
+        self.assertEqual(self._alles(), {})
+
+    def test_wiederherstellen_haelt_die_sperre_und_gibt_sie_frei(self):
+        def frei():
+            with db_sicherung._wiederherstellen_sperre(self.ordner, allein=True) as allein:
+                return allein
+
+        gesehen = []
+        for fehler in (None, RuntimeError("Einspruch")):
+            def einspruch():
+                gesehen.append(frei())
+                with db_sicherung._wiederherstellen_sperre(self.ordner) as zweites:  # zwei Fenster dürfen zugleich
+                    gesehen.append(zweites)
+                gesehen.append(frei())  # das zweite nimmt dem ersten die Sperre nicht weg
+                if fehler:
+                    raise fehler
+
+            with contextlib.suppress(RuntimeError):
+                sicherung_wiederherstellen(self.zip, {"A.sqlite": "A.sqlite"}, ordner=self.ordner, vor_dem_ersetzen=einspruch)
+            self.assertTrue(frei())
+        self.assertEqual(gesehen, [False, True, False] * 2)
+
+    def test_ohne_sperre_geht_das_wiederherstellen_trotzdem(self):
+        with patch("db_sicherung.tempfile.gettempdir", lambda: str(self.basis / "gibt es nicht")):
+            sicherung_wiederherstellen(self.zip, {"A.sqlite": "A.sqlite"}, ordner=self.ordner)
+            self.assertFalse(db_sicherung.reste_entfernen(self.a))
+        self.assertEqual(self._verein(self.a), "Alt")
+
+    def test_kopie_als_termin_ueberschreibt_nie(self):
+        self._abgebrochen()
+        eintrag, = db_sicherung.unterbrochene_ersetzungen(self.ordner)
+        kopie_vorher = self._alles(self.auto)
+        self.assertEqual(db_sicherung.kopie_als_termin(self.ordner, eintrag), "A.sqlite")
+        self.assertEqual((self._verein(self.a), self._alles(self.auto)), ("Bestand", kopie_vorher))
+        self.assertEqual(self._hinweise(), [])
+        self._verein_setzen(self.a, "Neu")
+        self.assertEqual(db_sicherung.kopie_als_termin(self.ordner, eintrag), "A (2).sqlite")
+        self.assertEqual((self._verein(self.a), self._verein(self.ordner / "A (2).sqlite")), ("Neu", "Bestand"))
+
+    def test_kopie_als_termin_nicht_neben_ein_fremdes_journal(self):
+        self._abgebrochen()
+        (self.ordner / "A.sqlite-journal").write_bytes(b"fremd")
+        (self.ordner / "A (2).sqlite-wal").write_bytes(b"fremd")
+        eintrag, = db_sicherung.unterbrochene_ersetzungen(self.ordner)
+        self.assertEqual(db_sicherung.kopie_als_termin(self.ordner, eintrag), "A (3).sqlite")
+
+    def test_kopie_als_termin_nach_fehler_oder_wettlauf(self):
+        self._abgebrochen()
+        eintrag, = db_sicherung.unterbrochene_ersetzungen(self.ordner)
+        vorher = self._alles()
+        with patch("db_sicherung.oeffne_termin_lesend", side_effect=OSError(28, "voll")), self.assertRaises(OSError):
+            db_sicherung.kopie_als_termin(self.ordner, eintrag)
+        self.assertEqual(self._alles(), vorher)
+        self.a.write_bytes(b"eben entstanden")  # nach der Wahl des Namens
+        with patch("db_sicherung.eindeutigen_dateinamen_finden", lambda *_a: "A.sqlite"), self.assertRaises(FileExistsError):
+            db_sicherung.kopie_als_termin(self.ordner, eintrag)
+        self.assertEqual(self.a.read_bytes(), b"eben entstanden")
+
+    def test_reste_entfernen_nur_von_diesem_termin(self):
+        self.a.unlink()
+        eigene = [".A.sqlite.x1.alt", ".A.sqlite.x2.tmp", ".A.sqlite-journal.x3.alt", ".A.sqlite-wal.x4.alt", ".A.sqlite-shm.x5.alt",
+                  ".A.sqlite-journal.x6.tmp", "A.sqlite-journal", "A.sqlite-wal", "A.sqlite-shm"]
+        fremde = [".A (2).sqlite.x1.alt", ".AA.sqlite.x1.tmp", ".A.sqlite.b.sqlite.x1.alt", "A (2).sqlite-journal", "A (2).sqlite",
+                  ".A.sqlite", "A.sqlite.alt", ".A.sqlite.x.txt"]
+        for name in eigene + fremde:
+            (self.ordner / name).write_bytes(b"x")
+        self.assertTrue(db_sicherung.reste_entfernen(self.a))
+        self.assertEqual(sorted(self._alles()), sorted(fremde))
+
+    def test_reste_entfernen_laesst_das_journal_eines_vorhandenen_termins(self):
+        for name in ("A.sqlite-journal", ".A.sqlite.x1.alt"):
+            (self.ordner / name).write_bytes(b"x")
+        self.assertTrue(db_sicherung.reste_entfernen(self.a))
+        self.assertEqual(sorted(self._alles()), ["A.sqlite", "A.sqlite-journal"])
+
+    def test_absturz_an_jeder_stelle(self):
+        """Echter Abbruch vor jeder Umbenennung, Termin und Sicherung mit Journal. Danach ist der Termin lesbar oder es gibt den
+        Hinweis mit dem bisherigen Stand; nach dem Löschen bleibt nichts zurück."""
+        TestSicherungMomentaufnahme._halb_geschrieben(self, self.a)
+        mit_journal = str(self.basis / "j.zip")
+        sicherung_erstellen(mit_journal, ordner=self.ordner)
+        start = {p.name: p.read_bytes() for p in self.ordner.iterdir()}
+        self.assertEqual(sorted(start), ["A.sqlite", "A.sqlite-journal"])
+        skript = ("import os, pathlib, sys, db_sicherung\n"
+                  "echt, n = os.replace, [int(sys.argv[3])]\n"
+                  "def ersetzen(a, b):\n"
+                  "    n[0] -= 1\n"
+                  "    if n[0] < 0: os._exit(7)\n"
+                  "    echt(a, b)\n"
+                  "os.replace = ersetzen\n"
+                  "db_sicherung.sicherung_wiederherstellen(sys.argv[1], {'A.sqlite': 'A.sqlite'}, ordner=pathlib.Path(sys.argv[2]))")
+        hinweise = 0
+        for schritt in range(20):
+            for p in [*self.ordner.iterdir(), *(self.auto.iterdir() if self.auto.exists() else ())]:
+                p.unlink()
+            for name, inhalt in start.items():
+                (self.ordner / name).write_bytes(inhalt)
+            code = subprocess.run([sys.executable, "-c", skript, mit_journal, str(self.ordner), str(schritt)],
+                                  cwd=os.path.dirname(os.path.abspath(db_sicherung.__file__)), check=False).returncode
+            if code == 0:
+                break
+            self.assertEqual(code, 7)
+            with self.subTest(schritt=schritt):
+                unlesbar = [t.dateiname for t in db.liste_termine(self.ordner) if not t.lesbar]
+                gefunden = db_sicherung.unterbrochene_ersetzungen(self.ordner, unlesbar)
+                if gefunden:
+                    hinweise += 1
+                    self.assertEqual([self._verein(u.kopie) for u in gefunden], ["Bestand"])
+                else:
+                    self.assertEqual(unlesbar, [])
+                    self.assertTrue(self.a.exists())
+                self.a.unlink(missing_ok=True)
+                self.assertTrue(db_sicherung.reste_entfernen(self.a))
+                self.assertEqual(self._alles(), {})
+                self.assertEqual(db_sicherung.unterbrochene_ersetzungen(self.ordner), [])
+        self.assertEqual(code, 0)
+        self.assertGreater(hinweise, 0)
+
+
+class TestStartsZuordnen(unittest.TestCase):
+    """Auftrag 14, S1/S2: Welcher Start der Kopie ist derselbe wie im Termin? Im Zweifel keiner."""
+
+    CHIP, ANDERER = "276098100000001", "276098100000002"
+
+    @staticmethod
+    def _start(id, nachname="Muster", vorname="Max", hund="Rex", art="ED", stufe=1, disziplin="Flächensuche", chip=None):
+        return {"id": id, "nachname": nachname, "vorname": vorname, "rufname_hund": hund, "art": art, "stufe": stufe,
+                "disziplin": disziplin, "chip_nr": chip}
+
+    def test_ein_start_gegen_einen(self):
+        s, c, a = self._start, self.CHIP, self.ANDERER
+        faelle = (
+            ("gleich", s(2), s(2), True),
+            ("andere Kennnummer", s(2), s(7), True),
+            ("andere Schreibweise", s(2), s(7, nachname=" MUSTER ", stufe="1"), True),
+            ("andere LK", s(2), s(2, stufe=2), False),
+            ("andere Disziplin", s(2), s(2, disziplin="Trümmerfeld"), False),
+            ("Einzeldisziplin und Dreikampf", s(2), s(2, art="DK", disziplin=None), False),
+            ("Dreikampf ohne und mit leerer Disziplin", s(2, art="DK", disziplin=None), s(2, art="DK", disziplin=""), True),
+            ("zweiter Hund", s(2), s(2, hund="Bo"), False),
+            ("anderer Vorname", s(2), s(2, vorname="Mia"), False),
+            ("gleicher Name, anderer Chip", s(2, chip=c), s(2, chip=a), False),
+            ("Name berichtigt, gleicher Chip", s(2, chip=c), s(2, nachname="Mustermann", hund="Rexi", chip=c), True),
+            ("Name und Kennnummer anders, gleicher Chip", s(2, chip=c), s(7, nachname="Mustermann", chip=c), False),
+            ("gleicher Hund, andere führt", s(2, chip=c), s(2, vorname="Mia", chip=c), False),
+            ("Chip nachgetragen", s(2, chip=c), s(2), True),
+            ("ohne Rufname, gleiche Kennnummer", s(2, hund=""), s(2, hund=""), True),
+            ("ohne Rufname, andere Kennnummer", s(2, hund=""), s(7, hund=""), False),
+            ("fremde Werte", s(2), s(2, nachname=b"Muster", stufe=b"1"), False),
+            ("Kopie ohne Angaben zur Prüfung", s(2), {"id": 2, "nachname": "Muster", "vorname": "Max", "rufname_hund": "Rex"}, False),
+        )
+        for name, eigen, kopie, erwartet in faelle:
+            with self.subTest(name):
+                self.assertEqual(db.starts_zuordnen([eigen], [kopie]), {2: kopie["id"]} if erwartet else {})
+                self.assertEqual(db.starts_zuordnen([kopie], [eigen]), {kopie["id"]: 2} if erwartet else {})
+
+    def test_mehrere_gleiche(self):
+        s = self._start
+        faelle = (
+            ("dieselben Kennnummern", [s(1), s(2)], [s(1), s(2)], {1: 1, 2: 2}),
+            ("einer fehlt im Termin", [s(1)], [s(1), s(2)], {}),
+            ("einer fehlt in der Kopie", [s(1), s(2)], [s(2)], {}),
+            ("ganz andere Kennnummern", [s(1), s(2)], [s(3), s(4)], {}),
+            ("zwei Hunde gleichen Namens mit Chip", [s(1, chip=self.CHIP), s(2, chip=self.ANDERER)],
+             [s(5, chip=self.ANDERER), s(6, chip=self.CHIP)], {1: 6, 2: 5}),
+            ("ohne Chip passt zu beiden", [s(1)], [s(5, chip=self.ANDERER), s(6, chip=self.CHIP)], {}),
+            ("über Kreuz", [s(1), s(2, hund="Bo")], [s(2), s(1, hund="Bo")], {1: 2, 2: 1}),
+        )
+        for name, eigene, kopie, erwartet in faelle:
+            with self.subTest(name):
+                self.assertEqual(db.starts_zuordnen(eigene, kopie), erwartet)
+
+
+class TestZweiRechner(unittest.TestCase):
+    """Auftrag 14, S1, S2 und S5: Beide Rechner haben nach einer gemeinsamen Sicherung einen Start mit derselben Kennnummer angelegt."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.basis = pathlib.Path(tmp.name)
+
+    def _datei(self, name, *starts):
+        conn = init_db(str(self.basis / name))
+        self.addCleanup(conn.close)
+        set_veranstaltung(conn, verein="V", datum="2027-03-06")
+        ids = []
+        for (nachname, hund, art, stufe, disziplin), punkte in starts:
+            ids.append(add_teilnehmer(conn, NeuerTeilnehmer(nachname, "Max", hund, art, stufe, disziplin)))
+            if punkte:
+                eintragen_ergebnis(conn, ids[-1], "Flächensuche", *punkte)
+        return conn, ids
+
+    FL1, FL2, DK = ("Muster", "Rex", "ED", 1, "Flächensuche"), ("Muster", "Rex", "ED", 2, "Flächensuche"), ("Muster", "Rex", "DK", 1, None)
+
+    def _punkte(self, conn):
+        return [tuple(z) for z in conn.execute("SELECT teilnehmer_id, suche_flaechensuche FROM ergebnisse ORDER BY 1").fetchall()]
+
+    def test_punkte_kommen_nie_in_einen_anderen_start(self):
+        for anderer in (self.FL2, self.DK, ("Muster", "Bo", "ED", 1, "Flächensuche")):
+            with self.subTest(anderer):
+                kopie, _ids = self._datei(f"k{anderer}.sqlite", (self.FL1, (50, 30)))
+                termin, (tid,) = self._datei(f"t{anderer}.sqlite", (anderer, None))
+                self.assertEqual(db.ergebnis_unterschiede(kopie, termin), [])
+                self.assertEqual(db.ergebnis_werte_wiederherstellen(termin, kopie, [(tid, "Flächensuche")]), 0)
+                self.assertEqual(self._punkte(termin), [(tid, None)])
+                nicht, nur_termin = db.ergebnisse_nicht_zuzuordnen(kopie, termin)
+                self.assertEqual(nicht, [{"name": "Muster, Max – Rex (Fläche LK 1)", "werte": [
+                    {"schluessel": "Flächensuche", "bezeichnung": "Flächensuche", "kopie": (50, 30)}]}])
+                self.assertEqual(nur_termin, 0)
+
+    def test_gleicher_start_unter_anderer_kennnummer(self):
+        kopie, _ids = self._datei("k.sqlite", (self.DK, None), (self.FL2, None), (self.FL1, (50, 30)))
+        db.delete_teilnehmer(kopie, 2)
+        termin, (fl1, dk) = self._datei("t.sqlite", (self.FL1, (10, 5)), (self.DK, (20, 10)))
+        unterschiede = db.ergebnis_unterschiede(kopie, termin)
+        self.assertEqual([(u["teilnehmer_id"], u["name"], u["werte"][0]["kopie"]) for u in unterschiede],
+                         [(fl1, "Muster, Max – Rex (Fläche LK 1)", (50, 30)), (dk, "Muster, Max – Rex (DK LK 1)", (None, None))])
+        self.assertEqual(db.ergebnis_werte_wiederherstellen(termin, kopie, [(fl1, "Flächensuche")]), 1)
+        self.assertEqual(self._punkte(termin), [(fl1, 50), (dk, 20)])
+        self.assertEqual(db.ergebnisse_nicht_zuzuordnen(kopie, termin), ([], 0))
+        self.assertEqual(db.fehlende_teilnehmer(kopie, termin), [])
+
+    def test_ergebnisse_nur_im_termin_werden_gezaehlt(self):
+        kopie, _ids = self._datei("k.sqlite", (self.FL1, (50, 30)))
+        termin, _ids = self._datei("t.sqlite", (self.FL1, (50, 30)), (self.FL2, (0, 0)), (self.DK, None))
+        self.assertEqual(db.ergebnis_unterschiede(kopie, termin), [])
+        self.assertEqual(db.ergebnisse_nicht_zuzuordnen(kopie, termin), ([], 1))
+
+    def test_verdraengter_start_kommt_zusaetzlich_zurueck(self):
+        """S5: Unter seiner Kennnummer steht im Termin ein anderer Start. Er bekommt eine neue, der andere bleibt, wie er ist."""
+        kopie, (alt,) = self._datei("k.sqlite", (self.FL1, (50, 30)))
+        termin, ids = self._datei("t.sqlite", (self.FL2, (10, 5)), (self.DK, None))
+        db.delete_teilnehmer(termin, ids[1])  # seine Nummer wird nicht neu vergeben
+        self.assertEqual(db.fehlende_teilnehmer(kopie, termin), [])
+        self.assertEqual([(t["id"], jetzt["stufe"]) for t, jetzt in db.verdraengte_teilnehmer(kopie, termin)], [(alt, 2)])
+        web_beleg.starter_eintragen(kopie, "d", "t", {alt: "eigener"})
+        web_beleg.starter_eintragen(termin, "d", "t", {ids[0]: "anderer"})
+        sicherung = db.teilnehmer_sichern(kopie, alt)
+        self.assertTrue(sicherung["web_starter"])
+        self.assertIsNone(db.teilnehmer_wiederherstellen(termin, sicherung))
+        neu = db.teilnehmer_wiederherstellen(termin, sicherung, neue_id=True)
+        self.assertEqual(neu, ids[1] + 1)
+        self.assertEqual(self._punkte(termin), [(ids[0], 10), (neu, 50)])
+        self.assertEqual((web_beleg.starter_von(termin, ids[0]), web_beleg.starter_von(termin, neu)), ([("d", "t", "anderer")], []))
+        self.assertEqual(db.verdraengte_teilnehmer(kopie, termin), [])  # nicht noch einmal
+        self.assertEqual(add_teilnehmer(termin, NeuerTeilnehmer("Neu", "N", "Bo", "DK", 1)), neu + 1)
+
+
+class TestWasWegfaellt(unittest.TestCase):
+    """Der Satz „Beim Überschreiben fallen weg: …“ (UX-Test 12/2026, N-2)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.hier, self.dort = (pathlib.Path(tmp.name) / n for n in ("hier.sqlite", "dort.sqlite"))
+        with contextlib.closing(init_db(str(self.hier))) as conn:
+            set_veranstaltung(conn, verein="Testverein", datum="2026-09-19")
+            for name in ("Albers", "Brandt", "Claasen"):
+                add_teilnehmer(conn, NeuerTeilnehmer(nachname=name, vorname="A", rufname_hund="Aika", art="DK", stufe=1))
+        self.dort.write_bytes(self.hier.read_bytes())
+
+    def _sql(self, pfad, *befehle):
+        with contextlib.closing(sqlite3.connect(pfad)) as conn, conn:
+            for befehl in befehle:
+                conn.execute(befehl)
+
+    def _weg(self):
+        return was_wegfaellt(fassung_im_ordner(self.hier), fassung_im_ordner(self.dort))
+
+    def test_gleich(self):
+        self.assertEqual(self._weg(), [])
+
+    def test_was_nur_in_der_sicherung_steht_faellt_nicht_weg(self):
+        self._sql(self.dort, "UPDATE teilnehmer SET startnummer = id, bezahlt = 1",
+                  "UPDATE ergebnisse SET suche_flaechensuche = 50 WHERE teilnehmer_id = 1")
+        self.assertEqual(self._weg(), [])
+
+    def test_alles_was_zaehlt(self):
+        self._sql(self.hier, "UPDATE teilnehmer SET startnummer = id WHERE id < 3", "UPDATE teilnehmer SET bezahlt = 1 WHERE id = 1",
+                  "UPDATE ergebnisse SET suche_flaechensuche = 0 WHERE teilnehmer_id = 1",
+                  "UPDATE teilnehmer SET verein = 'Neu' WHERE id = 2", "UPDATE veranstaltung SET ort = 'Halle'",
+                  "INSERT INTO zeitplan_richter (name, reihenfolge) VALUES ('Muster', 1)")
+        self.assertEqual(self._weg(), ["1 Ergebnis", "2 Startnummern", "1 bezahlte Gebühr", "andere Angaben zu 1 Teilnehmer",
+                                       "der Zeitplan", "Termindaten"])
+
+    def test_teilnehmer_mit_ergebnis_fehlt(self):
+        self._sql(self.hier, "UPDATE ergebnisse SET suche_flaechensuche = 50 WHERE teilnehmer_id = 3")
+        self._sql(self.dort, "DELETE FROM teilnehmer WHERE id >= 2")
+        self.assertEqual(self._weg(), ["2 Teilnehmer (davon 1 mit Ergebnis)"])
+
+    def test_berichtigter_name_ist_kein_verlorener_teilnehmer(self):
+        self._sql(self.hier, "UPDATE teilnehmer SET nachname = 'Albertz', startnummer = 1 WHERE id = 1")
+        self.assertEqual(self._weg(), ["1 Startnummer", "andere Angaben zu 1 Teilnehmer"])
+
+    def test_gleiche_kennnummer_eines_anderen_starts(self):
+        """Nach der Sicherung auf zwei Rechnern gemeldet: gleiche id, andere Person oder andere Prüfung."""
+        self._sql(self.hier, "UPDATE teilnehmer SET startnummer = 7 WHERE id = 3")
+        for aenderung in ("vorname = 'Jan', rufname_hund = 'Rex'", "nachname = 'Kurz', vorname = 'Eva'", "stufe = 2"):
+            self.dort.write_bytes(self.hier.read_bytes())
+            self._sql(self.dort, f"UPDATE teilnehmer SET {aenderung} WHERE id = 3")
+            self.assertEqual(self._weg(), ["1 Teilnehmer"], aenderung)
+
+    def test_aeltere_datei_ohne_neue_spalten_und_tabellen(self):
+        self._sql(self.hier, "INSERT INTO zeitplan_richter (name, reihenfolge) VALUES ('Muster', 1)",
+                  "INSERT INTO zeitplan_eintrag (richter_id, reihenfolge, typ, bezeichnung, dauer_minuten) "
+                  "VALUES (1, 1, 'pause', 'Mittag', 30)")
+        self.dort.write_bytes(self.hier.read_bytes())
+        self._sql(self.dort, "ALTER TABLE zeitplan_eintrag DROP COLUMN startversatz")
+        self.assertEqual(self._weg(), [])
+        self._sql(self.dort, "DROP TABLE zeitplan_eintrag", "DROP TABLE zeitplan_richter")
+        self.assertEqual(self._weg(), ["der Zeitplan"])
+
+    def test_andere_kennnummern_stoeren_nicht(self):
+        """Auf einem anderen Rechner neu eingelesen: gleiche Starts, andere ids."""
+        self._sql(self.dort, "UPDATE teilnehmer SET id = id + 100")
+        self.assertEqual(self._weg(), [])
+
+    def test_haken_der_checkliste(self):
+        """Sie zählen nicht zum Stand (schon das Sichern hakt etwas ab), gehen aber verloren und werden genannt."""
+        self._sql(self.hier, "UPDATE veranstaltung SET checkliste = 'x'")
+        self.assertEqual(self._weg(), [db_sicherung.WEG_NUR_HAKEN])
+
+    def test_nicht_lesbar_ist_nicht_feststellbar(self):
+        self.hier.write_bytes(b"kaputt")
+        self.assertIsNone(self._weg())
+
+
+class TestFassungen(unittest.TestCase):
+    """Rückfrage „Termin bereits vorhanden“ und gleiche Zeilen der Terminliste (UX-Test 12/2026, B19 und B20)."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.ordner = pathlib.Path(self._tmpdir.name) / "termine"
+        self.ordner.mkdir()
+        self.zip = str(pathlib.Path(self._tmpdir.name) / "s.zip")
+        self.pfad = _termin_anlegen(self.ordner, "A.sqlite")
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def _aendern(self, verein="Geändert"):
+        with contextlib.closing(init_db(str(self.pfad))) as conn:
+            set_veranstaltung(conn, verein=verein, datum="2026-09-19")
+
+    def _vergleich(self, passwort=None):
+        return fassungen_vergleich(fassung_im_ordner(self.pfad), fassung_in_sicherung(self.zip, "A.sqlite", passwort))
+
+    def test_angaben_beider_fassungen(self):
+        with contextlib.closing(init_db(str(self.pfad))) as conn:
+            eintragen_ergebnis(conn, list_teilnehmer(conn)[0]["id"], "Flächensuche", 50, 30)
+            add_teilnehmer(conn, NeuerTeilnehmer(
+                nachname="Beispiel", vorname="Eva", rufname_hund="Luna", art="DK", stufe=1))
+        for passwort in (None, "geheim"):
+            sicherung_erstellen(self.zip, passwort=passwort, ordner=self.ordner)
+            for fassung in (fassung_im_ordner(self.pfad), fassung_in_sicherung(self.zip, "A.sqlite", passwort)):
+                self.assertTrue(fassung.lesbar)
+                self.assertEqual((fassung.verein, fassung.datum, fassung.teilnehmer, fassung.bewertet),
+                                 ("Testverein", "2026-09-19", 2, 1))
+                self.assertLess(abs((datetime.datetime.now() - fassung.zeit).total_seconds()), 60)
+            self.assertEqual(self._vergleich(passwort), "Beide haben denselben Stand.")
+        self.assertEqual(sorted(p.name for p in self.ordner.iterdir()), ["A.sqlite"])
+
+    def test_aeltere_sicherung_wird_genannt(self):
+        sicherung_erstellen(self.zip, ordner=self.ordner)
+        self._aendern()
+        spaeter = datetime.datetime.now().timestamp() + 3600
+        os.utime(self.pfad, (spaeter, spaeter))
+        self.assertIn("Sicherung ist vermutlich älter", self._vergleich())
+
+    def test_neuere_sicherung(self):
+        sicherung_erstellen(self.zip, ordner=self.ordner)
+        self._aendern()
+        vorher = datetime.datetime.now().timestamp() - 7200
+        os.utime(self.pfad, (vorher, vorher))
+        self.assertIn("Sicherung ist vermutlich neuer", self._vergleich())
+
+    #: Zurückgeholte Kopie der Sicherung vom 01.09.: Die Dateizeit ist die des Imports.
+    _ZURUECKGEHOLT = Fassung(zeit=datetime.datetime(2026, 9, 19, 12), lesbar=True, summe="a", vermerk="a",
+                             gesichert=datetime.date(2026, 9, 1), unveraendert=True)
+    _IM_ZIP = Fassung(zeit=datetime.datetime(2026, 9, 10, 8), lesbar=True, summe="b")
+
+    def _satz(self, vorhanden=None, sicherung=None):
+        return fassungen_vergleich(dataclasses.replace(self._ZURUECKGEHOLT, **(vorhanden or {})),
+                                   dataclasses.replace(self._IM_ZIP, **(sicherung or {})),
+                                   jetzt=datetime.datetime(2026, 9, 20))
+
+    def test_vermerk_geht_der_dateizeit_vor(self):
+        self.assertIn("Sicherung ist vermutlich neuer", self._satz())
+        self.assertIn("später noch einmal gesichert (11.09.2026)", self._satz({"gesichert": datetime.date(2026, 9, 11)}))
+        gleicher_tag = {"gesichert": datetime.date(2026, 9, 10)}
+        self.assertIn("am selben Tag", self._satz(gleicher_tag))
+        self.assertIn("am selben Tag", self._satz({**gleicher_tag, "unveraendert": False, "summe": "c"}))
+        self.assertIn("Sicherung ist vermutlich älter",
+                      self._satz({"gesichert": datetime.date(2026, 9, 11), "unveraendert": False, "summe": "c"}))
+
+    def test_vergleich_zurueckgeholte_aeltere_fassung_neu_gesichert(self):
+        """Verifikation 24.12.2026, Fall a: Die spätere Sicherung vom 02. enthält die neueren Daten."""
+        self.assertTrue(self._satz({"gesichert": datetime.date(2026, 9, 12)}).startswith("Unklar"))
+
+    def test_vergleich_zwei_rechner_am_selben_tag(self):
+        """Fall b: hier am 10. geholt und um 12 Uhr geändert, dort um 18 Uhr gesichert."""
+        hier = {"zeit": datetime.datetime(2026, 9, 10, 12), "gesichert": datetime.date(2026, 9, 10),
+                "unveraendert": False, "summe": "c"}
+        self.assertIn("vermutlich neuer", self._satz(hier, {"zeit": datetime.datetime(2026, 9, 10, 18)}))
+
+    def test_vergleich_mit_falscher_uhr(self):
+        """Fall c: Die Uhr des sichernden Rechners stand auf 2020 oder weit in der Zukunft."""
+        for jahr in (2020, 2031):
+            for unveraendert in (True, False):
+                satz = self._satz({"unveraendert": unveraendert}, {"zeit": datetime.datetime(jahr, 2, 1, 8)})
+                self.assertIn("Unklar", satz)
+                self.assertIn("Uhr eines Rechners falsch", satz)
+
+    def test_vergleich_nennt_belegte_spaetere_aenderung(self):
+        """Der Termin stammt aus genau dieser Sicherung und wurde danach geändert, unabhängig von jeder Uhr."""
+        sicherung_erstellen(self.zip, ordner=self.ordner)
+        sicherung_wiederherstellen(self.zip, {"A.sqlite": "A.sqlite"}, ordner=self.ordner)
+        self._aendern()
+        for zeit in (1.5e9, datetime.datetime.now().timestamp()):
+            os.utime(self.pfad, (zeit, zeit))
+            self.assertIn("Der vorhandene Termin wurde nach dieser Sicherung noch geändert", self._vergleich())
+
+    def test_vergleich_mit_ruecksprung_datei_bleibt_unbekannt(self):
+        """Ohne die Rücksprung-Datei wäre der gelesene Stand womöglich widersprüchlich."""
+        for journal in (False, True):
+            with zipfile.ZipFile(self.zip, "w") as zf:
+                zf.write(self.pfad, "A.sqlite")
+                if journal:
+                    zf.writestr("A.sqlite-journal", b"x")
+            self.assertEqual(fassung_in_sicherung(self.zip, "A.sqlite").lesbar, not journal)
+
+    def test_fassung_in_sicherung_mit_arbeitsgrenze(self):
+        sicherung_erstellen(self.zip, ordner=self.ordner)
+        self.assertTrue(fassung_in_sicherung(self.zip, "A.sqlite").lesbar)
+        with patch("db_termine._LESE_HOECHSTSCHRITTE", 0), patch("db_termine._LESE_SCHRITTWEITE", 1):
+            self.assertFalse(fassung_in_sicherung(self.zip, "A.sqlite").lesbar)
+
+    def test_sicherung_ohne_pruefsumme_nennt_den_termin_nicht(self):
+        """Lässt sich die Prüfsumme nicht bilden, kommt der Termin ins ZIP, gilt aber nicht als vermerkt gesichert."""
+        _termin_anlegen(self.ordner, "B.sqlite", "Ohne")
+        echt = db.termin_stand
+
+        def stand(conn):
+            if conn.execute("SELECT verein FROM veranstaltung").fetchone()[0] == "Ohne":
+                raise sqlite3.OperationalError("geht nicht")
+            return echt(conn)
+
+        gesichert, roh = {}, []
+        with patch("db_sicherung.termin_stand", stand):
+            anzahl = sicherung_erstellen(self.zip, ordner=self.ordner, gesichert=gesichert, roh_gesichert=roh)
+        self.assertEqual((anzahl, roh, list(gesichert)), (2, [], [str(self.pfad)]))
+        self.assertEqual(sicherung_inhalt(self.zip), ["A.sqlite", "B.sqlite"])
+
+    def test_unlesbares_verhindert_die_rueckfrage_nicht(self):
+        sicherung_erstellen(self.zip, passwort="geheim", ordner=self.ordner)
+        self.assertFalse(fassung_in_sicherung(self.zip, "A.sqlite", "falsch").lesbar)
+        self.assertFalse(fassung_in_sicherung(self.zip, "fehlt.sqlite", "geheim").lesbar)
+        _beschaedigtes_zip_schreiben(self.zip)
+        self.assertFalse(fassung_in_sicherung(self.zip, "a.sqlite").lesbar)
+        with zipfile.ZipFile(self.zip, "w") as zf:
+            zf.writestr("A.sqlite", b"kein Termin")
+            zf.writestr(zipfile.ZipInfo("ohne-zeit.sqlite"), b"")
+        self.assertIn("Stand unbekannt", self._vergleich())
+        self.assertIsNone(fassung_in_sicherung(self.zip, "ohne-zeit.sqlite").zeit)
+        self.pfad.write_bytes(b"kaputt")
+        self.assertFalse(fassung_im_ordner(self.pfad).lesbar)
+        self.assertEqual(fassung_im_ordner(self.ordner / "fehlt.sqlite"), Fassung())
+
+    def test_aeltere_datei_ohne_neue_spalten(self):
+        with contextlib.closing(sqlite3.connect(self.pfad)) as conn:
+            conn.execute("ALTER TABLE teilnehmer DROP COLUMN keine_teilnahme")
+            conn.execute("ALTER TABLE veranstaltung DROP COLUMN ausdrucke")
+            conn.commit()
+        with zipfile.ZipFile(self.zip, "w") as zf:
+            zf.write(self.pfad, "A.sqlite")
+        for fassung in (fassung_im_ordner(self.pfad), fassung_in_sicherung(self.zip, "A.sqlite")):
+            self.assertTrue(fassung.lesbar)
+            self.assertEqual((fassung.verein, fassung.teilnehmer), ("Testverein", 1))
+
+    def test_fremde_objekte_werden_nicht_gelesen(self):
+        with contextlib.closing(sqlite3.connect(self.pfad)) as conn:
+            conn.execute("CREATE TRIGGER t AFTER INSERT ON teilnehmer BEGIN SELECT 1; END")
+            conn.commit()
+        with zipfile.ZipFile(self.zip, "w") as zf:
+            zf.write(self.pfad, "A.sqlite")
+        self.assertFalse(fassung_im_ordner(self.pfad).lesbar)
+        self.assertFalse(fassung_in_sicherung(self.zip, "A.sqlite").lesbar)
 
 
 if __name__ == "__main__":

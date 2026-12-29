@@ -6,8 +6,10 @@ from __future__ import annotations
 import datetime
 
 import pytest
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtCore import QPoint
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
+import desktop_darstellung
 import desktop_dialoge_teilnehmer
 import desktop_web
 from db import DISZIPLIN_SPALTEN, eintragen_ergebnis, list_teilnehmer, setze_ergebnis_status
@@ -163,13 +165,27 @@ def test_web_hinweis_bei_jedem_wechsel_eines_veroeffentlichten_termins(qtbot, co
 
 
 @pytest.mark.parametrize("feld, wert, zurueck", [("disziplin", "Flächensuche", "Trümmerfeld"), ("art", "DK", "ED"), ("stufe", "3", "1")])
-def test_web_hinweis_bei_jedem_einzelnen_feld_und_ohne_verschieben(qtbot, conn, monkeypatch, feld, wert, zurueck):
+@pytest.mark.parametrize("schrift", ["normal", "sehr_gross"])
+def test_web_hinweis_bei_jedem_einzelnen_feld_und_ohne_verschieben(
+        qtbot, conn, darstellung_speicher, schrift, feld, wert, zurueck):
+    """Das bediente Feld bleibt im Fenster stehen, wenn der Hinweis erscheint. Mit der Darstellung des Programms statt
+    der zufälligen des Tests davor. Gemessen wird nach der Ereignisschleife: Ein bloßes layout().activate() zeigt einen
+    Zwischenstand, in dem die Scrollfläche noch die alte Höhe hat und alle Zeilen gestaucht sind."""
+    darstellung_speicher["schrift"] = schrift
+    desktop_darstellung._darstellung_anwenden(QApplication.instance())
     dialog, _ = _ummelde_dialog(qtbot, conn, bereiche={}, im_web=True)
-    vorher = dialog.disziplin.y()
-    getattr(dialog, feld).setCurrentText(wert)
-    dialog.layout().activate()
+    bedient = getattr(dialog, feld)
+
+    def lage():
+        for _ in range(3):  # Anforderungen an das Layout laufen über mehrere Ebenen
+            QApplication.processEvents()
+        return [f.mapTo(dialog, QPoint(0, 0)).y() for f in (bedient, dialog.disziplin)]
+
+    vorher = lage()
+    bedient.setCurrentText(wert)
+    assert lage() == vorher
     assert dialog.web_hinweis.isVisible()
-    assert dialog.web_hinweis.y() > dialog.disziplin.y() == vorher
+    assert dialog.web_hinweis.y() > dialog.disziplin.y()
     getattr(dialog, feld).setCurrentText(zurueck)
     assert not dialog.web_hinweis.isVisible()
 

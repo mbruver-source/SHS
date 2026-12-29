@@ -57,8 +57,10 @@ blaues Fenster **„Der Computer wurde durch Windows geschützt“** (bei älter
 ## Schritt 5: Installieren und starten
 
 Beim ersten Mal fragt das Installationsprogramm zuerst, für wen installiert werden soll:
-**„Nur für mich“** wählen – dann braucht es kein Administrator-Passwort (bei einem Update
-kommt die Frage nicht).
+**„Installation nur für Sie“** wählen – dann braucht es kein Administrator-Passwort (bei einem
+Update kommt die Frage nicht).
+
+![Setup: „Installation nur für Sie“](bilder/handbuch_setup_modus.png)
 
 1. Die Lizenz mit **„Ich akzeptiere die Vereinbarung“** bestätigen und **„Weiter“** klicken.
 
@@ -75,8 +77,8 @@ kommt die Frage nicht).
 
    ![Setup: „Fertigstellen“, Haken bei „jetzt starten“](bilder/handbuch_setup_3.png)
 
-**Tipp zum Kennenlernen:** Oben rechts auf **„Demoprüfung“** klicken – das Programm spielt einen
+**Tipp zum Kennenlernen:** Im Startbildschirm unten bei „Zum ersten Mal hier?“ auf **„Demoprüfung“** klicken – das Programm spielt einen
 ganzen Prüfungstag mit erfundenen Daten vor.
 
-**Neue Version?** Im Programm im Menü **„Hilfe → Nach Updates suchen…“**. Die neue Version
+**Neue Version?** Im Programm unter **„Einstellungen“** auf **„Nach Updates suchen…“** klicken. Die neue Version
 einfach genauso über die alte installieren – deine Termine bleiben erhalten.

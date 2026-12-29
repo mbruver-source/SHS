@@ -2,9 +2,11 @@
 erzeugten PDF-Text wieder ein und kontrolliert die wichtigsten Inhalte (Werte, die
 "nicht Bestanden"-Regel, die LK-abhängigen Verleitungs-Hinweise/Behältnis-Positionen)."""
 
+import datetime
 import logging
 import math
 import os
+import random
 import tempfile
 import unittest
 
@@ -22,6 +24,7 @@ from db import (
     ANMELDEFORMULAR_RUEDE,
     ANMELDEFORMULAR_TEXTFELDER,
     ANMELDEFORMULAR_UNTERSCHRIFT_DATUM,
+    ANMELDEFORMULAR_UNTERSCHRIFT_NAME,
     ANMELDEFORMULAR_VOLLJAEHRIG_JA,
     ANMELDEFORMULAR_VOLLJAEHRIG_NEIN,
     NOTIZ_SPALTEN,
@@ -50,7 +53,7 @@ class TestImpfungHervorheben(unittest.TestCase):
     weder pypdf noch eine Datenbank."""
 
     def test_abgelaufen_gueltig_und_unbekannt(self):
-        hervorheben = pdf_export._impfung_hervorheben
+        hervorheben = pdf_export.impfung_hervorheben
         self.assertFalse(hervorheben("2027-01-01", "2026-09-19"))
         self.assertTrue(hervorheben("2026-01-01", "2026-09-19"))
         self.assertTrue(hervorheben(None, "2026-09-19"))
@@ -912,6 +915,23 @@ class TestPdfExport(unittest.TestCase):
         add_zeitplan_pause(self.conn, richter_id, bezeichnung="Mittagspause <b>&amp;", dauer_minuten=30)
         pdf_export.erstelle_zeitplan_pdf(self.conn, self._pfad("zeitplan_sz.pdf"))  # darf nicht werfen
 
+    def test_zeitplan_nennt_die_fortsetzung_nach_der_pause(self):
+        """Marco 25.12.2026: Eine feste Pause unterbricht den Block zwischen zwei Teams."""
+        from db import add_zeitplan_pause_bei_allen
+
+        for i in range(4):
+            add_teilnehmer(self.conn, NeuerTeilnehmer(nachname=f"Team{i}", vorname="T", rufname_hund="H", art="ED",
+                                                      stufe=1, disziplin="Trümmerfeld", startnummer=i + 1))
+        richter_id = add_zeitplan_richter(self.conn, "Richter A")
+        add_zeitplan_pruefungsblock(self.conn, richter_id, "ED", 1, "Trümmerfeld", 20)
+        add_zeitplan_pause_bei_allen(self.conn, "09:40", 30, "Mittagspause", fest=True)
+        pdf_export.erstelle_zeitplan_pdf(self.conn, self._pfad("zeitplan_teil.pdf"))
+        text = _text(self._pfad("zeitplan_teil.pdf"))
+        self.assertEqual(text.count("Fortsetzung nach der Pause"), 1)
+        self.assertLess(text.index("Mittagspause"), text.index("Fortsetzung"))
+        self.assertLess(text.index("Team1"), text.index("Mittagspause"))
+        self.assertLess(text.index("Fortsetzung"), text.index("Team2"))
+
     def test_bewertungsbogen_ed_ohne_gegenstand_zuordnung_zeigt_platzhalter(self):
         # Ohne explizite Zuordnung ("frei", der Default) erscheint der Gegenstand NICHT auf
         # dem Bogen - es gibt bewusst keine automatische Zuordnung mehr nach Position.
@@ -1047,7 +1067,7 @@ class TestPdfExport(unittest.TestCase):
     # Seitenumfänge müssen auch dann halten. Die Werte sind die realistischen Grenzfälle,
     # mit denen die Verifikation (24.09.) DK-Seite 2 vor dem Fix auf eine 3. Seite schob.
     _LANGE_NAMEN = dict(
-        nachname="Schmidt-Leutheusser-Schnarrenberger", vorname="Sabine-Charlotte", rufname_hund="Freda",
+        nachname="Musterin-Beispielhauser-Probenbergerin", vorname="Sabine-Charlotte", rufname_hund="Freda",
         zwingername="Crazy Cooper of the Silver Highland Moor",
         verein="Hundesportverein Musterstadt-Nord e.V.",
     )
@@ -1078,12 +1098,245 @@ class TestPdfExport(unittest.TestCase):
                 self.assertIn("austragender Verein", seiten[0])
                 self.assertNotIn("Bewertung Flächensuche", seiten[0])
                 self.assertIn(f"LK {stufe}", seiten[1])
-                self.assertIn("Schmidt-Leutheusser-Schnarrenberger", seiten[1])
+                self.assertIn("Musterin-Beispielhauser-Probenbergerin", seiten[1])
                 self.assertIn("Bewertung Flächensuche", seiten[1])
                 self.assertIn("Bewertung Behältnisstrecke", seiten[1])
                 self.assertIn("von 300 P", seiten[1])
                 # Punkte-Band-Tabelle nur noch 2x (unter Trümmerfeld und Behältnis)
                 self.assertEqual("".join(seiten).count("von 100 P"), 2)
+
+    # --- Dreikampf LK 1: ein Suchgegenstand für alle drei Disziplinen (Frage 80/81, 24.12.2026) ---
+
+    def _dk(self, stufe=1, **extra):
+        felder = dict(nachname="Muster", vorname="Anna", rufname_hund="Rex", art="DK", stufe=stufe, startnummer=7)
+        return add_teilnehmer(self.conn, NeuerTeilnehmer(**(felder | extra)))
+
+    def _bogen_seiten(self, tid, **kw):
+        pfad = self._pfad("bogen_lk1.pdf")
+        pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad, **kw)
+        return [" ".join(s.extract_text().split()) for s in PdfReader(pfad).pages]
+
+    def test_dk_lk1_ein_gegenstand_steht_bei_allen_disziplinen(self):
+        faelle = {
+            "frei": dict(gegenstand_1="Lederball"),
+            "einer Disziplin zugeordnet": dict(gegenstand_2="Lederball", gegenstand_2_disziplin="Flächensuche"),
+            "dreimal derselbe": dict(gegenstand_1="Lederball", gegenstand_1_disziplin="Trümmerfeld",
+                                     gegenstand_2="lederball ", gegenstand_3="Lederball"),
+        }
+        for datum in ("2026-12-31", "2027-01-01"):  # beide Prüfungsordnungen: LK 1 ein Suchgegenstand
+            set_veranstaltung(self.conn, verein="HSV Musterstadt", datum=datum)
+            for nr, (name, gegenstaende) in enumerate(faelle.items(), start=int(datum[3]) * 10):
+                with self.subTest(datum=datum, fall=name):
+                    tid = self._dk(startnummer=nr, **gegenstaende)
+                    seiten = self._bogen_seiten(tid)
+                    self.assertEqual(len(seiten), 2)
+                    self.assertEqual(seiten[0].count("zu suchender Gegenstand:"), 1)  # eine Zeile statt drei
+                    self.assertIn("1. zu suchender Gegenstand: Lederball Bewertung", seiten[0])
+                    self.assertIn("Zu suchender Gegenstand: Lederball", seiten[0].split("Bewertung Trümmerfeld")[1])
+                    flaeche, behaeltnis = seiten[1].split("Bewertung Behältnisstrecke")
+                    self.assertIn("Zu suchender Gegenstand: Lederball", flaeche)
+                    self.assertIn("Gegenstand: Lederball Kammer-Nr.: .......", behaeltnis)
+                    einzeln = self._bogen_seiten(tid, je_disziplin=True)
+                    self.assertEqual([s.count("Lederball") for s in einzeln], [2, 2, 2])
+
+    def test_dk_lk1_ohne_gegenstand_eine_leere_zeile(self):
+        seiten = self._bogen_seiten(self._dk())
+        self.assertEqual(seiten[0].count("zu suchender Gegenstand:"), 1)
+        self.assertIn("Zu suchender Gegenstand: .....................", seiten[1])
+        self.assertIn("Gegenstand: ..................... Kammer-Nr.: .......", seiten[1])
+
+    def test_dk_mehrere_gegenstaende_und_lk2_bleiben_unveraendert(self):
+        for nr, extra in enumerate((dict(gegenstand_1="Ball", gegenstand_2="Seil"),
+                                    dict(stufe=2, gegenstand_1="Ball"),
+                                    dict(stufe=3, gegenstand_1="Ball")), start=1):
+            with self.subTest(extra=extra):
+                seiten = self._bogen_seiten(self._dk(startnummer=nr, **extra))
+                self.assertEqual(seiten[0].count("zu suchender Gegenstand:"), 3)
+                self.assertIn("1. zu suchender Gegenstand: Ball", seiten[0])
+                self.assertNotIn("Ball", seiten[0].split("Bewertung Trümmerfeld")[1])
+                self.assertNotIn("Ball", seiten[1])
+
+    def test_behaeltnisstrecke_zugeordneter_gegenstand_neben_der_kammer(self):
+        """Marco 25.12.2026: immer vordrucken, nicht nur im Dreikampf LK 1; ohne Zuordnung bleibt die Zeile leer."""
+        leer = "Gegenstand: ..................... Kammer-Nr.: ......."
+        nr = 0
+        for datum in ("2026-12-31", "2027-01-01"):
+            set_veranstaltung(self.conn, verein="HSV Musterstadt", datum=datum)
+            for art, stufe in (("ED", 1), ("ED", 2), ("ED", 3), ("DK", 2), ("DK", 3)):
+                for text in ("Lederball", "Handschuh aus grobem Leder, braun", "W" * 200, "Langer Gegenstand aus Holz & Leder mit Schnur <rot>, " * 3, None):
+                    with self.subTest(datum=datum, art=art, stufe=stufe, text=text):
+                        nr += 1
+                        zuordnung = dict(gegenstand_1="Seil", gegenstand_1_disziplin="Trümmerfeld") if art == "DK" else {}
+                        zuordnung["gegenstand_2"] = text or "Dose"
+                        zuordnung["gegenstand_2_disziplin"] = "Behältnisstrecke" if text else None
+                        tid = self._dk(startnummer=nr, art=art, stufe=stufe,
+                                       disziplin="Behältnisstrecke" if art == "ED" else None, **zuordnung)
+                        ausgaben = [self._bogen_seiten(tid)] + ([self._bogen_seiten(tid, je_disziplin=True)] * (art == "DK"))
+                        self.assertEqual([len(s) for s in ausgaben], [1] if art == "ED" else [2, 3])
+                        for seiten in ausgaben:
+                            block = seiten[-1].split("Bewertung Behältnisstrecke")[1]
+                            if text and len(text) < 40:
+                                self.assertIn(f"Gegenstand: {text} Kammer-Nr.: .......", block)
+                            elif text:
+                                self.assertRegex(block, r"Gegenstand: (W{10}|Langer Gegenstand aus Holz).*… Kammer-Nr\.: \.{7}")
+                                # Marco 29.12.2026: Gekürzt wird nur, was oben ganz steht (beim Umbrechen entstehen Leerzeichen).
+                                oben = "".join(seiten[0].split("Bewertung ")[0].split())
+                                self.assertIn("zusuchenderGegenstand:" + "".join(text.split()), oben)
+                            else:
+                                self.assertIn(leer, block)
+
+    def test_ed_behaeltnis_mit_allem_lang_bleibt_eine_seite(self):
+        """Die Zeile mit dem ganzen Gegenstand steht nur da, wenn er unten gekürzt ist, und kostet nie eine zweite Seite."""
+        lang = "Langer Gegenstand aus Holz & Leder mit Schnur, " * 4
+        for nr, (datum, stufe) in enumerate(((d, s) for d in ("2026-12-31", "2027-01-01") for s in (1, 2, 3)), start=1):
+            for i, (text, oben) in enumerate((("Ball", False), (lang, True))):
+                with self.subTest(datum=datum, stufe=stufe, text=text[:10]):
+                    set_veranstaltung(self.conn, verein="HSV Musterstadt", datum=datum)
+                    tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+                        **self._LANGE_NAMEN, art="ED", stufe=stufe, disziplin="Behältnisstrecke", startnummer=nr * 2 + i,
+                        gegenstand_1=text.strip(), gegenstand_1_disziplin="Behältnisstrecke"))
+                    eintragen_ergebnis(self.conn, tid, "Behältnisstrecke", suche=50, anzeige=35)
+                    self.conn.execute("UPDATE ergebnisse SET notiz_behaeltnis = ? WHERE teilnehmer_id = ?", ("Notiz " * 60, tid))
+                    self.conn.commit()
+                    seiten = self._bogen_seiten(tid)
+                    self.assertEqual(len(seiten), 1)
+                    self.assertEqual("zu suchender Gegenstand:" in seiten[0], oben)
+
+    def test_ed_behaeltnis_ganzer_gegenstand_oben_genau_wenn_unten_gekuerzt(self):
+        """Wie viel unten passt, hängt auch von der Kammer-Nr. ab (Punkte sind breiter als eine Ziffer)."""
+        set_veranstaltung(self.conn, verein="HSV Musterstadt", datum="2027-01-02")
+        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+            nachname="Muster", vorname="Anna", rufname_hund="Rex", art="ED", stufe=2, disziplin="Behältnisstrecke",
+            startnummer=1, gegenstand_1="Ball", gegenstand_1_disziplin="Behältnisstrecke"))
+        eintragen_ergebnis(self.conn, tid, "Behältnisstrecke", suche=50, anzeige=35)
+        gekuerzt_ab = {}
+        for kammer in (None, 1):
+            self.conn.execute("UPDATE ergebnisse SET kammer_behaeltnis = ? WHERE teilnehmer_id = ?", (kammer, tid))
+            for laenge in range(28, 50):
+                with self.subTest(kammer=kammer, laenge=laenge):
+                    self.conn.execute("UPDATE teilnehmer SET gegenstand_1 = ? WHERE id = ?", ("n" * laenge, tid))
+                    self.conn.commit()
+                    seite, = self._bogen_seiten(tid)
+                    gekuerzt = "…" in seite
+                    self.assertEqual("zu suchender Gegenstand:" in seite, gekuerzt)
+                    if gekuerzt:
+                        gekuerzt_ab.setdefault(kammer, laenge)
+        self.assertLess(gekuerzt_ab[None], gekuerzt_ab[1])  # sonst prüft der Test die Grenze nicht
+
+    def test_dk_lk1_langer_gegenstand_bleibt_bei_zwei_seiten(self):
+        set_veranstaltung(self.conn, verein="HSV Musterstadt", datum="2027-01-02")
+        for nr, text in enumerate(("Futterbeutel mit Reißverschluss " * 6, "W" * 100), start=1):
+            with self.subTest(text=text[:10]):
+                tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+                    **self._LANGE_NAMEN, art="DK", stufe=1, startnummer=nr, gegenstand_1=text.strip()))
+                seiten = self._bogen_seiten(tid)
+                self.assertEqual(len(seiten), 2)
+                self.assertIn("von 300 P", seiten[1])
+                self.assertIn("… Kammer-Nr.: .......", seiten[1])
+
+    def test_behaeltnis_etikett_dk_lk1_zeigt_den_einen_gegenstand(self):
+        self._dk(gegenstand_1="Lederball")
+        self._dk(startnummer=8, gegenstand_1="Ball", gegenstand_2="Seil")
+        self._dk(startnummer=9, stufe=2, gegenstand_1="Dose")
+        pfad = self._pfad("etiketten_lk1.pdf")
+        pdf_export.erstelle_behaeltnis_etiketten_pdf(self.conn, pfad)
+        text = _text(pfad)
+        self.assertIn("Gegenstand: Lederball", text)
+        self.assertEqual(text.count("Gegenstand: .............."), 2)
+
+    # --- Fußzeile „Stand …, Seite x von y“ der Listen (Frage 82, 24.12.2026) ---
+
+    def _starts(self, anzahl, offen=0):
+        for i in range(1, anzahl + 1):
+            tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname=f"Muster{i:02d}", vorname="Anna", rufname_hund=f"Rex{i:02d}", art="ED", stufe=1,
+                disziplin="Trümmerfeld", startnummer=i, verein="HSV Musterstadt", chip_nr=f"9{i:014d}"))
+            if i > offen:
+                eintragen_ergebnis(self.conn, tid, "Trümmerfeld", suche=50, anzeige=35)
+
+    def test_listen_haben_stand_und_seitenzahl_ohne_zusaetzliche_seite(self):
+        from unittest import mock
+
+        from reportlab.pdfgen import canvas
+
+        set_veranstaltung(self.conn, verein="HSV Musterstadt", datum="2026-11-14", wertungsrichter_1="Rita Richter")
+        richter = add_zeitplan_richter(self.conn, "Rita Richter")
+        listen = {name: getattr(pdf_export, f"erstelle_{name}_pdf") for name in (
+            "ergebnisliste", "leere_ergebnisliste", "statistik", "pruefungsleitung_uebersicht", "chipnummernliste",
+            "leistungsrichter_bedarf", "abrechnung", "checkliste", "zeitplan")}
+        add_zeitplan_pruefungsblock(self.conn, richter, "ED", 1, "Trümmerfeld", 10)
+        zeit = datetime.datetime(2026, 11, 14, 8, 5)
+        for zusatz in (0, 1, 27, 1, 1, 1, 1, 1, 1, 1, 1):  # leer, eine Seite, mehrere, dazu je eine Zeile mehr
+            vorhanden = len(list_teilnehmer(self.conn))
+            for i in range(vorhanden + 1, vorhanden + zusatz + 1):
+                add_teilnehmer(self.conn, NeuerTeilnehmer(
+                    nachname=f"Muster{i:02d}", vorname="Anna", rufname_hund="Rex", art="ED", stufe=1,
+                    disziplin="Trümmerfeld", startnummer=i))
+            for name, erstellen in listen.items():
+                with self.subTest(liste=name, starts=vorhanden + zusatz):
+                    pfad, ohne = self._pfad(f"{name}.pdf"), self._pfad(f"{name}_ohne.pdf")
+                    with mock.patch.object(pdf_export, "_jetzt", lambda: zeit):
+                        erstellen(self.conn, pfad)
+                    with mock.patch.object(pdf_export, "_ListenCanvas", canvas.Canvas):
+                        erstellen(self.conn, ohne)
+                    seiten = [s.extract_text() for s in PdfReader(pfad).pages]
+                    self.assertEqual(len(seiten), len(PdfReader(ohne).pages))
+                    for nr, text in enumerate(seiten, start=1):
+                        self.assertIn(f"Stand 14.11.2026 08:05, Seite {nr} von {len(seiten)}", text)
+
+    def test_boegen_etiketten_quittungen_und_formular_ohne_stand(self):
+        set_veranstaltung(self.conn, verein="HSV Musterstadt", datum="2026-11-14", wertungsrichter_1="Rita Richter",
+                          angebotene_pruefungen=pruefungen_als_text(["DK1"]))
+        tid = self._dk()
+        for name, erstellen in {
+            "bogen": lambda p: pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, p),
+            "boegen": lambda p: pdf_export.erstelle_alle_bewertungsboegen_pdf(self.conn, p),
+            "etiketten": lambda p: pdf_export.erstelle_ergebnisliste_etiketten_pdf(self.conn, p),
+            "behaeltnisse": lambda p: pdf_export.erstelle_behaeltnis_etiketten_pdf(self.conn, p),
+            "quittungen": lambda p: pdf_export.erstelle_quittungen_pdf(self.conn, p),
+            "formular": lambda p: pdf_export.erstelle_anmeldeformular_pdf(self.conn, p),
+        }.items():
+            with self.subTest(name=name):
+                pfad = self._pfad(f"ohne_stand_{name}.pdf")
+                erstellen(pfad)
+                self.assertNotRegex(_text(pfad), r"Stand \d|Seite \d+ von")
+
+    # --- Kopf der Ergebnisliste und offene Starts in der Statistik (24.12.2026) ---
+
+    def test_ergebnisliste_nennt_verein_und_richter(self):
+        self._starts(1)
+        set_veranstaltung(self.conn, verein="HSV Musterstadt", datum="2026-11-14", wertungsrichter_1="Rita Richter",
+                          wertungsrichter_3="Bernd <Berger> & Co")
+        pfad = self._pfad("ergebnisliste_kopf.pdf")
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        text = " ".join(_text(pfad).split())
+        self.assertIn("Ergebnisliste – HSV Musterstadt (14.11.2026) Richter: Rita Richter, Bernd <Berger> & Co", text)
+
+        set_veranstaltung(self.conn, verein="HSV Musterstadt", datum="2026-11-14", wertungsrichter_1="  ")
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        self.assertNotIn("Richter", _text(pfad))
+
+        set_veranstaltung(self.conn, verein="Hundesportverein " * 11, datum="2026-11-14",
+                          **{f"wertungsrichter_{n}": f"{n}" + "Berger-Bergmann " * 6 for n in range(1, 6)})
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        text = "".join(_text(pfad).split())  # auch über einen Umbruch am Bindestrich
+        self.assertEqual((text.count("Berger-Bergmann"), text.count("Hundesportverein")), (30, 11))
+
+    def test_statistik_nennt_noch_offene_starts(self):
+        set_veranstaltung(self.conn, verein="Hundesportverein " * 6, datum="2026-11-14",
+                          **{f"wertungsrichter_{n}": "Berger-Bergmann " * 4 for n in range(1, 6)})
+        self._starts(4, offen=3)
+        pfad = self._pfad("statistik_offen.pdf")
+        setze_keine_teilnahme(self.conn, list_teilnehmer(self.conn)[0]["id"], True)  # zählt nicht als offen
+        pdf_export.erstelle_statistik_pdf(self.conn, pfad)
+        self.assertIn("Noch ohne vollständiges Ergebnis und nicht mitgezählt: 2 Starts.", " ".join(_text(pfad).split()))
+        self.assertEqual(len(PdfReader(pfad).pages), 1)
+        setze_keine_teilnahme(self.conn, list_teilnehmer(self.conn)[1]["id"], True)
+        pdf_export.erstelle_statistik_pdf(self.conn, pfad)
+        self.assertIn("nicht mitgezählt: 1 Start.", " ".join(_text(pfad).split()))
+        setze_keine_teilnahme(self.conn, list_teilnehmer(self.conn)[2]["id"], True)
+        pdf_export.erstelle_statistik_pdf(self.conn, pfad)
+        self.assertNotIn("mitgezählt", _text(pfad))
 
     def test_bewertungsbogen_ed_alle_varianten_einseitig(self):
         startnummer = 0
@@ -1585,6 +1838,7 @@ class TestPdfExport(unittest.TestCase):
         self.assertNotIn("Gesamt: None", text)
 
     def test_leere_ergebnisliste_zeigt_stammdaten_ohne_werte(self):
+        from unittest import mock
         from reportlab.lib.units import mm
         from reportlab.pdfbase.pdfmetrics import stringWidth
 
@@ -1599,7 +1853,9 @@ class TestPdfExport(unittest.TestCase):
         eintragen_ergebnis(self.conn, a, "Trümmerfeld", suche=58, anzeige=38)
 
         pfad = self._pfad("ergebnisliste_leer.pdf")
-        pdf_export.erstelle_leere_ergebnisliste_pdf(self.conn, pfad)
+        # Feste Uhrzeit: Der Druckstand in der Fußzeile enthielte sonst um xx:58 selbst eine „58“.
+        with mock.patch.object(pdf_export, "_jetzt", lambda: datetime.datetime(2026, 9, 19, 10, 0)):
+            pdf_export.erstelle_leere_ergebnisliste_pdf(self.conn, pfad)
         self.assertTrue(os.path.exists(pfad))
         text = _text(pfad)
 
@@ -1880,9 +2136,157 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("Disq.", zeilen)
         self.assertNotIn("nB", zeilen)
 
-    def test_ergebnisliste_ueberschrift_bleibt_bei_tabelle(self):
-        # UX-Test 02.10.2026, K3: Prüfungsüberschrift nie allein am Seitenende.
-        self.assertTrue(pdf_export._ABSCHNITT_MIT_FOLGE.keepWithNext)
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_lange_listen_beginnen_auf_der_ersten_seite(self):
+        """Verifikation 24.12.2026: Ab 22 Startern einer Prüfung standen auf Seite 1 nur Titel und Fußzeile."""
+        for i in range(1, 61):
+            add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname=f"Starter{i:02d}", vorname="A", rufname_hund="H", art="ED", stufe=1, disziplin="Trümmerfeld",
+                startnummer=i))
+            if i not in (22, 60):
+                continue
+            pfad = self._pfad(f"leer_{i}.pdf")
+            pdf_export.erstelle_leere_ergebnisliste_pdf(self.conn, pfad)
+            texte = [seite.extract_text() for seite in PdfReader(pfad).pages]
+            zeilen = [t.count("Starter") for t in texte]
+            self.assertGreaterEqual(zeilen[0], 18, zeilen)
+            self.assertEqual(sum(zeilen), i)
+            self.assertTrue(all("Gesamtpunkte" in t for t in texte))  # Kopfzeile auf jeder Seite
+        # Die Ergebnisliste mit fertigen und mit nur offenen Starts.
+        pfad = self._pfad("offen.pdf")
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        self.assertIn("Starter01", PdfReader(pfad).pages[0].extract_text())
+        for t in list_teilnehmer(self.conn):
+            eintragen_ergebnis(self.conn, t["id"], "Trümmerfeld", suche=50, anzeige=30)
+        pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
+        texte = [seite.extract_text() for seite in PdfReader(pfad).pages]
+        self.assertGreater(texte[0].count("Starter"), 10)
+        self.assertEqual(sum(t.count("Starter") for t in texte), 60)
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_checkliste_mit_langer_kategorie_beginnt_auf_der_ersten_seite(self):
+        from unittest.mock import patch
+
+        import checkliste
+
+        kategorie = checkliste.Kategorie("lang", "Lange Kategorie", True, tuple(
+            checkliste.Punkt(f"p{i}", f"Punkt Nummer {i:03d}", True) for i in range(60)))
+        pfad = self._pfad("checkliste_lang.pdf")
+        with patch("checkliste.struktur", return_value=[kategorie]):
+            pdf_export.erstelle_checkliste_pdf(self.conn, pfad)
+        texte = [seite.extract_text() for seite in PdfReader(pfad).pages]
+        self.assertIn("Punkt Nummer 000", texte[0])
+        self.assertEqual(sum(t.count("Punkt Nummer") for t in texte), 60)
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_ergebnislisten_keine_ueberschrift_allein_am_seitenende(self):
+        """UX-Test 24.12.2026: Im leeren Formular stand „Fläche LK 1“ allein unten auf Seite 1. Je zusätzlichem
+        Starter rutscht die zweite Überschrift eine Zeile tiefer, einmal davon genau an das Seitenende."""
+        for i in range(1, 26):
+            add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname=f"Trümmer{i}", vorname="A", rufname_hund="H", art="ED", stufe=1, disziplin="Trümmerfeld",
+                startnummer=i))
+            if i == 1:
+                for nr in (90, 91):
+                    add_teilnehmer(self.conn, NeuerTeilnehmer(
+                        nachname=f"Zuletzt{nr}", vorname="A", rufname_hund="H", art="ED", stufe=1,
+                        disziplin="Flächensuche", startnummer=nr))
+            for name, erstellen in (("leer", pdf_export.erstelle_leere_ergebnisliste_pdf),
+                                    ("ergebnis", pdf_export.erstelle_ergebnisliste_pdf)):
+                pfad = self._pfad(f"{name}_{i}.pdf")
+                erstellen(self.conn, pfad)
+                for nr, seite in enumerate(PdfReader(pfad).pages, start=1):
+                    text = seite.extract_text()
+                    if "Fläche LK 1" in text:
+                        self.assertIn("Zuletzt90", text, f"{name}, {i} Starter, Seite {nr}")
+
+    def _starter(self, nr, stufe=1, **felder):
+        return add_teilnehmer(self.conn, NeuerTeilnehmer(**{
+            "nachname": f"Starter{nr:03d}", "vorname": "A", "rufname_hund": "H", "art": "ED", "stufe": stufe,
+            "disziplin": "Trümmerfeld", "startnummer": nr, **felder}))
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_listen_enden_nie_mit_einer_leeren_seite(self):
+        """Prüfung 25.12.2026: Der Abstand nach der letzten Tabelle passte bei bestimmten Starterzahlen nicht mehr auf
+        die Seite, dann kam eine Seite nur mit der Fußzeile. Je ein Bereich um das Seitenende."""
+        faelle = [  # Liste, Richter, Klassen, mit Ergebnis, Starterzahlen um das Seitenende
+            (pdf_export.erstelle_leere_ergebnisliste_pdf, None, 1, False, range(18, 23)),
+            (pdf_export.erstelle_leere_ergebnisliste_pdf, None, 2, False, (18, 41)),
+            (pdf_export.erstelle_ergebnisliste_pdf, None, 1, True, range(34, 39)),
+            (pdf_export.erstelle_ergebnisliste_pdf, "Rita Muster", 1, True, range(73, 78)),
+        ]
+        for nr, (erstellen, richter, klassen, ergebnis, zahlen) in enumerate(faelle):
+            self.conn.execute("DELETE FROM teilnehmer")
+            set_veranstaltung(self.conn, verein="Musterverein", datum="2027-01-09", ort="Musterstadt",
+                              wertungsrichter_1=richter)
+            for n in range(1, max(zahlen) + 1):
+                tid = self._starter(n, stufe=1 + n % klassen)
+                if ergebnis:
+                    eintragen_ergebnis(self.conn, tid, "Trümmerfeld", suche=50, anzeige=30)
+                if n not in zahlen:
+                    continue
+                pfad = self._pfad(f"ende_{nr}.pdf")
+                erstellen(self.conn, pfad)
+                letzte = PdfReader(pfad).pages[-1].extract_text()
+                self.assertIn("A Starter" if ergebnis else "Starter", letzte, f"{erstellen.__name__}, {n} Starter")
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_ergebnisliste_nennt_den_zwischenstand(self):
+        """UX-Test 12/2026: Eine Liste mit offenen Starts sah aus wie die endgültige."""
+        pfad = self._pfad("zwischenstand.pdf")
+
+        def text(leistungsklasse=None):
+            pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad, leistungsklasse)
+            return " ".join(_text(pfad).split())
+
+        eins, zwei, drei = self._starter(1), self._starter(2), self._starter(3, stufe=2)
+        self.assertIn("Zwischenstand – es fehlen noch 3 Ergebnisse", text())
+        self.assertLess(text().index("Zwischenstand"), text().index("Trümmer LK 1"))
+        eintragen_ergebnis(self.conn, eins, "Trümmerfeld", suche=50, anzeige=30)
+        eintragen_ergebnis(self.conn, drei, "Trümmerfeld", suche=50, anzeige=30)
+        self.assertIn("Zwischenstand – es fehlt noch 1 Ergebnis", text())
+        self.assertNotIn("Zwischenstand", text("Trümmer LK 2"))  # nur die gedruckte Prüfung zählt
+        eintragen_ergebnis(self.conn, zwei, "Trümmerfeld", suche=50, anzeige=30)
+        self.assertNotIn("Zwischenstand", text())
+
+    def test_mit_ueberschrift_haelt_nur_zusammen_was_noetig_ist(self):
+        """`ganz_bis` und der Zweig für lange Absätze: Reserviert werden Überschrift und zwei Zeilen der Tabelle bzw.
+        drei Zeilen des Absatzes; bis `ganz_bis` bleibt alles zusammen."""
+        from reportlab.pdfgen.canvas import Canvas
+        from reportlab.platypus import Paragraph, Table
+
+        def hoehe(letztes, **grenzen):
+            block = pdf_export._MitUeberschrift(Paragraph("Titel", pdf_export._ABSCHNITT), letztes, **grenzen)
+            block.canv = Canvas(self._pfad("hoehe.pdf"))
+            block.wrap(400, 700)
+            return block._H
+
+        def tabelle(zeilen):
+            return Table([["x"]] * zeilen, rowHeights=20, repeatRows=1)
+
+        titel = hoehe(tabelle(1)) - 20
+        self.assertAlmostEqual(hoehe(tabelle(3)), titel + 60)
+        self.assertAlmostEqual(hoehe(tabelle(20)), titel + 60)
+        self.assertAlmostEqual(hoehe(tabelle(20), ganz_bis=1000), titel + 400)
+        self.assertAlmostEqual(hoehe(tabelle(20), ganz_bis=titel + 399), titel + 60)
+
+        stil = pdf_export._TEXT
+        kurz, lang = hoehe(Paragraph("Wort", stil)), hoehe(Paragraph("Wort " * 1000, stil))
+        self.assertAlmostEqual(lang, kurz + 2 * stil.leading)
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_leere_ergebnisliste_lange_pruefung_beginnt_bei_der_ueberschrift(self):
+        """Passt eine Prüfung nicht auf eine Seite, steht die Überschrift trotzdem bei der ersten Zeile."""
+        for i in range(1, 61):
+            add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname=f"Starter{i:02d}", vorname="A", rufname_hund="H", art="ED", stufe=1,
+                disziplin="Trümmerfeld" if i <= 5 else "Flächensuche", startnummer=i))
+        pfad = self._pfad("leer_lang.pdf")
+        pdf_export.erstelle_leere_ergebnisliste_pdf(self.conn, pfad)
+        texte = [seite.extract_text() for seite in PdfReader(pfad).pages]
+        (mit_titel,) = [t for t in texte if "Fläche LK 1" in t]
+        self.assertIn("Starter06", mit_titel)
+        self.assertEqual(sum(t.count("Starter") for t in texte), 60)
 
     def test_statistik_zaehlt_jugendliche_getrennt(self):
         # Nutzerwunsch (21.09., Rückmeldung "Statistik/Jugendliche"): Teilnehmer, die zum
@@ -1912,7 +2316,7 @@ class TestPdfExport(unittest.TestCase):
         # hier indirekt über die Werte-Zeile der Jugendlichen-Tabelle (12 Spalten, davon
         # genau eine "1") geprüft.
         jugend_index = text.index("Anzahl")
-        werte_zeile = text[jugend_index:jugend_index + 60]
+        werte_zeile = text[jugend_index:].split("Stand ")[0]  # ohne Fußzeile
         self.assertEqual(werte_zeile.count("1"), 1)
 
     def test_statistik_ohne_teilnehmer_erzeugt_leere_matrix_statt_fehler(self):
@@ -2005,6 +2409,78 @@ class TestPdfExport(unittest.TestCase):
         text = _text(pfad)
         self.assertIn("Wartend", text)
         self.assertNotIn("€", text)
+        self.assertIn("Ohne Betrag gezählt: 1 Start,", " ".join(text.split()))
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_pruefungsleitung_uebersicht_mit_startnummern_und_summen(self):
+        """UX-Test 12/2026: Startnummern und Summen; bezahlte Absagen zählen mit (25.12.2026)."""
+        set_veranstaltung(self.conn, verein="Musterverein", datum="2027-01-09", pruefungsgebuehr_ed="12,50 €",
+                          pruefungsgebuehr_dk="18")
+        self._starter(71, bezahlt=True)
+        self._starter(72, bezahlt=True, art="DK", disziplin=None)
+        self._starter(73)
+        setze_keine_teilnahme(self.conn, self._starter(74, bezahlt=True), True)
+        setze_keine_teilnahme(self.conn, self._starter(75), True)
+        pfad = self._pfad("pruefungsleitung_summen.pdf")
+        pdf_export.erstelle_pruefungsleitung_uebersicht_pdf(self.conn, pfad)
+        text = " ".join(_text(pfad).split())
+        for teil in ("71 Starter071", "Bezahlt 3 43,00 €", "Offen 1 12,50 €", "Gesamt 4 55,50 €",
+                     "Unter „Bezahlt“ und „Gesamt“ sind 12,50 € von 1 Absage.", "Nicht bezahlte Absagen zählen nicht mit."):
+            self.assertIn(teil, text)
+        self.assertNotIn("Ohne Betrag", text)
+
+        set_veranstaltung(self.conn, verein="Musterverein", datum="2027-01-09", pruefungsgebuehr_ed="nach Absprache",
+                          pruefungsgebuehr_dk="18")
+        pdf_export.erstelle_pruefungsleitung_uebersicht_pdf(self.conn, pfad)
+        text = " ".join(_text(pfad).split())
+        for teil in ("Bezahlt 3 18,00 €", "Offen 1 –", "Gesamt 4 18,00 €", "Ohne Betrag gezählt: 3 Starts,",
+                     "„Bezahlt“ und „Gesamt“ zählen 1 Absage mit."):
+            self.assertIn(teil, text)
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_pruefungsleitung_summen_nur_unbezahlte_absagen(self):
+        set_veranstaltung(self.conn, verein="Musterverein", datum="2027-01-09", pruefungsgebuehr_ed="12")
+        setze_keine_teilnahme(self.conn, self._starter(1), True)
+        pfad = self._pfad("nur_absagen.pdf")
+        pdf_export.erstelle_pruefungsleitung_uebersicht_pdf(self.conn, pfad)
+        self.assertIn("Bezahlt 0 0,00 € Offen 0 0,00 € Gesamt 0 0,00 €", " ".join(_text(pfad).split()))
+
+    @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
+    def test_pruefungsleitung_summen_gegen_eigene_rechnung(self):
+        zufall = random.Random(25)
+        set_veranstaltung(self.conn, verein="Musterverein", datum="2027-01-09", pruefungsgebuehr_ed="12,50",
+                          pruefungsgebuehr_dk="1.018,05 €")
+        cent = {"ED": 1250, "DK": 101805}
+        for nr in range(1, 31):
+            self._starter(nr)
+        for _runde in range(12):
+            soll = dict.fromkeys(("Bezahlt", "Offen", "Gesamt", "Absagen"), (0, 0))
+
+            def zaehlen(name, art):
+                soll[name] = (soll[name][0] + 1, soll[name][1] + cent[art])
+
+            for t in list_teilnehmer(self.conn):
+                art, bezahlt, weg = zufall.choice(("ED", "DK")), zufall.random() < 0.5, zufall.random() < 0.3
+                self.conn.execute("UPDATE teilnehmer SET art=?, disziplin=?, bezahlt=? WHERE id=?",
+                                  (art, "Trümmerfeld" if art == "ED" else None, int(bezahlt), t["id"]))
+                setze_keine_teilnahme(self.conn, t["id"], weg)
+                if bezahlt or not weg:
+                    zaehlen("Bezahlt" if bezahlt else "Offen", art)
+                    zaehlen("Gesamt", art)
+                if bezahlt and weg:
+                    zaehlen("Absagen", art)
+            pfad = self._pfad("summen_zufall.pdf")
+            pdf_export.erstelle_pruefungsleitung_uebersicht_pdf(self.conn, pfad)
+            text = " ".join(_text(pfad).split())
+
+            def euro(betrag):
+                return f"{betrag // 100:,}".replace(",", ".") + f",{betrag % 100:02} €"
+
+            for name in ("Bezahlt", "Offen", "Gesamt"):
+                self.assertIn(f"{name} {soll[name][0]} {euro(soll[name][1])}", text)
+            anzahl, betrag = soll["Absagen"]
+            if anzahl:
+                self.assertIn(f"sind {euro(betrag)} von {anzahl} Absage", text)
 
     def test_pruefungsleitung_uebersicht_ohne_teilnehmer_zeigt_hinweis(self):
         pfad = self._pfad("pruefungsleitung_leer.pdf")
@@ -2041,6 +2517,49 @@ class TestPdfExport(unittest.TestCase):
         # zuerst angelegt wurde.
         self.assertLess(text.index("Erster"), text.index("Zweiter"))
 
+    def _chipliste_kaestchen(self, pfad):
+        """Je Seite die linken unteren Ecken der Kästchen: vier Linien der Kantenlänge aus pdf_export."""
+        kante = pdf_export._CHIPLISTE_KASTEN
+        seiten = []
+        for seite in PdfReader(pfad).pages:
+            waagerecht, senkrecht, start = set(), set(), [None]
+
+            def merken(op, args, cm, _tm, waagerecht=waagerecht, senkrecht=senkrecht, start=start):
+                if op not in (b"m", b"l"):
+                    return
+                punkt = (cm[4] + float(args[0]), cm[5] + float(args[1]))
+                if op == b"l":
+                    dx, dy = (abs(p - s) for p, s in zip(punkt, start[0]))
+                    ecke = tuple(round(min(p, s)) for p, s in zip(punkt, start[0]))
+                    if abs(dx - kante) < 0.1 and dy < 0.1:
+                        waagerecht.add(ecke)
+                    elif abs(dy - kante) < 0.1 and dx < 0.1:
+                        senkrecht.add(ecke)
+                start[0] = punkt
+            seite.extract_text(visitor_operand_before=merken)
+            seiten.append(sorted(waagerecht & senkrecht))
+        return seiten
+
+    def test_chipnummernliste_hat_je_start_ein_leeres_kaestchen_geprueft(self):
+        """Marco 27.12.2026: rechts eine Spalte „Geprüft“ zum Abhaken, auch auf Folgeseiten und bei langen Namen."""
+        for nr in range(1, 61):
+            add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname="Musterfrau-Langenamen-Beispielhausen" if nr % 7 == 0 else f"Muster{nr}", vorname="Vorname",
+                rufname_hund=f"Hund{nr}", chip_nr=None if nr == 5 else f"9811{nr:011d}", art="ED", stufe=1,
+                disziplin="Trümmerfeld", startnummer=nr))
+        pfad = self._pfad("chipliste_kaestchen.pdf")
+        pdf_export.erstelle_chipnummernliste_pdf(self.conn, pfad)
+        seiten = PdfReader(pfad).pages
+        self.assertGreater(len(seiten), 1)
+        kaestchen = self._chipliste_kaestchen(pfad)
+        self.assertEqual(sum(map(len, kaestchen)), 60)
+        self.assertEqual(pdf_export._chipliste_kaestchen()._cellvalues, [[""]])  # leer zum Abhaken
+        for seite, gefunden in zip(seiten, kaestchen):
+            self.assertIn("Geprüft", seite.extract_text())
+            self.assertEqual(len({x for x, _y in gefunden}), 1)  # eine Spalte untereinander
+            self.assertGreater(gefunden[0][0], float(seite.mediabox.width) * 0.75)  # ganz rechts
+            self.assertLess(gefunden[0][0] + pdf_export._CHIPLISTE_KASTEN, float(seite.mediabox.width) - 15)
+
     def test_chipnummernliste_ohne_startnummer_stuerzt_nicht_ab(self):
         # Die Startnummer ist optional (INTEGER UNIQUE, kann NULL sein) - ein Teilnehmer
         # ohne Startnummer darf die Sortierung nicht mit einem TypeError abbrechen lassen.
@@ -2056,6 +2575,7 @@ class TestPdfExport(unittest.TestCase):
         text = _text(pfad)
         self.assertIn("OhneStartnummer", text)
         self.assertIn("MitStartnummer", text)
+        self.assertEqual([len(k) for k in self._chipliste_kaestchen(pfad)], [2])
 
     def test_chipnummernliste_ohne_teilnehmer_zeigt_hinweis(self):
         pfad = self._pfad("chipliste_leer.pdf")
@@ -2065,7 +2585,7 @@ class TestPdfExport(unittest.TestCase):
         self.assertIn("Keine Teilnehmer erfasst.", text)
 
     def test_leistungsrichter_bedarf_berechnet_einheiten_und_richterzahl(self):
-        # 2x DK (je 3 Einheiten) + 2x ED (je 1 Einheit) = 8 Einheiten -> 1 Richter (36/Richter).
+        # 2x DK (je 3 Suchen) + 2x ED (je 1 Suche) = 8 Suchen -> 1 Richter (36/Richter).
         add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="A", vorname="A", rufname_hund="H", art="DK", stufe=1, startnummer=1))
         add_teilnehmer(self.conn, NeuerTeilnehmer(
@@ -2082,39 +2602,44 @@ class TestPdfExport(unittest.TestCase):
         self.assertTrue(os.path.exists(pfad))
         text = _text(pfad)
         self.assertIn("Richter-Bedarf", text)
-        self.assertIn("Gesamteinheiten: 8", text)
-        # Wortlaut wie im Reiter Übersicht (Marco 16.12.2026).
-        self.assertIn("Mindestens nötige Richter: 1 (bis 36 Einheiten je Richter)", " ".join(text.split()))
-        self.assertNotIn("Benötigte Richter", text)
-        # R18: alle vier Prüfungen haben weniger als 8 Teilnehmer.
+        # Wörter wie in der Ansicht „Richter & Behältnisse“ (Marco 24.12.2026).
         flach = " ".join(text.split())
+        for satz in ("Eine Einzeldisziplin (ED) ist eine Suche, ein Dreikampf (DK) sind drei. Ein Richter darf "
+                     "höchstens 36 einzelne Suchen an einem Prüfungstag richten.",
+                     "Prüfung Starts Suchen je Start Suchen", "DK LK 1 2 3 6",
+                     "Einzelne Suchen: 8 (höchstens 36 je Richter)", "Richter mindestens nötig: 1"):
+            self.assertIn(satz, flach)
+        self.assertNotRegex(text, "Teilnehmer|Einheit|einheit|Abteilung|Benötigte Richter")
+        # R18: alle vier Prüfungen haben weniger als 8 Starts.
         self.assertIn("Hinweis (kein Verbot): Prüfungen mit weniger als 8 Starts: ED LK 2 (1), ED LK 3 (1), "
                       "DK LK 1 (2).", flach)  # B6: Wortlaut wie im Reiter Übersicht
 
     def test_leistungsrichter_bedarf_rundet_auf(self):
-        # 13x DK = 39 Einheiten -> über 36, also 2 Richter benötigt (aufgerundet).
+        # 13x DK = 39 Suchen -> über 36, also 2 Richter benötigt (aufgerundet).
         for i in range(13):
             add_teilnehmer(self.conn, NeuerTeilnehmer(
                 nachname=f"T{i}", vorname="X", rufname_hund="H", art="DK", stufe=1, startnummer=i + 1))
         pfad = self._pfad("leistungsrichter_aufrunden.pdf")
         pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
         text = _text(pfad)
-        self.assertIn("Gesamteinheiten: 39", text)
-        self.assertIn("Mindestens nötige Richter: 2", text)
+        self.assertIn("Einzelne Suchen: 39 (", text)
+        self.assertIn("Richter mindestens nötig: 2", text)
 
     def test_leistungsrichter_bedarf_ohne_teilnehmer_zeigt_null(self):
         pfad = self._pfad("leistungsrichter_leer.pdf")
         pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
         self.assertTrue(os.path.exists(pfad))
         text = _text(pfad)
-        self.assertIn("Keine Teilnehmer erfasst.", text)
-        self.assertIn("Gesamteinheiten: 0", text)
+        self.assertIn("Keine Starts erfasst.", text)
+        self.assertIn("Einzelne Suchen: 0 (", text)
         self.assertNotIn("Prüfungsordnung", text)
-        self.assertIn("Mindestens nötige Richter: 0", text)
-        # Behältnis-Tabelle erscheint auch ohne Teilnehmer, dann mit Nullen.
+        self.assertIn("Richter mindestens nötig: 0", text)
+        # Die Behältnisse erscheinen auch ohne Teilnehmer, dann mit Nullen und ohne die Fälle der LK 3.
         zeilen = " ".join(text.split())
-        self.assertIn("Behältnisse Behältnisstrecke", zeilen)
-        self.assertIn("LK 3 mit separatem Behältnis 0 0 0 0 0", zeilen)
+        self.assertIn("Vorgeschlagene Anzahl Behältnisse", zeilen)
+        self.assertIn("LK 3 0 0 0 0 0", zeilen)
+        self.assertNotIn("LK 3 hängt davon ab", zeilen)
+        self.assertIn("Alle Klassen zusammen: 0 Behältnisse", zeilen)
 
     def test_leistungsrichter_bedarf_zeigt_behaeltnis_bedarf(self):
         # Abgenommenes Beispiel vom 25.09.: LK1 2, LK2 3, LK3 4 Teilnehmer mit
@@ -2133,54 +2658,65 @@ class TestPdfExport(unittest.TestCase):
         pfad = self._pfad("leistungsrichter_behaeltnisse.pdf")
         pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
         zeilen = " ".join(_text(pfad).split())
-        self.assertIn("Material-Verleitung", zeilen)
-        self.assertIn("LK 1 2 5 2 – 7", zeilen)
-        self.assertIn("LK 2 3 7 3 – 10", zeilen)
-        self.assertIn("LK 3 ohne separates Behältnis 4 9 4 – 13", zeilen)
-        self.assertIn("LK 3 mit separatem Behältnis 4 9 4 4 17", zeilen)
-        self.assertIn("Positionen: LK1 6, LK2 8, LK3 10.", zeilen)
-        self.assertNotIn("materialähnlich", zeilen)
-        # A7 (Marco 16.12.2026): „gesamt“ eindeutig - alle bereitzustellenden Behältnisse, auf der Strecke nur die
-        # Positionen.
-        self.assertIn("Material-Verleitung gesamt bereitzustellen", zeilen)
-        self.assertIn("für jeden Teilnehmer frisch. Auf der Strecke stehen gleichzeitig nur die Positionen: "
-                      "LK1 6, LK2 8, LK3 10.", zeilen)
-        # Jede Zeile der Spaltenköpfe (fett 8,5 pt, zentriert) und jede LK-Bezeichnung (9,5 pt, linksbündig)
-        # passt mit mindestens 3 pt Luft je Seite in ihre Spalte - für beide POs.
-        from reportlab.lib.units import mm
-        from reportlab.pdfbase.pdfmetrics import stringWidth
-        from db import behaeltnis_bedarf_spalten
-        for neue_po in (False, True):
-            for kopf, breite in zip(behaeltnis_bedarf_spalten(neue_po), pdf_export.BEHAELTNIS_BEDARF_PDF_SPALTEN):
-                for teil in kopf.split("\n"):
-                    self.assertLessEqual(stringWidth(teil, pdf_export._SCHRIFT_FETT, 8.5) + 6, breite, teil)
-        for bezeichnung in ("LK 3 ohne separates Behältnis", "LK 3 mit separatem Behältnis",
-                            "LK 3 mit separaten Behältnissen"):
-            self.assertLessEqual(6 + stringWidth(bezeichnung, pdf_export._SCHRIFT, 9.5) + 3,
-                                 pdf_export.BEHAELTNIS_BEDARF_PDF_SPALTEN[0], bezeichnung)
-        self.assertAlmostEqual(sum(pdf_export.BEHAELTNIS_BEDARF_PDF_SPALTEN), 174 * mm)
+        for text in ("Vorgeschlagene Anzahl Behältnisse", "13 bis 17", "Jede Klasse braucht eigene Behältnisse",
+                     "in vorhandenen Behältnissen 13", "separat, gleiche Suchgegenstände 14",
+                     "separat, unterschiedliche Suchgegenstände 17", "LK 1 2 5 2 0 7", "LK 2 3 7 3 0 10",
+                     "LK 3, separat, unterschiedliche Suchgegenstände 4 9 4 4 17",
+                     "(Material-/baugleicher Gegenstand)", "richten sich nach dem Suchgegenstand",
+                     "Auf der Strecke stehen gleichzeitig nur 6 (LK 1), 8 (LK 2), 10 (LK 3) Behältnisse.",
+                     "Alle Klassen zusammen: 30, 31 oder 34 Behältnisse, je nach Verleitung in LK 3"):
+            self.assertIn(text, zeilen)
+        self.assertNotIn("(materialähnliche Gegenstände)", zeilen)
+        # Ganz unten auf der Seite steht die Gesamtzahl (hebt „keine Gesamtzeile“ vom 25.09.2026 auf).
+        self.assertRegex(zeilen, r"je nach Verleitung in LK 3 Stand [\d.]+ [\d:]+, Seite 2 von 2$")
 
-        # PO6: ab 01.01.2027 je Teilnehmer drei Verleitungs-Behältnisse in LK 3 (mit separaten Behältnissen).
-        set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2027-01-01", ort="Köppern")
+        # PO6: ab 01.01.2027 drei Verleitungen in LK 3.
+        set_veranstaltung(self.conn, verein="Testverein", datum="2027-01-01", ort="Testort")
         pfad = self._pfad("leistungsrichter_behaeltnisse_neue_po.pdf")
         pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
         zeilen = " ".join(_text(pfad).split())
-        self.assertIn("LK 1 2 5 2 – 7", zeilen)
-        self.assertIn("LK 3 ohne separates Behältnis 4 9 4 – 13", zeilen)
-        self.assertIn("LK 3 mit separaten Behältnissen 4 9 4 12 25", zeilen)
-        self.assertIn("3 Behältnisse für die materialähnlichen Gegenstände", zeilen)
-        self.assertIn("materialähnliche Gegenstände gesamt bereitzustellen", zeilen)  # Spaltenkopf ab der neuen PO
-        self.assertIn("Auf der Strecke stehen gleichzeitig nur die Positionen: LK1 6, LK2 8, LK3 10.", zeilen)
-        self.assertNotIn("Material-Verleitung", zeilen)
+        for text in ("13 bis 25", "in vorhandenen Behältnissen 13", "separat, gleiche Suchgegenstände 16",
+                     "separat, unterschiedliche Suchgegenstände 25",
+                     "(materialähnliche Gegenstände)", "richten sich nach dem Suchgegenstand", "LK 1 2 5 2 0 7",
+                     "Alle Klassen zusammen: 30, 33 oder 42 Behältnisse"):
+            self.assertIn(text, zeilen)
+        self.assertNotIn("baugleich", zeilen)
 
         # Unlesbares Datum: alte PO.
         self.conn.execute("UPDATE veranstaltung SET datum = ?", ("kein Datum",))
         self.conn.commit()
         pfad = self._pfad("leistungsrichter_behaeltnisse_ohne_datum.pdf")
         pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, pfad)
-        zeilen = " ".join(_text(pfad).split())
-        self.assertIn("Material-Verleitung", zeilen)
-        self.assertIn("LK 3 mit separatem Behältnis 4 9 4 4 17", zeilen)
+        self.assertIn("13 bis 17", " ".join(_text(pfad).split()))
+
+    def test_leistungsrichter_bedarf_bleibt_in_den_seitenraendern(self):
+        """Alle Tabellen höchstens so breit wie der Satzspiegel (C13: die erste ragte in den Rand), und jeder
+        Text der Aufschlüsselung passt in seine Spalte."""
+        from unittest import mock
+        from reportlab.lib.units import mm
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+        from db import BEHAELTNIS_BEDARF_SPALTEN, behaeltnis_bedarf, behaeltnis_bedarf_zeilentexte
+        for i in range(60):
+            add_teilnehmer(self.conn, NeuerTeilnehmer(
+                nachname=f"T{i}", vorname="X", rufname_hund="H", art="DK", stufe=i % 3 + 1, startnummer=i + 1))
+        breiten = []
+        echt = pdf_export.Table
+
+        def tabelle(daten, colWidths=None, **kw):
+            breiten.append(sum(colWidths))
+            return echt(daten, colWidths=colWidths, **kw)
+
+        with mock.patch.object(pdf_export, "Table", tabelle):
+            pdf_export.erstelle_leistungsrichter_bedarf_pdf(self.conn, self._pfad("bedarf_rand.pdf"))
+        self.assertEqual(len(breiten), 4)
+        for breite in breiten:
+            self.assertLessEqual(round(breite, 3), round(174 * mm, 3))
+        for neue_po in (False, True):
+            zeilen = [behaeltnis_bedarf_zeilentexte(z) for z in behaeltnis_bedarf({1: 300, 2: 300, 3: 300}, neue_po)["zeilen"]]
+            for texte, schrift, groesse in [(BEHAELTNIS_BEDARF_SPALTEN, pdf_export._SCHRIFT_FETT, 8.5),
+                                            *((z, pdf_export._SCHRIFT, 9) for z in zeilen)]:
+                for text, breite in zip(texte, pdf_export.BEHAELTNIS_BEDARF_PDF_SPALTEN):
+                    self.assertLessEqual(stringWidth(text, schrift, groesse) + 12, breite, text)
 
     def test_zeitplan_pdf_zeigt_seite_je_richter_mit_start_und_endzeiten(self):
         set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum="2026-09-19", zeitplan_start="09:00")
@@ -2416,7 +2952,7 @@ class TestAnmeldeformular(unittest.TestCase):
             ANMELDEFORMULAR_KENNZEICHNUNG_CHIP, ANMELDEFORMULAR_KENNZEICHNUNG_TAETO,
             ANMELDEFORMULAR_HUENDIN, ANMELDEFORMULAR_RUEDE,
             ANMELDEFORMULAR_VOLLJAEHRIG_JA, ANMELDEFORMULAR_VOLLJAEHRIG_NEIN,
-            ANMELDEFORMULAR_UNTERSCHRIFT_DATUM,
+            ANMELDEFORMULAR_UNTERSCHRIFT_DATUM, ANMELDEFORMULAR_UNTERSCHRIFT_NAME,
         }
         self.assertLessEqual(erwartet, felder)
 
@@ -2679,6 +3215,39 @@ class TestAnmeldeformular(unittest.TestCase):
         self.assertEqual((t["strasse"], t["hausnummer"], t["plz"], t["ort"]),
                          ("Hauptstraße", "5", "12345", "Musterstadt"))
         self.assertEqual((t["wurftag"], t["gegenstand_1"]), ("2020-02-01", "Schlüsselbund"))
+
+    def test_unterschrift_als_name_eintippen(self):
+        """Marco 27.12.2026: Der eingetippte Name genügt als Unterschrift. Das Feld liegt auf der Linie rechts neben
+        dem Datum im Rahmen; der Import übernimmt den Namen nicht und meldet dazu auch nichts."""
+        from pypdf import PdfWriter
+
+        from db_import import importiere_anmeldeformular_pdf
+
+        pfad = self._erzeugen()
+        self.assertIn("Name eintippen genügt", " ".join(_text(pfad).split()))
+        rechtecke = {str(a.get_object()["/T"]): [float(v) for v in a.get_object()["/Rect"]]
+                     for a in PdfReader(pfad).pages[0]["/Annots"]}
+        datum, name = rechtecke[ANMELDEFORMULAR_UNTERSCHRIFT_DATUM], rechtecke[ANMELDEFORMULAR_UNTERSCHRIFT_NAME]
+        self.assertEqual(name[1::2], datum[1::2])
+        self.assertLess(datum[2], name[0])
+        self.assertLessEqual(name[2], pdf_export._AF_RAND + pdf_export._AF_BREITE + 1)
+
+        writer = PdfWriter(clone_from=PdfReader(pfad))
+        writer.update_page_form_field_values(writer.pages[0], {
+            "vorname": "Jörg", "nachname": "Müller", "rufname_hund": "Bello",
+            anmeldeformular_gegenstand_feld(1, 1): "Schlüsselbund",
+            ANMELDEFORMULAR_PRUEFUNG_PRAEFIX + "ED1-Trümmerfeld": "/Yes",
+            ANMELDEFORMULAR_UNTERSCHRIFT_DATUM: "01.10.2026", ANMELDEFORMULAR_UNTERSCHRIFT_NAME: "Erika Beispielname",
+        }, auto_regenerate=False)
+        ausgefuellt = os.path.join(self.tmpdir, "unterschrieben.pdf")
+        with open(ausgefuellt, "wb") as datei:
+            writer.write(datei)
+        self.assertEqual(PdfReader(ausgefuellt).get_fields()[ANMELDEFORMULAR_UNTERSCHRIFT_NAME].get("/V"),
+                         "Erika Beispielname")
+        ergebnis = importiere_anmeldeformular_pdf(self.conn, [ausgefuellt])
+        self.assertEqual((ergebnis.importiert, ergebnis.fehler, ergebnis.uebersprungen, ergebnis.hinweise),
+                         (1, [], [], []))
+        self.assertNotIn("Beispielname", str(dict(list_teilnehmer(self.conn)[0])))
 
     def test_ausgefuellt_zuruecklesen_inklusive_umlaut_feldname(self):
         from pypdf import PdfWriter

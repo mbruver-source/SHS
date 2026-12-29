@@ -6,8 +6,10 @@ Namen weiter. Code unverändert. Siehe Architektur.md.
 """
 
 from __future__ import annotations
+import json
 import math
 import sqlite3
+from dataclasses import dataclass
 from shs_core import (
     ABBRUCH_ABK,
     ABBRUCH_TEXT,
@@ -20,7 +22,6 @@ from shs_core import (
     berechne_wertnote_ed,
     stechen_gilt,
     neue_po_gilt,
-    ABBRUCH_GRUENDE_NUR_NEU,
     ALLE_ABBRUCH_CODES,
     DQ_GRUENDE,
     abbruch_code,
@@ -39,6 +40,9 @@ from db_stamm import (
     lies_pruefungsdatum,
     list_teilnehmer,
     pruefungs_kuerzel,
+    starts_zuordnen,
+    _starts_beider,
+    _vorhandener_teilnehmer,
 )
 from db_verbindung import (
     ALLE_DISZIPLINEN,
@@ -57,6 +61,7 @@ from db_verbindung import (
     _FORMULAR_POSITION,
     _mit_rollback,
 )
+from web_beleg import TABELLE, abweichungen_lesen, aus_kopie_merken, belege_behalten, belege_lesen, tabelle_heil
 
 
 # --- Ergebnisse ------------------------------------------------------------
@@ -153,45 +158,41 @@ def ergebnis_wert_text(schluessel: str, werte: tuple | None) -> str:
     return "ja" if werte[0] else "nein"
 
 
-def _teilnehmer_schluessel(zeile) -> tuple[str, str, str]:
-    """Nachname, Vorname und Hundename eines Teilnehmers zum Vergleich: ohne Groß-/Kleinschreibung
-    und ohne überzählige Leerzeichen."""
-    return tuple(
-        " ".join(str(zeile[spalte] if zeile[spalte] is not None else "").split()).casefold()
-        for spalte in ("nachname", "vorname", "rufname_hund")
-    )
+def _alle_ergebnisse(conn) -> dict[int, dict]:
+    return {z["teilnehmer_id"]: dict(z) for z in conn.execute("SELECT * FROM ergebnisse").fetchall()}
 
 
-def _gleicher_teilnehmer_in_kopie(kopie, eigen) -> bool:
-    """D-5: Ist die Zeile `kopie` (gleiche ID) derselbe Teilnehmer wie `eigen`? Erkannt wie „gleicher Hund“
-    (Marco 16.12.2026): Ist in beiden eine Kennzeichnung erfasst (db_stamm.chip_schluessel), entscheidet sie;
-    sonst Name samt Hund wie bisher (_teilnehmer_schluessel, auch bei leerem Rufnamen). Kopien älterer Versionen
-    ohne Spalte chip_nr vergleichen so weiter nach dem Namen."""
-    kopie, eigen = dict(kopie), dict(eigen)
-    chip_kopie, chip_eigen = chip_schluessel(kopie), chip_schluessel(eigen)
-    if chip_kopie and chip_eigen:
-        return chip_kopie == chip_eigen
-    return _teilnehmer_schluessel(kopie) == _teilnehmer_schluessel(eigen)
+def _ohne_eintrag(schluessel: str, werte) -> bool:
+    """Steht in diesem Wert (ERGEBNIS_WERTE) nichts? 0 Punkte sind ein Eintrag, ein Haken mit 0 ist keiner."""
+    return all(w is None or w == "" or (w == 0 and schluessel not in DISZIPLIN_SPALTEN) for w in werte)
+
+
+def _eingetragene_werte(ergebnis: dict | None) -> list[dict]:
+    """Was in einer Ergebniszeile eingetragen ist: [{"schluessel", "bezeichnung", "kopie"}], wie in ergebnis_unterschiede."""
+    werte = [(s, bezeichnung, tuple((ergebnis or {}).get(spalte) for spalte in spalten))
+             for s, (bezeichnung, spalten) in ERGEBNIS_WERTE.items()]
+    return [{"schluessel": s, "bezeichnung": b, "kopie": w} for s, b, w in werte if not _ohne_eintrag(s, w)]
+
+
+def start_text(t: dict) -> str:
+    """„Muster, Max – Bello (Fläche LK 1)“: Mit der Prüfung, denn ein Team kann mehrmals starten."""
+    return f"{t['nachname']}, {t['vorname']} – {t['rufname_hund']} ({leistungsklasse_label(t)})"
 
 
 def ergebnis_unterschiede(quelle: sqlite3.Connection, conn: sqlite3.Connection) -> list[dict]:
-    """Vergleicht die Ergebnisse einer Kopie `quelle` mit dem Termin `conn` für Teilnehmer, die es
-    in beiden gibt (gleiche ID und derselbe Teilnehmer nach _gleicher_teilnehmer_in_kopie, Sicherheitskorrektur
-    D-5). Je Teilnehmer
-    mit Unterschieden:
+    """Vergleicht die Ergebnisse einer Kopie `quelle` mit dem Termin `conn` für Starts, die eindeutig
+    dieselben sind (db_stamm.starts_zuordnen; Sicherheitskorrektur D-5), auch unter anderer Kennnummer. Was sich nicht
+    zuordnen lässt, nennt ergebnisse_nicht_zuzuordnen. Je Teilnehmer mit Unterschieden:
     {"teilnehmer_id", "name", "werte": [{"schluessel", "bezeichnung", "aktuell", "kopie"}]};
     `aktuell`/`kopie` sind Tupel der Spaltenwerte. Spalten, die die Kopie nicht kennt (ältere
     Programmversion), werden übersprungen. Sortiert nach Nachname, Vorname."""
-    aus_kopie = {r["teilnehmer_id"]: dict(r) for r in quelle.execute("SELECT * FROM ergebnisse").fetchall()}
-    aktuell = ergebnisse_je_teilnehmer(conn)
-    # SELECT *: Kopien älterer Versionen haben nicht jede Spalte (chip_nr).
-    kopie_teilnehmer = {r["id"]: r for r in quelle.execute("SELECT * FROM teilnehmer").fetchall()}
+    aus_kopie, aktuell = _alle_ergebnisse(quelle), _alle_ergebnisse(conn)
+    eigene, kopie = _starts_beider(quelle, conn)
+    zuordnung = starts_zuordnen(eigene, kopie)
     ergebnis = []
-    for t in conn.execute("SELECT id, nachname, vorname, rufname_hund, chip_nr FROM teilnehmer "
-                          "ORDER BY nachname, vorname, id").fetchall():
-        alt, neu = aus_kopie.get(t["id"]), aktuell.get(t["id"])
-        kopie_t = kopie_teilnehmer.get(t["id"])
-        if alt is None or neu is None or kopie_t is None or not _gleicher_teilnehmer_in_kopie(kopie_t, t):
+    for t in eigene:
+        alt, neu = aus_kopie.get(zuordnung.get(t["id"])), aktuell.get(t["id"])
+        if alt is None or neu is None:
             continue
         werte = []
         for schluessel, (bezeichnung, spalten) in ERGEBNIS_WERTE.items():
@@ -206,10 +207,41 @@ def ergebnis_unterschiede(quelle: sqlite3.Connection, conn: sqlite3.Connection) 
         if werte:
             ergebnis.append({
                 "teilnehmer_id": t["id"],
-                "name": f"{t['nachname']}, {t['vorname']} – {t['rufname_hund']}",
+                "name": start_text(t),
                 "werte": werte,
             })
     return ergebnis
+
+
+def ergebnisse_nicht_zuzuordnen(quelle: sqlite3.Connection, conn: sqlite3.Connection) -> tuple[list[dict], int]:
+    """Was ergebnis_unterschiede nicht vergleichen kann: die Starts der Kopie mit eingetragenem Ergebnis, zu denen es im Termin
+    keinen eindeutig gleichen gibt ({"name", "werte": [{"schluessel", "bezeichnung", "kopie"}]}), und die Zahl solcher Starts im
+    Termin ohne Gegenstück in der Kopie."""
+    aus_kopie, aktuell = _alle_ergebnisse(quelle), _alle_ergebnisse(conn)
+    eigene, kopie = _starts_beider(quelle, conn)
+    zuordnung = {e: k for e, k in starts_zuordnen(eigene, kopie).items() if e in aktuell and k in aus_kopie}
+    zugeordnet = set(zuordnung.values())
+    return ([{"name": start_text(t), "werte": werte} for t in kopie
+             if t["id"] not in zugeordnet and (werte := _eingetragene_werte(aus_kopie.get(t["id"])))],
+            sum(t["id"] not in zuordnung and bool(_eingetragene_werte(aktuell.get(t["id"]))) for t in eigene))
+
+
+def _web_basis_vergessen(conn: sqlite3.Connection, teilnehmer_id: int, schluessel: str) -> None:
+    """Der Wert ist nach dem Zurückholen aus einer Kopie leer. Bliebe die Vergleichsbasis zum Web (db_web_basis) stehen, hieße
+    das „hier gelöscht, im Web schon geholt“, und beim nächsten Holen fehlte, was im Web eingetragen ist."""
+    if not isinstance(conn, sqlite3.Connection) or not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'web_basis'").fetchone():
+        return
+    gruppe = {"disqualifiziert": "dq", "dq_grund": "dq"}.get(
+        schluessel, f"punkte:{schluessel}" if schluessel in DISZIPLIN_SPALTEN else schluessel)
+    for termin, web_id, text in conn.execute(
+            "SELECT termin, web_id, werte FROM web_basis WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchall():
+        try:
+            werte = {g: w for g, w in json.loads(text).items() if g != gruppe}
+        except (AttributeError, TypeError, ValueError, RecursionError):
+            continue  # unlesbar gilt sie ohnehin als keine
+        # mit + am Index vorbei: Das geht auch, wenn er beschädigt ist
+        conn.execute("UPDATE web_basis SET werte = ? WHERE +termin = ? AND +web_id = ?", (json.dumps(werte), termin, web_id))
 
 
 @_mit_rollback
@@ -219,34 +251,38 @@ def ergebnis_werte_wiederherstellen(
     """Setzt die gewählten Werte (Teilnehmer-ID, Schlüssel aus ERGEBNIS_WERTE) auf den Stand der
     Kopie `quelle` zurück und committet einmal; ein Fehler macht alles rückgängig. Liefert die Zahl
     der geschriebenen Werte (Teilnehmer oder Wert, die es nicht mehr gibt, zählen nicht; ebenso
-    ein Teilnehmer, dessen Name oder Hund in der Kopie ein anderer ist, Sicherheitskorrektur D-5).
+    ein Teilnehmer ohne eindeutig gleichen Start in der Kopie, db_stamm.starts_zuordnen, Sicherheitskorrektur D-5).
     Stünden danach Werte in der Datei, die das Programm beim Öffnen ablehnt, wirft sie
     KopieWerteUnzulaessig und nichts wird geändert (Sicherheitskorrektur D-6)."""
     zahl = 0
-    gleich: dict[int, bool] = {}
-
-    def gleicher_teilnehmer(teilnehmer_id: int) -> bool:
-        if teilnehmer_id not in gleich:
-            abfrage = "SELECT * FROM teilnehmer WHERE id = ?"  # Kopie älterer Version: nicht jede Spalte
-            kopie, eigen = (v.execute(abfrage, (teilnehmer_id,)).fetchone() for v in (quelle, conn))
-            gleich[teilnehmer_id] = (kopie is not None and eigen is not None
-                                     and _gleicher_teilnehmer_in_kopie(kopie, eigen))
-        return gleich[teilnehmer_id]
-
+    zuordnung = starts_zuordnen(*_starts_beider(quelle, conn))
+    # Erst alles lesen, dann schreiben (web_beleg.tabelle_heil)
+    basis_lesbar = not isinstance(conn, sqlite3.Connection) or tabelle_heil(conn, "web_basis") is not False
+    merken = isinstance(conn, sqlite3.Connection) and tabelle_heil(conn, TABELLE) is True
+    zu_schreiben: list[tuple[int, str, tuple[str, ...], list]] = []
     for teilnehmer_id, schluessel in auswahl:
         if schluessel not in ERGEBNIS_WERTE:
             raise ValueError(f"Unbekannter Wert: {schluessel!r}")
-        if not gleicher_teilnehmer(teilnehmer_id):
+        if teilnehmer_id not in zuordnung:
             continue
         spalten = ERGEBNIS_WERTE[schluessel][1]
-        zeile = quelle.execute("SELECT * FROM ergebnisse WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchone()
+        zeile = quelle.execute("SELECT * FROM ergebnisse WHERE teilnehmer_id = ?", (zuordnung[teilnehmer_id],)).fetchone()
         if zeile is None or not all(s in zeile.keys() for s in spalten if s not in _NACHGETRAGENE_SPALTEN):
             continue
+        zu_schreiben.append((teilnehmer_id, schluessel, spalten, [zeile[s] if s in zeile.keys() else None for s in spalten]))
+    if zu_schreiben:
+        belege_behalten(conn, belege_lesen(quelle), abweichungen_lesen(quelle))
+        if merken:
+            aus_kopie_merken(conn, {z[0] for z in zu_schreiben})
+    for teilnehmer_id, schluessel, spalten, werte in zu_schreiben:
         cursor = conn.execute(
-            f"UPDATE ergebnisse SET {', '.join(f'{s} = ?' for s in spalten)} WHERE teilnehmer_id = ?",
-            [zeile[s] if s in zeile.keys() else None for s in spalten] + [teilnehmer_id],
-        )
+            f"UPDATE ergebnisse SET {', '.join(f'{s} = ?' for s in spalten)} WHERE teilnehmer_id = ?", [*werte, teilnehmer_id])
         zahl += 1 if cursor.rowcount else 0
+        if basis_lesbar and _ohne_eintrag(schluessel, werte):
+            _web_basis_vergessen(conn, teilnehmer_id, schluessel)
+    if not zahl:
+        conn.rollback()  # nichts zurückgeholt: Dann gelten auch die Belege weiter
+        return 0
     pruefe_werte_der_kopie(conn)  # D-6: keine Werte speichern, die beim Öffnen abgelehnt würden
     conn.commit()
     return zahl
@@ -347,7 +383,7 @@ def setze_skizze(
 ) -> None:
     """Speichert die Skizzen-Angabe einer Disziplin (B21) und schreibt nur deren Spalten. Geprüft wird
     gegen die LK des Teilnehmers (pruefe_skizze); unbekannter Teilnehmer ergibt ValueError. Fehlt die
-    Ergebniszeile, wird sie angelegt. Kein cursor.rowcount (PostgreSQL-Wrapper, siehe setze_notiz)."""
+    Ergebniszeile, wird sie angelegt. Vorher SELECT statt cursor.rowcount, wie setze_notiz."""
     if disziplin not in POSITION_SPALTEN:
         raise ValueError(f"Unbekannte Disziplin: {disziplin!r}")
     zeile = conn.execute("SELECT stufe FROM teilnehmer WHERE id = ?", (teilnehmer_id,)).fetchone()
@@ -379,8 +415,8 @@ def setze_notiz(
         raise ValueError(f"Unbekannte Disziplin: {disziplin!r}")
     wert = pruefe_notiz(text)
     spalte = NOTIZ_SPALTEN[disziplin]
-    # Kein cursor.rowcount: der PostgreSQL-Wrapper (_PostgresCursor) kennt es nicht (der Bogen im
-    # Container lief deshalb auf einen 500er, obwohl die SQLite-Tests grün waren).
+    # SELECT statt cursor.rowcount: Der PostgreSQL-Wrapper (_PostgresCursor) kannte es bis 27.12.2026 nicht
+    # (der Bogen im Container lief deshalb auf einen 500er, obwohl die SQLite-Tests grün waren).
     if not conn.execute("SELECT 1 FROM teilnehmer WHERE id = ?", (teilnehmer_id,)).fetchone():
         raise ValueError(f"Unbekannter Teilnehmer: {teilnehmer_id!r}")
     if conn.execute("SELECT 1 FROM ergebnisse WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchone():
@@ -390,67 +426,6 @@ def setze_notiz(
     if commit:
         conn.commit()
 
-@_mit_rollback
-def setze_ergebnis_status(
-    conn: sqlite3.Connection, teilnehmer_id: int, disqualifiziert: bool, abbruch: bool,
-    *, abbruch_grund: str | None = None, dq_grund: str | None = None, commit: bool = True,
-    weitergeben: bool = True,
-) -> list[int]:
-    """Setzt die beiden unabhängigen Status "Disqualifiziert"/"Abbruch" eines Teilnehmers
-    (Nutzerwunsch 21.09., siehe ErgebnisTab in app.py). Bei Disqualifiziert und (nur nach der
-    bisherigen PO) bei einem Abbruch ohne Grund bildet berechne_auswertung() unten KEINE Wertnote
-    aus den Punktwerten -
-    eine ggf. weiterhin in suche_*/anzeige_*-Spalten stehende Punktzahl bleibt dabei
-    unangetastet (die GUI leert/sperrt in diesen Fällen die Eingabe, siehe
-    ErgebnisTab._punkteeingabe_sperren, ein direkter DB-Zugriff könnte sie aber weiterhin
-    enthalten). commit=False wie bei eintragen_ergebnis().
-
-    R7: `abbruch_grund` (Code aus shs_core.ALLE_ABBRUCH_CODES) gilt nur zusammen mit abbruch;
-    mit Grund bildet berechne_auswertung() eine Teilbewertung aus den eingetragenen Punkten.
-
-    PO4 (Marco 15.12.2026): Codes der neuen PO, die abbruch_grund wegen seines CHECK nicht annimmt
-    (shs_core.ABBRUCH_GRUENDE_NUR_NEU), stehen in abbruch_grund_neu. PO5: `dq_grund` (Code aus
-    shs_core.DQ_GRUENDE) gilt nur zusammen mit disqualifiziert.
-
-    PO3 (neue PO 13, Marco 15.12.2026): Wird ein Hund in einer Prüfung ab der neuen PO
-    disqualifiziert, gilt das für alle seine Starts der Veranstaltung (gleiche Kennzeichnung, sonst
-    gleicher Hundeführer und Rufname, weitere_starts_des_hundes): Sie werden mit demselben Grund mit
-    disqualifiziert.
-    Übertragen wird nur, wenn der Start NEU disqualifiziert wird (vorher nicht disqualifiziert);
-    eine spätere Änderung an einem schon disqualifizierten Start (Grund, Abbruch) lässt die übrigen
-    Starts in Ruhe, damit eine Rücknahme je Start hält (Verifikation 15.12.2026, A2). Mit
-    weitergeben=False (Abgleich und Kopie zwischen Desktop und Web, die einen Stand 1:1 übertragen)
-    wird nie übertragen. Schon disqualifizierte weitere Starts bleiben unberührt (eigener Grund).
-    Rückgabe: IDs der so zusätzlich disqualifizierten Teilnehmer."""
-    if abbruch_grund is not None and abbruch_grund not in ALLE_ABBRUCH_CODES:
-        raise ValueError(f"Unbekannter Abbruchgrund: {abbruch_grund!r}")
-    if dq_grund is not None and dq_grund not in DQ_GRUENDE:
-        raise ValueError(f"Unbekannter Grund der Disqualifikation: {dq_grund!r}")
-    grund = abbruch_grund if abbruch else None
-    dq_grund = dq_grund if disqualifiziert else None
-    vorher = conn.execute("SELECT disqualifiziert FROM ergebnisse WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchone()
-    neu_disqualifiziert = disqualifiziert and not (vorher is not None and vorher["disqualifiziert"])
-    conn.execute(
-        "UPDATE ergebnisse SET disqualifiziert = ?, abbruch = ?, abbruch_grund = ?, abbruch_grund_neu = ?, "
-        "dq_grund = ? WHERE teilnehmer_id = ?",
-        (int(disqualifiziert), int(abbruch),
-         grund if grund not in ABBRUCH_GRUENDE_NUR_NEU else None,
-         grund if grund in ABBRUCH_GRUENDE_NUR_NEU else None,
-         dq_grund, teilnehmer_id),
-    )
-    weitere: list[int] = []
-    if weitergeben and neu_disqualifiziert and neue_po_gilt_fuer_veranstaltung(conn):
-        # Schon disqualifizierte Starts behalten ihren eigenen Grund (Marco 15.12.2026, Punkt 5).
-        # Auch Starts mit "keine Teilnahme": Wird die Meldung später zurückgeholt, startet der Hund sonst
-        # ohne DQ (Funktionstest 12/2026, N2).
-        weitere = [tid for tid in weitere_starts_des_hundes(conn, teilnehmer_id, nur_teilnehmende=False)
-                   if not (get_ergebnis(conn, tid) or {}).get("disqualifiziert")]
-        for tid in weitere:
-            conn.execute("UPDATE ergebnisse SET disqualifiziert = 1, dq_grund = ? WHERE teilnehmer_id = ?",
-                         (dq_grund, tid))
-    if commit:
-        conn.commit()
-    return weitere
 
 def _verbundene_meldungen(meldungen: list[dict], merkmale: dict, teilnehmer_id: int) -> list[dict]:
     """L2: die Meldungen aus `meldungen` (Reihenfolge bleibt), die mit `teilnehmer_id` über eine Kette gleicher
@@ -488,6 +463,15 @@ def _verbundene_meldungen(meldungen: list[dict], merkmale: dict, teilnehmer_id: 
     return [t for t in meldungen if t["id"] in gefunden]
 
 
+def _lade_hunde_meldungen(conn: sqlite3.Connection) -> tuple[list[dict], dict[int, tuple]]:
+    """Alle Meldungen mit den Spalten zum Wiedererkennen von Hund und Hundeführer, dazu je ID ihre Merkmale
+    (chip_schluessel, hund_schluessel) - für _weitere_meldungen_des_hundes."""
+    alle = [dict(z) for z in conn.execute(
+        "SELECT id, chip_nr, nachname, vorname, rufname_hund, keine_teilnahme FROM teilnehmer "
+        "ORDER BY startnummer, nachname").fetchall()]
+    return alle, {t["id"]: (chip_schluessel(t), hund_schluessel(t)) for t in alle}
+
+
 def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int, nur_teilnehmende: bool = True) -> list[int]:
     """PO3: IDs der übrigen Meldungen desselben Hundes in diesem Termin (Vorgabe: nur teilnehmende, siehe
     nur_teilnehmende unten), zusammengefasst wie bei PO2
@@ -502,11 +486,13 @@ def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int, nur_
     Funktion nur die nötigen Spalten einmal, berechnet die Merkmale je Meldung einmal und gruppiert nur die
     Meldungen, die über gleiche Kennzeichnung oder gleichen Hundeführer + Rufname mit dem Start verbunden sind
     (_verbundene_meldungen). Das Ergebnis ist dasselbe wie mit hunde_gruppieren über alle Meldungen."""
-    alle = [dict(z) for z in conn.execute(
-        "SELECT id, chip_nr, nachname, vorname, rufname_hund, keine_teilnahme FROM teilnehmer "
-        "ORDER BY startnummer, nachname").fetchall()]
-    merkmale = {t["id"]: (chip_schluessel(t), hund_schluessel(t)) for t in alle}
+    return _weitere_meldungen_des_hundes(*_lade_hunde_meldungen(conn), teilnehmer_id, nur_teilnehmende)
 
+
+def _weitere_meldungen_des_hundes(
+    alle: list[dict], merkmale: dict[int, tuple], teilnehmer_id: int, nur_teilnehmende: bool,
+) -> list[int]:
+    """Kern von weitere_starts_des_hundes auf schon geladenen Meldungen (_lade_hunde_meldungen)."""
     def gruppe_von(meldungen: list[dict]) -> list[int]:
         for gruppe in hunde_gruppieren(_verbundene_meldungen(meldungen, merkmale, teilnehmer_id)):
             if any(t["id"] == teilnehmer_id for t in gruppe):
@@ -526,7 +512,10 @@ def weitere_starts_des_hundes(conn: sqlite3.Connection, teilnehmer_id: int, nur_
 def setze_stechen_sieger(conn: sqlite3.Connection, sieger_id: int | None, gruppe_ids: list[int]) -> None:
     """S1 (Marco 03.10.2026): legt den Sieger eines Stechens fest - alle `gruppe_ids` (die
     Punktgleichen auf Platz 1) verlieren die Markierung, `sieger_id` bekommt sie. Mit
-    sieger_id=None wird das Stechen wieder auf "offen" gesetzt."""
+    sieger_id=None wird das Stechen wieder auf "offen" gesetzt. Fehlt inzwischen ein Start der
+    Gruppe, wirft sie TeilnehmerGeloescht und ändert nichts."""
+    for tid in gruppe_ids:
+        _vorhandener_teilnehmer(conn, tid)
     for tid in gruppe_ids:
         conn.execute(
             "UPDATE ergebnisse SET stechen_sieger = ? WHERE teilnehmer_id = ?",
@@ -625,8 +614,8 @@ LR_EINHEITEN_PRO_RICHTER = 36
 def berechne_teilnehmer_lk_uebersicht(conn) -> dict:
     """Liefert eine Übersicht der Teilnehmerzahlen je Art/Leistungsklasse (bei ED
     zusätzlich je Disziplin aufgeschlüsselt), sowie die daraus resultierende Anzahl
-    benötigter Richter. Grundlage für den GUI-Reiter "Übersicht Teilnehmer und
-    LK" (siehe desktop_auswertung.py) - fachlich identisch mit
+    benötigter Richter. Grundlage für die Ansicht „Richter & Behältnisse“
+    (siehe desktop_bedarf.py) - fachlich identisch mit
     pdf_export.erstelle_leistungsrichter_bedarf_pdf() (nutzt dieselben Konstanten
     LR_EINHEITEN_JE_ART/LR_EINHEITEN_PRO_RICHTER, daher immer konsistente Zahlen
     zwischen GUI-Reiter und PDF-Export).
@@ -715,8 +704,8 @@ def pruefungen_unter_mindestzahl(uebersicht: dict) -> list[tuple[str, int]]:
     return ergebnis
 
 def mindestzahl_hinweis(uebersicht: dict) -> str | None:
-    """Hinweistext zu pruefungen_unter_mindestzahl (Reiter Übersicht und Richter-Bedarf-PDF) oder None. Wortlaut
-    wie im Reiter Übersicht (B6, Marco 16.12.2026): die Mindestzahl ist ein Hinweis, kein Verbot."""
+    """Hinweistext zu pruefungen_unter_mindestzahl (Ansicht „Richter & Behältnisse“ und Richter-Bedarf-PDF) oder
+    None. Wortlaut an beiden Stellen gleich (B6, Marco 16.12.2026): die Mindestzahl ist ein Hinweis, kein Verbot."""
     zu_wenig = pruefungen_unter_mindestzahl(uebersicht)
     if not zu_wenig:
         return None
@@ -727,120 +716,117 @@ def mindestzahl_hinweis(uebersicht: dict) -> str | None:
 # seit B21 in db_verbindung.py: gemeinsame Grundlage für die Behältnis-Skizze in pdf_export.py,
 # berechne_behaeltnis_bedarf() unten und die Prüfung der Skizzen-Angaben (pruefe_skizze).
 
-# Überschrift, Spaltenköpfe und Hinweis der Behältnis-Tabelle - gemeinsam für GUI-Reiter
-# und Richter-Bedarf-PDF, damit beide gleich beschriftet bleiben.
-BEHAELTNIS_BEDARF_TITEL = "Behältnisse Behältnisstrecke (ED Behältnisstrecke + DK)"
-
-#: A7 (Marco 16.12.2026): „gesamt“ allein ließ offen, ob die Positionen auf der Strecke oder alle
-#: bereitzulegenden Behältnisse gemeint sind - gemeint sind alle, siehe Hinweis.
-BEHAELTNIS_BEDARF_GESAMT_KOPF = "gesamt\nbereitzustellen"
-
-BEHAELTNIS_BEDARF_SPALTEN = ["LK", "Teilnehmer", "leer", "mit Gegenstand", "Material-Verleitung",
-                             BEHAELTNIS_BEDARF_GESAMT_KOPF]
-
-#: A7: Schluss beider Hinweise - auf der Strecke stehen gleichzeitig nur die Positionen.
-_BEHAELTNIS_POSITIONEN_SATZ = (
-    "Auf der Strecke stehen gleichzeitig nur die Positionen: "
-    + ", ".join(f"LK{stufe} {anzahl}" for stufe, anzahl in BEHAELTNIS_POSITIONEN.items())
-    + "."
+# Texte und Rechnung der Behältnisse - gemeinsam für die Anzeige (desktop_behaeltnisse.py) und die
+# Richter-Bedarf-PDF, damit beide denselben Inhalt haben (Marco 23.12.2026).
+BEHAELTNIS_BEDARF_TITEL = "Vorgeschlagene Anzahl Behältnisse"
+BEHAELTNIS_KLASSEN_SATZ = "Jede Klasse braucht eigene Behältnisse, sie unterscheiden sich in Art und Größe."
+BEHAELTNIS_RECHNUNG_TITEL = "So wird gerechnet"
+BEHAELTNIS_BEDARF_SPALTEN = ["Klasse", "Starts", "leer", "mit Gegenstand", "Verleitung", "zusammen"]
+BEHAELTNIS_RECHNUNG_SAETZE = (
+    "Gezählt werden alle Starts mit Behältnisstrecke (Einzeldisziplin und Dreikampf). Leere Behältnisse "
+    "einmal je Klasse, mit Gegenstand für jeden Start ein frisches.",
+    "Auf der Strecke stehen gleichzeitig nur "
+    + ", ".join(f"{anzahl} (LK {stufe})" for stufe, anzahl in BEHAELTNIS_POSITIONEN.items())
+    + " Behältnisse. Separate Behältnisse mit Verleitung ersetzen dort leere, der Rest liegt zum "
+    "Wechseln bereit.",
 )
 
-BEHAELTNIS_BEDARF_HINWEIS = (
-    "Gesamt bereitzustellen: leere Behältnisse einmal je LK, Behältnis mit Gegenstand und ggf. "
-    "Material-Verleitung für jeden Teilnehmer frisch. " + _BEHAELTNIS_POSITIONEN_SATZ
-)
-
-#: PO6 (Marco 15.12.2026): Material-Verleitungen je Teilnehmer in LK 3 mit separaten Behältnissen -
-#: bisher 1 Material-/baugleicher Gegenstand, ab der neuen PO drei materialähnliche Gegenstände in drei
+#: PO6 (Marco 15.12.2026): Behältnisse mit Material-Verleitung auf der Strecke der LK 3 - bisher
+#: 1 Material-/baugleicher Gegenstand, ab der neuen PO drei materialähnliche Gegenstände in drei
 #: Behältnissen (VDH PO-SHS 12.3).
 MATERIAL_VERLEITUNGEN_JE_TEILNEHMER = 1
 MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027 = 3
 
-#: PO6: Spaltenköpfe ab der neuen PO - statt „Material-Verleitung“ die „materialähnlichen Gegenstände“
-#: der PO (zweizeilig, damit der Kopf in die Spalte der Richter-Bedarf-PDF passt).
-BEHAELTNIS_BEDARF_SPALTEN_2027 = [
-    "LK", "Teilnehmer", "leer", "mit Gegenstand", "materialähnliche\nGegenstände", BEHAELTNIS_BEDARF_GESAMT_KOPF]
+def behaeltnis_lk3_texte(neue_po: bool) -> dict:
+    """Texte zu den drei Fällen der LK 3: "titel", "faelle" (Reihenfolge wie die Zeilen aus
+    behaeltnis_bedarf) und "hinweis". Fälle und Hinweis gelten vor und nach dem 01.01.2027 gleich
+    (Marco 23.12.2026), nur der Titel nennt die Verleitung wie die jeweilige Prüfungsordnung."""
+    return {
+        "titel": "LK 3 hängt davon ab, wo die Verleitungen (materialähnliche Gegenstände) liegen" if neue_po
+                 else "LK 3 hängt davon ab, wo die Verleitung (Material-/baugleicher Gegenstand) liegt",
+        "faelle": ("in vorhandenen Behältnissen", "separat, gleiche Suchgegenstände",
+                   "separat, unterschiedliche Suchgegenstände"),
+        "hinweis": "Die materialähnlichen Gegenstände richten sich nach dem Suchgegenstand. Bei unterschiedlichen "
+                   "Suchgegenständen braucht jeder Start eigene. Ob sie in zusätzlichen Behältnissen bereitliegen, "
+                   "bitte mit dem Richter klären.",
+    }
 
-def behaeltnis_bedarf_spalten(neue_po: bool) -> list[str]:
-    """Spaltenköpfe der Behältnis-Tabelle (GUI-Reiter „Übersicht“ und Richter-Bedarf-PDF) je PO (PO6)."""
-    return BEHAELTNIS_BEDARF_SPALTEN_2027 if neue_po else BEHAELTNIS_BEDARF_SPALTEN
+def behaeltnis_bedarf(starts: dict[int, int], neue_po: bool) -> dict:
+    """Vorgeschlagene Anzahl Behältnisse aus den Starts mit Behältnisstrecke je Leistungsklasse
+    (Marco 23.12.2026). Bei n > 0 Starts einer LK: Positionen - 1 leere (einmal je LK) und n mit
+    Gegenstand, also LK 1 5+n, LK 2 7+n, LK 3 9+n. In LK 3 kommen je nach Unterbringung der
+    v Verleitungen (3, bis 31.12.2026 1) dazu: nichts (in vorhandenen Behältnissen), v (separat,
+    gleiche Suchgegenstände) oder v*n (separat, unterschiedliche Suchgegenstände). Bei n == 0 ist alles 0.
 
-def behaeltnis_bedarf_hinweis(neue_po: bool) -> str:
-    """Hinweis unter der Behältnis-Tabelle (GUI-Reiter „Übersicht“ und Richter-Bedarf-PDF): bis
-    zum Stichtag BEHAELTNIS_BEDARF_HINWEIS, ab der neuen PO (PO6) mit drei Verleitungs-Behältnissen
-    je Teilnehmer in LK 3."""
-    if not neue_po:
-        return BEHAELTNIS_BEDARF_HINWEIS
-    return (
-        "Gesamt bereitzustellen: leere Behältnisse einmal je LK, Behältnis mit Gegenstand für jeden "
-        "Teilnehmer frisch; LK 3 mit separaten Behältnissen zusätzlich je Teilnehmer "
-        f"{MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027} Behältnisse für die materialähnlichen Gegenstände "
-        "(neue PO). " + _BEHAELTNIS_POSITIONEN_SATZ
-    )
+    Rückgabe:
+    - "neue_po",
+    - "klassen": je LK "stufe", "bezeichnung", "starts", "von", "bis" (von == bis außer in LK 3),
+    - "zeilen": Aufschlüsselung mit "bezeichnung", "fall" (nur LK 3 mit Starts, sonst None), "starts",
+      "leer", "mit_gegenstand", "verleitung", "gesamt"; LK 3 mit Starts hat drei Zeilen,
+    - "gesamt": Summen aller Klassen, aufsteigend und ohne Doppelte (eine je verschiedenem LK-3-Fall).
+      Das hebt „keine Gesamtzeile“ vom 25.09.2026 auf."""
+    v = MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027 if neue_po else MATERIAL_VERLEITUNGEN_JE_TEILNEHMER
+    klassen, zeilen = [], []
+    summen = [0, 0, 0]
+    for stufe, positionen in BEHAELTNIS_POSITIONEN.items():
+        n = starts.get(stufe, 0)
+        leer = positionen - 1 if n else 0
+        faelle = ([(None, 0)] if stufe != 3 or not n
+                  else list(zip(behaeltnis_lk3_texte(neue_po)["faelle"], (0, v, v * n))))
+        werte = [leer + n + verleitung for _fall, verleitung in faelle]
+        for (fall, verleitung), gesamt in zip(faelle, werte):
+            zeilen.append({"bezeichnung": f"LK {stufe}", "fall": fall, "starts": n, "leer": leer,
+                           "mit_gegenstand": n, "verleitung": verleitung, "gesamt": gesamt})
+        klassen.append({"stufe": stufe, "bezeichnung": f"LK {stufe}", "starts": n,
+                        "von": min(werte), "bis": max(werte)})
+        summen = [summe + wert for summe, wert in zip(summen, werte if len(werte) == 3 else werte * 3)]
+    return {"neue_po": neue_po, "klassen": klassen, "zeilen": zeilen, "gesamt": sorted(set(summen))}
+
+def behaeltnis_gesamt_text(bedarf: dict) -> str:
+    """Kleine Zeile unter den Zahlen je Klasse, z. B. „Alle Klassen zusammen: 24, 27 oder 30 Behältnisse,
+    je nach Verleitung in LK 3“."""
+    *vorne, letzte = bedarf["gesamt"]
+    if not vorne:
+        return f"Alle Klassen zusammen: {letzte} Behältnisse"
+    return (f"Alle Klassen zusammen: {', '.join(map(str, vorne))} oder {letzte} Behältnisse, "
+            "je nach Verleitung in LK 3")
 
 def behaeltnis_bedarf_zeilentexte(zeile: dict) -> list[str]:
-    """Eine Zeile aus berechne_behaeltnis_bedarf() als Anzeigetexte in der Reihenfolge von
-    BEHAELTNIS_BEDARF_SPALTEN ("–" für eine nicht vorhandene Material-Verleitung)."""
-    verleitung = zeile["material_verleitung"]
-    return [
-        zeile["bezeichnung"],
-        str(zeile["teilnehmer"]),
-        str(zeile["leer"]),
-        str(zeile["mit_gegenstand"]),
-        "–" if verleitung is None else str(verleitung),
-        str(zeile["gesamt"]),
-    ]
+    """Eine Zeile der Aufschlüsselung (behaeltnis_bedarf, "zeilen") als Anzeigetexte in der Reihenfolge
+    von BEHAELTNIS_BEDARF_SPALTEN."""
+    bezeichnung = zeile["bezeichnung"] + (f", {zeile['fall']}" if zeile["fall"] else "")
+    return [bezeichnung] + [str(zeile[feld]) for feld in ("starts", "leer", "mit_gegenstand", "verleitung", "gesamt")]
 
-def berechne_behaeltnis_bedarf(conn) -> list[dict]:
-    """Benötigte Behältnisse für die Behältnisstrecke je Leistungsklasse (mit Marco am
-    25.09. abgestimmt, siehe Fortschritt.md). Grundlage für den GUI-Reiter "Übersicht"
-    (desktop_auswertung.py) und die Richter-Bedarf-PDF (pdf_export.py).
-
-    Mitgezählt werden alle Teilnehmer, die die Behältnisstrecke laufen: ED mit Disziplin
-    Behältnisstrecke und alle DK. Bei n > 0 Teilnehmern einer LK:
-    - leer = Positionen - 1, einmal je LK (die Strecke wird für alle Hunde genutzt),
-    - mit Gegenstand = n (jeder Teilnehmer bringt seinen eigenen Gegenstand mit),
-    - Material-Verleitung = n, nur in LK3 und nur in der Variante mit separatem
-      Behältnis (ohne separates Behältnis liegt sie in einem der leeren).
-    Bei n == 0 ist alles 0. LK3 erscheint daher zweimal (ohne/mit separatem Behältnis).
-    PO6 (Marco 15.12.2026): Ab der neuen PO (Veranstaltungsdatum ab 01.01.2027) liegen in LK 3 drei
-    materialähnliche Gegenstände in drei Behältnissen; mit separaten Behältnissen kommen je
-    Teilnehmer 3 statt 1 Verleitungs-Behältnis hinzu (Material-Verleitung = 3 * n). Ohne separate
-    Behältnisse und in LK 1/2 bleibt alles wie bisher; auch "leer" bleibt Positionen - 1.
-
-    Rückgabe: 4 Zeilen (LK1, LK2, LK3 ohne, LK3 mit) mit den Schlüsseln "bezeichnung",
-    "stufe", "teilnehmer", "leer", "mit_gegenstand", "material_verleitung" (None = gibt
-    es in dieser Zeile nicht) und "gesamt"."""
-    anzahl = {stufe: 0 for stufe in BEHAELTNIS_POSITIONEN}
+def berechne_behaeltnis_bedarf(conn) -> dict:
+    """behaeltnis_bedarf() für den Termin: gezählt werden alle Teilnehmenden, die die Behältnisstrecke
+    laufen (ED mit Disziplin Behältnisstrecke und alle DK). Grundlage für die Anzeige
+    (desktop_behaeltnisse.py) und die Richter-Bedarf-PDF (pdf_export.py)."""
+    starts = {stufe: 0 for stufe in BEHAELTNIS_POSITIONEN}
     for t in list_teilnehmer(conn, nur_teilnehmende=True):
         if t["art"] == "DK" or t["disziplin"] == "Behältnisstrecke":
-            anzahl[t["stufe"]] += 1
-
-    neue_po = neue_po_gilt_fuer_veranstaltung(conn)
-    je_teilnehmer = MATERIAL_VERLEITUNGEN_JE_TEILNEHMER_2027 if neue_po else MATERIAL_VERLEITUNGEN_JE_TEILNEHMER
-    varianten = [
-        (1, "LK 1", False),
-        (2, "LK 2", False),
-        (3, "LK 3 ohne separates Behältnis", False),
-        (3, "LK 3 mit separaten Behältnissen" if neue_po else "LK 3 mit separatem Behältnis", True),
-    ]
-    zeilen = []
-    for stufe, bezeichnung, separat in varianten:
-        n = anzahl[stufe]
-        leer = BEHAELTNIS_POSITIONEN[stufe] - 1 if n else 0
-        material_verleitung = n * je_teilnehmer if separat else None
-        zeilen.append({
-            "bezeichnung": bezeichnung,
-            "stufe": stufe,
-            "teilnehmer": n,
-            "leer": leer,
-            "mit_gegenstand": n,
-            "material_verleitung": material_verleitung,
-            "gesamt": leer + n + (material_verleitung or 0),
-        })
-    return zeilen
+            starts[t["stufe"]] += 1
+    return behaeltnis_bedarf(starts, neue_po_gilt_fuer_veranstaltung(conn))
 
 _GEGENSTAND_FELDER = ("gegenstand_1", "gegenstand_2", "gegenstand_3")
+
+def verschiedene_gegenstaende(teilnehmer: dict) -> list[str]:
+    """Die erfassten Gegenstände ohne Doppelte, je in der Schreibweise des ersten. Groß-/Kleinschreibung und Leerraum
+    zählen nicht als Unterschied („Ball“ = „ball “), Marco 28.11.2026."""
+    texte: dict[str, str] = {}
+    for feld in _GEGENSTAND_FELDER:
+        text = " ".join(str(teilnehmer.get(feld) or "").split())
+        if text:
+            texte.setdefault(text.casefold(), text)
+    return list(texte.values())
+
+def dk_lk1_gegenstand(teilnehmer: dict) -> str | None:
+    """Der eine Suchgegenstand im Dreikampf LK 1. Er gilt für alle drei Disziplinen (bisherige PO „SHS LK 1: Ein
+    Suchgegenstand“, neue PO 11.3.2), auch ohne oder mit nur begonnener Zuordnung (Frage 80/81, 24.12.2026). None bei
+    jeder anderen Prüfung und wenn keiner oder mehrere verschiedene erfasst sind - dann zählt nur die Zuordnung."""
+    if teilnehmer.get("art") != "DK" or teilnehmer.get("stufe") != 1:
+        return None
+    verschiedene = verschiedene_gegenstaende(teilnehmer)
+    return verschiedene[0] if len(verschiedene) == 1 else None
 
 def gegenstand_fuer_disziplin(teilnehmer: dict, disziplin: str) -> str | None:
     """Liefert den (frei eingetragenen) Gegenstand, der der angegebenen Disziplin
@@ -850,11 +836,12 @@ def gegenstand_fuer_disziplin(teilnehmer: dict, disziplin: str) -> str | None:
     (gegenstand_N_disziplin: Trümmerfeld/Flächensuche/Behältnisstrecke/None="frei") -
     es gibt bewusst KEINE automatische Zuordnung nach Position (Gegenstand 1 also nicht
     automatisch Trümmerfeld usw.), da das nicht zuverlässig der tatsächlichen Zuteilung
-    entsprach. Fließt in die Bewertungsbögen-PDF ein (siehe pdf_export.py)."""
+    entsprach. Einzige Ausnahme: der eine Gegenstand im Dreikampf LK 1 (dk_lk1_gegenstand).
+    Fließt in die Bewertungsbögen (PDF und Web) und die Etiketten der Behältnisse ein."""
     for feld in _GEGENSTAND_FELDER:
         if teilnehmer.get(feld) and teilnehmer.get(f"{feld}_disziplin") == disziplin:
             return teilnehmer[feld]
-    return None
+    return dk_lk1_gegenstand(teilnehmer)
 
 def _dk_gegenstand_status(teilnehmer: dict, stufe: int) -> str:
     """Prüft die Gegenstände für Dreikampf (DK) gegen die mit Marco am 23.09.
@@ -868,6 +855,8 @@ def _dk_gegenstand_status(teilnehmer: dict, stufe: int) -> str:
       (derselbe Text darf dafür in mehreren Feldern stehen) - mit mindestens der
       Mindestanzahl unterschiedlicher zugeordneter Texte. Ein solcher Mischfall ist nur
       ein Hinweis, kein Fehler.
+    - LK1 mit genau einem Gegenstand ist immer "ok": er gilt für alle drei Disziplinen
+      (24.12.2026, dk_lk1_gegenstand).
     Nutzt aus, dass eine Disziplin nie zwei Gegenstand-Feldern zugleich zugeordnet sein
     kann (wird beim Speichern in TeilnehmerDialog._pruefen_und_akzeptieren,
     desktop_dialoge_teilnehmer.py, verhindert).
@@ -876,10 +865,10 @@ def _dk_gegenstand_status(teilnehmer: dict, stufe: int) -> str:
     oder "nicht_zugeordnet" (genug Texte, aber die begonnene Disziplin-Zuordnung ist
     unvollständig - nur Hinweis)."""
     mindestanzahl = {1: 1, 2: 2, 3: 3}.get(stufe, 3)
-    # Groß-/Kleinschreibung und Leerraum zählen nicht als Unterschied („Ball“ = „ball “), Marco 28.11.2026.
-    texte = {" ".join(teilnehmer[feld].split()).casefold() for feld in _GEGENSTAND_FELDER if teilnehmer.get(feld)}
-    if len(texte) < mindestanzahl:
+    if len(verschiedene_gegenstaende(teilnehmer)) < mindestanzahl:
         return "fehlt"
+    if stufe == 1 and len(verschiedene_gegenstaende(teilnehmer)) == 1:
+        return "ok"  # der eine Gegenstand gilt für alle drei Disziplinen (dk_lk1_gegenstand)
     text_je_disziplin: dict[str, str] = {}
     for feld in _GEGENSTAND_FELDER:
         disziplin = teilnehmer.get(f"{feld}_disziplin")
@@ -1024,10 +1013,40 @@ def neue_po_gilt_fuer_veranstaltung(conn: sqlite3.Connection) -> bool:
     (shs_core.neue_po_gilt)? Ohne Veranstaltung oder mit unlesbarem Datum: nein."""
     return neue_po_gilt(_veranstaltungsdatum(conn))
 
-def berechne_auswertung(conn: sqlite3.Connection) -> tuple[list[Teilnehmerergebnis], list[dict]]:
-    """Liefert (gerankte Teilnehmer mit Ergebnis, Teilnehmer ohne vollständiges Ergebnis)."""
+@dataclass(frozen=True)
+class Bewertungsstand:
+    """Alle teilnehmenden Starts, jeder in genau einer Gruppe. `teilweise`: mit den Punktefeldern, die noch leer sind, als
+    (Disziplin, „Suche“ oder „Anzeige“)."""
+    fertig: list[dict]
+    teilweise: list[tuple[dict, list[tuple[str, str]]]]
+    offen: list[dict]
+
+
+def bewertungsstand(conn: sqlite3.Connection) -> Bewertungsstand:
+    """Gezählt wie in „Ergebnisse eintragen“: Nach Disqualifikation oder Abbruch muss nichts mehr hinein."""
+    ergebnisse, stand = ergebnisse_je_teilnehmer(conn), Bewertungsstand([], [], [])
+    for t in list_teilnehmer(conn, nur_teilnehmende=True):
+        ergebnis = ergebnisse.get(t["id"]) or {}
+        disziplinen = [t["disziplin"]] if t["art"] == "ED" else ALLE_DISZIPLINEN
+        felder = [(d, name, ergebnis.get(spalte)) for d in disziplinen
+                  for name, spalte in zip(("Suche", "Anzeige"), DISZIPLIN_SPALTEN[d])]
+        fehlen = [(d, name) for d, name, wert in felder if wert is None]
+        if not fehlen or ergebnis.get("disqualifiziert") or ergebnis.get("abbruch"):
+            stand.fertig.append(t)
+        elif len(fehlen) == len(felder):
+            stand.offen.append(t)
+        else:
+            stand.teilweise.append((t, fehlen))
+    return stand
+
+
+def berechne_auswertung(conn: sqlite3.Connection, ergebnis_rows: dict[int, dict] | None = None,
+                        ) -> tuple[list[Teilnehmerergebnis], list[dict]]:
+    """Liefert (gerankte Teilnehmer mit Ergebnis, Teilnehmer ohne vollständiges Ergebnis). `ergebnis_rows` in der Form
+    von ergebnisse_je_teilnehmer() statt der gespeicherten (Desktop: Stand nach dem Speichern)."""
     teilnehmer_rows = list_teilnehmer(conn, nur_teilnehmende=True)
-    ergebnis_rows = ergebnisse_je_teilnehmer(conn)
+    if ergebnis_rows is None:
+        ergebnis_rows = ergebnisse_je_teilnehmer(conn)
 
     fertig: list[Teilnehmerergebnis] = []
     ausstehend: list[dict] = []

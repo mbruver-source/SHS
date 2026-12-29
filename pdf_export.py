@@ -27,6 +27,8 @@ import math
 import os
 import sqlite3
 import sys
+from datetime import datetime
+from decimal import Decimal
 from typing import NamedTuple
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -61,14 +63,19 @@ from db import (
     ANMELDEFORMULAR_PRUEFUNG_PRAEFIX,
     ANMELDEFORMULAR_RUEDE,
     ANMELDEFORMULAR_UNTERSCHRIFT_DATUM,
+    ANMELDEFORMULAR_UNTERSCHRIFT_NAME,
     ANMELDEFORMULAR_VOLLJAEHRIG_JA,
     ANMELDEFORMULAR_VOLLJAEHRIG_NEIN,
     angebotene_pruefungen,
     anmeldeformular_gegenstand_feld,
-    behaeltnis_bedarf_hinweis,
     neue_po_gilt_fuer_veranstaltung,
-    behaeltnis_bedarf_spalten,
+    BEHAELTNIS_BEDARF_SPALTEN,
     BEHAELTNIS_BEDARF_TITEL,
+    BEHAELTNIS_KLASSEN_SATZ,
+    BEHAELTNIS_RECHNUNG_SAETZE,
+    BEHAELTNIS_RECHNUNG_TITEL,
+    behaeltnis_gesamt_text,
+    behaeltnis_lk3_texte,
     BEHAELTNIS_POSITIONEN,
     DISZIPLIN_SPALTEN,
     LR_EINHEITEN_JE_ART,
@@ -85,7 +92,9 @@ from db import (
     berechne_zeitplan,
     datum_anzeige,
     datum_oder_none,
+    dk_lk1_gegenstand,
     gegenstand_fuer_disziplin,
+    verschiedene_gegenstaende,
     get_veranstaltung,
     ist_jugendlicher,
     leistungsklasse_label,
@@ -104,10 +113,13 @@ from lr_abrechnung import (
     abrechnungszeilen as lr_abrechnungszeilen,
     betrag_in_worten as lr_betrag_in_worten,
     euro_text as lr_euro_text,
+    gebuehr_betrag,
+    gebuehr_text,
     gesamtsumme as lr_gesamtsumme,
     km_satz_des_termins as lr_km_satz_des_termins,
     km_text as lr_km_text,
     pauschale_des_termins as lr_pauschale_des_termins,
+    satz_text as lr_satz_text,
 )
 from shs_core import (
     ABBRUCH_ABK,
@@ -176,8 +188,6 @@ for _stil in _STYLES.byName.values():
 _TITEL = ParagraphStyle("SHSTitel", parent=_STYLES["Heading1"], fontSize=14, spaceAfter=2 * mm)
 _LK_TITEL = ParagraphStyle("SHSLkTitel", parent=_STYLES["Heading1"], fontSize=20, spaceAfter=0)
 _ABSCHNITT = ParagraphStyle("SHSAbschnitt", parent=_STYLES["Heading2"], fontSize=13, spaceBefore=4 * mm, spaceAfter=1 * mm, alignment=1)
-# UX-Test 02.10.2026, K3: Überschrift einer Prüfung nie allein am Seitenende.
-_ABSCHNITT_MIT_FOLGE = ParagraphStyle("SHSAbschnittMitFolge", parent=_ABSCHNITT, keepWithNext=1)
 _ABSCHNITT_LINKS = ParagraphStyle("SHSAbschnittLinks", parent=_STYLES["Heading2"], fontSize=12, spaceBefore=4 * mm, spaceAfter=1 * mm)
 _HINWEIS = ParagraphStyle("SHSHinweis", parent=_STYLES["Normal"], fontSize=8, alignment=1, spaceAfter=2 * mm)
 # PO6 (Marco 15.12.2026): Die Verleitungs-Hinweise der neuen PO sind länger (LK 3 zwei Zeilen); in kleinerer
@@ -269,8 +279,76 @@ _BEHAELTNIS_POSITIONEN = BEHAELTNIS_POSITIONEN  # zentral in db.py
 _SUCHGEGENSTAENDE_TEXT = {1: "ein Suchgegenstand", 2: "zwei Suchgegenstände", 3: "drei Suchgegenstände"}
 
 
+class _MitUeberschrift(KeepTogether):
+    """Überschrift und was dazugehört, zuletzt eine Tabelle oder ein Absatz. Die Überschrift steht nie allein am
+    Seitenende: Kopfzeile und zwei Zeilen der Tabelle bzw. drei Zeilen des Absatzes passen mit auf die Seite. Der Rest
+    darf umbrechen. KeepTogether und keepWithNext halten dagegen alles zusammen; eine lange Tabelle rückte dann ganz
+    auf die nächste Seite und ließ die vorige leer (Verifikation 24.12.2026).
+
+    `ganz_bis`: Bis zu dieser Höhe bleibt trotzdem alles zusammen."""
+
+    def __init__(self, *inhalt, ganz_bis: float = 0):
+        super().__init__(list(inhalt))
+        self._ganz_bis = ganz_bis
+
+    def wrap(self, aW, aH):
+        masse = super().wrap(aW, aH)
+        if self._H > self._ganz_bis:
+            letztes = self._content[-1]
+            if isinstance(letztes, Table):
+                self._H -= sum(letztes._rowHeights[letztes.repeatRows + 2:])
+            else:
+                self._H -= max(0, letztes.height - 3 * letztes.style.leading)
+        return masse
+
+
 def _wert(v) -> str:
     return "" if v in (None, "") else str(v)
+
+
+def _jetzt() -> datetime:
+    """Zeitpunkt für „Stand …“ in der Fußzeile; eigene Funktion, damit Tests ihn festlegen können."""
+    return datetime.now()
+
+
+class _ListenCanvas(rl_canvas.Canvas):
+    """Fußzeile „Stand TT.MM.JJJJ HH:MM, Seite x von y“ für alle Listen (Frage 82, 24.12.2026), nicht für Bögen,
+    Etiketten, Urkunden, Quittungen und das Anmeldeformular. Steht im unteren Seitenrand, der Platz für den Inhalt
+    bleibt also gleich. Die Seiten werden erst beim Speichern geschrieben, weil vorher die Gesamtzahl fehlt."""
+
+    _ABSTAND_UNTEN = 7 * mm
+    _ABSTAND_RECHTS = 18 * mm
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._stand = _jetzt().strftime("%d.%m.%Y %H:%M")
+        self._fertige_seiten: list[dict] = []
+
+    def showPage(self):
+        self._fertige_seiten.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        seiten = self._fertige_seiten
+        for nummer, seite in enumerate(seiten, start=1):
+            self.__dict__.update(seite)
+            self.setFont(_SCHRIFT, 8)
+            self.setFillColor(colors.black)
+            self.drawRightString(self._pagesize[0] - self._ABSTAND_RECHTS, self._ABSTAND_UNTEN,
+                                 f"Stand {self._stand}, Seite {nummer} von {len(seiten)}")
+            super().showPage()
+        super().save()
+
+
+def _liste_bauen(story: list, pfad: str, seitengroesse=A4, oben: float = 16, seite: float = 18) -> None:
+    """Schreibt eine Liste mit der Fußzeile „Stand …“; Ränder in mm. Abstand nach dem letzten Inhalt entfällt: Passte
+    er nicht mehr auf die Seite, kam noch eine leere (bei genau 20 Startern in der leeren Ergebnisliste)."""
+    while story and isinstance(story[-1], Spacer):
+        story.pop()
+    SimpleDocTemplate(
+        pfad, pagesize=seitengroesse, topMargin=oben * mm, bottomMargin=oben * mm, leftMargin=seite * mm,
+        rightMargin=seite * mm,
+    ).build(story, canvasmaker=_ListenCanvas)
 
 
 # Disqualifiziert/Abbruch: Abkürzung -> Anzeigetext (Codeprüfung 22.09., M3).
@@ -344,10 +422,7 @@ def _euro_text(wert: str | None) -> str:
     """Formatiert eine hinterlegte Prüfungsgebühr (z. B. "12,00") mit Euro-Zeichen, oder
     "", wenn (noch) keine hinterlegt ist. Das Ergebnis ist XML-maskiert (wie _p_wert),
     weil die Gebühr in einen Paragraph geht."""
-    if not wert:
-        return ""
-    wert = str(wert).strip()
-    return _xml_escape(wert if wert.endswith("€") else f"{wert} €")
+    return _xml_escape(gebuehr_text(wert))
 
 
 def _wertungsnoten_tabelle_ed() -> Table:
@@ -480,7 +555,7 @@ def _skizze_behaeltnisse(anzahl: int, markiert: int | None = None) -> Drawing:
 
 
 # Notiz zum Bewertungsbogen (Marco 18.11.2026, Online-Bogen im Web; die Notiz kommt über
-# „Ergebnisse aus Web holen“ in die Datei): erscheint nur, wenn eine Notiz da ist, klein gesetzt in
+# „Ergebnisse der Richter holen“ in die Datei): erscheint nur, wenn eine Notiz da ist, klein gesetzt in
 # der rechten Spalte der Positionszeile (unter „Zu suchender Gegenstand“/Gesamtpunktzahl, neben
 # der Skizze). Nur dort ist Platz, ohne dass die feste 2-Seiten-Aufteilung des Dreikampf-Bogens
 # kippt: DK-Seite 2 hat kaum Reserve (ein zusätzlicher Kasten in voller Breite schob sie im
@@ -572,6 +647,34 @@ def _spaltenhoehe(elemente: list, breite: float) -> float:
     return sum(e.wrap(breite, 10000 * mm)[1] for e in elemente)
 
 
+def _gegenstand_eine_zeile(gegenstand: str, nummer: str) -> tuple[str, float, bool]:
+    """(Text, Schriftgröße, gekürzt?) des Gegenstands für die Zeile unter den Behältnissen."""
+    platz = 100 * mm - 12 - stringWidth("Gegenstand:     Kammer-Nr.: ", _SCHRIFT, _TEXT.fontSize)
+    platz -= stringWidth(nummer, _SCHRIFT_FETT, _TEXT.fontSize) + 2
+    ganz = " ".join(gegenstand.split())
+    groesse = next((g for g in (_TEXT.fontSize, 8.5, 7.5, 6.5) if stringWidth(ganz, _SCHRIFT, g) <= platz), 6.5)
+    kurz = ganz
+    while stringWidth(kurz if kurz == ganz else kurz + "…", _SCHRIFT, groesse) > platz:
+        kurz = kurz[:-1]
+    return (ganz, groesse, False) if kurz == ganz else (kurz.rstrip() + "…", groesse, True)
+
+
+def _kammer_text(kammer: int | None) -> str:
+    return str(kammer) if isinstance(kammer, int) else "......."
+
+
+def _gegenstand_im_behaeltnis(gegenstand: str | None, kammer: int | None) -> Paragraph:
+    """Zeile „Gegenstand: … Kammer-Nr.: …“ unter den Behältnissen, immer genau eine Zeile hoch, damit der Bogen bei seinen
+    Seiten bleibt: Ein langer Gegenstand wird kleiner gedruckt und erst dann mit „…“ gekürzt; ganz steht er dann oben auf
+    dem Bogen (Marco 29.12.2026). Ohne Gegenstand oder Kammer bleiben Punkte zum Ausfüllen von Hand."""
+    nummer = _kammer_text(kammer)
+    text = "....................."
+    if gegenstand and gegenstand.strip():
+        zeile, groesse, _gekuerzt = _gegenstand_eine_zeile(gegenstand, nummer)
+        text = f'<font size="{groesse}">{_xml_escape(zeile)}</font>'
+    return Paragraph(f"Gegenstand: {text}&nbsp;&nbsp;&nbsp; Kammer-Nr.: " + (f"<b>{nummer}</b>" if isinstance(kammer, int) else nummer), _TEXT)
+
+
 def _bewertungsabschnitt(disziplin: str, stufe: int, suche: int | None, anzeige: int | None, gegenstand: str | None,
                          mit_wertungsnoten: bool = True, notiz: str | None = None,
                          position: int | None = None, kammer: int | None = None, neue_po: bool = False) -> list:
@@ -583,7 +686,8 @@ def _bewertungsabschnitt(disziplin: str, stufe: int, suche: int | None, anzeige:
     der Positionszeile, siehe _notiz_block; ohne Notiz bleibt der Abschnitt unverändert. `position`/`kammer`
     (B21): Angabe der Skizze aus dem Online-Bogen, markiert in der Skizze; ohne Angabe unverändert.
     `neue_po` (PO6): Verleitungs-Hinweis nach der neuen PO in der PDF-Fassung (VERLEITUNGEN_2027_PDF über
-    verleitungen(neue_po, pdf=True)), in 7 Punkt (_HINWEIS_PO6)."""
+    verleitungen(neue_po, pdf=True)), in 7 Punkt (_HINWEIS_PO6). `gegenstand`: der dieser
+    Disziplin zugeordnete, bei der Behältnisstrecke neben der Kammer-Nr. (Marco 25.12.2026: immer vordrucken)."""
     elemente: list = [Paragraph(f"Bewertung {_p_wert(disziplin)}", _ABSCHNITT)]
     hinweis = verleitungen(neue_po, pdf=True)[(disziplin, stufe)]
     if hinweis:
@@ -638,8 +742,7 @@ def _bewertungsabschnitt(disziplin: str, stufe: int, suche: int | None, anzeige:
             Spacer(1, 1.5 * mm),
             _skizze_behaeltnisse(_BEHAELTNIS_POSITIONEN[stufe], position),
             Spacer(1, 2 * mm),
-            Paragraph("Gegenstand: ..................... Kammer-Nr.: "
-                      + (f"<b>{kammer}</b>" if isinstance(kammer, int) else "......."), _TEXT),
+            _gegenstand_im_behaeltnis(gegenstand, kammer),
         ]
     else:
         skizze = _skizze_truemmerfeld(position) if disziplin == "Trümmerfeld" else _skizze_flaeche(position)
@@ -733,6 +836,10 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
     else:
         story.append(Paragraph(f"ED - LK {_p_wert(t['stufe'])}", _LK_TITEL))
         story.append(Paragraph(f"<b>Einzeldisziplin: {_p_wert(t['disziplin'])} – ein Suchgegenstand</b>", _TEXT))
+        # Der Dreikampf listet seine Gegenstände immer oben auf, die übrigen Disziplinen drucken sie im Block umbrochen.
+        if t["disziplin"] == "Behältnisstrecke" and (gegenstand := (gegenstand_fuer_disziplin(t, "Behältnisstrecke") or "").strip()):
+            if _gegenstand_eine_zeile(gegenstand, _kammer_text(ergebnis.get(KAMMER_SPALTE) if ergebnis else None))[2]:
+                story.append(Paragraph(f"zu suchender Gegenstand: {_p_wert(gegenstand)}", _TEXT))
 
     story.append(Spacer(1, 3 * mm))
     story.append(_stammdaten_tabelle(t))
@@ -743,14 +850,15 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         # Listet alle drei Gegenstände (nach Position 1-3, wie erfasst) auf - die konkrete
         # Disziplin-Zuordnung erscheint dabei nur, wenn der Gegenstand tatsächlich einer
         # Disziplin zugeordnet ist ("frei" = keine Zuordnung = keine Klammerangabe).
-        gegenstand_zeilen = []
-        for i, feld in enumerate(_GEGENSTAND_FELDER, start=1):
-            zugeordnete_disziplin = t.get(f"{feld}_disziplin")
-            zusatz = f" ({_p_wert(zugeordnete_disziplin)})" if zugeordnete_disziplin else ""
-            gegenstand_zeilen.append(
-                Paragraph(f"{i}. zu suchender Gegenstand: {_p_wert(t[feld]) or '.....'}{zusatz}", _TEXT)
-            )
-        story.extend(gegenstand_zeilen)
+        # LK 1 hat einen Gegenstand für alle drei Disziplinen (Frage 80/81, 24.12.2026): eine Zeile ohne Klammer.
+        # Sind mehrere verschiedene erfasst, stehen alle da - nichts still weglassen.
+        if t["stufe"] == 1 and len(verschiedene_gegenstaende(t)) <= 1:
+            story.append(Paragraph(f"1. zu suchender Gegenstand: {_p_wert(dk_lk1_gegenstand(t)) or '.....'}", _TEXT))
+        else:
+            for i, feld in enumerate(_GEGENSTAND_FELDER, start=1):
+                zugeordnete_disziplin = t.get(f"{feld}_disziplin")
+                zusatz = f" ({_p_wert(zugeordnete_disziplin)})" if zugeordnete_disziplin else ""
+                story.append(Paragraph(f"{i}. zu suchender Gegenstand: {_p_wert(t[feld]) or '.....'}{zusatz}", _TEXT))
         story.append(Spacer(1, 2 * mm))
 
     neue_po = _neue_po(veranstaltung)  # PO6: Verleitungs-Hinweise nach dem Veranstaltungsdatum
@@ -1130,7 +1238,9 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
     `leistungsklasse` (Label wie "Fläche LK 1", siehe leistungsklasse_label)
     beschränkt die Liste auf diese eine Leistungsklasse - genutzt vom Druck-Button im
     Auswertungs-Tab, der den dort gesetzten Art/LK-Filter übernimmt (Nutzerwunsch 23.09.).
-    Die Platzierungen ändern sich dadurch nicht, sie gelten ohnehin je Leistungsklasse."""
+    Die Platzierungen ändern sich dadurch nicht, sie gelten ohnehin je Leistungsklasse.
+
+    Fehlen in den gedruckten Prüfungen noch Ergebnisse, steht oben „Zwischenstand“ (UX-Test 12/2026)."""
     veranstaltung = get_veranstaltung(conn)
     fertig, ausstehend = berechne_auswertung(conn)
     teilnehmer_je_id = {str(t["id"]): t for t in list_teilnehmer(conn)}
@@ -1142,17 +1252,25 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
     if veranstaltung:
         titel += f" – {_p_wert(veranstaltung['verein'])} ({_datum_kurz(veranstaltung['datum'])})"
     story.append(Paragraph(titel, _TITEL))
-    story.append(Spacer(1, 2 * mm))
+    # Kopf mit Verein (im Titel) und Richtern aus den Termindaten (Marco 24.12.2026); ohne Richter keine leere Zeile.
+    richter = [" ".join(_wert((veranstaltung or {}).get(f"wertungsrichter_{n}")).split()) for n in range(1, 6)]
+    if any(richter):
+        story.append(Paragraph(f"Richter: {', '.join(_p_wert(name) for name in richter if name)}", _TEXT))
 
     leistungsklassen = sortiere_pruefungen({t.leistungsklasse for t in fertig}
                                            | {leistungsklasse_label(t) for t in ausstehend})
     if leistungsklasse is not None:
         leistungsklassen = [lk for lk in leistungsklassen if lk == leistungsklasse]
+    fehlen = sum(leistungsklasse_label(t) in leistungsklassen for t in ausstehend)
+    if fehlen:
+        story.append(Paragraph("Zwischenstand – " + (
+            "es fehlt noch 1 Ergebnis" if fehlen == 1 else f"es fehlen noch {fehlen} Ergebnisse"), _TEXT_FETT))
+    story.append(Spacer(1, 2 * mm))
     if not leistungsklassen:
         story.append(Paragraph("Keine Teilnehmer erfasst.", _TEXT))
 
     for lk in leistungsklassen:
-        story.append(Paragraph(_p_wert(lk), _ABSCHNITT_MIT_FOLGE))
+        ueberschrift = Paragraph(_p_wert(lk), _ABSCHNITT)
         gruppe = sorted(
             (t for t in fertig if t.leistungsklasse == lk),
             key=lambda t: (t.platzierung is None, t.platzierung or 0),
@@ -1192,7 +1310,7 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
                 ("FONTNAME", (0, 0), (-1, 0), _SCHRIFT_FETT),
                 ("FONTSIZE", (0, 0), (-1, -1), 9),
             ]))
-            story.append(tabelle)
+            story.append(_MitUeberschrift(ueberschrift, tabelle))
             if neue_po:
                 hinweise = _gleichstand_hinweise(gruppe, startnummer_je_id)
                 if hinweise:
@@ -1202,8 +1320,9 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
         if offene:
             # UX-Test 02.10.2026, K2: "Vorname Nachname; …" (siehe AuswertungTab).
             namen = "; ".join(f"{_p_wert(t['vorname'])} {_p_wert(t['nachname'])}" for t in offene)
-            story.append(Spacer(1, 1 * mm))
-            story.append(Paragraph(f"<i>Noch ohne vollständiges Ergebnis: {namen}</i>", _HINWEIS))
+            abstand = Spacer(1, 1 * mm)
+            hinweis = Paragraph(f"<i>Noch ohne vollständiges Ergebnis: {namen}</i>", _HINWEIS)
+            story.extend([abstand, hinweis] if gruppe else [_MitUeberschrift(ueberschrift, abstand, hinweis)])
             if gruppe:
                 # UX-Test 02.10.2026, K9: "von x" erklären, solange noch jemand offen ist.
                 story.append(Paragraph(
@@ -1212,7 +1331,7 @@ def erstelle_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str, leistungskla
                 ))
         story.append(Spacer(1, 3 * mm))
 
-    SimpleDocTemplate(pfad, pagesize=A4, topMargin=16 * mm, bottomMargin=16 * mm, leftMargin=18 * mm, rightMargin=18 * mm).build(story)
+    _liste_bauen(story, pfad)
 
 
 # Physische Etikettengröße wie vom Verein vorgegeben: Lang = 17 cm, Hoch ursprünglich
@@ -1452,7 +1571,6 @@ def erstelle_leere_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str) -> Non
             (t for t in teilnehmer if leistungsklasse_label(t) == label),
             key=lambda t: (t["startnummer"] is None, t["startnummer"] or 0),
         )
-        story.append(Paragraph(_p_wert(label), _ABSCHNITT))
         verein_spalte_breite = LEERE_ERGEBNISLISTE_SPALTEN[4]
         # Nutzerwunsch (21.09., Screenshot DK LK2/LK3): lange Vereinsnamen ragten bei
         # fester Schriftgröße 9 in die Nachbarspalte "Gesamtpunkte" hinein. Seit der
@@ -1485,10 +1603,10 @@ def erstelle_leere_ergebnisliste_pdf(conn: sqlite3.Connection, pfad: str) -> Non
             ("TOPPADDING", (0, 1), (-1, -1), 3.5 * mm),
             ("BOTTOMPADDING", (0, 1), (-1, -1), 3.5 * mm),
         ]))
-        story.append(tabelle)
+        story.append(_MitUeberschrift(Paragraph(_p_wert(label), _ABSCHNITT), tabelle))
         story.append(Spacer(1, 4 * mm))
 
-    SimpleDocTemplate(pfad, pagesize=A4, topMargin=16 * mm, bottomMargin=16 * mm, leftMargin=18 * mm, rightMargin=18 * mm).build(story)
+    _liste_bauen(story, pfad)
 
 
 # --- Statistik -----------------------------------------------------------
@@ -1660,7 +1778,7 @@ def erstelle_statistik_pdf(conn: sqlite3.Connection, pfad: str) -> None:
     kleine Tabelle, wie viele dieser Teilnehmer je Spalte zum Prüfungsdatum noch
     Jugendliche (unter 18 Jahre) waren - siehe _statistik_jugendliche_tabelle()."""
     veranstaltung = get_veranstaltung(conn)
-    fertig, _ausstehend = berechne_auswertung(conn)
+    fertig, ausstehend = berechne_auswertung(conn)
     teilnehmer_je_id = {str(t["id"]): t for t in list_teilnehmer(conn)}
     pruefungsdatum = veranstaltung.get("datum") if veranstaltung else None
 
@@ -1675,11 +1793,13 @@ def erstelle_statistik_pdf(conn: sqlite3.Connection, pfad: str) -> None:
         Spacer(1, 1.5 * mm),
         _statistik_jugendliche_tabelle(fertig, teilnehmer_je_id, pruefungsdatum),
     ]
+    if ausstehend:
+        # 24.12.2026: offene Starts fehlen in beiden Tabellen - nennen statt still weglassen (wie die Ergebnisliste).
+        anzahl = f"{len(ausstehend)} {'Start' if len(ausstehend) == 1 else 'Starts'}"
+        story += [Spacer(1, 2 * mm),
+                  Paragraph(f"<i>Noch ohne vollständiges Ergebnis und nicht mitgezählt: {anzahl}.</i>", _HINWEIS)]
 
-    SimpleDocTemplate(
-        pfad, pagesize=landscape(A4),
-        topMargin=12 * mm, bottomMargin=12 * mm, leftMargin=15 * mm, rightMargin=15 * mm,
-    ).build(story)
+    _liste_bauen(story, pfad, landscape(A4), oben=12, seite=15)
 
 
 # --- Übersicht für Prüfungsleitung ----------------------------------------
@@ -1713,7 +1833,7 @@ _UEBERSICHT_ZELLE_ROT = ParagraphStyle(
 )
 
 
-def _impfung_hervorheben(impfung_bis: str | None, pruefungsdatum: str | None) -> bool:
+def impfung_hervorheben(impfung_bis: str | None, pruefungsdatum: str | None) -> bool:
     """True, wenn die Impfpass-Zelle rot hervorgehoben werden soll: Impfung vor dem
     Prüfungstag abgelaufen, oder kein bzw. ein nicht lesbares Impfdatum (unbekannt =
     ungeprüft). Echter Datumsvergleich statt Stringvergleich (Codeprüfung 22.09., M5):
@@ -1723,14 +1843,56 @@ def _impfung_hervorheben(impfung_bis: str | None, pruefungsdatum: str | None) ->
     return impfung is None or (pruefung is not None and impfung < pruefung)
 
 
+def _gebuehren_summen(teilnehmer: list[dict], veranstaltung: dict | None) -> list:
+    """Bezahlte, offene und alle Gebühren unter der Übersicht (UX-Test 12/2026). Bei „Keine Teilnahme“ zählt eine bezahlte
+    Gebühr mit („Bezahlt ist bezahlt“, Marco 25.12.2026), eine nicht bezahlte weder als offen noch in „Gesamt“. Je
+    Start gilt die Gebühr der Spalte „Prüfungsgebühr“; steht dort kein Betrag, zählt der Start nur als Start, und eine
+    Zeile sagt das."""
+    abgesagt = [t for t in teilnehmer if t.get("keine_teilnahme")]
+    betraege = {t["id"]: gebuehr_betrag(pruefungsgebuehr_fuer_art(veranstaltung, t["art"])) for t in teilnehmer}
+    teilnehmer = [t for t in teilnehmer if t["bezahlt"] or not t.get("keine_teilnahme")]
+
+    def summe(starts: list[dict]) -> str:
+        werte = [betraege[t["id"]] for t in starts if betraege[t["id"]] is not None]
+        unbekannt = not werte and (starts or all(betrag is None for betrag in betraege.values()))
+        return "–" if unbekannt else lr_euro_text(sum(werte, Decimal(0)))
+
+    zeilen = [("Bezahlt", [t for t in teilnehmer if t["bezahlt"]]), ("Offen", [t for t in teilnehmer if not t["bezahlt"]]),
+              ("Gesamt", teilnehmer)]
+    tabelle = Table([["Gebühren", "Starts", "Betrag"]] + [[name, str(len(starts)), summe(starts)] for name, starts in zeilen],
+                    colWidths=[62 * mm, 20 * mm, 32 * mm], hAlign="LEFT")
+    tabelle.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+        ("FONTNAME", (0, 0), (-1, 0), _SCHRIFT_FETT),
+        ("FONTNAME", (0, 3), (-1, 3), _SCHRIFT_FETT),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+    ]))
+    saetze = []
+    if bezahlt_abgesagt := [t for t in abgesagt if t["bezahlt"]]:
+        anzahl = f"{len(bezahlt_abgesagt)} {'Absage' if len(bezahlt_abgesagt) == 1 else 'Absagen'}"
+        betrag = summe(bezahlt_abgesagt)
+        saetze.append(f"Unter „Bezahlt“ und „Gesamt“ sind {betrag} von {anzahl}." if betrag != "–"
+                      else f"„Bezahlt“ und „Gesamt“ zählen {anzahl} mit.")
+    if len(bezahlt_abgesagt) < len(abgesagt):
+        saetze.append("Nicht bezahlte Absagen zählen nicht mit.")
+    ohne = sum(betraege[t["id"]] is None for t in teilnehmer)
+    if ohne:
+        saetze.append(f"Ohne Betrag gezählt: {ohne} {'Start' if ohne == 1 else 'Starts'}, weil in den Termindaten keine "
+                      "Gebühr als Zahl steht.")
+    return [Spacer(1, 4 * mm), KeepTogether([tabelle, *(Paragraph(satz, _UEBERSICHT_ZELLE) for satz in saetze)])]
+
+
 def erstelle_pruefungsleitung_uebersicht_pdf(conn: sqlite3.Connection, pfad: str) -> None:
-    """Übersicht für die Prüfungsleitung: Nachname/Vorname/Verein/Hund/Chip-Nr./
+    """Übersicht für die Prüfungsleitung: Start-Nr./Nachname/Vorname/Verein/Hund/Chip-Nr./
     Leistungsklasse aus den Stammdaten, dazu die Prüfungsgebühr (aus den
     Veranstaltungsdaten, je nach Art ED/DK unterschiedlich), die Spalte "bezahlt?" (aus
     dem in der Teilnehmerliste gepflegten Bezahlt-Status) sowie - seit 21.09. digital
     statt Ankreuzfeld - "Impfpass gültig bis" (aus dem Stammdatenfeld
     `tollwutimpfung_bis`, siehe Modulkommentar oben), rot hervorgehoben bei fehlendem
-    oder zum Prüfungstag bereits abgelaufenem Datum. Sortiert nach Nachname/Vorname."""
+    oder zum Prüfungstag bereits abgelaufenem Datum. Sortiert nach Nachname/Vorname. Darunter die Summen der
+    Gebühren (_gebuehren_summen)."""
     veranstaltung = get_veranstaltung(conn)
     teilnehmer = sorted(
         list_teilnehmer(conn),
@@ -1754,7 +1916,7 @@ def erstelle_pruefungsleitung_uebersicht_pdf(conn: sqlite3.Connection, pfad: str
         story.append(Paragraph("Keine Teilnehmer erfasst.", _TEXT))
     else:
         kopf_texte = [
-            "Nachname", "Vorname", "Verein", "Hund", "Chip-Nr.", "Leistungs-\nklasse",
+            "Start-\nNr.", "Nachname", "Vorname", "Verein", "Hund", "Chip-Nr.", "Leistungs-\nklasse",
             "Prüfungs-\ngebühr", "bezahlt?", "Impfpass\ngültig bis",
         ]
         daten = [[Paragraph(k.replace("\n", "<br/>"), _UEBERSICHT_KOPF) for k in kopf_texte]]
@@ -1763,13 +1925,14 @@ def erstelle_pruefungsleitung_uebersicht_pdf(conn: sqlite3.Connection, pfad: str
             impfung_iso = t["tollwutimpfung_bis"]
             lk_text = _p_wert(leistungsklasse_label(t))
             if t.get("keine_teilnahme"):
-                # Nutzerwunsch 02.10.2026: nicht erschienene Teilnehmer bleiben hier (die
-                # Gebühr kann trotzdem fällig sein), aber mit sichtbarem Vermerk.
+                # Nutzerwunsch 02.10.2026: nicht erschienene Teilnehmer bleiben hier (eine
+                # bezahlte Gebühr zählt mit), aber mit sichtbarem Vermerk.
                 lk_text += "<br/><i>keine Teilnahme</i>"
             impfung_stil = (
-                _UEBERSICHT_ZELLE_ROT if _impfung_hervorheben(impfung_iso, pruefungsdatum) else _UEBERSICHT_ZELLE
+                _UEBERSICHT_ZELLE_ROT if impfung_hervorheben(impfung_iso, pruefungsdatum) else _UEBERSICHT_ZELLE
             )
             daten.append([
+                Paragraph(_p_wert(t["startnummer"]), _UEBERSICHT_ZELLE),
                 Paragraph(_p_wert(t["nachname"]), _UEBERSICHT_ZELLE),
                 Paragraph(_p_wert(t["vorname"]), _UEBERSICHT_ZELLE),
                 Paragraph(_p_wert(t["verein"]), _UEBERSICHT_ZELLE),
@@ -1780,8 +1943,8 @@ def erstelle_pruefungsleitung_uebersicht_pdf(conn: sqlite3.Connection, pfad: str
                 Paragraph("Ja" if t["bezahlt"] else "", _UEBERSICHT_ZELLE),
                 Paragraph(_datum_kurz(impfung_iso) or "–", impfung_stil),
             ])
-        spalten = [26 * mm, 22 * mm, 32 * mm, 24 * mm, 30 * mm, 34 * mm, 20 * mm, 20 * mm, 28 * mm]
-        tabelle = Table(daten, colWidths=spalten, repeatRows=1)
+        spalten = [14 * mm, 36 * mm, 24 * mm, 36 * mm, 24 * mm, 31 * mm, 34 * mm, 20 * mm, 20 * mm, 22 * mm]
+        tabelle = Table(daten, colWidths=spalten, repeatRows=1, hAlign="LEFT")
         tabelle.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
             ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
@@ -1792,11 +1955,9 @@ def erstelle_pruefungsleitung_uebersicht_pdf(conn: sqlite3.Connection, pfad: str
             ("BOTTOMPADDING", (0, 1), (-1, -1), 2.5 * mm),
         ]))
         story.append(tabelle)
+        story.extend(_gebuehren_summen(teilnehmer, veranstaltung))
 
-    SimpleDocTemplate(
-        pfad, pagesize=landscape(A4),
-        topMargin=12 * mm, bottomMargin=12 * mm, leftMargin=15 * mm, rightMargin=15 * mm,
-    ).build(story)
+    _liste_bauen(story, pfad, landscape(A4), oben=12, seite=15)
 
 
 # --- Chipnummernliste -------------------------------------------------------
@@ -1808,17 +1969,26 @@ def erstelle_pruefungsleitung_uebersicht_pdf(conn: sqlite3.Connection, pfad: str
 # Eindeutigkeit, falls zwei Teilnehmer denselben Nachnamen haben), sortiert nach
 # Startnummer statt wie die Übersicht für Prüfungsleitung nach Name - Anwendungsfall ist
 # der Abgleich am Prüfungstag, z.B. an einer Chip-Scanner-Station, wo die Startnummer die
-# naheliegendere Sortierung ist.
+# naheliegendere Sortierung ist. Rechts ein leeres Kästchen je Start zum Abhaken bei der
+# Identitätskontrolle (Marco 27.12.2026); gezeichnet statt als Schriftzeichen, damit es nicht von der Schrift abhängt.
 
 _CHIPLISTE_KOPF = ParagraphStyle(
     "SHSChiplisteKopf", parent=_STYLES["Normal"], fontSize=9.5, fontName=_SCHRIFT_FETT, leading=11,
 )
 _CHIPLISTE_ZELLE = ParagraphStyle("SHSChiplisteZelle", parent=_STYLES["Normal"], fontSize=10, leading=12)
+_CHIPLISTE_KASTEN = 5 * mm
+#: Start-Nr., Name, Hund, Chip-Nr., Geprüft (174 mm, volle Satzbreite)
+CHIPLISTE_SPALTEN = [20 * mm, 56 * mm, 40 * mm, 38 * mm, 20 * mm]
+
+
+def _chipliste_kaestchen() -> Table:
+    return Table([[""]], colWidths=[_CHIPLISTE_KASTEN], rowHeights=[_CHIPLISTE_KASTEN],
+                 style=[("BOX", (0, 0), (-1, -1), 0.8, colors.black)])
 
 
 def erstelle_chipnummernliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
-    """Kompakter Export nur mit Start-Nr./Name/Hund/Chip-Nr., sortiert nach Startnummer -
-    siehe Modulkommentar oben."""
+    """Kompakter Export nur mit Start-Nr./Name/Hund/Chip-Nr. und einem Kästchen „Geprüft“, sortiert nach
+    Startnummer - siehe Modulkommentar oben."""
     veranstaltung = get_veranstaltung(conn)
     teilnehmer = sorted(
         list_teilnehmer(conn, nur_teilnehmende=True), key=lambda t: (t["startnummer"] is None, t["startnummer"])
@@ -1834,7 +2004,7 @@ def erstelle_chipnummernliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
     if not teilnehmer:
         story.append(Paragraph("Keine Teilnehmer erfasst.", _TEXT))
     else:
-        kopf_texte = ["Start-Nr.", "Name", "Hund", "Chip-Nr."]
+        kopf_texte = ["Start-Nr.", "Name", "Hund", "Chip-Nr.", "Geprüft"]
         daten = [[Paragraph(k, _CHIPLISTE_KOPF) for k in kopf_texte]]
         for t in teilnehmer:
             daten.append([
@@ -1842,9 +2012,9 @@ def erstelle_chipnummernliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
                 Paragraph(_p_wert(f"{t['nachname']}, {t['vorname']}"), _CHIPLISTE_ZELLE),
                 Paragraph(_p_wert(t["rufname_hund"]), _CHIPLISTE_ZELLE),
                 Paragraph(_p_wert(t["chip_nr"]), _CHIPLISTE_ZELLE),
+                _chipliste_kaestchen(),
             ])
-        spalten = [22 * mm, 60 * mm, 42 * mm, 42 * mm]
-        tabelle = Table(daten, colWidths=spalten, repeatRows=1)
+        tabelle = Table(daten, colWidths=CHIPLISTE_SPALTEN, repeatRows=1)
         tabelle.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
             ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
@@ -1854,35 +2024,82 @@ def erstelle_chipnummernliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
         ]))
         story.append(tabelle)
 
-    SimpleDocTemplate(
-        pfad, pagesize=A4,
-        topMargin=16 * mm, bottomMargin=16 * mm, leftMargin=18 * mm, rightMargin=18 * mm,
-    ).build(story)
+    _liste_bauen(story, pfad)
 
 
 # --- Richter-Bedarf -----------------------------------------------
 #
-# Berechnung nach Vorgabe des Vereins: 1 Einzeldisziplin (ED) = 1 Einheit, 1 Dreikampf
-# (DK) = 3 Einheiten (ein Dreikampf-Teilnehmer bindet einen Richter für alle drei
-# Disziplinen). Ein Richter darf höchstens 36 Einheiten an einem Prüfungstag
-# richten - die benötigte Richterzahl ergibt sich aus den Gesamteinheiten, aufgerundet.
+# Berechnung nach Vorgabe des Vereins: 1 Einzeldisziplin (ED) = 1 Suche, 1 Dreikampf
+# (DK) = 3 Suchen (ein Dreikampf-Teilnehmer bindet einen Richter für alle drei
+# Disziplinen). Ein Richter darf höchstens 36 Suchen an einem Prüfungstag
+# richten - die benötigte Richterzahl ergibt sich aus allen Suchen, aufgerundet.
 # Konstanten LR_EINHEITEN_JE_ART/LR_EINHEITEN_PRO_RICHTER zentral in db.py (single source
 # of truth, auch für db.berechne_teilnehmer_lk_uebersicht() - den GUI-Reiter "Übersicht
 # Teilnehmer und LK" in app.py).
 
-#: Spalten der Behältnis-Tabelle im Richter-Bedarf-PDF (174 mm, volle Satzbreite): LK, Teilnehmer, leer, mit
-#: Gegenstand, Verleitung, gesamt bereitzustellen. A7 (Marco 16.12.2026): der Kopf „gesamt bereitzustellen“ braucht
-#: mehr Platz, dafür LK (längste Zeile „LK 3 mit separaten Behältnissen“), Teilnehmer und leer schmaler.
-BEHAELTNIS_BEDARF_PDF_SPALTEN = [53 * mm, 21 * mm, 12 * mm, 27 * mm, 33 * mm, 28 * mm]
+#: Spalten der Aufschlüsselung der Behältnisse (174 mm, volle Satzbreite), Reihenfolge wie
+#: BEHAELTNIS_BEDARF_SPALTEN; die erste trägt den Fall der LK 3 („LK 3, separat, unterschiedliche Suchgegenstände“).
+BEHAELTNIS_BEDARF_PDF_SPALTEN = [76.5 * mm, 14.5 * mm, 12 * mm, 29.5 * mm, 20.5 * mm, 21 * mm]
+_BEHAELTNIS_ZAHL = ParagraphStyle("SHSBehaeltnisZahl", parent=_STYLES["Normal"], fontSize=18, leading=22,
+                                  alignment=1, fontName=_SCHRIFT_FETT)
+_BEHAELTNIS_KLASSE = ParagraphStyle("SHSBehaeltnisKlasse", parent=_STYLES["Normal"], fontSize=9.5, alignment=1)
+_BEHAELTNIS_KLEIN = ParagraphStyle("SHSBehaeltnisKlein", parent=_STYLES["Normal"], fontSize=8, leading=10)
+
+
+def _behaeltnis_abschnitt(bedarf: dict) -> list:
+    """„Vorgeschlagene Anzahl Behältnisse“ (Marco 23.12.2026): Zahl je Klasse groß, LK 3 als Spanne mit
+    den drei Fällen, Aufschlüsselung und ganz unten klein die Gesamtzahl. Inhalt und Texte wie
+    desktop_behaeltnisse.BehaeltnisBedarfWidget."""
+    def zahl(klasse: dict) -> str:
+        if klasse["von"] == klasse["bis"]:
+            return str(klasse["von"])
+        return f'{klasse["von"]} <font size="11" name="{_SCHRIFT}">bis</font> {klasse["bis"]}'
+
+    zahlen = Table([[Paragraph(k["bezeichnung"], _BEHAELTNIS_KLASSE) for k in bedarf["klassen"]],
+                    [Paragraph(zahl(k), _BEHAELTNIS_ZAHL) for k in bedarf["klassen"]]], colWidths=[58 * mm] * 3)
+    zahlen.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("LINEAFTER", (0, 0), (1, -1), 0.5, colors.grey),
+        ("TOPPADDING", (0, 1), (-1, 1), 0),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 2 * mm),
+    ]))
+    teile = [Paragraph(BEHAELTNIS_BEDARF_TITEL, _ABSCHNITT_LINKS), zahlen, Spacer(1, 2 * mm),
+             Paragraph(BEHAELTNIS_KLASSEN_SATZ, _TEXT)]
+    faelle = [z for z in bedarf["zeilen"] if z["fall"]]
+    if faelle:
+        texte = behaeltnis_lk3_texte(bedarf["neue_po"])
+        liste = Table([[z["fall"], str(z["gesamt"])] for z in faelle], colWidths=[150 * mm, 24 * mm])
+        liste.setStyle(TableStyle([
+            ("LINEBELOW", (0, 0), (-1, -1), 0.5, colors.lightgrey),
+            ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+            ("FONTNAME", (0, 0), (0, -1), _SCHRIFT),
+            ("FONTNAME", (1, 0), (1, -1), _SCHRIFT_FETT),
+            ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ]))
+        teile += [Spacer(1, 3 * mm), Paragraph(texte["titel"], _TEXT_FETT), Spacer(1, 1 * mm), liste,
+                  Spacer(1, 1.5 * mm), Paragraph(texte["hinweis"], _TEXT)]
+    rechnung = Table([BEHAELTNIS_BEDARF_SPALTEN] + [behaeltnis_bedarf_zeilentexte(z) for z in bedarf["zeilen"]],
+                     colWidths=BEHAELTNIS_BEDARF_PDF_SPALTEN)
+    rechnung.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
+        ("FONTNAME", (0, 0), (-1, 0), _SCHRIFT_FETT),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("FONTSIZE", (0, 0), (-1, 0), 8.5),
+        ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+    ]))
+    teile += [Spacer(1, 4 * mm), Paragraph(BEHAELTNIS_RECHNUNG_TITEL, _TEXT_FETT), Spacer(1, 1 * mm), rechnung,
+              Spacer(1, 1.5 * mm)]
+    teile += [Paragraph(satz, _BEHAELTNIS_KLEIN) for satz in BEHAELTNIS_RECHNUNG_SAETZE]
+    return teile + [Spacer(1, 3 * mm), Paragraph(behaeltnis_gesamt_text(bedarf), _BEHAELTNIS_KLEIN)]
 
 
 def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) -> None:
-    """Übersicht zur Berechnung der benötigten Richter: zeigt je Art/
-    Leistungsklasse die Teilnehmerzahl und die daraus resultierenden Einheiten
-    (1 ED = 1 Einheit, 1 DK = 3 Einheiten), sowie darunter die Gesamteinheiten und die
-    (aufgerundete) Anzahl benötigter Richter bei höchstens 36 Einheiten je
-    Richter. Darunter der Behältnis-Bedarf der Behältnisstrecke je LK (siehe
-    db.berechne_behaeltnis_bedarf)."""
+    """Übersicht zur Berechnung der benötigten Richter: zeigt je Prüfung die Starts und die
+    einzelnen Suchen (1 ED = 1 Suche, 1 DK = 3 Suchen), darunter alle Suchen zusammen und die
+    (aufgerundete) Anzahl benötigter Richter bei höchstens 36 Suchen je Richter. Wörter wie in der
+    Ansicht „Richter & Behältnisse“ (desktop_bedarf.py, Marco 24.12.2026). Darunter die
+    vorgeschlagene Anzahl Behältnisse (_behaeltnis_abschnitt)."""
     veranstaltung = get_veranstaltung(conn)
     teilnehmer = list_teilnehmer(conn, nur_teilnehmende=True)
 
@@ -1892,8 +2109,8 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
         titel += f" – {_p_wert(veranstaltung['verein'])} ({_datum_kurz(veranstaltung['datum'])})"
     story.append(Paragraph(titel, _TITEL))
     story.append(Paragraph(
-        "1 Einzeldisziplin (ED) = 1 Einheit, 1 Dreikampf (DK) = 3 Einheiten. Ein "
-        f"Richter darf höchstens {LR_EINHEITEN_PRO_RICHTER} Einheiten an einem "
+        "Eine Einzeldisziplin (ED) ist eine Suche, ein Dreikampf (DK) sind drei. Ein "
+        f"Richter darf höchstens {LR_EINHEITEN_PRO_RICHTER} einzelne Suchen an einem "
         "Prüfungstag richten.",
         _HINWEIS,
     ))
@@ -1901,10 +2118,10 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
 
     gesamt_einheiten = 0
     if not teilnehmer:
-        story.append(Paragraph("Keine Teilnehmer erfasst.", _TEXT))
+        story.append(Paragraph("Keine Starts erfasst.", _TEXT))
     else:
         labels = sortiere_pruefungen({leistungsklasse_label(t) for t in teilnehmer})
-        daten = [["Art / Leistungsklasse", "Teilnehmer", "Einheiten je Teilnehmer", "Einheiten gesamt"]]
+        daten = [["Prüfung", "Starts", "Suchen je Start", "Suchen"]]
         for label in labels:
             gruppe = [t for t in teilnehmer if leistungsklasse_label(t) == label]
             einheiten_je_teilnehmer = LR_EINHEITEN_JE_ART[gruppe[0]["art"]]
@@ -1912,7 +2129,8 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
             gesamt_einheiten += summe
             daten.append([label, str(len(gruppe)), str(einheiten_je_teilnehmer), str(summe)])
 
-        tabelle = Table(daten, colWidths=[75 * mm, 30 * mm, 45 * mm, 35 * mm], repeatRows=1)
+        # C13: zusammen 174 mm (Satzbreite), vorher 185 mm und damit im Seitenrand.
+        tabelle = Table(daten, colWidths=[70 * mm, 27 * mm, 43 * mm, 34 * mm], repeatRows=1)
         tabelle.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
             ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
@@ -1926,47 +2144,20 @@ def erstelle_leistungsrichter_bedarf_pdf(conn: sqlite3.Connection, pfad: str) ->
 
     richter_benoetigt = math.ceil(gesamt_einheiten / LR_EINHEITEN_PRO_RICHTER) if gesamt_einheiten else 0
     story.append(Spacer(1, 5 * mm))
-    story.append(Paragraph(f"Gesamteinheiten: {gesamt_einheiten}", _TEXT_FETT))
     story.append(Paragraph(
-        # Wortlaut wie im Reiter Übersicht (Marco 16.12.2026).
-        f"Mindestens nötige Richter: {richter_benoetigt} (bis {LR_EINHEITEN_PRO_RICHTER} Einheiten je Richter)",
-        _TEXT_FETT,
-    ))
+        f"Einzelne Suchen: {gesamt_einheiten} (höchstens {LR_EINHEITEN_PRO_RICHTER} je Richter)", _TEXT_FETT))
+    story.append(Paragraph(f"Richter mindestens nötig: {richter_benoetigt}", _TEXT_FETT))
     hinweis = mindestzahl_hinweis(berechne_teilnehmer_lk_uebersicht(conn))  # R18
     if hinweis:
         story.append(Spacer(1, 2 * mm))
         story.append(Paragraph(hinweis, _TEXT))
 
-    # Behältnis-Bedarf (Nutzerwunsch 25.09.) - dieselbe Tabelle wie im Reiter "Übersicht",
-    # auch ohne Teilnehmer (dann mit Nullen).
+    # Behältnisse - derselbe Inhalt wie in der Anzeige (desktop_behaeltnisse.py), auch ohne
+    # Teilnehmer (dann mit Nullen). KeepTogether: Zahl und Erklärung nie auf zwei Seiten getrennt.
     story.append(Spacer(1, 8 * mm))
-    story.append(Paragraph(BEHAELTNIS_BEDARF_TITEL, _TEXT_FETT))
-    story.append(Spacer(1, 2 * mm))
-    neue_po = neue_po_gilt_fuer_veranstaltung(conn)  # PO6: Spaltenkopf und Hinweis je PO
-    behaeltnis_daten = [behaeltnis_bedarf_spalten(neue_po)] + [
-        behaeltnis_bedarf_zeilentexte(zeile) for zeile in berechne_behaeltnis_bedarf(conn)
-    ]
-    behaeltnis_tabelle = Table(behaeltnis_daten, colWidths=BEHAELTNIS_BEDARF_PDF_SPALTEN)
-    behaeltnis_tabelle.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
-        ("FONTNAME", (0, 0), (-1, 0), _SCHRIFT_FETT),
-        ("FONTSIZE", (0, 0), (-1, -1), 9.5),
-        # Kopfzeile etwas kleiner, damit "mit Gegenstand"/"Material-Verleitung" mit
-        # Innenabstand in ihre Spalten passen (Nutzerwunsch 25.09.).
-        ("FONTSIZE", (0, 0), (-1, 0), 8.5),
-        ("ALIGN", (1, 0), (-1, -1), "CENTER"),
-        ("TOPPADDING", (0, 0), (-1, -1), 2 * mm),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2 * mm),
-    ]))
-    story.append(behaeltnis_tabelle)
-    story.append(Spacer(1, 2 * mm))
-    story.append(Paragraph(behaeltnis_bedarf_hinweis(neue_po), _HINWEIS))
+    story.append(KeepTogether(_behaeltnis_abschnitt(berechne_behaeltnis_bedarf(conn))))
 
-    SimpleDocTemplate(
-        pfad, pagesize=A4,
-        topMargin=16 * mm, bottomMargin=16 * mm, leftMargin=18 * mm, rightMargin=18 * mm,
-    ).build(story)
+    _liste_bauen(story, pfad)
 
 
 # --- Abrechnung Leistungsrichter ---------------------------------------------
@@ -1994,7 +2185,7 @@ def erstelle_abrechnung_pdf(conn: sqlite3.Connection, pfad: str) -> None:
     zeilen = lr_abrechnungszeilen(veranstaltung)
     story: list = [Paragraph(f"Abrechnung Leistungsrichter – {_abrechnung_kopf(veranstaltung)}", _TITEL)]
     story.append(Paragraph(
-        f"Vergütung {lr_euro_text(lr_km_satz_des_termins(veranstaltung))} je Kilometer, "
+        f"Vergütung {lr_satz_text(lr_km_satz_des_termins(veranstaltung))} € je Kilometer, "
         f"Tagespauschale {lr_euro_text(lr_pauschale_des_termins(veranstaltung))} je Leistungsrichter "
         "(abweichende Sätze einzelner Richter sind in der Zeile angegeben).",
         _HINWEIS,
@@ -2006,7 +2197,7 @@ def erstelle_abrechnung_pdf(conn: sqlite3.Connection, pfad: str) -> None:
         daten = [["Leistungsrichter", "km", "Satz je km", "Fahrtkosten", "Tagespauschale", "Summe"]]
         for z in zeilen:
             daten.append([
-                Paragraph(_p_wert(z.name), _TEXT), lr_km_text(z.km), lr_euro_text(z.km_satz),
+                Paragraph(_p_wert(z.name), _TEXT), lr_km_text(z.km), f"{lr_satz_text(z.km_satz)} €",
                 lr_euro_text(z.fahrtkosten), lr_euro_text(z.pauschale), lr_euro_text(z.summe),
             ])
         daten.append(["Gesamt", "", "", "", "", lr_euro_text(lr_gesamtsumme(zeilen))])
@@ -2023,10 +2214,7 @@ def erstelle_abrechnung_pdf(conn: sqlite3.Connection, pfad: str) -> None:
             ("BOTTOMPADDING", (0, 0), (-1, -1), 2 * mm),
         ]))
         story.append(tabelle)
-    SimpleDocTemplate(
-        pfad, pagesize=A4,
-        topMargin=16 * mm, bottomMargin=16 * mm, leftMargin=18 * mm, rightMargin=18 * mm,
-    ).build(story)
+    _liste_bauen(story, pfad)
 
 
 def erstelle_checkliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
@@ -2053,16 +2241,14 @@ def erstelle_checkliste_pdf(conn: sqlite3.Connection, pfad: str) -> None:
             ("TOPPADDING", (0, 0), (-1, -1), 1 * mm),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 1 * mm),
         ]))
-        story.append(KeepTogether([
+        # Übliche Kategorien bleiben ganz zusammen, nur sehr lange (viele eigene Punkte) brechen um.
+        story.append(_MitUeberschrift(
             Paragraph(f"{_p_wert(kat.titel)} ({erledigte_zahl}/{len(kat.punkte)})", _ABSCHNITT_LINKS),
-            tabelle,
-        ]))
+            tabelle, ganz_bis=A4[1] / 2,
+        ))
     if len(story) == 2:
         story.append(Paragraph("Die Checkliste ist leer.", _TEXT))
-    SimpleDocTemplate(
-        pfad, pagesize=A4,
-        topMargin=16 * mm, bottomMargin=16 * mm, leftMargin=18 * mm, rightMargin=18 * mm,
-    ).build(story)
+    _liste_bauen(story, pfad)
 
 
 def erstelle_quittungen_pdf(conn: sqlite3.Connection, pfad: str, nummer: int | None = None) -> None:
@@ -2083,7 +2269,7 @@ def erstelle_quittungen_pdf(conn: sqlite3.Connection, pfad: str, nummer: int | N
         zweck = (
             f"Leistungsrichter bei der Prüfung am {_datum_kurz(veranstaltung.get('datum'))}"
             + (f" in {_p_wert(ort)}" if ort else "")
-            + f": Fahrtkosten {lr_km_text(z.km)} km × {lr_euro_text(z.km_satz)} = {lr_euro_text(z.fahrtkosten)}, "
+            + f": Fahrtkosten {lr_km_text(z.km)} km × {lr_satz_text(z.km_satz)} € = {lr_euro_text(z.fahrtkosten)}, "
             f"Tagespauschale {lr_euro_text(z.pauschale)}"
         )
         zeilen_tabelle = Table([
@@ -2174,6 +2360,8 @@ def _zeitplan_richter_tabelle(plan: dict) -> Table:
         zeit_text = f"{zeile['start'].strftime('%H:%M')} – {zeile['ende'].strftime('%H:%M')}"
         art_text = (_p_wert(zeitplan_bezeichnung(zeile.get("art"), zeile.get("stufe"), zeile.get("disziplin")))
                     if zeile["typ"] != "pause" else "")
+        if zeile.get("fortsetzung"):  # eine feste Pause hat den Block unterbrochen (Marco 25.12.2026)
+            art_text += f'<br/><font name="{_SCHRIFT_KURSIV}">Fortsetzung nach der Pause</font>'
         if zeile["typ"] == "pause":
             daten.append([
                 Paragraph(zeit_text, _ZEITPLAN_ZEIT),
@@ -2239,10 +2427,7 @@ def erstelle_zeitplan_pdf(conn: sqlite3.Connection, pfad: str) -> None:
             story.append(Spacer(1, 2 * mm))
             story.append(_zeitplan_richter_tabelle(plan))
 
-    SimpleDocTemplate(
-        pfad, pagesize=A4,
-        topMargin=14 * mm, bottomMargin=14 * mm, leftMargin=16 * mm, rightMargin=16 * mm,
-    ).build(story)
+    _liste_bauen(story, pfad, oben=14, seite=16)
 
 
 # --- Anmeldeformular (ausfüllbares PDF) --------------------------------------
@@ -2631,7 +2816,10 @@ class _AnmeldeformularZeichner:
         x_unterschrift = _AF_RAND + _AF_BREITE * 0.48
         self.c.setLineWidth(0.6)
         self.c.line(x_unterschrift, y_linie, _AF_RAND + _AF_BREITE, y_linie)
-        self.text(x_unterschrift, y_linie - 9, "Unterschrift des Teilnehmers /", groesse=7.5)
+        # Marco 27.12.2026: Der eingetippte Name genügt, niemand muss zum Unterschreiben ausdrucken.
+        self.textfeld(ANMELDEFORMULAR_UNTERSCHRIFT_NAME, x_unterschrift, y_linie, _AF_BREITE * 0.52,
+                      "Unterschrift: Der eingetippte Name genügt")
+        self.text(x_unterschrift, y_linie - 9, "Unterschrift des Teilnehmers (Name eintippen genügt) /", groesse=7.5)
         self.text(x_unterschrift, y_linie - 18, "bei Minderjährigen Unterschrift eines Erziehungsberechtigten", groesse=7.5)
         self.y = y_linie - 18
 

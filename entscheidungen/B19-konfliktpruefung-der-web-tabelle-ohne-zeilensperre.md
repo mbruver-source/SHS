@@ -16,6 +16,10 @@ einer gebauten Anfrage das Feld `geladen_notiz_<id>`, wird die Notiz ohne Konfli
 (festgehalten in `test_notiz_ohne_geladen_feld_wird_ohne_konfliktpruefung_geschrieben`). Punkte und Notiz
 werden in getrennten Commits gespeichert; die Meldung nennt es.
 
+Ergänzung 23.12.2026: Beim Sammelspeichern (über 200 Zeilen) und auf der Bestätigungsseite einer Disqualifikation
+sperrt PostgreSQL die Ergebniszeilen jetzt vor dem Lesen (`db_web.ergebnisse_sperren`). Für das normale Speichern
+gilt die Entscheidung unverändert.
+
 ## Grund
 
 Das Zeitfenster ist sehr klein, wie schon auf der Einzelseite (siehe C7). Eine echte Sperre brauchte

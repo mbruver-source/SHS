@@ -8,15 +8,16 @@ Legt in einem temporären Ordner einen Termin mit gemischten Prüfungen an (alle
 ED 1–3 je Disziplin, DK 1–3; rund die Hälfte mit Ergebnissen, ein paar Disqualifizierte) und
 misst offscreen mit dem echten Hauptfenster (Median aus mehreren Läufen):
 - Termin öffnen (Hauptfenster aufbauen),
-- erster Wechsel in die Ergebniserfassung, Reiterwechsel ohne und mit Neuaufbau,
+- erster Wechsel in die Ergebniserfassung, Wechsel ohne und mit Neuaufbau,
 - Sortieren per Spaltenklick,
 - 50 Ergebnisse eintragen und „Alle speichern“,
-- Ansichtswechsel (Design, ohne die Auswahl zu speichern),
+- Designwechsel (ohne die Auswahl zu speichern),
 - zusätzlichen Arbeitsspeicher (RSS, falls psutil installiert ist).
 
 Mit --repo lässt sich ein anderer Programmstand messen (z. B. ein per `git worktree add`
-ausgecheckter älterer Commit). Ziele aus Marcos Entscheidung vom 18.10.2026: Ansichtswechsel
-unter 0,3 s, Reiterwechsel mit Neuaufbau und Sortieren unter 0,5 s.
+ausgecheckter älterer Commit). Stände vor der Seitenleiste (23.12.2026) misst nur die damalige
+Fassung dieses Werkzeugs. Ziele aus Marcos Entscheidung vom 18.10.2026: Designwechsel
+unter 0,3 s, Wechsel mit Neuaufbau und Sortieren unter 0,5 s.
 Nur ein Entwickler-Werkzeug - gehört nicht zum Programm und wird nicht mit ausgeliefert.
 
 Schutz (Lasttest 16.12.2026, L4): Die Einstellungen (`QSettings(org, app)`) zeigen wie in
@@ -101,6 +102,7 @@ def _messen(args, ordner: Path) -> dict[str, float]:
     import app
     import db
     import desktop_darstellung
+    import desktop_einstellungen
 
     if not getattr(getattr(desktop_darstellung, "QSettings", None), "_lasttest_umgelenkt", False):
         raise RuntimeError("Programm-Module nutzen nicht die umgelenkten Einstellungen (vorher importiert?)")
@@ -127,8 +129,7 @@ def _messen(args, ordner: Path) -> dict[str, float]:
     hell = next((n for n in ("schiefer", "hell") if n in getattr(desktop_darstellung, "_DESIGNS", {})), "schiefer")
     design = {"name": hell}
     desktop_darstellung._gespeichertes_design_lesen = lambda: design["name"]
-    if hasattr(app, "_gespeichertes_design_lesen"):
-        app._gespeichertes_design_lesen = desktop_darstellung._gespeichertes_design_lesen
+    desktop_einstellungen._gespeichertes_design_lesen = desktop_darstellung._gespeichertes_design_lesen
 
     angebote = [("ED", stufe, d) for d in db.ALLE_DISZIPLINEN for stufe in (1, 2, 3)]
     angebote += [("DK", stufe, None) for stufe in (1, 2, 3)]
@@ -163,12 +164,12 @@ def _messen(args, ordner: Path) -> dict[str, float]:
         fenster.show()
         warten()
         tab = fenster.ergebnis_tab
-        merken("Erster Wechsel in die Ergebniserfassung", zeit(lambda: fenster._tabs.setCurrentWidget(tab)))
-        merken("Reiterwechsel ohne Änderung", zeit(lambda: (fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab),
-                                                             fenster._tabs.setCurrentWidget(tab))))
-        fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+        oeffnen = fenster.rahmen.oeffnen
+        merken("Erster Wechsel in die Ergebniserfassung", zeit(lambda: oeffnen("ergebnisse")))
+        merken("Wechsel ohne Änderung", zeit(lambda: (oeffnen("teilnehmer"), oeffnen("ergebnisse"))))
+        oeffnen("teilnehmer")
         db.eintragen_ergebnis(conn, erster[0], erster[1], 41 + lauf, 21)  # Änderung -> Neuaufbau
-        merken("Reiterwechsel mit Neuaufbau", zeit(lambda: fenster._tabs.setCurrentWidget(tab)))
+        merken("Wechsel mit Neuaufbau", zeit(lambda: oeffnen("ergebnisse")))
         merken("Sortieren (Spaltenklick Name)", zeit(lambda: tab._spalte_geklickt(1)))
 
         def eintragen_und_speichern():
@@ -182,9 +183,9 @@ def _messen(args, ordner: Path) -> dict[str, float]:
 
         def ansicht_wechseln():
             design["name"] = "dunkel" if design["name"] == hell else hell
-            fenster._darstellung_neu_anwenden()
+            desktop_einstellungen.darstellung_neu_anwenden(fenster)
 
-        merken("Ansichtswechsel (Design)", zeit(ansicht_wechseln))
+        merken("Designwechsel", zeit(ansicht_wechseln))
         if prozess and lauf == 0:
             werte["Zusätzlicher Arbeitsspeicher (MB)"] = [(prozess.memory_info().rss - speicher_vorher) / 1e6]
         fenster.close()

@@ -1,8 +1,14 @@
 # C47: Rücknahme und neue Disqualifikation desselben Hundes in einem Speichern
 
-- **Status:** akzeptiertes Restrisiko / abgelehnt
+- **Status:** überholt (23.12.2026, Marco)
 - **Bereich:** Desktop
 - **Datum:** 15.12.2026 (Marco, Gegenprüfung der neuen PO)
+
+## Überholt seit 23.12.2026
+
+Setzen, Grundwechsel und Rücknahme gelten jetzt sofort bei der Auswahl für alle betroffenen Starts, nach einer
+Rückfrage. Gespeichert wird der Endstand aller Zeilen in einem Aufruf (`db_disqualifikation.setze_status_mehrere`),
+unabhängig von der Zeilenreihenfolge. Der Text darunter beschreibt den früheren Stand.
 
 ## Entscheidung
 
@@ -23,4 +29,4 @@ Wenn eine Rückmeldung aus einer Prüfung zeigt, dass der Fall vorkommt.
 ## Fundstellen
 
 - `Fortschritt.md`, Abschnitt „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“
-- `desktop_ergebnis_speichern.py` (`_weitere_starts_disqualifiziert`)
+- `db_disqualifikation.py` (`dq_vorschau`, `setze_status_mehrere`), `desktop_ergebnis_dq.py`

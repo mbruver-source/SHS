@@ -1,7 +1,8 @@
 """
-Reiter „Verwaltung“ und „Datensicherung“ der Desktop-Oberfläche (aus app.py ausgelagert,
-offene Punkte O6, 19.10.2026): Veranstaltungsdaten bearbeiten sowie Sicherungen der
-Termin-Dateien erstellen und wiederherstellen (Logik in db_sicherung.py).
+Ansicht „Datensicherung“ der Desktop-Oberfläche (aus app.py ausgelagert, offene Punkte O6,
+19.10.2026): Sicherungen der Termin-Dateien erstellen und wiederherstellen (Logik in
+db_sicherung.py). Checkliste, Termindaten und Web-Anbindung stehen seit 23.12.2026 in
+desktop_checkliste.py, desktop_termindaten.py und desktop_richter_handy.py.
 
 Bewusst KEIN `import app` (siehe desktop_programm.py): gemeinsame Helfer liegen in
 desktop_gemeinsam.py.
@@ -11,374 +12,422 @@ from __future__ import annotations
 
 import datetime
 import os
+import pathlib
 import sqlite3
+from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
-    QGroupBox,
-    QInputDialog,
-    QCheckBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 import checkliste
-import desktop_web
-import pdf_export
-from db import ergebnis_werte_wiederherstellen, get_veranstaltung, termine_ordner
+import desktop_container
+import desktop_sicherungsvermerk
+from db import (
+    datum_anzeige,
+    ergebnis_werte_wiederherstellen,
+    get_veranstaltung,
+    kurzer_text,
+    liste_termine,
+    termin_stand,
+    termine_ordner,
+)
 from db_sicherung import (
+    AufhebenFehlgeschlagenError,
+    NichtsErsetztError,
     auto_sicherungen_zu_termin,
+    Fassung,
+    fassung_im_ordner,
+    fassung_in_sicherung,
+    fassungen_vergleich,
     PasswortFalschError,
     sicherung_erstellen,
     sicherung_inhalt,
     sicherung_wiederherstellen,
     TeilweiseWiederhergestelltError,
+    WEG_NUR_HAKEN,
+    dateistand,
+    was_wegfaellt,
 )
+from desktop_bausteine import AnsichtsKopf, FussLeiste, HinweisZeile, Karte, RollBereich, SpaltenReihe, UmbruchLabel, als_hauptknopf
 from desktop_dialoge import (
     _wiederherstellungsziele_planen,
     ErgebnisseSicherungDialog,
     SicherungErstellenDialog,
-    VeranstaltungsDialog,
 )
+from desktop_dialoge_basis import RollMeldung
+from desktop_dialoge_termin import PasswortAbfrage, SICHERUNG_INHALT
 from desktop_gemeinsam import (
-    _Ablageort,
-    _ablageort_ordner_oeffnen,
-    _aktualisiere_veranstaltung_feld,
-    text_ohne_kuerzel,
     _ausfuehren,
     _datei_gespeichert_melden,
     _db_fehler_anzeigen,
-    _export_dateiname,
+    _erstellt_merken,
+    _heute,
     _ja_nein,
     _fehlertext,
     _klartext_fehler,
-    _pdf_exportieren,
     _pfad_anzeige,
+    _technischer_text,
+    _vermerk_versuchen,
     _wartecursor,
     fehler_protokollieren,
     kurzer_hinweis,
 )
-
-
-class VerwaltungTab(QWidget):
-    """Verwaltungsdaten der Veranstaltung: Verein/Ort/Datum und Zusatzangaben (Vereins-Nr.,
-    Prüfungsnummer, Richter 1-5, Prüfungsleiter, Prüfungsgebühr ED/DK). War früher
-    Teil des Reiters "Ausdrucke/Export" (erster Button dort), steht aber inhaltlich für sich und wurde
-    deshalb in einen eigenen Reiter verschoben (siehe HauptFenster._termin_setzen)."""
-
-    # Nach dem Speichern der Veranstaltungsdaten - das Hauptfenster aktualisiert den Titel.
-    veranstaltung_geaendert = Signal()
-
-    def __init__(self, conn, parent=None, ablageort: _Ablageort | None = None):
-        super().__init__(parent)
-        self.conn = conn
-        self._ablageort = ablageort if ablageort is not None else _Ablageort(str(termine_ordner()))
-
-        veranstaltung_btn = QPushButton("Veranstaltungsdaten bearbeiten…")
-        veranstaltung_btn.setObjectName("primaerButton")  # einzige Aktion dieses Reiters, siehe _QSS_TEMPLATE
-        veranstaltung_btn.clicked.connect(self._veranstaltung_bearbeiten)
-
-        # Kurz mit Hilfe-Symbol, der volle Text im Tooltip (Marco 01.11.2026).
-        hinweis = kurzer_hinweis(
-            "Verein, Ort, Datum, Richter, Gebühren, angebotene Prüfungen und Startnummern-"
-            "Bereiche – erscheinen in den PDFs und im Anmeldeformular.",
-            "Über „Veranstaltungsdaten bearbeiten…“ lassen sich Verein, Ort und Datum "
-            "sowie Vereins-Nr., Prüfungsnummer, Richter 1-5, Prüfungsleiter und die "
-            "Prüfungsgebühr ED/DK nachtragen bzw. ändern - sie erscheinen im Kopf der "
-            "Statistik-PDF bzw. in der Übersicht für Prüfungsleitung (siehe Reiter "
-            "„Ausdrucke/Export“) und stehen oft erst kurz vor dem Prüfungstag fest. Verband, "
-            "Meldestelle und die angebotenen Prüfungen bestimmen Kopf und Ankreuzfelder des "
-            "Anmeldeformulars (Reiter „Ausdrucke/Export“), die Startnummern-Bereiche die Vergabe der "
-            "Startnummern.",
-        )
-
-        self.status_label = QLabel("")
-        self.status_label.setTextFormat(Qt.PlainText)  # S-1: enthält Pfade/Namen
-        self.status_label.setWordWrap(True)
-
-        # Checkliste zum Abhaken (Marco 09.11.2026): der Ablauf eines Termins in aufklappbaren
-        # Kategorien (Standard: alle zugeklappt), je Termin gespeichert, mit eigenen Kategorien
-        # und Punkten.
-        self._checkliste_laedt = False
-        self._checkliste_offen: set[str] = set()  # aufgeklappte Kategorien (nur für diese Sitzung)
-        self._checkliste_signatur = None
-        self._checkliste_kategorien: list[checkliste.Kategorie] = []
-        self.checkliste_felder: dict[str, QCheckBox] = {}
-        self.checkliste_koepfe: dict[str, QToolButton] = {}
-        self.checkliste_inhalte: dict[str, QWidget] = {}
-        self.checkliste_stand = QLabel("")
-        kategorie_btn = QPushButton("Kategorie hinzufügen…")
-        kategorie_btn.clicked.connect(self._checkliste_kategorie_hinzufuegen)
-        zuruecksetzen_btn = QPushButton("Alle Haken entfernen")
-        zuruecksetzen_btn.clicked.connect(self._checkliste_zuruecksetzen)
-        self.checkliste_einblenden_btn = QPushButton("Ausgeblendetes zeigen")
-        self.checkliste_einblenden_btn.setToolTip("Blendet alle ausgeblendeten Schritte und Kategorien wieder ein")
-        self.checkliste_einblenden_btn.clicked.connect(self._checkliste_alle_einblenden)
-        self._checkliste_inhalt = QWidget()
-        self._checkliste_liste = QVBoxLayout(self._checkliste_inhalt)
-        bildlauf = self._checkliste_bildlauf = QScrollArea()
-        bildlauf.setWidgetResizable(True)
-        bildlauf.setWidget(self._checkliste_inhalt)
-        kopf = QHBoxLayout()
-        kopf.addWidget(QLabel("Checkliste zum Prüfungstermin"))
-        kopf.addWidget(self.checkliste_stand)
-        kopf.addStretch()
-        kopf.addWidget(self.checkliste_einblenden_btn)
-        kopf.addWidget(kategorie_btn)
-        kopf.addWidget(zuruecksetzen_btn)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Verwaltung"))
-        layout.addWidget(veranstaltung_btn)
-        layout.addWidget(hinweis)
-        # Marco 10.11.2026 (UI-Abgleich): die Checkliste ließ sich nur im Reiter „Ausdrucke/Export“
-        # ausdrucken - hier direkt unter der Liste.
-        self.checkliste_pdf_btn = QPushButton("Checkliste (PDF)…")
-        self.checkliste_pdf_btn.setToolTip("Die Checkliste mit dem aktuellen Stand der Haken zum Mitnehmen auf Papier")
-        self.checkliste_pdf_btn.clicked.connect(self._checkliste_exportieren)
-        self.ablageort_btn = QPushButton("Ablageort öffnen")
-        self.ablageort_btn.clicked.connect(lambda: _ablageort_ordner_oeffnen(self, self._ablageort))
-        druck_zeile = QHBoxLayout()
-        druck_zeile.addWidget(self.checkliste_pdf_btn)
-        druck_zeile.addWidget(self.ablageort_btn)
-        druck_zeile.addStretch()
-
-        layout.addLayout(kopf)
-        layout.addWidget(bildlauf, 1)
-        layout.addLayout(druck_zeile)
-        layout.addWidget(self.status_label)
-        self.aktualisieren()
-
-    def _checkliste_exportieren(self) -> None:
-        _pdf_exportieren(
-            self, self._ablageort, self.status_label, "Checkliste speichern",
-            _export_dateiname(self.conn, "Checkliste"),
-            lambda pfad: pdf_export.erstelle_checkliste_pdf(self.conn, pfad),
-            "Checkliste gespeichert")
-
-    def aktualisieren(self) -> None:
-        """Liest die Checkliste frisch aus der Datenbank (die Veranstaltungsdaten selbst werden
-        bei jedem Öffnen des Dialogs frisch gelesen)."""
-        veranstaltung = get_veranstaltung(self.conn)
-        kategorien = checkliste.struktur(veranstaltung)
-        if kategorien != self._checkliste_kategorien:
-            self._checkliste_aufbauen(kategorien)
-        erledigt = checkliste.erledigte(veranstaltung)
-        self._checkliste_laedt = True
-        try:
-            for kennung, feld in self.checkliste_felder.items():
-                feld.setChecked(kennung in erledigt)
-        finally:
-            self._checkliste_laedt = False
-        self._checkliste_stand_anzeigen(erledigt)
-        versteckt = checkliste.anzahl_ausgeblendet(checkliste.eigene_lesen(veranstaltung))
-        self.checkliste_einblenden_btn.setEnabled(versteckt > 0)
-        self.checkliste_einblenden_btn.setText(
-            f"Ausgeblendetes zeigen ({versteckt})" if versteckt else "Ausgeblendetes zeigen")
-
-    def zur_checkliste(self) -> None:
-        """Zeigt die Checkliste: klappt die erste Kategorie mit offenen Punkten auf (sind alle
-        erledigt, bleibt der Zustand) und setzt den Fokus darauf."""
-        self.aktualisieren()
-        erledigt = checkliste.erledigte(get_veranstaltung(self.conn))
-        for kat in self._checkliste_kategorien:
-            if any(p.kennung not in erledigt for p in kat.punkte):
-                kopf = self.checkliste_koepfe[kat.schluessel]
-                if not kopf.isChecked():
-                    kopf.setChecked(True)  # klappt auf (und merkt es für diese Sitzung)
-                kopf.setFocus()
-                self._checkliste_bildlauf.ensureWidgetVisible(kopf)
-                return
-        self.checkliste_stand.setFocus()
-
-    def _checkliste_aufbauen(self, kategorien: list) -> None:
-        """Baut Kategorien und Punkte neu auf (nur wenn sich die Struktur geändert hat)."""
-        self._checkliste_kategorien = kategorien
-        liste = self._checkliste_liste
-        while liste.count():
-            eintrag = liste.takeAt(0)
-            if eintrag.widget() is not None:
-                eintrag.widget().setParent(None)
-                eintrag.widget().deleteLater()
-        self.checkliste_felder.clear()
-        self.checkliste_koepfe.clear()
-        self.checkliste_inhalte.clear()
-        for kat in kategorien:
-            kopf = QToolButton()
-            kopf.setCheckable(True)
-            kopf.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            kopf.setStyleSheet("font-weight: bold; text-align: left;")
-            kopf.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            inhalt = QWidget()
-            zeilen = QVBoxLayout(inhalt)
-            zeilen.setContentsMargins(28, 0, 0, 8)
-            for punkt in kat.punkte:
-                zeile = QHBoxLayout()
-                feld = QCheckBox(text_ohne_kuerzel(punkt.text))
-                feld.toggled.connect(lambda _an: self._checkliste_geaendert())
-                self.checkliste_felder[punkt.kennung] = feld
-                zeile.addWidget(feld, 1)
-                entfernen = QToolButton()
-                entfernen.setText("✕")
-                if punkt.eigen:
-                    entfernen.setToolTip("Diesen eigenen Punkt löschen")
-                    entfernen.clicked.connect(lambda _=False, k=punkt.kennung: self._checkliste_punkt_loeschen(k))
-                else:
-                    entfernen.setToolTip("Diesen Punkt ausblenden (für diesen Termin; über „Ausgeblendetes zeigen“ wieder da)")
-                    entfernen.clicked.connect(lambda _=False, k=punkt.kennung: self._checkliste_ausblenden(k, "Punkt"))
-                zeile.addWidget(entfernen)
-                zeilen.addLayout(zeile)
-            fuss = QHBoxLayout()
-            neu_btn = QPushButton("Punkt hinzufügen…")
-            neu_btn.clicked.connect(lambda _=False, k=kat.schluessel: self._checkliste_punkt_hinzufuegen(k))
-            fuss.addWidget(neu_btn)
-            if kat.eigen:
-                weg_btn = QPushButton("Kategorie löschen")
-                weg_btn.clicked.connect(lambda _=False, k=kat.schluessel: self._checkliste_kategorie_loeschen(k))
-            else:
-                weg_btn = QPushButton("Kategorie ausblenden")
-                weg_btn.clicked.connect(lambda _=False, k=kat.schluessel: self._checkliste_ausblenden(k, "Kategorie"))
-            fuss.addWidget(weg_btn)
-            fuss.addStretch()
-            zeilen.addLayout(fuss)
-            offen = kat.schluessel in self._checkliste_offen
-            inhalt.setVisible(offen)
-            kopf.setChecked(offen)
-            kopf.setArrowType(Qt.DownArrow if offen else Qt.RightArrow)
-            kopf.toggled.connect(lambda an, k=kat.schluessel, i=inhalt, b=kopf: self._checkliste_klappen(k, i, b, an))
-            self.checkliste_koepfe[kat.schluessel] = kopf
-            self.checkliste_inhalte[kat.schluessel] = inhalt
-            liste.addWidget(kopf)
-            liste.addWidget(inhalt)
-        liste.addStretch()
-
-    def _checkliste_klappen(self, schluessel: str, inhalt: QWidget, kopf: QToolButton, auf: bool) -> None:
-        inhalt.setVisible(auf)
-        kopf.setArrowType(Qt.DownArrow if auf else Qt.RightArrow)
-        if auf:
-            self._checkliste_offen.add(schluessel)
-        else:
-            self._checkliste_offen.discard(schluessel)
-
-    def _checkliste_stand_anzeigen(self, erledigt: set[str]) -> None:
-        alle = checkliste.alle_kennungen(self._checkliste_kategorien)
-        self.checkliste_stand.setText(f"{len(erledigt & set(alle))} von {len(alle)} erledigt")
-        for kat in self._checkliste_kategorien:
-            kennungen = {p.kennung for p in kat.punkte}
-            self.checkliste_koepfe[kat.schluessel].setText(
-                f"{text_ohne_kuerzel(kat.titel)}  ({len(erledigt & kennungen)} von {len(kennungen)})")
-
-    def _checkliste_geaendert(self) -> None:
-        if self._checkliste_laedt:
-            return
-        erledigt = {k for k, feld in self.checkliste_felder.items() if feld.isChecked()}
-        reihenfolge = checkliste.alle_kennungen(self._checkliste_kategorien)
-        if self._checkliste_speichern(checkliste=checkliste.als_text(erledigt, reihenfolge)):
-            self._checkliste_stand_anzeigen(erledigt)
-
-    def _checkliste_speichern(self, **felder) -> bool:
-        try:
-            _aktualisiere_veranstaltung_feld(self.conn, **felder)
-        except Exception as exc:  # noqa: BLE001 - Datenbankfehler als Meldung statt Absturz
-            _db_fehler_anzeigen(self, exc)
-            self.aktualisieren()
-            return False
-        return True
-
-    def _checkliste_eigene_aendern(self, aenderung, **weitere) -> None:
-        """Wendet `aenderung(eigene)` auf die eigenen Kategorien/Punkte an und speichert; die
-        Haken gelöschter Punkte entfallen mit."""
-        veranstaltung = get_veranstaltung(self.conn)
-        try:
-            eigene = aenderung(checkliste.eigene_lesen(veranstaltung))
-        except ValueError as fehler:
-            self.status_label.setText(str(fehler))
-            return
-        nach = dict(veranstaltung or {}, checkliste_eigene=checkliste.eigene_als_text(eigene))
-        gueltig = checkliste.alle_kennungen(checkliste.struktur(nach))
-        felder = {"checkliste_eigene": nach["checkliste_eigene"],
-                  "checkliste": checkliste.als_text(checkliste.erledigte(veranstaltung), gueltig)}
-        felder.update(weitere)
-        if self._checkliste_speichern(**felder):
-            self.aktualisieren()
-
-    def _checkliste_kategorie_hinzufuegen(self) -> None:
-        name, ok = QInputDialog.getText(self, "Kategorie hinzufügen", "Name der neuen Kategorie:")
-        if ok and name.strip():
-            self._checkliste_eigene_aendern(lambda e: checkliste.kategorie_hinzufuegen(e, name))
-
-    def _checkliste_punkt_hinzufuegen(self, schluessel: str) -> None:
-        text, ok = QInputDialog.getText(self, "Punkt hinzufügen", "Text des neuen Punkts:")
-        if ok and text.strip():
-            self._checkliste_offen.add(schluessel)
-            self._checkliste_eigene_aendern(lambda e: checkliste.punkt_hinzufuegen(e, schluessel, text))
-
-    def _checkliste_punkt_loeschen(self, kennung: str) -> None:
-        if _ja_nein(self, "Punkt löschen", "Diesen eigenen Punkt der Checkliste löschen?"):
-            self._checkliste_eigene_aendern(lambda e: checkliste.punkt_loeschen(e, kennung))
-
-    def _checkliste_ausblenden(self, kennung: str, art: str) -> None:
-        """Blendet einen vorgegebenen Punkt oder eine vorgegebene Kategorie für diesen Termin aus
-        (Haken darauf entfallen); „Ausgeblendetes zeigen“ stellt alles wieder her."""
-        if not _ja_nein(self, f"{art} ausblenden",
-                        f"Diese{'n' if art == 'Punkt' else ''} {art} für diesen Termin ausblenden? "
-                        "Über „Ausgeblendetes zeigen“ lässt sich alles wieder einblenden."
-                        + (" Eigene Punkte darin bleiben gespeichert, sind aber ebenfalls ausgeblendet."
-                           if art == "Kategorie" else "")):
-            return
-        self._checkliste_offen.discard(kennung)
-        self._checkliste_eigene_aendern(lambda e: checkliste.ausblenden(e, kennung))
-
-    def _checkliste_alle_einblenden(self) -> None:
-        self._checkliste_eigene_aendern(checkliste.alle_einblenden)
-
-    def _checkliste_kategorie_loeschen(self, schluessel: str) -> None:
-        if _ja_nein(self, "Kategorie löschen", "Diese eigene Kategorie mit allen ihren Punkten löschen?"):
-            self._checkliste_offen.discard(schluessel)
-            self._checkliste_eigene_aendern(lambda e: checkliste.kategorie_loeschen(e, schluessel))
-
-    def _checkliste_zuruecksetzen(self) -> None:
-        if not any(feld.isChecked() for feld in self.checkliste_felder.values()):
-            return
-        if not _ja_nein(self, "Haken entfernen", "Alle Haken der Checkliste dieses Termins entfernen?"):
-            return
-        for feld in self.checkliste_felder.values():
-            feld.setChecked(False)  # speichert über _checkliste_geaendert
-
-    def _veranstaltung_bearbeiten(self) -> None:
-        aktuell = get_veranstaltung(self.conn) or {}
-        # Über den gemeinsamen Helfer statt direkt set_veranstaltung, damit das vom
-        # Zeitplan-Tab gepflegte Feld zeitplan_start dabei erhalten bleibt (dieser Dialog
-        # hat dafür bewusst kein eigenes Feld, siehe ZeitplanTab). Gespeichert wird im
-        # Dialog vor dem Schließen (Desktop-Prüfung 14.10.2026, Teil 2 Nr. 1).
-        dialog = VeranstaltungsDialog(
-            self, vorbelegung=aktuell, bearbeiten=True,
-            speichern=lambda d: _aktualisiere_veranstaltung_feld(self.conn, **d.veranstaltung_werte()),
-        )
-        if _ausfuehren(dialog) != QDialog.Accepted:
-            return
-        self.status_label.setText("Veranstaltungsdaten gespeichert.")
-        self.veranstaltung_geaendert.emit()
+from desktop_ungespeichert import SICHERN, ergebnisse_klaeren, fehlt_text
 
 
 #: UX-Test 2026-12, B9d: Satz in der Abschlussmeldung der Datensicherung.
 SICHERUNG_WEITERGEBEN_HINWEIS = (
-    "Kopiere die Datei auf einen USB-Stick oder einen anderen Rechner; dort holst du die Termine "
+    "Liegt sie noch auf diesem Rechner, kopiere sie auf einen USB-Stick oder einen anderen Rechner; "
+    "dort holst du die Termine "
     "über „Sicherung wiederherstellen…“ zurück."
 )
 
 #: UX-Test 2026-12, B9e: „ZIP“ kurz erklärt (vorher nur „ZIP-Datei (*.zip)“).
 SICHERUNG_DATEIFILTER = "Sicherungsdatei – ZIP, eine gepackte Datei mit allen Terminen (*.zip)"
+
+
+def _kopie_zusatz(zeit: datetime.datetime | None) -> str:
+    """Woran eine Kopie zu erkennen ist (desktop_sicherungsvermerk.kopie_text), für die Meldungen."""
+    return "Kopie vom …" if zeit else "Kopie aus einer Sicherung"
+
+
+def _fassung_text(fassung: Fassung, zeitwort: str) -> str:
+    """Eine Fassung in der Rückfrage „Termin bereits vorhanden“ (UX-Test 12/2026, B20)."""
+    zeit = f"{zeitwort} {fassung.zeit:%d.%m.%Y, %H:%M} Uhr" if fassung.zeit else f"{zeitwort}: unbekannt"
+    if not fassung.lesbar:
+        return f"{zeit}\nInhalt nicht lesbar"
+    zahlen = [f"{fassung.teilnehmer} Teilnehmer" if fassung.teilnehmer is not None else "Teilnehmerzahl unbekannt",
+              f"{fassung.bewertet} bewertet" if fassung.bewertet is not None else "Zahl der Bewerteten unbekannt"]
+    weitere = [f"{n} {eins if n == 1 else mehrere}" for n, eins, mehrere in (
+        (fassung.startnummern, "Startnummer", "Startnummern"),
+        (fassung.bezahlt, "Gebühr bezahlt", "Gebühren bezahlt")) if n is not None]
+    return "\n".join([_termin_name(fassung.verein, fassung.datum), ", ".join(zahlen),
+                      *([", ".join(weitere)] if weitere else []), zeit])
+
+
+def _termin_name(verein: str | None, datum: str | None) -> str:
+    return f"{kurzer_text(verein or '', 60) or 'ohne Verein'}, {kurzer_text(datum_anzeige(datum or ''), 20) or 'ohne Datum'}"
+
+
+def _wegfall_text(vorhanden: Fassung, sicherung: Fassung) -> str:
+    """Ein Satz dazu, was beim Überschreiben wegfiele."""
+    weg = was_wegfaellt(vorhanden, sicherung)
+    if weg is None:
+        return "Was beim Überschreiben wegfällt, lässt sich nicht feststellen."
+    # Umgekehrt gelesen: Was die Sicherung mehr hat, etwa eine hier zurückgenommene Disqualifikation, gilt danach wieder.
+    dazu = (" Was nur in der Sicherung steht, kommt dazu, auch hier Gelöschtes und Zurückgenommenes."
+            if set(was_wegfaellt(sicherung, vorhanden) or []) - {WEG_NUR_HAKEN} else "")
+    if set(weg) <= {WEG_NUR_HAKEN}:
+        return "Beim Überschreiben fällt nichts weg" + (f" außer {WEG_NUR_HAKEN}." if weg else ".") + dazu
+    *vorn, letztes = weg
+    fallen = "fallen" if vorn or not letztes.startswith(("1 ", "der ")) else "fällt"
+    return f"Beim Überschreiben {fallen} weg: {' und '.join([*([', '.join(vorn)] if vorn else []), letztes])}.{dazu}"
+
+
+def _termine(anzahl: int) -> str:
+    return f"{anzahl} Termin{'' if anzahl == 1 else 'e'}"
+
+
+def _im_termine_ordner(pfad: str) -> bool:
+    ordner = os.path.dirname(os.path.abspath(pfad))
+    try:
+        return os.path.samefile(ordner, termine_ordner())
+    except OSError:
+        return os.path.normcase(ordner) == os.path.normcase(os.path.abspath(termine_ordner()))
+
+
+class _InzwischenGeaendert(Exception):
+    """Im Termine-Ordner hat sich während der Rückfragen etwas geändert; der Text sagt was."""
+
+
+class Wiederherstellung:
+    """Der Ablauf „Sicherung wiederherstellen…“, gemeinsam für die Ansicht „Datensicherung“ und das Startfenster
+    (seit 27.12.2026, für einen neuen Rechner ohne Termin).
+
+    `aktueller_pfad` ist der im Hauptfenster geöffnete Termin (None: keiner); ihn bietet die Rückfrage nicht zum
+    Überschreiben an, das würde mit der noch offenen sqlite3.Connection kollidieren. `melden` bekommt den Text für die
+    Statuszeile, `geschrieben` die Namen der übernommenen Dateien, auch nach einem Teilfehler und immer vor dem
+    Meldungsfenster (ohne Namen, wenn nur die Liste neu zu lesen ist). `wo` sagt darin zur Zahl der übernommenen,
+    wo sie jetzt stehen."""
+
+    def __init__(self, eltern: QWidget, aktueller_pfad: str | None, *, wo: Callable[[int], str], melden: Callable[[str], object],
+                 geschrieben: Callable[[list[str]], object] = lambda _namen: None):
+        self.eltern = eltern
+        self._aktueller_pfad = aktueller_pfad
+        self._wo = wo
+        self._melden = melden
+        self._geschrieben = geschrieben
+        #: (vorhandene, gesicherte) Fassung für die nächste Rückfrage in _konflikt_abfragen
+        self._fassungen = (Fassung(), Fassung())
+
+    def starten(self) -> None:
+        zip_pfad, _ = QFileDialog.getOpenFileName(
+            self.eltern, "Sicherung auswählen", os.path.expanduser("~"), SICHERUNG_DATEIFILTER
+        )
+        if not zip_pfad:
+            return
+
+        gelesen = self._sicherung_inhalt_lesen(zip_pfad)
+        if gelesen is None:
+            return
+        namen, passwort = gelesen
+
+        ordner = termine_ordner()
+        vorhandene = {p.name for p in ordner.glob("*.sqlite")}
+        # Sicherheitskorrektur Q-1 (07.10.2026), Details folgen. Teil 7 Nr. 1: nur, wenn der
+        # geöffnete Termin auch wirklich im Termine-Ordner liegt (sonst ist eine gleichnamige
+        # Datei dort eine andere).
+        offener_name = (os.path.basename(self._aktueller_pfad).casefold()
+                        if self._aktueller_pfad and _im_termine_ordner(self._aktueller_pfad) else None)
+
+        dateien = {name.casefold(): name for name in vorhandene}  # Windows unterscheidet Groß und Klein nicht
+
+        gefragt: dict[str, tuple] = {}  # Stand der vorhandenen Datei, als nach ihr gefragt wurde
+
+        uebersprungen: list[tuple[str, str]] = []  # (Termin, Grund) für den Bericht
+
+        def aktion_fuer(name: str) -> str:
+            vorhandener = dateien[name.casefold()]
+            with _wartecursor():
+                gefragt.setdefault(vorhandener, dateistand(ordner / vorhandener))
+                self._fassungen = (fassung_im_ordner(ordner / vorhandener), fassung_in_sicherung(zip_pfad, name, passwort))
+            offen = name.casefold() == offener_name
+            aktion = self._konflikt_abfragen(name, ist_offener_termin=offen)
+            if aktion == "ueberspringen":
+                uebersprungen.append((self._name_des_vorhandenen(vorhandener),
+                                      "gerade geöffnet, unverändert" if offen else "schon vorhanden, unverändert"))
+            return aktion
+
+        entscheidungen, _anzahl = _wiederherstellungsziele_planen(namen, vorhandene, ordner, aktion_fuer)
+
+        if not entscheidungen:
+            namen_text = "; ".join(name for name, _grund in uebersprungen[:3])
+            mehr = f" und {len(uebersprungen) - 3} weitere" if len(uebersprungen) > 3 else ""
+            self._melden(f"Nichts wiederhergestellt, alles ist unverändert. Übersprungen: {namen_text}{mehr}.")
+            return
+
+        def noch_wie_gefragt() -> None:
+            """Während der Rückfragen kann z. B. ein zweites Fenster etwas gespeichert haben: Ohne Frage dazu wird nichts ersetzt."""
+            da = [z for z in entscheidungen.values() if (ordner / z).exists()]
+            gruende = (("Diese Termine liegen inzwischen auch im Termine-Ordner:", [z for z in da if z not in vorhandene]),
+                       ("Diese Termine haben sich während der Rückfragen geändert:",
+                        [z for z in da if z in vorhandene and dateistand(ordner / z) != gefragt.get(z)]))
+            if texte := ["\n".join([grund, *(f"  • {name}" for name in namen)]) for grund, namen in gruende if namen]:
+                raise _InzwischenGeaendert("\n\n".join(texte))
+
+        self._wiederherstellung_ausfuehren(zip_pfad, entscheidungen, passwort, uebersprungen, noch_wie_gefragt)
+
+    def _sicherung_inhalt_lesen(self, zip_pfad: str) -> tuple[list[str], str | None] | None:
+        """Liest das Inhaltsverzeichnis der Sicherung und fragt bei Bedarf das Passwort ab.
+        Liefert (Namen, Passwort) oder None nach Abbruch bzw. Fehler (die Meldung ist dann schon
+        gezeigt)."""
+        passwort: str | None = None
+        namen: list[str] | None = None
+        # Desktop-Prüfung 14.10.2026 (Teil 7 Nr. 2): einmal ohne und dreimal mit Passwort -
+        # vorher wurde das dritte eingegebene Passwort nie geprüft.
+        for versuch in range(4):
+            try:
+                namen = sicherung_inhalt(zip_pfad, passwort=passwort)
+                break
+            except PasswortFalschError:
+                if versuch == 3:
+                    break
+                titel = "Passwort erforderlich" if passwort is None else "Passwort falsch"
+                text = "Diese Sicherung ist passwortgeschützt. Bitte Passwort eingeben:" if passwort is None \
+                    else "Das Passwort war falsch. Bitte erneut eingeben:"
+                eingabe = ""
+                while not eingabe:
+                    eingabe = PasswortAbfrage.fragen(self.eltern, titel, text)
+                    if eingabe is None:
+                        return None
+                    # Teil 7 Nr. 11: leere Eingabe kostet keinen Versuch.
+                    titel, text = "Passwort fehlt", "Bitte ein Passwort eingeben:"
+                passwort = eingabe
+            except ValueError as exc:
+                QMessageBox.warning(self.eltern, "Sicherung nicht lesbar", str(exc))
+                return None
+            except OSError as exc:
+                QMessageBox.warning(self.eltern, "Sicherung nicht lesbar",
+                                    f"Die Sicherung konnte nicht gelesen werden.\n\n{_klartext_fehler(exc)}")
+                return None
+        if namen is None:
+            QMessageBox.warning(self.eltern, "Passwort falsch", "Das Passwort war auch beim dritten Versuch falsch. Abgebrochen.")
+            return None
+        return namen, passwort
+
+    def _wiederherstellung_ausfuehren(self, zip_pfad: str, entscheidungen: dict, passwort: str | None,
+                                      uebersprungen: list[tuple[str, str]], noch_wie_gefragt: Callable[[], None]) -> None:
+        """Stellt die gewählten Termine wieder her und meldet das Ergebnis (auch Teilfehler)."""
+        aufgehoben: dict[str, str] = {}
+        try:
+            with _wartecursor():
+                wiederhergestellt = sicherung_wiederherstellen(
+                    zip_pfad, entscheidungen, passwort=passwort, vor_dem_ersetzen=noch_wie_gefragt, aufgehoben=aufgehoben)
+        except _InzwischenGeaendert as exc:
+            self._geschrieben([])
+            QMessageBox.warning(self.eltern, "Nichts wiederhergestellt",
+                                f"{exc}\n\nEs wurde nichts ersetzt. Bitte noch einmal „Sicherung wiederherstellen…“ wählen.")
+            return
+        except AufhebenFehlgeschlagenError as exc:
+            ursache = _klartext_fehler(exc.ursache)
+            name = self._namen_der_dateien([exc.ziel])[exc.ziel]
+            QMessageBox.warning(
+                self.eltern, "Nichts wiederhergestellt",
+                f"Vor dem Überschreiben hebt das Programm den bisherigen Stand als Kopie auf. Das ging nicht bei:\n  • {name}\n\n"
+                f"{ursache}\n\nEs wurde nichts ersetzt. Behebe die Ursache und versuche es noch einmal, oder wähle für diesen "
+                "Termin „Als Kopie importieren“.")
+            return
+        except NichtsErsetztError as exc:
+            QMessageBox.warning(
+                self.eltern, "Nichts wiederhergestellt",
+                f"Dieser Termin lässt sich gerade nicht ersetzen:\n  • {self._namen_der_dateien([exc.ziel])[exc.ziel]}\n\n"
+                f"{self._gesperrt_text(exc.ursache)}\n\nEs wurde nichts ersetzt.")
+            return
+        except TeilweiseWiederhergestelltError as exc:
+            # QS-Prüfung 07.10.2026, Befund 3: nennen, was schon ersetzt ist.
+            ursache = self._gesperrt_text(exc.ursache) if isinstance(exc.ursache, PermissionError) else _klartext_fehler(exc.ursache)
+            kopien = self._kopien_vermerken(zip_pfad, entscheidungen, passwort, exc.geschrieben)
+            self._uebernommen(exc.geschrieben)
+            fehlt = [ziel for ziel in entscheidungen.values() if ziel not in exc.geschrieben]
+            namen = self._namen_der_dateien(fehlt)
+            self._bericht_zeigen(
+                "Wiederherstellen unvollständig", f"Die Sicherung wurde nur teilweise wiederhergestellt:\n\n{ursache}",
+                self._bericht(exc.geschrieben, uebersprungen, kopien, aufgehoben)
+                + ["Nicht wiederhergestellt:\n" + "\n".join(f"  • {namen[ziel]}" for ziel in fehlt)] * bool(fehlt), warnung=True)
+            self._melden(f"Wiederherstellen unvollständig: {_termine(len(exc.geschrieben))} wiederhergestellt.")
+            return
+        except Exception as exc:
+            # Teil 9 Nr. 5: ins Absturzprotokoll - außer bei erwartbaren Datei- und
+            # Prüffehlern. Eine beschädigte Sicherung ist dabei kein Programmfehler, deshalb
+            # ohne den Hinweis aus _fehlertext.
+            if not isinstance(exc, (OSError, sqlite3.Error, ValueError)):
+                fehler_protokollieren(exc)
+                beschreibung = f"{type(exc).__name__}: {exc}"
+            else:
+                beschreibung = _klartext_fehler(exc)
+            QMessageBox.critical(
+                self.eltern, "Wiederherstellen fehlgeschlagen",
+                f"Die Sicherung konnte nicht wiederhergestellt werden.\n\n{beschreibung}",
+            )
+            return
+
+        kopien = self._kopien_vermerken(zip_pfad, entscheidungen, passwort, wiederhergestellt)
+        self._uebernommen(wiederhergestellt)
+        kurz = (f"{_termine(len(wiederhergestellt))} wiederhergestellt"
+                + (f", {len(uebersprungen)} übersprungen" if uebersprungen else "") + f". {self._wo(len(wiederhergestellt))}").rstrip()
+        self._melden(kurz)
+        # Teil 7 Nr. 11: wie beim Erstellen ein Meldungsfenster statt nur der Statuszeile.
+        self._bericht_zeigen("Wiederherstellen abgeschlossen", kurz,
+                             self._bericht(wiederhergestellt, uebersprungen, kopien, aufgehoben))
+
+    def _uebernommen(self, namen: list[str]) -> None:
+        # Ein überschriebener Termin belegt vielleicht nicht mehr, dass die Ergebnisse der Richter geholt sind: gleich nachsehen.
+        desktop_container.steuerung().belege_zeit = float("-inf")
+        self._geschrieben(namen)
+
+    @staticmethod
+    def _gesperrt_text(exc: PermissionError) -> str:
+        return ("Vermutlich ist er in einem zweiten Programmfenster geöffnet, oder ein anderes Programm (z. B. Virenscanner, "
+                "Synchronisierung) benutzt die Datei gerade. Schließe das andere Fenster und wähle dann noch einmal „Sicherung "
+                f"wiederherstellen…“.\n\n(Technisch: {_technischer_text(exc)})")
+
+    def _name_des_vorhandenen(self, dateiname: str) -> str:
+        fassung = self._fassungen[0]
+        return _termin_name(fassung.verein, fassung.datum) if fassung.lesbar else dateiname
+
+    @staticmethod
+    def _namen_der_dateien(dateien: list[str]) -> dict[str, str]:
+        """Dateiname -> „Verein, Datum“; mit Dateiname, wo das nicht eindeutig ist, und nur dieser, wenn nicht lesbar."""
+        namen = dict.fromkeys(dateien, "")
+        try:
+            da = {t.dateiname.casefold(): _termin_name(t.verein, t.datum) for t in liste_termine(termine_ordner()) if t.lesbar}
+        except (OSError, sqlite3.Error):
+            da = {}
+        for datei in dateien:
+            namen[datei] = da.get(datei.casefold(), datei)
+        gleich = list(namen.values())
+        return {d: f"{n} ({d})" if gleich.count(n) > 1 else n for d, n in namen.items()}
+
+    def _bericht(self, geschrieben: list[str], uebersprungen: list[tuple[str, str]], kopien: dict[str, str],
+                 aufgehoben: dict[str, str]) -> list[str]:
+        """Die Absätze des Schlussberichts: jeder Termin beim Namen (UX-Test 12/2026, N-5)."""
+        namen = self._namen_der_dateien(geschrieben)
+
+        def zeile(ziel: str) -> str:
+            if ziel in kopien:
+                return f"  • {namen[ziel]} – als Kopie, erkennbar am Zusatz „{kopien[ziel]}“"
+            return f"  • {namen[ziel]}" + (" – überschrieben" if ziel in aufgehoben else "")
+
+        absaetze = ["Wiederhergestellt:\n" + "\n".join(map(zeile, geschrieben))]
+        if uebersprungen:
+            absaetze.append("Übersprungen:\n" + "\n".join(f"  • {name} – {grund}" for name, grund in uebersprungen))
+        if aufgehoben:
+            einer = len(aufgehoben) == 1
+            lesbar = {pfad for pfad in aufgehoben.values() if fassung_im_ordner(pathlib.Path(pfad)).lesbar}
+            ordner = os.path.dirname(next(iter(aufgehoben.values())))
+            absaetze.append(
+                f"{'Der bisherige Stand ist' if einer else 'Die bisherigen Stände sind'} als Kopie aufgehoben:\n"
+                + "\n".join(f"  • {namen.get(ziel, ziel)}: {os.path.basename(pfad)}"
+                            + ("" if pfad in lesbar else " – war schon vorher nicht lesbar") for ziel, pfad in aufgehoben.items())
+                + f"\nOrdner: {ordner}"
+                + (f"\nSo öffnest du {'die Kopie' if einer else 'eine Kopie'}: in der Terminübersicht „Andere Termin-Datei "
+                   "öffnen…“ wählen. Soll sie wieder gelten, kopiere sie in den Ordner „Termine“, dann steht sie in der Liste."
+                   if lesbar else ""))
+        return absaetze
+
+    def _bericht_zeigen(self, titel: str, einleitung: str, absaetze: list[str], warnung: bool = False) -> None:
+        """RollMeldung, weil eine Sicherung viele Termine enthalten kann."""
+        _ausfuehren(RollMeldung(self.eltern, titel, "\n\n".join([einleitung, *absaetze]), [("ok", "OK")], warnung=warnung))
+
+    @staticmethod
+    def _kopien_vermerken(zip_pfad: str, entscheidungen: dict, passwort: str | None, geschrieben: list[str]) -> dict[str, str]:
+        """Merkt sich zu jeder „Als Kopie“ importierten Datei, von wann ihr Stand ist (für Terminübersicht und
+        Seitenleiste). Liefert je Zieldatei den Zusatz für den Bericht."""
+        kopien = {name: ziel for name, ziel in entscheidungen.items()
+                  if ziel in geschrieben and ziel.casefold() != name.casefold()}
+        zusaetze = {}
+        for name, ziel in kopien.items():
+            zeit = fassung_in_sicherung(zip_pfad, name, passwort).zeit
+            desktop_sicherungsvermerk.kopie_merken(str(termine_ordner() / ziel), zeit)
+            zusaetze[ziel] = _kopie_zusatz(zeit)
+        return zusaetze
+
+    def _konflikt_abfragen(self, dateiname: str, ist_offener_termin: bool = False) -> str:
+        """Fragt bei einem Namenskonflikt (Termin existiert bereits) nach, wie verfahren
+        werden soll. Gibt "ueberschreiben", "kopie" oder "ueberspringen" zurück. Ist
+        `dateiname` gerade der im Hauptfenster geöffnete Termin, wird "Überschreiben" gar
+        nicht erst angeboten - die noch offene Datenbankverbindung würde damit kollidieren
+        (auf Windows vermutlich mit einer schwer verständlichen Dateisperren-Fehlermeldung)."""
+        vorhanden, sicherung = self._fassungen
+        # Was wegfiele, steht oben: Bei „Sehr groß“ rollt der Text.
+        wegfall = "" if ist_offener_termin else f" {_wegfall_text(vorhanden, sicherung)}"
+        text = (
+            f"„{self._name_des_vorhandenen(dateiname)}“ gibt es schon.{wegfall}\n\n"
+            f"Vorhandener Termin:\n{_fassung_text(vorhanden, 'Zuletzt geöffnet oder geändert')}\n\n"
+            f"In der Sicherung:\n{_fassung_text(sicherung, 'Gesichert')}\n\n"
+            f"{fassungen_vergleich(vorhanden, sicherung)}\n\n"
+        )
+        if ist_offener_termin:
+            text += ("Er ist gerade geöffnet und bleibt, wie er ist; zum Überschreiben erst einen anderen Termin "
+                     "öffnen oder das Programm neu starten, dann noch einmal wiederherstellen.")
+        else:
+            text += ("Was soll mit dem vorhandenen Termin passieren? Vor dem "
+                     "Überschreiben hebt das Programm ihn als Kopie auf.")
+        # RollMeldung statt QMessageBox: Bei „Sehr groß“ lagen die Knöpfe sonst unter dem Bildschirmrand.
+        meldung = RollMeldung(
+            self.eltern, "Termin bereits vorhanden", text,
+            [*([] if ist_offener_termin else [("ueberschreiben", "Überschreiben")]),
+             ("kopie", "Als Kopie importieren"), ("ueberspringen", "Überspringen")])
+        _ausfuehren(meldung)
+        return meldung.gewaehlt
 
 
 class DatensicherungTab(QWidget):
@@ -388,18 +437,11 @@ class DatensicherungTab(QWidget):
     der übrigen Tabs. Deckt den bisher fehlenden Datensicherungsweg ab: bislang ließ sich
     der Termine-Ordner nur manuell (Datei-Explorer) sichern."""
 
-    # Nach „Ergebnisse aus Web holen…“: das Hauptfenster lädt die Ergebnis-/Auswertungsreiter neu.
-    ergebnisse_aus_web_uebernommen = Signal()
+    eigener_titel = True
 
-    def __init__(self, parent=None, aktueller_pfad: str | None = None, conn=None, demo: bool = False):
+    def __init__(self, parent=None, aktueller_pfad: str | None = None, conn=None):
         super().__init__(parent)
-        # Nur für den Dateinamen-Vorschlag (K10): Prüfungsdatum und Verein des geöffneten Termins.
-        self.conn = conn
-        self.demo = demo
-        # Nur zur Erkennung eines Namenskonflikts mit dem GERADE GEÖFFNETEN Termin beim
-        # Wiederherstellen (siehe _sicherung_wiederherstellen/_konflikt_abfragen) - ein
-        # Überschreiben dieser Datei würde mit der noch offenen sqlite3.Connection des
-        # Hauptfensters kollidieren.
+        self.conn = conn  # für „Ergebnisse wiederherstellen…“
         self._aktueller_pfad = aktueller_pfad
 
         # Kurz mit Hilfe-Symbol, der volle Text im Tooltip (Marco 01.11.2026). Das Wichtigste
@@ -407,8 +449,7 @@ class DatensicherungTab(QWidget):
         hinweis = kurzer_hinweis(
             # UX-Test 2026-11, T10: „Passwort getrennt aufbewahren“ klang, als sei ein Passwort
             # Pflicht (Werner erschrak) - es ist freiwillig.
-            "Sichert ALLE Termine in eine Sicherungsdatei bzw. stellt sie daraus wieder her – "
-            "auf Wunsch mit Passwort.",
+            "Eine Datei mit ALLEN Terminen, auf Wunsch mit Passwort. Speichere sie am besten auf einem USB-Stick.",
             "Sichert bzw. liest ALLE Termine aus dem gemeinsamen Termine-Ordner "
             f"(„{termine_ordner()}“) als eine einzige Sicherungsdatei (ZIP-Datei: eine gepackte Datei mit der Endung .zip, "
             "die alle Termine enthält) - nicht "
@@ -425,7 +466,7 @@ class DatensicherungTab(QWidget):
 
         # Marco 12.11.2026: einzelne Ergebniswerte aus den automatischen Kopien des geöffneten Termins
         # zurückholen (nicht aus der ZIP-Sicherung). Nicht bei PostgreSQL (dort gibt es keine Kopien).
-        self.ergebnisse_aus_kopie_btn = QPushButton("Ergebnisse aus automatischer Kopie wiederherstellen…")
+        self.ergebnisse_aus_kopie_btn = QPushButton("Ergebnisse wiederherstellen…")
         self.ergebnisse_aus_kopie_btn.setToolTip(
             "Zeigt die automatischen Kopien des geöffneten Termins (Ordner „Auto-Sicherung“) und lässt "
             "einzelne Ergebniswerte per Haken auf deren Stand zurücksetzen.")
@@ -435,62 +476,79 @@ class DatensicherungTab(QWidget):
             self.ergebnisse_aus_kopie_btn.setToolTip(
                 "Nur für Termine als Datei (SQLite); bei PostgreSQL sichert der Datenbankserver.")
 
-        self.status_label = QLabel("")
-        self.status_label.setTextFormat(Qt.PlainText)  # S-1: enthält Pfade/Namen
-        self.status_label.setWordWrap(True)
+        als_hauptknopf(erstellen_btn)
 
-        # Web-Version (Marco 18.11.2026): Termin veröffentlichen, Ergebnisse zurückholen (desktop_web.py).
-        web_gruppe = QGroupBox("Web-Version")
-        web_hinweis = QLabel(
-            "Eine Kopie des geöffneten Termins auf den SHS-Web-Server laden, damit mehrere Richter dort "
-            "Ergebnisse erfassen, und den Stand danach zurückholen (zugeordnet über die Startnummer, "
-            "vorher entsteht eine automatische Kopie). Die Verbindung ist immer verschlüsselt.")
-        web_hinweis.setWordWrap(True)
-        web_hinweis.setTextFormat(Qt.PlainText)
-        self.web_veroeffentlichen_btn = QPushButton("Ins Web veröffentlichen…")
-        self.web_veroeffentlichen_btn.clicked.connect(lambda: desktop_web.termin_veroeffentlichen(self))
-        self.web_holen_btn = QPushButton("Ergebnisse aus Web holen…")
-        self.web_holen_btn.clicked.connect(lambda: desktop_web.ergebnisse_aus_web_holen(self))
-        self.web_verbindung_btn = QPushButton("Web-Verbindung…")
-        self.web_verbindung_btn.setToolTip("Adresse, Benutzername, Passwort und Zertifikat-Fingerabdruck des Web-Servers")
-        self.web_verbindung_btn.clicked.connect(lambda: desktop_web.verbindung_einrichten(self))
-        if demo:
-            grund = "In der Demoprüfung gesperrt."
-        elif conn is None or not hasattr(conn, "backup") or not aktueller_pfad:
-            grund = "Nur für Termine als Datei (SQLite)."
-        else:
-            grund = None
-        if grund:
-            for knopf in (self.web_veroeffentlichen_btn, self.web_holen_btn):
-                knopf.setEnabled(False)
-                knopf.setToolTip(grund)
-        web_layout = QVBoxLayout(web_gruppe)
-        web_layout.addWidget(web_hinweis)
-        web_layout.addWidget(self.web_veroeffentlichen_btn)
-        web_layout.addWidget(self.web_holen_btn)
-        web_layout.addWidget(self.web_verbindung_btn)
+        self.kopf = AnsichtsKopf("Datensicherung", "Sichert alle deine Termine auf einmal")
+        # Nicht geholte Ergebnisse der Richter fehlen in jeder Sicherung (Nachprobe 28.12.2026, N5).
+        self.richter_hinweis = HinweisZeile("fehlt")
+        if desktop_container.verfuegbar():
+            desktop_container.steuerung().geaendert.connect(self._richter_hinweis_zeigen)
+
+        inhalt = UmbruchLabel(SICHERUNG_INHALT)
+        self.letzte_label = UmbruchLabel(name="leise")
+        self.letzte_label.setToolTip(
+            "Zählt jede Sicherung an diesem Rechner, in der dieser Termin enthalten war.")
+        self.letzte_label.hide()  # füllt erst aktualisieren()
+        sichern = Karte("Sichern")
+        sichern.inhalt.addWidget(hinweis)
+        sichern.inhalt.addWidget(inhalt)
+        sichern.inhalt.addWidget(self.letzte_label)
+        sichern.inhalt.addSpacing(4)
+        sichern.inhalt.addWidget(erstellen_btn, 0, Qt.AlignLeft)
+        sichern.inhalt.addStretch(1)
+
+        holen = Karte("Zurückholen")
+        holen.zeile("Ganze Sicherung", "zum Beispiel auf einem neuen Rechner", wiederherstellen_btn)
+        holen.zeile("Frühere Ergebnisse", "aus den automatischen Kopien dieses Termins", self.ergebnisse_aus_kopie_btn)
+        holen.zeile("Gelöschte Teilnehmer", "in der Ansicht „Teilnehmer“ über „Aus Sicherung holen…“")
+        holen.inhalt.addStretch(1)
+
+        self.fuss = FussLeiste("Bevor beim Zurückholen etwas ersetzt wird, fragt das Programm nach.")
+        self.status_label = self.fuss.status_label  # reiner Text (S-1): enthält Pfade/Namen
+        # Jede Aktion endet mit einer Meldung, dann stimmt auch „Zuletzt gesichert“ wieder.
+        self.status_label.geaendert.connect(lambda _text: self.aktualisieren())
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Datensicherung"))
-        layout.addWidget(hinweis)
-        layout.addWidget(erstellen_btn)
-        layout.addWidget(wiederherstellen_btn)
-        layout.addWidget(self.ergebnisse_aus_kopie_btn)
-        layout.addWidget(web_gruppe)
-        layout.addStretch()
-        layout.addWidget(self.status_label)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addWidget(self.kopf)
+        layout.addWidget(self.richter_hinweis)
+        layout.addWidget(RollBereich(SpaltenReihe(sichern, holen, zeichen=48)), 1)
+        layout.addWidget(self.fuss)
 
-    @property
-    def aktueller_pfad(self) -> str | None:
-        return self._aktueller_pfad
+    def _richter_hinweis_zeigen(self) -> None:
+        if isValid(self) and self.isVisible():  # die Steuerung überlebt den Terminwechsel
+            self.richter_hinweis.setzen(desktop_container.sicherung_hinweis())
 
     def aktualisieren(self) -> None:
-        pass  # kein Zwischenspeicher - liest bei jeder Aktion frisch den Termine-Ordner
+        """Nur „Zuletzt gesichert“ (derselbe Vermerk wie in der Checkliste); die Aktionen lesen den
+        Termine-Ordner jedes Mal frisch."""
+        self.richter_hinweis.setzen(desktop_container.sicherung_hinweis())
+        self.letzte_label.setHidden(self.conn is None)
+        if self.conn is None:
+            return
+        try:
+            veranstaltung = desktop_sicherungsvermerk.mit_vermerk(self.conn, get_veranstaltung(self.conn))
+            tag = checkliste.ausdrucke_lesen(veranstaltung).get("sicherung")
+            gesichert = checkliste.sicherung_stand(veranstaltung)  # fehlt in Vermerken älterer Versionen
+            geaendert = tag is not None and gesichert is not None and gesichert != termin_stand(self.conn)
+        except Exception as exc:  # noqa: BLE001 - wie _erstellt_merken: stört die gelungene Sicherung nicht
+            fehler_protokollieren(exc)
+            self.letzte_label.hide()
+            return
+        if tag is None:
+            self.letzte_label.setText("Für diesen Termin ist noch keine Sicherung vermerkt.")
+        else:
+            wann = "heute" if tag == _heute() else f"am {tag:%d.%m.%Y}"
+            fehlt = fehlt_text(self, "darin")
+            self.letzte_label.setText(f"Dieser Termin wurde zuletzt {wann} gesichert."
+                                      + (" Danach wurde er geändert, das fehlt in der Sicherung." if geaendert else "")
+                                      + (f" {fehlt}" if fehlt else ""))
 
     def _ergebnisse_aus_kopie_holen(self) -> None:
         """Setzt angekreuzte Ergebniswerte des geöffneten Termins auf den Stand einer automatischen
         Kopie zurück (Marco 12.11.2026). Vor dem Überschreiben fragt das Programm nach."""
-        kopien = auto_sicherungen_zu_termin(self._aktueller_pfad) if self._aktueller_pfad else []
+        kopien = auto_sicherungen_zu_termin(self._aktueller_pfad, auch_ersetzte=True) if self._aktueller_pfad else []
         dialog = ErgebnisseSicherungDialog(self, self.conn, kopien)
         try:
             if _ausfuehren(dialog) != QDialog.Accepted:
@@ -515,6 +573,7 @@ class DatensicherungTab(QWidget):
                 return
         finally:
             dialog.schliesse_quelle()
+        desktop_container.geholtes_ueberschrieben()
         self.status_label.setText(f"Aus automatischer Kopie wiederhergestellt: {zahl} Wert(e).")
 
     @staticmethod
@@ -526,13 +585,7 @@ class DatensicherungTab(QWidget):
 
     def _offener_termin_im_ordner(self) -> bool:
         """Liegt der geöffnete Termin im Termine-Ordner (bzw. ist keiner geöffnet)?"""
-        if not self._aktueller_pfad:
-            return True
-        ordner = os.path.dirname(os.path.abspath(self._aktueller_pfad))
-        try:
-            return os.path.samefile(ordner, termine_ordner())
-        except OSError:
-            return os.path.normcase(ordner) == os.path.normcase(os.path.abspath(termine_ordner()))
+        return not self._aktueller_pfad or _im_termine_ordner(self._aktueller_pfad)
 
     def _mitsichern_abfragen(self) -> list[str] | None:
         """Desktop-Prüfung 14.10.2026 (Teil 7 Nr. 1, Marcos Entscheidung): Liegt der geöffnete
@@ -565,7 +618,12 @@ class DatensicherungTab(QWidget):
         zusaetzliche = self._mitsichern_abfragen()
         if zusaetzliche is None:
             return
-        dialog = SicherungErstellenDialog(self)
+        # Nur wenn der geöffnete Termin in die Sicherung kommt.
+        mit_offenem = bool(self._aktueller_pfad) and bool(zusaetzliche or self._offener_termin_im_ordner())
+        if mit_offenem and not ergebnisse_klaeren(self, SICHERN):
+            self.aktualisieren()
+            return
+        dialog = SicherungErstellenDialog(self, desktop_container.sicherung_hinweis())
         if _ausfuehren(dialog) != QDialog.Accepted:
             return
         passwort = dialog.passwort()
@@ -575,11 +633,18 @@ class DatensicherungTab(QWidget):
         if not pfad:
             return
 
+        # Vor dem Sichern gelesen: Ändert währenddessen jemand etwas, erinnert der Überblick lieber noch einmal.
+        stand: list[str] = []
+        if self.conn is not None:
+            _vermerk_versuchen(self.conn, lambda: stand.append(termin_stand(self.conn)))
+
         roh_gesichert: list[str] = []
+        gesichert: dict[str, str] = {}
         try:
             with _wartecursor():
                 anzahl = sicherung_erstellen(
-                    pfad, passwort=passwort, zusaetzliche=zusaetzliche, roh_gesichert=roh_gesichert
+                    pfad, passwort=passwort, zusaetzliche=zusaetzliche, roh_gesichert=roh_gesichert,
+                    gesichert=gesichert,
                 )
         except ValueError as exc:
             QMessageBox.warning(self, "Sicherung nicht möglich", str(exc))
@@ -591,14 +656,21 @@ class DatensicherungTab(QWidget):
             )
             return
 
+        # Hinweis „erstellt“ in der Checkliste - nur wenn der geöffnete Termin in der Sicherung steckt.
+        if self.conn is not None and (zusaetzliche or self._offener_termin_im_ordner()):
+            _erstellt_merken(self.conn, "sicherung", stand[0] if stand else None)
+        # Für alle enthaltenen Termine in den Programmeinstellungen (Frage 45), ihre Dateien bleiben unverändert.
+        desktop_sicherungsvermerk.merken(gesichert, _heute())
         zusatz = ", passwortgeschützt" if passwort else ""
-        self.status_label.setText(f"Sicherung erstellt: {_pfad_anzeige(pfad)} ({anzahl} Termin(e){zusatz}).")
+        fehlt = fehlt_text(self, "in der Sicherung") if mit_offenem else ""
+        self.status_label.setText(f"Sicherung erstellt: {_pfad_anzeige(pfad)} ({anzahl} Termin(e){zusatz})."
+                                  + (f"\n{fehlt}" if fehlt else ""))
         # UX-Test U7 (Marco 03.10.2026): auch hier ein Meldungsfenster statt nur der Statuszeile.
         # Offene Punkte O1 (Marco 18.10.2026): Dateien, die sich nicht als Termin lesen ließen,
         # sind roh gesichert - das soll der Anwender wissen.
         # UX-Test 2026-12, B9d (Marco 16.12.2026): Eine Sicherung auf demselben Rechner hilft
         # nicht, wenn er ausfällt - die Meldung sagt, wohin die Datei gehört.
-        hinweis = SICHERUNG_WEITERGEBEN_HINWEIS
+        hinweis = f"{fehlt}\n\n{SICHERUNG_WEITERGEBEN_HINWEIS}" if fehlt else SICHERUNG_WEITERGEBEN_HINWEIS
         if roh_gesichert:
             hinweis += (
                 "\n\nDiese Dateien ließen sich nicht als Termin lesen und wurden unverändert "
@@ -611,143 +683,5 @@ class DatensicherungTab(QWidget):
         )
 
     def _sicherung_wiederherstellen(self) -> None:
-        zip_pfad, _ = QFileDialog.getOpenFileName(
-            self, "Sicherung auswählen", os.path.expanduser("~"), SICHERUNG_DATEIFILTER
-        )
-        if not zip_pfad:
-            return
-
-        gelesen = self._sicherung_inhalt_lesen(zip_pfad)
-        if gelesen is None:
-            return
-        namen, passwort = gelesen
-
-        ordner = termine_ordner()
-        vorhandene = {p.name for p in ordner.glob("*.sqlite")}
-        # Sicherheitskorrektur Q-1 (07.10.2026), Details folgen. Teil 7 Nr. 1: nur, wenn der
-        # geöffnete Termin auch wirklich im Termine-Ordner liegt (sonst ist eine gleichnamige
-        # Datei dort eine andere).
-        offener_name = (os.path.basename(self._aktueller_pfad).casefold()
-                        if self._aktueller_pfad and self._offener_termin_im_ordner() else None)
-
-        entscheidungen, uebersprungen = _wiederherstellungsziele_planen(
-            namen, vorhandene, ordner,
-            lambda name: self._konflikt_abfragen(name, ist_offener_termin=(name.casefold() == offener_name)),
-        )
-
-        if not entscheidungen:
-            self.status_label.setText("Wiederherstellen abgebrochen: kein Termin ausgewählt.")
-            return
-        self._wiederherstellung_ausfuehren(zip_pfad, entscheidungen, passwort, uebersprungen)
-
-    def _sicherung_inhalt_lesen(self, zip_pfad: str) -> tuple[list[str], str | None] | None:
-        """Liest das Inhaltsverzeichnis der Sicherung und fragt bei Bedarf das Passwort ab.
-        Liefert (Namen, Passwort) oder None nach Abbruch bzw. Fehler (die Meldung ist dann schon
-        gezeigt)."""
-        passwort: str | None = None
-        namen: list[str] | None = None
-        # Desktop-Prüfung 14.10.2026 (Teil 7 Nr. 2): einmal ohne und dreimal mit Passwort -
-        # vorher wurde das dritte eingegebene Passwort nie geprüft.
-        for versuch in range(4):
-            try:
-                namen = sicherung_inhalt(zip_pfad, passwort=passwort)
-                break
-            except PasswortFalschError:
-                if versuch == 3:
-                    break
-                titel = "Passwort erforderlich" if passwort is None else "Passwort falsch"
-                text = "Diese Sicherung ist passwortgeschützt. Bitte Passwort eingeben:" if passwort is None \
-                    else "Das Passwort war falsch. Bitte erneut eingeben:"
-                eingabe = ""
-                while not eingabe:
-                    eingabe, ok = QInputDialog.getText(self, titel, text, QLineEdit.Password)
-                    if not ok:
-                        return None
-                    # Teil 7 Nr. 11: leere Eingabe kostet keinen Versuch.
-                    titel, text = "Passwort fehlt", "Bitte ein Passwort eingeben:"
-                passwort = eingabe
-            except ValueError as exc:
-                QMessageBox.warning(self, "Sicherung nicht lesbar", str(exc))
-                return None
-            except OSError as exc:
-                QMessageBox.warning(self, "Sicherung nicht lesbar",
-                                    f"Die Sicherung konnte nicht gelesen werden.\n\n{_klartext_fehler(exc)}")
-                return None
-        if namen is None:
-            QMessageBox.warning(self, "Passwort falsch", "Das Passwort war auch beim dritten Versuch falsch. Abgebrochen.")
-            return None
-        return namen, passwort
-
-    def _wiederherstellung_ausfuehren(self, zip_pfad: str, entscheidungen: dict, passwort: str | None,
-                                      uebersprungen: int) -> None:
-        """Stellt die gewählten Termine wieder her und meldet das Ergebnis (auch Teilfehler)."""
-        try:
-            with _wartecursor():
-                wiederhergestellt = sicherung_wiederherstellen(zip_pfad, entscheidungen, passwort=passwort)
-        except TeilweiseWiederhergestelltError as exc:
-            # QS-Prüfung 07.10.2026, Befund 3: nennen, was schon ersetzt ist.
-            ursache = _klartext_fehler(exc.ursache) if isinstance(exc.ursache, BaseException) else exc.ursache
-            QMessageBox.critical(
-                self, "Wiederherstellen unvollständig",
-                "Die Sicherung wurde nur teilweise wiederhergestellt:\n\n"
-                f"{ursache}\n\n"
-                "Diese Termine sind bereits aus der Sicherung übernommen:\n"
-                + "\n".join(f"  • {name}" for name in exc.geschrieben),
-            )
-            self.status_label.setText(
-                f"Wiederherstellen unvollständig: {len(exc.geschrieben)} Termin(e) wiederhergestellt."
-            )
-            return
-        except Exception as exc:
-            # Teil 9 Nr. 5: ins Absturzprotokoll - außer bei erwartbaren Datei- und
-            # Prüffehlern. Eine beschädigte Sicherung ist dabei kein Programmfehler, deshalb
-            # ohne den Hinweis aus _fehlertext.
-            if not isinstance(exc, (OSError, sqlite3.Error, ValueError)):
-                fehler_protokollieren(exc)
-                beschreibung = f"{type(exc).__name__}: {exc}"
-            else:
-                beschreibung = _klartext_fehler(exc)
-            QMessageBox.critical(
-                self, "Wiederherstellen fehlgeschlagen",
-                f"Die Sicherung konnte nicht wiederhergestellt werden.\n\n{beschreibung}",
-            )
-            return
-
-        hinweis_uebersprungen = f", {uebersprungen} übersprungen" if uebersprungen else ""
-        text = (
-            f"{len(wiederhergestellt)} Termin(e) wiederhergestellt{hinweis_uebersprungen}. "
-            "Neue Termine erscheinen in der Terminübersicht beim nächsten „Anderen Termin öffnen…“."
-        )
-        self.status_label.setText(text)
-        # Teil 7 Nr. 11: wie beim Erstellen ein Meldungsfenster statt nur der Statuszeile.
-        QMessageBox.information(self, "Wiederherstellen abgeschlossen", text)
-
-    def _konflikt_abfragen(self, dateiname: str, ist_offener_termin: bool = False) -> str:
-        """Fragt bei einem Namenskonflikt (Termin existiert bereits) nach, wie verfahren
-        werden soll. Gibt "ueberschreiben", "kopie" oder "ueberspringen" zurück. Ist
-        `dateiname` gerade der im Hauptfenster geöffnete Termin, wird "Überschreiben" gar
-        nicht erst angeboten - die noch offene Datenbankverbindung würde damit kollidieren
-        (auf Windows vermutlich mit einer schwer verständlichen Dateisperren-Fehlermeldung)."""
-        box = QMessageBox(self)
-        box.setTextFormat(Qt.PlainText)  # S-1: Dateiname nie als HTML deuten
-        box.setWindowTitle("Termin bereits vorhanden")
-        text = f"Der Termin „{dateiname}“ ist im Termine-Ordner bereits vorhanden.\n\nWie soll damit verfahren werden?"
-        if ist_offener_termin:
-            text += (
-                "\n\nDieser Termin ist gerade im Hauptfenster geöffnet und kann deshalb "
-                "nicht überschrieben werden - bitte zuerst als Kopie importieren oder "
-                "überspringen."
-            )
-        box.setText(text)
-        ueberschreiben_btn = None if ist_offener_termin else box.addButton("Überschreiben", QMessageBox.AcceptRole)
-        kopie_btn = box.addButton("Als Kopie importieren", QMessageBox.ActionRole)
-        ueberspringen_btn = box.addButton("Überspringen", QMessageBox.RejectRole)
-        box.setDefaultButton(ueberspringen_btn)
-        _ausfuehren(box)
-
-        geklickt = box.clickedButton()
-        if ueberschreiben_btn is not None and geklickt is ueberschreiben_btn:
-            return "ueberschreiben"
-        if geklickt is kopie_btn:
-            return "kopie"
-        return "ueberspringen"
+        Wiederherstellung(self, self._aktueller_pfad, melden=self.status_label.setText,
+                          wo=lambda _zahl: "Neue Termine erscheinen in der Terminübersicht unter „Anderer Termin“.").starten()

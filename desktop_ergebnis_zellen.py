@@ -1,12 +1,13 @@
 """
 Zellen, Delegates und Tabelle der Ergebniserfassung (seit 11.11.2026 aus desktop_ergebnis.py
 ausgelagert): Punkte-, Disqualifiziert- und Abbruch-Zellen, ihre Delegates, das Punktefeld
-und die Tabelle. Der Reiter selbst (ErgebnisTab) steht in desktop_ergebnis.py. Bewusst KEIN
+und die Tabelle. Die Ansicht selbst (ErgebnisTab) steht in desktop_ergebnis.py. Bewusst KEIN
 `import app` (siehe desktop_programm.py).
 """
 
 from __future__ import annotations
 
+from math import ceil
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
@@ -15,18 +16,19 @@ from PySide6.QtCore import (
     QPointF,
     QRect,
     QRectF,
-    QRegularExpression,
+    QSize,
     Qt,
     QTimer,
+    Signal,
 )
 from PySide6.QtGui import (
     QBrush,
     QFont,
+    QFontMetrics,
+    QFontMetricsF,
     QPainter,
-    QPalette,
     QPen,
     QPolygonF,
-    QRegularExpressionValidator,
     QKeySequence,
     QTextCursor,
 )
@@ -43,7 +45,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QStyle,
     QStyledItemDelegate,
-    QStyleOptionViewItem,
+    QStyleOptionComboBox,
+    QStylePainter,
     QTableWidget,
     QTableWidgetItem,
 )
@@ -60,12 +63,16 @@ from shs_core import (
     dq_eintrag,
 )
 from db_verbindung import NOTIZ_MAX
+from desktop_bausteine import enter_loest_knopf_aus
 from desktop_darstellung import (
+    GRUNDSCHRIFT_PT,
     _farbe,
+    zeilen_kompakt,
     ziffern_gleich_breit,
 )
 from desktop_gemeinsam import (
     _ERGEBNIS_SPALTEN_JE_DISZIPLIN,
+    _STATUS_SPALTE,
 )
 
 if TYPE_CHECKING:  # nur für die Typangabe; ein echter Import wäre ein Importkreis
@@ -77,16 +84,17 @@ if TYPE_CHECKING:  # nur für die Typangabe; ein echter Import wäre ein Importk
 # erst an der Datenbank mit "CHECK constraint failed" zu scheitern.
 
 
-def _punkte_validator(parent) -> QRegularExpressionValidator:
-    """Nur Ziffern (höchstens zwei) - unabhängig von der Spracheinstellung des Systems. Der
-    QIntValidator nahm in englischer/Linux-Einstellung "," als Tausender-Trennzeichen an
-    ("45," statt Hinweis; CI-Befund 03.10.2026). Werte über dem Maximum markiert
-    _aktualisiere_zeilenstatus rot, das Speichern lehnt sie im Klartext ab (U5)."""
-    return QRegularExpressionValidator(QRegularExpression(r"\d{0,2}"), parent)
+def unlesbar(text: str) -> bool:
+    """Ist die Eingabe keine ganze Zahl („45,“)? Unabhängig von der Spracheinstellung des Systems, die sonst "," als
+    Tausender-Trennzeichen annimmt (CI-Befund 03.10.2026). Leer gilt als „noch nicht eingetragen“."""
+    zahl = text.strip()
+    return bool(text) and not (zahl.isascii() and zahl.isdigit())
 
 
+# Hund und Prüfung sind ausgeblendet: Die Namenszelle zeigt sie in ihrer zweiten Zeile.
+NR_SPALTE, NAME_SPALTE, HUND_SPALTE, PRUEFUNG_SPALTE = range(4)
 # Spalten der Ergebnistabelle, deren Sortierschlüssel nur aus den Stammdaten kommt.
-_SORTIERSPALTEN_AUS_STAMMDATEN = (0, 1, 2, 3)
+_SORTIERSPALTEN_AUS_STAMMDATEN = (NR_SPALTE, NAME_SPALTE, HUND_SPALTE, PRUEFUNG_SPALTE)
 
 # --- Ergebniserfassung ohne Widget je Zelle (offene Punkte O8, 19.10.2026) -------------
 # Die Zellen sind QTableWidgetItems, gezeichnet von zwei Delegates; ein Eingabefeld entsteht
@@ -100,6 +108,168 @@ _UNGESPEICHERT_ROLLE = Qt.UserRole + 2
 # _PunkteDelegate malt daraus das Notiz-Symbol. Eine Data-Rolle statt setIcon, damit das Symbol
 # in jedem Design aus den aktuellen Farben entsteht.
 _NOTIZ_ROLLE = Qt.UserRole + 3
+# Eingabe, die keine ganze Zahl ist („45,“); die Zelle zeigt sie statt ihres Werts (Marco 24.12.2026).
+_UNLESBAR_ROLLE = Qt.UserRole + 4
+
+# --- Gemeinsames Zeichnen („Schiefer und Signal“, 23.12.2026) ---------------------------------
+
+#: Platz neben dem Text einer Status-Zelle: Rand, Symbol und Abstand.
+STATUS_RAND = 38
+
+
+def halbfett(schrift: QFont) -> QFont:
+    neu = QFont(schrift)
+    neu.setWeight(QFont.DemiBold)
+    return neu
+
+
+def kleine_schrift(schrift: QFont) -> QFont:
+    """Schrift für Kopf, zweite Zeile und Gründe: etwas kleiner als `schrift`, aber nie unter 11 pt."""
+    neu = QFont(schrift)
+    pt = schrift.pointSizeF()
+    neu.setPointSizeF(max(min(GRUNDSCHRIFT_PT, pt), pt * 0.93))
+    return neu
+
+
+def zeilenhoehe(schrift: QFont) -> int:
+    """Höhe einer Tabellenzeile: zwei Textzeilen, knapp gesetzt. „Kompakt“ spart hier wenig: Noch enger liefen
+    Unterlängen und Umlautpunkte ineinander."""
+    return round((1.8 if zeilen_kompakt() else 1.92) * QFontMetrics(schrift).height())
+
+
+class _Schriften:
+    """Die Schriften der gemalten Zellen zu einer Tabellenschrift, je als Paar (Schrift, Maße)."""
+
+    def __init__(self, schrift: QFont):
+        normal = QFont(schrift)  # Kopie: option.font gehört dem Zeichenvorgang
+        fett, klein, ziffern = halbfett(normal), kleine_schrift(normal), ziffern_gleich_breit(halbfett(normal))
+        self.normal, self.fett, self.klein, self.ziffern = ((s, QFontMetrics(s)) for s in (normal, fett, klein, ziffern))
+        self.feld_hoehe = self.normal[1].height() + 7
+
+
+_zuletzt: _Schriften | None = None
+
+
+def _schriften(schrift: QFont) -> _Schriften:
+    """Gemerkt statt je Zelle neu gebaut (Messung 23.12.2026); alle Zellen der Tabelle haben dieselbe Schrift."""
+    global _zuletzt
+    if _zuletzt is None or _zuletzt.normal[0] != schrift:
+        _zuletzt = _Schriften(schrift)
+    return _zuletzt
+
+
+def feld_in(zelle: QRect, schrift: QFont) -> QRect:
+    """Rechteck des Eingabefelds, mittig und etwas kleiner als seine Zelle."""
+    return _feld(zelle, _schriften(schrift))
+
+
+def _feld(zelle: QRect, schriften: _Schriften) -> QRect:
+    hoehe = min(schriften.feld_hoehe, zelle.height() - 6)
+    return QRect(zelle.left() + 3, zelle.top() + (zelle.height() - hoehe) // 2, zelle.width() - 8, hoehe)
+
+
+def _ist_ungespeichert(index) -> bool:
+    """True, wenn _zeilenstatus_setzen die Zeile als ungespeichert gefärbt hat."""
+    hintergrund = index.data(Qt.BackgroundRole)
+    return isinstance(hintergrund, QBrush) and hintergrund.color() == _farbe("ungespeichert_bg")
+
+
+def _grund_malen(painter: QPainter, zelle: QRect, index) -> bool:
+    """Malt Fläche und Trennlinie; liefert, ob die Zeile ungespeichert ist."""
+    ungespeichert = _ist_ungespeichert(index)
+    painter.fillRect(zelle, _farbe("ungespeichert_bg" if ungespeichert else "zeile_bg"))
+    painter.fillRect(zelle.left(), zelle.bottom(), zelle.width(), 1, _farbe("TRENNER"))
+    return ungespeichert
+
+
+def _feld_malen(painter: QPainter, feld: QRect, stift, fuellung) -> None:
+    painter.setPen(stift)
+    painter.setBrush(fuellung)
+    painter.drawRoundedRect(QRectF(feld).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7)
+
+
+_LINKS_MITTIG = int(Qt.AlignLeft | Qt.AlignVCenter)
+
+
+def textbreite(masse: QFontMetrics, text: str) -> int:
+    """Kleinste ganze Breite, bei der elidedText den Text nicht kürzt. horizontalAdvance rundet auch ab; unter
+    Windows sind Zeichen Bruchteile von Pixeln breit, dort fehlte so oft ein Pixel und „…“ stand trotzdem da."""
+    return ceil(QFontMetricsF(masse).horizontalAdvance(text))
+
+
+def _text_malen(painter: QPainter, r: QRect, text: str, schrift: tuple[QFont, QFontMetrics], farbe,
+                wo: int = _LINKS_MITTIG) -> None:
+    painter.setFont(schrift[0])
+    painter.setPen(farbe)
+    painter.drawText(r, wo, schrift[1].elidedText(text, Qt.ElideRight, r.width()))
+
+
+def zweite_zeile(hund: str, pruefung: str, masse: QFontMetrics, breite: int) -> str:
+    """„Hund · Prüfung“; wird es eng, kürzt der Hundename, die Prüfung samt Leistungsklasse bleibt lesbar."""
+    rest = f" · {pruefung}"
+    platz = breite - textbreite(masse, rest)
+    return masse.elidedText(hund, Qt.ElideRight, max(platz, textbreite(masse, "M…"))) + rest
+
+
+class _InfoDelegate(QStyledItemDelegate):
+    """Zeichnet die Zellen ohne Eingabe: Startnummer, Name mit Hund und Prüfung in der zweiten Zeile und den
+    Status."""
+
+    def paint(self, painter, option, index):  # noqa: N802
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        ungespeichert = _grund_malen(painter, option.rect, index)
+        r, spalte, text = option.rect, index.column(), index.data() or ""
+        schriften, tinte = _schriften(option.font), _farbe("TEXT")
+        if spalte == NR_SPALTE:
+            if ungespeichert:  # im dunklen Design ist die Fläche gedämpft, der Streifen nicht
+                painter.fillRect(QRect(r.left(), r.top(), 5, r.height()), _farbe("FOKUS_DUNKEL"))
+            _text_malen(painter, r.adjusted(10, 0, -2, 0), text or "–", schriften.ziffern, tinte)
+        elif spalte == NAME_SPALTE:
+            hund, pruefung = (index.sibling(index.row(), s).data() or "" for s in (HUND_SPALTE, PRUEFUNG_SPALTE))
+            unten = zweite_zeile(hund, pruefung, schriften.klein[1], r.width() - 8)
+            if zeilen_kompakt():  # jede Zeile in voller Schrifthöhe, sonst schnitte Qt Unterlängen ab
+                hoehen = schriften.fett[1].height(), schriften.klein[1].height()
+                erste = QRect(r.left() + 4, r.top() - 1, r.width() - 8, hoehen[0])
+                zweite = QRect(r.left() + 4, r.bottom() + 1 - hoehen[1], r.width() - 8, hoehen[1])
+            else:
+                mitte = r.center().y()
+                erste = QRect(r.left() + 4, r.top() + 2, r.width() - 8, mitte - r.top() - 1)
+                zweite = QRect(r.left() + 4, mitte, r.width() - 8, r.bottom() - mitte - 2)
+            _text_malen(painter, erste, text, schriften.fett, tinte)
+            _text_malen(painter, zweite, unten, schriften.klein, tinte)
+        elif spalte == _STATUS_SPALTE:
+            self._status_malen(painter, r.adjusted(6, 0, -4, 0), schriften, index, text, ungespeichert)
+        else:
+            _text_malen(painter, r.adjusted(4, 0, -4, 0), text, schriften.normal, tinte)
+        if option.state & QStyle.State_HasFocus:
+            painter.setPen(QPen(_farbe("LINK"), 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(r.adjusted(1, 1, -1, -1))
+        painter.restore()
+
+    @staticmethod
+    def _status_malen(painter, r: QRect, schriften: _Schriften, index, text: str, ungespeichert: bool) -> None:
+        zeichen = index.data(Qt.DecorationRole)
+        if zeichen is None or zeichen.isNull():  # „offen“, „2 Felder fehlen“: Schild statt Symbol
+            if text:
+                masse = schriften.normal[1]
+                breite, hoehe = min(masse.horizontalAdvance(text) + 20, r.width()), masse.height() + 4
+                schild = QRect(r.left(), r.center().y() - hoehe // 2, breite, hoehe)
+                painter.setPen(QPen(_farbe("TRENNER"), 1))
+                painter.setBrush(_farbe("HINTERGRUND"))
+                painter.drawRoundedRect(QRectF(schild).adjusted(0.5, 0.5, -0.5, -0.5), hoehe / 2, hoehe / 2)
+                _text_malen(painter, schild.adjusted(10, 0, -8, 0), text, schriften.normal, _farbe("TEXT"))
+            return
+        zeichen.paint(painter, QRect(r.left(), r.center().y() - 8, 17, 17))
+        farbe = index.data(Qt.ForegroundRole)
+        _text_malen(painter, r.adjusted(22, 0, 0, 0), text, schriften.fett if ungespeichert else schriften.normal,
+                    farbe.color() if isinstance(farbe, QBrush) else _farbe("TEXT"))
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802
+        rand = STATUS_RAND if index.column() == _STATUS_SPALTE else 14
+        breite = QFontMetrics(halbfett(option.font)).horizontalAdvance(index.data() or "") + rand
+        return QSize(breite, zeilenhoehe(option.font))
 
 
 def _notiz_symbol_rechteck(zelle: QRect) -> QRect:
@@ -152,6 +322,8 @@ class _NotizDialog(QDialog):
         self.resize(420, 240)
         self._zaehler_setzen()
         self.feld.moveCursor(QTextCursor.End)
+        knoepfe.button(QDialogButtonBox.Ok).setDefault(True)
+        enter_loest_knopf_aus(self)  # im Notizfeld fügt Enter weiter eine Zeile ein
 
     def _begrenzen(self) -> None:
         text = self.feld.toPlainText()
@@ -171,9 +343,6 @@ class _NotizDialog(QDialog):
 
     def text(self) -> str:
         return self.feld.toPlainText()
-# Das allgemeine Feld-Stylesheet (desktop_darstellung, padding 4px 8px) ist für eine
-# Tabellenzelle zu groß - die Ziffern würden abgeschnitten.
-_PUNKTE_EDITOR_STIL = "padding: 0px 2px;"
 
 
 def _info_item(text: str) -> QTableWidgetItem:
@@ -228,6 +397,17 @@ DQ_KURZTEXTE_ENG: dict[str, str] = {
 ABBRUCH_KURZTEXTE: dict[str, str] = {
     "fehlverhalten": "Fehlverhalten",
 }
+
+#: Marco 24.12.2026: Statt zweimal „Verletz…“ steht vorn, wer verletzt ist; auch mit „…“ am Ende sind die beiden
+#: dann zu unterscheiden. Nur beim Zeichnen: Die Spaltenmaße halten weiter Platz für den vollen Text frei,
+#: solange es geht.
+ABBRUCH_KURZTEXTE_ENG: dict[str, str] = {
+    "verletzung_hund": "Hund verletzt",
+    "verletzung_hf": "HF verletzt",
+}
+
+#: So viel davon passt immer in die Spalte (desktop_ergebnis_aufbau), sonst stünde beide Male „H…“ da.
+ABBRUCH_MINDESTENS = ("Hu…", "HF…")
 
 
 def _abbruch_bezeichnung(grund: str | None) -> str:
@@ -314,7 +494,11 @@ class _AbbruchItem(_GrundItem):
 
     def tooltip(self, grund: str | None) -> str:
         if grund in ALLE_ABBRUCH_CODES:
-            return abbruch_eintrag(grund, self.neue_po)
+            eintrag = abbruch_eintrag(grund, self.neue_po)
+            if grund.startswith("verletzung") and "Verletzung" not in eintrag:
+                # Die neue PO nennt es „Krankheit“; der gewählte Grund muss trotzdem ganz zu lesen sein.
+                return f"{self.bezeichnung(grund)}: {eintrag}"
+            return eintrag
         return "Abbruch ohne Grund" if grund else "Klicken: Abbruch mit Grund auswählen"
 
 
@@ -338,11 +522,51 @@ class _AbbruchAuswahl(QComboBox):
     """Auswahlliste des Abbruchgrunds (R7, Verifikation Befund 2): Im zugeklappten Feld
     blättern Pfeiltasten, Bild-Tasten, Buchstaben und das Mausrad NICHT durch die Gründe -
     sonst würde jede Zwischenstufe sofort übernommen. Sie klappen die Liste auf; übernommen
-    wird erst die Wahl in der Liste (Klick oder Enter)."""
+    wird erst die Wahl in der Liste (Klick oder Enter). Zugeklappt zeigt es wie die Zelle eine Kurzform, wenn der
+    Text nicht hineinpasst; die Liste ist so breit wie ihr längster Eintrag (UX-Test 24.12.2026: „Unsportli“)."""
 
-    def __init__(self, *args, name: str = "Abbruchgrund", **kwargs):
-        super().__init__(*args, **kwargs)
+    #: Rahmen, Abstand links und Pfeil; gehört zum Stylesheet in schrift_setzen.
+    NEBEN_TEXT = 2 + 5 + 16
+
+    def __init__(self, parent=None, name: str = "Abbruchgrund", passende_form=lambda _code, text, _masse, _breite: text):
+        super().__init__(parent)
         self.setAccessibleName(name)  # entsteht nur beim Bearbeiten der Zelle, ohne Beschriftung
+        self._passende_form = passende_form
+        self.currentIndexChanged.connect(self._tooltip_setzen)
+        self.view().installEventFilter(self)
+
+    def _tooltip_setzen(self, i: int) -> None:
+        """Der volle Text und, wenn er anders lautet („Verletzung Hund“), die Erklärung dazu."""
+        text, erklaerung = self.itemText(i), self.itemData(i, Qt.ToolTipRole) or ""
+        self.setToolTip(erklaerung if text in erklaerung else f"{text}\n{erklaerung}".strip())
+
+    def schrift_setzen(self, pt: float) -> None:
+        """Schrift und Abstände der Zelle; mit denen der übrigen Auswahlfelder passte „Unsportlich“ nicht hinein."""
+        self.setStyleSheet(f"QComboBox {{ padding: 0px 0px 0px 5px; font-size: {pt:.2f}pt; }}"
+                           " QComboBox::drop-down { width: 16px; }")
+        self.ensurePolished()
+
+    def textplatz(self) -> int:
+        return self.width() - self.NEBEN_TEXT
+
+    def sichtbarer_text(self) -> str:
+        masse = QFontMetrics(self.font())
+        text = self._passende_form(self.currentData() or "", self.currentText(), masse, self.textplatz())
+        return masse.elidedText(text, Qt.ElideRight, self.textplatz())
+
+    def paintEvent(self, _event):  # noqa: N802
+        p = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = ""
+        p.drawComplexControl(QStyle.CC_ComboBox, option)
+        p.setPen(_farbe("TEXT"))
+        p.drawText(QRect(6, 0, self.textplatz() + 2, self.height()), _LINKS_MITTIG, self.sichtbarer_text())
+
+    def showPopup(self):  # noqa: N802
+        liste = self.view()
+        liste.setMinimumWidth(liste.sizeHintForColumn(0) + 2 * liste.frameWidth() + 24)
+        super().showPopup()
 
     def keyPressEvent(self, event):  # noqa: N802
         # Durchreichen: Übernehmen/Abbrechen/Weiterspringen, reine Umschalt-/Strg-/Alt-Tasten
@@ -353,7 +577,23 @@ class _AbbruchAuswahl(QComboBox):
                 or event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
             super().keyPressEvent(event)
             return
+        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self._zuruecknehmen()
+            return
         self.showPopup()
+
+    def eventFilter(self, ziel, event):  # noqa: N802
+        """Ein Mausklick klappt die Liste gleich auf: Entf muss auch dort wirken (UX-Test 24.12.2026)."""
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self._zuruecknehmen()
+            return True
+        return super().eventFilter(ziel, event)
+
+    def _zuruecknehmen(self) -> None:
+        """Entf und Rücktaste wie in der Zelle: wählt den ersten Eintrag („kein Abbruch“)."""
+        self.hidePopup()
+        self.setCurrentIndex(0)
+        self.activated.emit(0)
 
     def wheelEvent(self, event):  # noqa: N802
         event.ignore()
@@ -363,61 +603,45 @@ class _AbbruchDelegate(QStyledItemDelegate):
     """Auswahlliste für den Abbruchgrund (R7). Sie klappt beim Öffnen gleich auf; die Wahl
     in der Liste gilt sofort (wie ein Häkchen)."""
 
-    # Maße der gezeichneten Zelle in Pixeln (UX-Test 2026-11, T14). RAND wie bei den
-    # Punktezellen; TEXT_RECHTS lässt Platz für das Dreieck. _spaltenbreiten_anpassen rechnet
-    # mit PLATZ_NEBEN_TEXT.
-    RAND = 2.5
-    ECKE = 4
-    PFEIL_ABSTAND = 10  # Mitte des Dreiecks vom rechten Rand
-    PFEIL_HALBE_BREITE = 4
-    TEXT_LINKS = 4
-    TEXT_RECHTS = 18
-    PLATZ_NEBEN_TEXT = 2 * RAND + TEXT_LINKS + TEXT_RECHTS
+    # Platz neben dem Text in Pixeln: Zellrand (feld_in), Abstand links, Pfeil rechts. Die Spaltenmaße
+    # (desktop_ergebnis_aufbau) rechnen damit.
+    TEXT_LINKS = 8
+    TEXT_RECHTS = 20
+    PLATZ_NEBEN_TEXT = 8 + TEXT_LINKS + TEXT_RECHTS
 
     def paint(self, painter, option, index):  # noqa: N802
-        # UX-Test 03.11.2026, X5: wie ein zugeklapptes Auswahlfeld zeichnen (umrandet wie die
-        # Punktefelder, Dreieck rechts) - vorher sah eine leere Zelle wie ein leeres Kästchen aus.
-        if not (index.flags() & Qt.ItemIsEnabled and index.flags() & Qt.ItemIsEditable):
-            super().paint(painter, option, index)
-            return
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        text = opt.text
-        opt.text = ""
-        widget = opt.widget
-        style = widget.style() if widget is not None else QApplication.style()
-        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)
-        feld = QRectF(opt.rect).adjusted(self.RAND, self.RAND, -self.RAND, -self.RAND)
+        """Ohne Wert nur ein Strich mit Pfeil, damit die Spalte ruhig bleibt; mit Wert ein umrandetes Feld mit
+        dem Grund (UX-Test 03.11.2026, X5: erkennbar als Auswahl)."""
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        fokus = bool(opt.state & QStyle.State_HasFocus)
-        painter.setPen(QPen(opt.palette.color(QPalette.Link), 2) if fokus else QPen(_farbe("RAND"), 1))
-        # Gelb wie die Punktefelder, solange die Zeile ungespeichert ist (_zeilenstatus_setzen
-        # setzt den Zeilenhintergrund auf jede Zelle).
-        hintergrund = index.data(Qt.BackgroundRole)
-        ungespeichert = isinstance(hintergrund, QBrush) and hintergrund.color() == _farbe("ungespeichert_bg")
-        painter.setBrush(_farbe("ungespeichert_bg") if ungespeichert else _farbe("FLAECHE"))
-        painter.drawRoundedRect(feld, self.ECKE, self.ECKE)
-        textfarbe = opt.palette.color(QPalette.Text)
-        cx, cy = feld.right() - self.PFEIL_ABSTAND, feld.center().y()
-        b = self.PFEIL_HALBE_BREITE
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(textfarbe)
-        painter.drawPolygon(QPolygonF([QPointF(cx - b, cy - 2), QPointF(cx + b, cy - 2), QPointF(cx, cy + 3)]))
-        if text:
-            painter.setFont(opt.font)
-            painter.setPen(textfarbe)
-            textfeld = feld.adjusted(self.TEXT_LINKS, 0, -self.TEXT_RECHTS, 0)
-            # B9e (UX-Test 12/2026): Kurzform statt „Sozialverträglichk…“; die erste, die passt.
-            for kurz in self.kurzformen(index.data(Qt.UserRole) or "", text):
-                if painter.fontMetrics().horizontalAdvance(text) <= int(textfeld.width()):
-                    break
-                text = kurz
-            # UX-Test 2026-11, T3: reicht der Platz nicht, endet der Grund mit „…“ statt
-            # beidseitig abgeschnitten („letzung H“); der Tooltip nennt ihn vollständig.
-            text = painter.fontMetrics().elidedText(text, Qt.ElideRight, int(textfeld.width()))
-            painter.drawText(textfeld, int(Qt.AlignCenter), text)
+        _grund_malen(painter, option.rect, index)
+        schriften = _schriften(option.font)
+        feld = _feld(option.rect, schriften)
+        text, fokus = index.data() or "", bool(option.state & QStyle.State_HasFocus)
+        if text or fokus:
+            _feld_malen(painter, feld, QPen(_farbe("LINK"), 2) if fokus else QPen(_farbe("RAND"), 1), _farbe("FLAECHE"))
+        x, y = feld.right() - 10, feld.center().y() + 1
+        painter.setPen(QPen(_farbe("TEXT"), 1.6))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPolyline(QPolygonF([QPointF(x - 4, y - 2), QPointF(x, y + 2), QPointF(x + 4, y - 2)]))
+        platz = feld.adjusted(self.TEXT_LINKS, 0, -self.TEXT_RECHTS, 0)
+        schrift = schriften.klein
+        text = self.passende_form(index.data(Qt.UserRole) or "", text, schrift[1], platz.width())
+        _text_malen(painter, platz, text or "–", schrift, _farbe("TEXT"))
         painter.restore()
+
+    def passende_form(self, code: str, text: str, masse: QFontMetrics, breite: int) -> str:
+        """B9e (UX-Test 12/2026): Kurzform statt „Sozialverträglichk…“; die erste, die passt. Passt keine, die
+        kürzeste, beim Zeichnen dann mit „…“ (T3); der Tooltip nennt den Grund vollständig."""
+        eng = [ABBRUCH_KURZTEXTE_ENG[code]] if code in ABBRUCH_KURZTEXTE_ENG else []
+        for kurz in (*self.kurzformen(code, text), *eng) if text else ():
+            if textbreite(masse, text) <= breite:
+                break
+            text = kurz
+        return text
+
+    def updateEditorGeometry(self, editor, option, index):  # noqa: N802
+        editor.setGeometry(feld_in(option.rect, option.font))
 
     #: Barrierefreier Name der Auswahlliste.
     AUSWAHL_NAME = "Abbruchgrund"
@@ -453,7 +677,9 @@ class _AbbruchDelegate(QStyledItemDelegate):
         return liste
 
     def createEditor(self, parent, option, index):  # noqa: N802
-        combo = _AbbruchAuswahl(parent, name=self.AUSWAHL_NAME)
+        combo = _AbbruchAuswahl(parent, name=self.AUSWAHL_NAME, passende_form=self.passende_form)
+        combo.schrift_setzen(kleine_schrift(option.font).pointSizeF())
+        combo.zeile, combo.spalte = index.row(), index.column()
         for text, code, tooltip in self.eintraege(index.data(Qt.UserRole) or ""):
             combo.addItem(text, code)
             if tooltip:
@@ -485,29 +711,29 @@ class _DqDelegate(_AbbruchDelegate):
 
     AUSWAHL_NAME = "Disqualifikation"
 
-    def __init__(self, parent=None, neue_po=lambda: False, disqualifizieren_bestaetigen=lambda _zeile: True):
+    def __init__(self, parent=None, neue_po=lambda: False, auswaehlen=None):
         super().__init__(parent, neue_po=neue_po)
-        # B4 (UX-Test 12/2026): Rückfrage, bevor eine Disqualifikation eingetragene Punkte aus der Wertung nimmt
-        # (ErgebnisTab._dq_rueckfrage); False lässt die Zelle unverändert.
-        self._disqualifizieren_bestaetigen = disqualifizieren_bestaetigen
+        # Übernimmt die Wahl (Zeile, DQ-Wert oder None) samt Rückfrage und Folgen für weitere Starts
+        # (ErgebnisTab._dq_auswaehlen); ohne sie wird nur die Zelle gesetzt.
+        self._auswaehlen = auswaehlen
         self._fragt = False
 
     def kurzformen(self, code: str, _text: str) -> list[str]:
         return [kurz for kurz in (DQ_KURZTEXTE.get(code), DQ_KURZTEXTE_ENG.get(code)) if kurz]
 
     def setModelData(self, editor, model, index):  # noqa: N802
+        if self._auswaehlen is None:
+            super().setModelData(editor, model, index)
+            return
         neu = editor.currentData() or ""
-        if neu and not (index.data(Qt.UserRole) or ""):
-            if self._fragt:
-                # Die Rückfrage nimmt dem Feld den Fokus; Qt übernimmt es dabei ein zweites Mal.
-                return
-            self._fragt = True
-            try:
-                if not self._disqualifizieren_bestaetigen(index.row()):
-                    return
-            finally:
-                self._fragt = False
-        super().setModelData(editor, model, index)
+        # _fragt: Die Rückfrage nimmt dem Feld den Fokus; Qt übernimmt es dabei ein zweites Mal.
+        if self._fragt or neu == (index.data(Qt.UserRole) or ""):
+            return
+        self._fragt = True
+        try:
+            self._auswaehlen(index.row(), neu or None)
+        finally:
+            self._fragt = False
 
     def eintraege(self, aktuell: str) -> list[tuple[str, str, str | None]]:
         return ([("nicht disqualifiziert", "", None),
@@ -515,18 +741,11 @@ class _DqDelegate(_AbbruchDelegate):
                 + [(text, code, dq_eintrag(code, self._neue_po())) for code, (text, _) in DQ_GRUENDE.items()])
 
 
-#: Merker in _PunkteFeld.letzte_taste für Einfügen per Tastenkürzel (Verifikation B23).
-_EINGEFUEGT = "<einfügen>"
-
-
-def _ablehnungsgrund(zeichen: str) -> str:
-    """Grund für ein vom Validator abgelehntes Zeichen einer Punktezelle (Nachtest 2, N8) -
-    ohne Qt, damit einzeln testbar (QS B22, W4)."""
-    if zeichen == _EINGEFUEGT:
-        return "nur ganze Zahlen einfügen"
-    if zeichen.isdigit():
-        return "höchstens zwei Ziffern"
-    if zeichen in (",", "."):
+def _ablehnungsgrund(text: str) -> str:
+    """Warum `text` keine ganze Zahl ist, nach dem ersten unpassenden Zeichen (Nachtest 2, N8): Bei „4,5x“ ist das
+    Komma aussagekräftig."""
+    zeichen = next((z for z in text.strip() if z not in "0123456789"), "")
+    if zeichen and zeichen in ",.":
         return "keine Kommazahlen"
     if zeichen.isalpha():
         return "keine Buchstaben"
@@ -534,58 +753,80 @@ def _ablehnungsgrund(zeichen: str) -> str:
 
 
 class _PunkteFeld(QLineEdit):
-    """Eingabefeld einer Punktezelle mit dem Zustand der Ablehnung (Nachtest 2, N8) als
-    Attribute statt als Qt-Properties (QS B22, W4):
+    """Eingabefeld einer Punktezelle. Es nimmt jeden Text an: Was keine ganze Zahl ist („4,5“), bleibt rot stehen, bis
+    es berichtigt oder gelöscht ist (Marco 24.12.2026). Nur ein unpassendes erstes Zeichen fällt weg, solange der
+    bisherige Wert noch ganz markiert ist (Verifikation B14)."""
 
-    - `getippt`: der Anwender hat schon etwas eingegeben (isModified gilt während der
-      Ablehnung bereits als True, deshalb ein eigener Merker);
-    - `abgelehnt`/`abgelehnt_grund`: ein Zeichen wurde abgelehnt - die Zelle wird dann nicht
-      übernommen; wer das Feld leert, dessen neue Eingabe gilt wieder;
-    - `letzte_taste`: das zuletzt getippte Zeichen, für den Grund im Hinweis."""
+    #: Ein unpassendes erstes Zeichen ist weggefallen.
+    zeichen_weggefallen = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        #: Zelle, zu der das Feld gehört (Hinweis am Feld, „Enter geht weiter“).
+        self.zeile = self.spalte = -1
+        self.schrift_pt = GRUNDSCHRIFT_PT
+        self.maximum = 0
+        #: Jemand wollte das Feld mit unzulässigem Wert verlassen: Rücktaste und Entf löschen ihn dann ganz. Neue
+        #: Zeichen kommen dahinter, sie ersetzen den Fehler nicht und gehen nicht verloren.
+        self.fest = False
+        #: Der Anwender hat schon etwas eingegeben.
         self.getippt = False
-        self.abgelehnt = False
-        self.abgelehnt_grund: str | None = None
-        self.letzte_taste = ""
-        self._vorher_ganz_markiert = True
         self.textEdited.connect(self._getippt_merken)
-        self.textChanged.connect(self._leeren_hebt_ablehnung_auf)
+        self.textChanged.connect(self._zulaessiges_gibt_frei)
+
+    def rahmen_setzen(self, rot: bool) -> None:
+        """Roter Rahmen, solange der Wert unzulässig ist. Das allgemeine Feld-Stylesheet
+        (desktop_darstellung, padding 4px 8px) ist für eine Tabellenzelle zu groß, und bei „Sehr groß“ ist die
+        Programmschrift größer als die der Tabelle - die Ziffern würden abgeschnitten."""
+        rahmen = f" border: 2px solid {_farbe('fehler').name()};" if rot else ""
+        self.setStyleSheet(f"padding: 0px 2px; font-size: {self.schrift_pt:.2f}pt;{rahmen}")
+
+    def unzulaessig(self) -> bool:
+        """Keine ganze Zahl oder über dem Maximum."""
+        text = self.text()
+        return bool(text) and (unlesbar(text) or int(text) > self.maximum)
 
     def _getippt_merken(self, _text: str) -> None:
         self.getippt = True
 
-    def _leeren_hebt_ablehnung_auf(self, text: str) -> None:
-        if not text:
-            self.abgelehnt = False
+    def _zulaessiges_gibt_frei(self, _text: str) -> None:
+        if not self.unzulaessig():
+            self.fest = False
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        """Markiert alles, auch „4,5“: Der erste Klick auf die gewählte Zelle hat das Feld schon geöffnet, Lostippen
+        soll den Wert wie nach jedem Öffnen ersetzen."""
+        self.selectAll()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        # Vor der Verarbeitung merken: inputRejected kommt aus der Basisklasse, und dann ist die
-        # Markierung schon aufgehoben.
-        # Beim Einfügen (Strg+V/Cmd+V) zählt nicht die Taste, sondern der eingefügte Text.
-        self.letzte_taste = _EINGEFUEGT if event.matches(QKeySequence.Paste) else event.text()
-        self._vorher_ganz_markiert = not self.text() or self.selectedText() == self.text()
+        zeichen = event.text()
+        kuerzel = event.modifiers() & (Qt.ControlModifier | Qt.AltModifier) == Qt.ControlModifier  # nicht AltGr
+        if (zeichen and not kuerzel and zeichen.isprintable() and zeichen not in "0123456789"
+                and self.ersetzt_noch_den_wert()):
+            self.zeichen_weggefallen.emit()
+            return
         super().keyPressEvent(event)
 
     def ersetzt_noch_den_wert(self) -> bool:
         """True, solange ein Zeichen den bisherigen Wert noch ganz ersetzen würde: noch nichts
         getippt UND das Feld leer oder ganz markiert. QS B22, K1: Mit dem Cursor hinter einer
         vorhandenen „4“ war „,5“ sonst ein harmloses erstes Zeichen, und es wurde 45 gespeichert."""
-        return not self.getippt and self._vorher_ganz_markiert
-
-    def ablehnen(self, grund: str) -> None:
-        """Merkt die Ablehnung; der erste Grund bleibt (bei „4,55“ ist das Komma aussagekräftig)."""
-        if not self.abgelehnt:
-            self.abgelehnt_grund = grund
-        self.abgelehnt = True
+        return not self.getippt and self.selectedText() == self.text()
 
 
 class _PunkteDelegate(QStyledItemDelegate):
     """Zeichnet eine Punktezelle wie ein umrandetes Eingabefeld (roter Rahmen über dem
-    Maximum, gelb solange ungespeichert, leer und ohne Rahmen auf abgesetzter Fläche wenn
-    gesperrt) und öffnet zum Bearbeiten ein _PunkteFeld (QLineEdit) mit _punkte_validator. Lostippen
-    ersetzt den Wert."""
+    Maximum, leer und ohne Rahmen auf abgesetzter Fläche wenn gesperrt) und öffnet zum
+    Bearbeiten ein _PunkteFeld (QLineEdit). Lostippen ersetzt den Wert.
+    Enter geht ins nächste Feld derselben Zeile, nach dem letzten zurück in die Suche, nie in die
+    nächste Zeile: Dort würde die nächste Startnummer gespeicherte Punkte überschreiben. Ein
+    getippter unzulässiger Wert hält Enter, Tab, Pfeiltasten und Klicks in der Ansicht auf, bis er gelöscht ist
+    (UX-Test 24.12.2026: Mit Tab oder Klick war die Eingabe sonst einfach weg). Stand er schon in der Zelle, geht es
+    weiter; dabei geht nichts verloren."""
+
+    #: Tasten, die das Feld verlassen.
+    _VERLASSEN = (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp,
+                  Qt.Key_PageDown)
 
     def __init__(self, tab: "ErgebnisTab"):
         super().__init__(tab.tabelle)
@@ -595,22 +836,19 @@ class _PunkteDelegate(QStyledItemDelegate):
 
     def createEditor(self, parent, option, index):  # noqa: N802
         editor = _PunkteFeld(parent)
-        editor.setValidator(_punkte_validator(editor))
         editor.setAlignment(Qt.AlignCenter)
-        editor.setStyleSheet(_PUNKTE_EDITOR_STIL)
-        maximum = self._tab._maximum_der_spalte(index.column())
-        # Abgelehnte Zeichen (z. B. das Komma in "45,5") nicht stillschweigend schlucken,
-        # sondern einen Hinweis zeigen (UX-Test 02.10.2026, U5). UX-Test 03.11.2026, X8: Er
-        # bleibt stehen, bis die nächste Zelle bearbeitet wird - vorher nahm ihn die nächste
-        # Ziffer gleich wieder weg, bei "4,5" also die "5", und aus 4,5 wurde unbemerkt 45.
+        editor.setMaxLength(40)
+        editor.zeile, editor.spalte = index.row(), index.column()
+        editor.schrift_pt = option.font.pointSizeF()
+        editor.rahmen_setzen(rot=False)
+        editor.setAccessibleName(self._tab.feldname(index.row(), index.column()))
+        editor.maximum = self._tab._maximum_der_spalte(index.column())
         self._tab._eingabe_hinweis_ausblenden()
-        # Nachtest 2 (N8, Marco 04.11.2026): nach einem abgelehnten Zeichen wird die Zelle nicht
-        # übernommen - aus „4,5“ wurde sonst 45 und überschrieb den alten Wert (Zustand in
-        # _PunkteFeld).
-        editor.inputRejected.connect(lambda: self._tab._eingabe_abgelehnt(editor, maximum))
+        self._tab._unlesbar_entfallen.clear()  # stand bis jetzt in der Statuszeile
+        editor.zeichen_weggefallen.connect(lambda: self._tab._zeichen_weggefallen(editor))
         # UX-Test 2026-11, T4 (Marco 04.11.2026, C24 teilweise erledigt): ein zu hoher Wert wird
         # schon beim Tippen rot umrandet und erklärt, nicht erst nach dem Übernehmen.
-        editor.textChanged.connect(lambda text: self._tab._wert_beim_tippen_pruefen(editor, maximum, text))
+        editor.textChanged.connect(lambda text: self._tab._wert_beim_tippen_pruefen(editor, text))
         return editor
 
     def setEditorData(self, editor, index):  # noqa: N802
@@ -619,85 +857,95 @@ class _PunkteDelegate(QStyledItemDelegate):
         # (QS 19.10.2026).
         if editor.isModified():
             return
-        editor.setText(index.data(Qt.EditRole) or "")
+        editor.setText(index.data(_UNLESBAR_ROLLE) or index.data(Qt.EditRole) or "")
         editor.selectAll()  # Lostippen ersetzt den Wert (Marco 18.10.2026)
 
     def setModelData(self, editor, model, index):  # noqa: N802
         # Nach dem Übernehmen übernimmt das zu_hoch_label (X7) den Hinweis vom Tippen (T4).
         self._tab._zu_hoch_beim_tippen_ausblenden()
-        text = editor.text()
-        if (index.data(Qt.EditRole) or "") == text:
-            return
-        if editor.abgelehnt:
-            self._tab._eingabe_verworfen(index.row(), index.data(Qt.EditRole) or "")
+        text, stand = editor.text(), index.data(_UNLESBAR_ROLLE)
+        if (stand or index.data(Qt.EditRole) or "") == text:
             return
         self._tab._aus_editor = True
         try:
-            model.setData(index, text, Qt.EditRole)
+            self._tab.punkte_setzen(index.row(), index.column(), text)
         finally:
             self._tab._aus_editor = False
 
     def updateEditorGeometry(self, editor, option, index):  # noqa: N802
-        editor.setGeometry(option.rect)
+        editor.setGeometry(feld_in(option.rect, option.font))
 
     def eventFilter(self, editor, event):  # noqa: N802
-        # Strg+Tab gehört dem Reiterwechsel (QTabWidget), nicht der Zellnavigation; die
+        # Strg+Tab gehört dem Wechsel der Ansicht (AnsichtenRahmen), nicht der Zellnavigation; die
         # Übernahme des Feldes erledigt dann hat_ungespeicherte_aenderungen.
         if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)
                 and event.modifiers() & Qt.ControlModifier):
             return False
+        # Strg+Z ohne eigene Eingabe nimmt den letzten Eintrag der Tabelle zurück (Kürzel der Ansicht).
+        if (event.type() == QEvent.ShortcutOverride and event.matches(QKeySequence.Undo)
+                and not editor.isUndoAvailable()):
+            event.ignore()
+            return True
+        if event.type() == QEvent.KeyPress and self._taste_im_feld(editor, event):
+            return True
+        if (event.type() == QEvent.FocusOut and event.reason() == Qt.MouseFocusReason
+                and self._tab.tabelle.festzuhaltendes_feld() is editor
+                and self._tab.klick_waechter.gilt_fuer(QApplication.focusWidget())):
+            return False  # nicht übernehmen und schließen: Der Klick kommt gleich an und wird aufgehalten
         return super().eventFilter(editor, event)
 
-    def paint(self, painter, option, index):
-        if not index.flags() & Qt.ItemIsEditable:
-            super().paint(painter, option, index)  # „–“ für eine ED-fremde Disziplin: schlichter Text
-            return
-        opt = QStyleOptionViewItem(option)
-        self.initStyleOption(opt, index)
-        widget = opt.widget
-        style = widget.style() if widget is not None else QApplication.style()
-        text = opt.text
-        opt.text = ""
-        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)  # Zellhintergrund, Auswahl
+    def _taste_im_feld(self, editor: _PunkteFeld, event) -> bool:
+        """Enter und der unzulässige Wert, der stehen bleibt; True = Taste verbraucht."""
+        taste = event.key()
+        if taste == Qt.Key_Escape:
+            self._tab.unlesbares_verwerfen(editor.zeile, editor.spalte)  # auch wenn sie schon in der Zelle stand
+            return False
+        if editor.fest:
+            if taste in (Qt.Key_Backspace, Qt.Key_Delete):
+                editor.clear()  # hebt `fest` auf
+                return True
+        if taste in self._VERLASSEN and self._tab.tabelle.festzuhaltendes_feld() is editor:
+            self._tab.wert_festhalten(editor)
+            return True
+        if taste not in (Qt.Key_Return, Qt.Key_Enter):
+            return False
+        zeile, spalte = editor.zeile, editor.spalte
+        self.commitData.emit(editor)
+        self.closeEditor.emit(editor, QAbstractItemDelegate.NoHint)
+        # Sofort, nicht über einen Timer: Eine schnell getippte nächste Zahl träfe sonst noch die alte Zelle.
+        self._tab._weiter_nach(zeile, spalte)
+        return True
 
-        # Farben wie beim Eingabefeld im Stylesheet (desktop_darstellung, „Eingabefelder“:
-        # FLAECHE/RAND, Fokus in der Akzentfarbe - die steht in QPalette.Link; Highlight ist
-        # nur die blasse Auswahlfarbe). Gesperrte Zellen (DQ/Abbruch) sind eine deutlich
-        # abgesetzte Fläche ohne Rahmen - FLAECHE_DISABLED war in Hell/Sand kaum von einer
-        # leeren Zelle zu unterscheiden (Marco 19.10.2026).
-        aktiv = bool(index.flags() & Qt.ItemIsEnabled)
-        if not aktiv:
-            fuellung = _farbe("gesperrt_bg")
-        elif index.data(_UNGESPEICHERT_ROLLE):
-            fuellung = _farbe("ungespeichert_bg")
-        else:
-            fuellung = _farbe("FLAECHE")
-        if index.data(_ZU_HOCH_ROLLE):
-            stift = QPen(_farbe("fehler"), 2)
-        elif opt.state & QStyle.State_HasFocus:
-            stift = QPen(opt.palette.color(QPalette.Link), 2)
-        elif aktiv:
-            stift = QPen(_farbe("RAND"), 1)
-        else:
-            stift = QPen(Qt.NoPen)
-        feld = QRectF(opt.rect).adjusted(2.5, 2.5, -2.5, -2.5)
+    def paint(self, painter, option, index):
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(stift)
-        painter.setBrush(fuellung)
-        painter.drawRoundedRect(feld, 4, 4)
+        ungespeichert = _grund_malen(painter, option.rect, index)
+        schriften = _schriften(option.font)
+        feld = _feld(option.rect, schriften)
+        fokus, text, kennzeichen = bool(option.state & QStyle.State_HasFocus), index.data() or "", index.flags()
+        if not kennzeichen & Qt.ItemIsEditable:  # „–“ für eine ED-fremde Disziplin
+            if fokus:
+                _feld_malen(painter, feld, QPen(_farbe("LINK"), 2), Qt.NoBrush)
+            _text_malen(painter, option.rect.adjusted(8, 0, 0, 0), text, schriften.normal,
+                        _farbe("TEXT" if ungespeichert else "TEXT_GEDAEMPFT"))
+            painter.restore()
+            return
+        # Gesperrte Zellen (DQ/Abbruch) sind eine deutlich abgesetzte Fläche ohne Rahmen (Marco 19.10.2026).
+        aktiv = bool(kennzeichen & Qt.ItemIsEnabled)
+        if index.data(_ZU_HOCH_ROLLE):
+            stift = QPen(_farbe("fehler"), 2)
+        elif fokus:
+            stift = QPen(_farbe("LINK"), 2)
+        else:
+            stift = QPen(_farbe("RAND"), 1) if aktiv else QPen(Qt.NoPen)
+        _feld_malen(painter, feld, stift, _farbe("FLAECHE" if aktiv else "gesperrt_bg"))
+        text = index.data(_UNLESBAR_ROLLE) or text
         if aktiv and text:
-            # Schrift der Tabelle wie in den Info-Spalten, die Punkte halbfett: Die Zahlen sind
-            # der eigentliche Inhalt („Schiefer und Signal“, Marco 21.11.2026), mit gleich
-            # breiten Ziffern, damit sie untereinander stehen.
-            schrift = ziffern_gleich_breit(opt.font)
-            schrift.setWeight(QFont.DemiBold)
-            painter.setFont(schrift)
-            painter.setPen(opt.palette.color(QPalette.Text))
-            painter.drawText(feld, Qt.AlignCenter, text)
+            # Punkte halbfett: Die Zahlen sind der eigentliche Inhalt („Schiefer und Signal“, Marco 21.11.2026).
+            _text_malen(painter, feld, text, schriften.ziffern, _farbe("TEXT"), int(Qt.AlignCenter))
         painter.restore()
         if index.data(_NOTIZ_ROLLE):
-            _notiz_symbol_malen(painter, _notiz_symbol_rechteck(opt.rect), opt.palette.color(QPalette.Text))
+            _notiz_symbol_malen(painter, _notiz_symbol_rechteck(option.rect), _farbe("TEXT"))
 
     def editorEvent(self, event, model, option, index):  # noqa: N802
         # B20: Doppelklick genau auf das Notiz-Symbol öffnet die Notiz statt des Punktefelds;
@@ -716,30 +964,78 @@ class _ErgebnisTabelle(QTableWidget):
     Abbruch → nächste Zeile; Info-Spalten, „–“, gesperrte und ausgeblendete Zeilen werden
     übersprungen (Desktop-Prüfung 14.10.2026, Teil 3 Nr. 3)."""
 
-    def _bedienbar(self, row: int, col: int) -> bool:
-        if self.isRowHidden(row):
-            return False
+    #: Setzt die Ansicht: übernimmt eine Disqualifikation (Zeile, DQ-Wert) samt Rückfrage.
+    dq_auswaehlen = None
+    #: Setzt die Ansicht: trägt Punkte ein (Zeile, Spalte, Text).
+    punkte_setzen = None
+    #: True, während offenen_editor_beenden ein Feld übernimmt - dann darf keine Rückfrage erscheinen, sonst
+    #: hinge stilles Speichern (Beenden, Sitzungsende, Demo) an einer Antwort.
+    uebernimmt_offenes_feld = False
+    #: Zelle, die beim Drücken der linken Maustaste schon gewählt war.
+    _klick_auf_gewaehlte = None
+    #: Ein Eingabefeld ist zu, egal auf welchem Weg (der Hinweis am Feld verschwindet dann).
+    feld_geschlossen = Signal()
+
+    def closeEditor(self, editor, hinweis) -> None:  # noqa: N802
+        super().closeEditor(editor, hinweis)
+        self.feld_geschlossen.emit()
+
+    def hat_fokus(self) -> bool:
+        """Tastaturfokus in der Tabelle oder in ihrem offenen Eingabefeld."""
+        fokus = QApplication.focusWidget()
+        return fokus is not None and (fokus is self or self.isAncestorOf(fokus))
+
+    def festzuhaltendes_feld(self) -> _PunkteFeld | None:
+        """Offenes Punktefeld mit einem getippten unzulässigen Wert. Ein schon eingetragener, nur wieder geöffneter
+        Wert zählt nicht: Beim Verlassen geht nichts verloren."""
+        return next((feld for _index, feld in self._offene_felder()
+                     if isinstance(feld, _PunkteFeld) and feld.unzulaessig()
+                     and (feld.getippt or feld.fest)), None)
+
+    def hat_eingabe_im_feld(self) -> bool:
+        """Steht in einem offenen Feld etwas, das noch nicht in der Tabelle ist?"""
+        return any(isinstance(feld, _AbbruchAuswahl) or feld.isModified() for _index, feld in self._offene_felder())
+
+    def bedienbar(self, row: int, col: int) -> bool:
+        return not self.isRowHidden(row) and self.bearbeitbar(row, col)
+
+    def bearbeitbar(self, row: int, col: int) -> bool:
+        """Wie bedienbar, auch wenn ein Filter die Zeile gerade ausblendet."""
         item = self.item(row, col)
         if item is None:
             return False
         flags = item.flags()
         return bool(flags & Qt.ItemIsEnabled) and bool(flags & (Qt.ItemIsEditable | Qt.ItemIsUserCheckable))
 
+    def keyboardSearch(self, _text: str) -> None:  # noqa: N802
+        """Keine Tippsuche: Eine Ziffer auf einer nicht beschreibbaren Zelle spränge sonst auf einen anderen, auch
+        ausgeblendeten Start mit diesem Wert, und die nächste Ziffer überschriebe dessen Punkte."""
+
     def keyPressEvent(self, event):  # noqa: N802
         if event.key() in (Qt.Key_Tab, Qt.Key_Backtab) and event.modifiers() & Qt.ControlModifier:
-            event.ignore()  # Strg+Tab: Reiter wechseln wie vor O8
+            event.ignore()  # Strg+Tab: Ansicht wechseln (AnsichtenRahmen)
             return
         if (event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and not event.modifiers()
                 and self.state() != QAbstractItemView.State.EditingState):
             # Entf/Rücktaste leeren eine markierte Punktezelle direkt - wie früher im
             # Eingabefeld (Verifikation O9).
             item = self.currentItem()
+            if isinstance(item, _DqItem) and self.dq_auswaehlen is not None:
+                self.dq_auswaehlen(item.row(), None)
+                event.accept()
+                return
             if isinstance(item, _GrundItem):
                 item.setGrund(None)  # R7/PO5: Entf nimmt Abbruch bzw. Disqualifikation zurück
                 event.accept()
                 return
             if item is not None and item.flags() & Qt.ItemIsEditable and item.flags() & Qt.ItemIsEnabled:
-                item.setText("")
+                self.punkte_setzen(item.row(), item.column(), "")
+                event.accept()
+                return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.state() != QAbstractItemView.State.EditingState:
+            item = self.currentItem()
+            if isinstance(item, (_PunkteItem, _GrundItem)) and self.bedienbar(item.row(), item.column()):
+                self.editItem(item)  # z. B. nach Esc oder der Pfeiltaste ins Feld; Auswahllisten wie mit Leertaste
                 event.accept()
                 return
         super().keyPressEvent(event)
@@ -754,21 +1050,71 @@ class _ErgebnisTabelle(QTableWidget):
         pos += schritt
         while 0 <= pos < zeilen * spalten:
             row, col = divmod(pos, spalten)
-            if self._bedienbar(row, col):
+            if self.bedienbar(row, col):
                 return self.model().index(row, col)
             pos += schritt
         # Keine weitere bedienbare Zelle: ungültiger Index - Tab bzw. Umschalt+Tab verlässt
         # dann die Tabelle, auch aus einem offenen Feld (sonst öffnete Qt dieselbe Zelle neu).
         return QModelIndex()
 
-    def offenen_editor_beenden(self, uebernehmen: bool = True) -> None:
+    def offenen_editor_beenden(self, uebernehmen: bool = True, fragen: bool = False) -> None:
         """Schließt ein offenes Eingabefeld; mit `uebernehmen` gilt die getippte Zahl vorher
-        als eingetragen (vor Speichern, Reiterwechsel, Schließen, Strg+S - die zuletzt
-        getippte Zahl darf nie verloren gehen)."""
-        index = self.currentIndex()
-        editor = self.indexWidget(index) if index.isValid() else None
-        if editor is None:
+        als eingetragen (vor Speichern, Ansichtswechsel, Schließen, Strg+S - die zuletzt
+        getippte Zahl darf nie verloren gehen). `fragen` nur beim Speichern von Hand: Eine gewählte
+        Disqualifikation, die weitere Starts trifft, fragt dann wie bei der Auswahl."""
+        for index, editor in self._offene_felder():
+            if self.indexWidget(index) is not editor:  # das Übernehmen davor hat es schon geschlossen
+                continue
+            if uebernehmen:
+                self.uebernimmt_offenes_feld = not fragen
+                try:
+                    self.commitData(editor)
+                finally:
+                    self.uebernimmt_offenes_feld = False
+                if self.indexWidget(index) is not editor:  # die Rückfrage hat das Feld schon geschlossen
+                    continue
+            self.closeEditor(editor, QAbstractItemDelegate.NoHint)
+
+    def _offene_felder(self) -> list:
+        """Alle offenen Eingabefelder als (Index, Feld), auch wenn eine andere Zelle gewählt ist. Zeile und Spalte
+        trägt jedes Feld selbst (createEditor); schon geschlossene, noch nicht gelöschte Felder zählen nicht."""
+        felder = []
+        for feld in self.viewport().children():
+            if not isinstance(feld, (_PunkteFeld, _AbbruchAuswahl)):
+                continue
+            index = self.model().index(feld.zeile, feld.spalte)
+            if self.indexWidget(index) is feld:
+                felder.append((index, feld))
+        return felder
+
+    def mousePressEvent(self, event):  # noqa: N802
+        index = self.indexAt(event.position().toPoint())
+        war_gewaehlt = index.isValid() and index == self.currentIndex() and self.selectionModel().isSelected(index)
+        self._klick_auf_gewaehlte = (index.row(), index.column()) if (
+            war_gewaehlt and event.button() == Qt.LeftButton and not event.modifiers()) else None
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        """Ein Klick auf die schon gewählte Punktezelle öffnet ihr Feld sofort. Qts eigener Weg (SelectedClicked)
+        wartet damit die Zeit eines Doppelklicks ab und verwirft solange jede Taste: Aus „41“ wurde 1. Das
+        Notiz-Symbol bleibt frei für seinen Doppelklick."""
+        super().mouseReleaseEvent(event)
+        gemerkt, self._klick_auf_gewaehlte = self._klick_auf_gewaehlte, None
+        stelle = event.position().toPoint()
+        index = self.indexAt(stelle)
+        zeile, spalte = index.row(), index.column()
+        if gemerkt != (zeile, spalte) or index != self.currentIndex() or self.indexWidget(index) is not None:
             return
-        if uebernehmen:
-            self.commitData(editor)
-        self.closeEditor(editor, QAbstractItemDelegate.NoHint)
+        if not isinstance(self.item(zeile, spalte), _PunkteItem) or not self.bedienbar(zeile, spalte):
+            return
+        if index.data(_NOTIZ_ROLLE) and _notiz_symbol_rechteck(self.visualRect(index)).contains(stelle):
+            return
+        self.edit(index)
+
+    def mouseDoubleClickEvent(self, event):  # noqa: N802
+        """Wählt die Zelle unter der Maus, bevor Qt ihr Feld öffnet: Qt tut das nur beim ersten Klick. Wechselt die
+        Zelle zwischen den beiden Klicks (Tab, Sortieren), gehörte das offene Feld sonst nicht zur gewählten Zelle."""
+        index = self.indexAt(event.position().toPoint())
+        if index.isValid() and index != self.currentIndex():
+            self.setCurrentIndex(index)
+        super().mouseDoubleClickEvent(event)

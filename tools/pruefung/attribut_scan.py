@@ -6,7 +6,8 @@ Aufruf: python tools/pruefung/attribut_scan.py [Projektordner]   (nur lesend, br
 import ast, os, sys, importlib, inspect
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
-sys.path.insert(0, ROOT); sys.dont_write_bytecode = True
+sys.path[:0] = [ROOT, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))]; sys.dont_write_bytecode = True
+import testumgebung  # noqa: E402,F401 - nie die echten Einstellungen (auch wenn ROOT ein älterer Stand ohne das Modul ist)
 mods = [f[:-3] for f in sorted(os.listdir(ROOT)) if f.endswith(".py") and (f.startswith("desktop_") or f in ("app.py", "gui_hilfen.py"))]
 from PySide6.QtWidgets import QApplication
 app = QApplication([])

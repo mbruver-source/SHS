@@ -127,6 +127,13 @@ DQ_GRUENDE: dict[str, tuple[str, str]] = {
                          "Disqualifikation wegen unsportlichen Verhaltens des Hundeführers"),
 }
 
+#: Grund, der vom Hundeführer ausgeht: gilt ab der neuen PO für alle Starts dieser Person, auch mit einem
+#: zweiten Hund (Marco 23.12.2026). Jeder andere Grund und „ohne Grund“ gelten für alle Starts des Hundes.
+DQ_GRUND_HUNDEFUEHRER = "fehlverhalten_hf"
+
+#: DQ-Wert (dq_wert) einer Disqualifikation ohne Grund.
+DQ_OHNE_GRUND = "ohne_grund"
+
 #: Einträge laut bisheriger PO für Prüfungen vor PO_2027_STICHTAG (QS-Befund 15.12.2026): die bisherige
 #: PO sieht „Disqualifikation wegen unsportlichen Verhaltens“ vor. Fehlt ein Code hier, gilt der Text aus
 #: DQ_GRUENDE. Für „sozialvertraeglichkeit“ beginnen beide Fassungen gleich („Disqualifikation wegen
@@ -189,6 +196,14 @@ def dq_code(ergebnis: dict | None) -> str | None:
         return None
     code = ergebnis.get("dq_grund")
     return code if code in DQ_GRUENDE else None
+
+
+def dq_wert(ergebnis: dict | None) -> str | None:
+    """Disqualifikation einer Ergebniszeile als ein Wert: None (nicht disqualifiziert), DQ_OHNE_GRUND oder der
+    Code aus DQ_GRUENDE."""
+    if not ergebnis or not ergebnis.get("disqualifiziert"):
+        return None
+    return dq_code(ergebnis) or DQ_OHNE_GRUND
 
 
 def dq_eintrag(code: str | None, neue_po: bool) -> str | None:

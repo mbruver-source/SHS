@@ -20,10 +20,12 @@ Server und die Ratenbegrenzung (steht in test_app_web.py)."""
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -33,6 +35,8 @@ from unittest import mock
 from urllib.parse import quote
 
 from werkzeug.serving import WSGIRequestHandler, make_server
+
+import testumgebung  # noqa: F401 - vor allen Programm-Modulen: nie in die echten Einstellungen schreiben
 
 import app_web
 import db
@@ -71,6 +75,7 @@ class _SimWebDb:
         self.public.execute(db._WEB_BENUTZER_INDEX_BENUTZERNAME_LOWER)
         self.public.commit()
         self.termine: dict[str, tuple[int, sqlite3.Connection]] = {}
+        self.upload_kennungen: dict[str, str | None] = {}
         self._zaehler = 0
 
     def verbindung(self) -> "_SimVerbindung":
@@ -112,18 +117,20 @@ def _sim_oeffne_termin(conn, schema_name):
     _sim_setze_suchpfad(conn, schema_name)  # unbekanntes Schema: KeyError, wie ein fehlendes Schema
 
 
-def _sim_erstelle_termin(conn):
+def _sim_erstelle_termin(conn, upload_kennung=None):
     sim = conn.sim
     sim._zaehler += 1
     schema_name = f"termin_{sim._zaehler}"
     termin_conn = db.init_db(str(sim.ordner / f"{schema_name}.sqlite"))
     termin_conn.execute(db._WEB_AENDERUNGEN_SCHEMA)  # wie erstelle_termin_postgres (UX-Test Web B6)
+    termin_conn.execute(db._WEB_BESTAETIGUNGEN_SCHEMA)
     termin_conn.commit()
     sim.termine[schema_name] = (sim._zaehler, termin_conn)
+    sim.upload_kennungen[schema_name] = upload_kennung
     conn.aktuell = sim.public
     return db.TerminInfoPostgres(
         id=sim._zaehler, schema_name=schema_name, verein=None, ort=None, datum=None,
-        anzahl_teilnehmer=0, erstellt_am="2026-11-19T00:00:00+00:00",
+        anzahl_teilnehmer=0, erstellt_am="2026-11-19T00:00:00+00:00", upload_kennung=upload_kennung,
     )
 
 
@@ -135,15 +142,26 @@ def _sim_liste_termine(conn):
             "SELECT COUNT(*) AS anzahl FROM teilnehmer WHERE COALESCE(keine_teilnahme, 0) = 0").fetchone()["anzahl"]
         ergebnis.append(db.TerminInfoPostgres(
             id=nummer, schema_name=schema_name, verein=v["verein"] if v else None, ort=v["ort"] if v else None,
-            datum=v["datum"] if v else None, anzahl_teilnehmer=anzahl, erstellt_am="2026-11-19T00:00:00+00:00"))
+            datum=v["datum"] if v else None, anzahl_teilnehmer=anzahl, erstellt_am="2026-11-19T00:00:00+00:00",
+            upload_kennung=conn.sim.upload_kennungen[schema_name]))
     conn.aktuell = conn.sim.public
-    ergebnis.sort(key=lambda t: (t.datum or "", t.schema_name), reverse=True)
+    ergebnis.sort(key=lambda t: (t.datum or "", t.id), reverse=True)
     return ergebnis
 
 
 def _sim_loesche_termin(conn, schema_name):
     _id, termin_conn = conn.sim.termine.pop(schema_name)
     termin_conn.close()
+    return True
+
+
+def _sim_sperren(conn, schema_name):
+    """Wie _termin_exklusiv_sperren: danach kann über eine andere Verbindung niemand mehr schreiben."""
+    if schema_name not in conn.sim.termine:
+        return False
+    _sim_setze_suchpfad(conn, schema_name)
+    conn.execute("BEGIN IMMEDIATE")
+    return True
 
 
 # --- lokaler HTTPS-Server mit der echten Flask-App ---------------------------------------------
@@ -215,6 +233,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
             patch_db("liste_termine_postgres", _sim_liste_termine),
             patch_db("loesche_termin_postgres", _sim_loesche_termin),
             patch_db("_setze_termin_suchpfad", _sim_setze_suchpfad),
+            patch_db("_termin_exklusiv_sperren", _sim_sperren),
         ]
         for p in patches:
             p.start()
@@ -276,7 +295,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
     def _anmelden(self):
         self.client.anmelden(_ADMIN, _ADMIN_PW)
 
-    def _veroeffentlichen(self):
+    def _veroeffentlichen(self, upload_kennung=None):
         """Wie desktop_web.termin_veroeffentlichen: konsistente Kopie hochladen."""
         self._anmelden()
         kopie = self.ordner / "hochladen.sqlite"
@@ -285,7 +304,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
             self.desktop.backup(ziel)
         finally:
             ziel.close()
-        termin, hinweis = self.client.veroeffentlichen(str(kopie))
+        termin, hinweis = self.client.veroeffentlichen(str(kopie), upload_kennung)
         return termin, hinweis
 
     def _browser_anmelden(self):
@@ -394,8 +413,11 @@ class TestEndeZuEndeWeb(unittest.TestCase):
         return ids
 
     def test_web_erfassen_und_zurueckholen_in_die_desktop_datei(self):
+        upload = db.upload_vormerken(self.desktop, db.hochgeladener_stand(self.desktop))
         termin, _hinweis = self._veroeffentlichen()
         schema = termin["schema_name"]
+        stand = db.web_stand(self.client.ergebnisse(schema), "k")
+        self.assertTrue(db.basis_nach_upload(self.desktop, upload, stand, upload.kennung))
         ids = self._im_web_erfassen(schema)
         web = self.sim.termin_verbindung(schema)
 
@@ -414,7 +436,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
         # Zurückholen wie desktop_web.ergebnisse_aus_web_holen (ohne Qt)
         self._anmelden()
         liste = self.client.ergebnisse(schema)
-        bericht = db.importiere_ergebnisse_aus_liste(self.desktop, liste)
+        bericht = db.importiere_ergebnisse_aus_liste(self.desktop, liste, kennung="k")
 
         self.assertEqual(bericht.fehler, [])
         self.assertEqual(bericht.nicht_gefunden, [])
@@ -462,7 +484,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
         self.assertEqual(nachher5[db.NOTIZ_SPALTEN[B]], "Gegenstand in der Ecke")
 
         # zweites Zurückholen ohne neue Web-Änderung: kein Statuswechsel mehr, nichts geht kaputt
-        zweiter = db.importiere_ergebnisse_aus_liste(self.desktop, self.client.ergebnisse(schema))
+        zweiter = db.importiere_ergebnisse_aus_liste(self.desktop, self.client.ergebnisse(schema), kennung="k")
         self.assertEqual((zweiter.status_geaendert, zweiter.fehler), ([], []))
         self.assertEqual(zweiter.aktualisiert, 0)  # nichts geändert -> nichts „aktualisiert“
         self.assertEqual(zweiter.unveraendert, 7)  # alle zugeordneten (Nr. 6 weicht ab und zählt nicht)
@@ -473,9 +495,209 @@ class TestEndeZuEndeWeb(unittest.TestCase):
         for eintrag in liste:
             if eintrag["startnummer"] == 2:
                 eintrag["ergebnis"][db.NOTIZ_SPALTEN[B]] = None
-        dritter = db.importiere_ergebnisse_aus_liste(self.desktop, liste)
+        dritter = db.importiere_ergebnisse_aus_liste(self.desktop, liste, kennung="k")
         self.assertEqual((dritter.notizen_uebernommen, dritter.notizen_geloescht, dritter.aktualisiert), (0, 1, 1))
         self.assertIsNone(self._ergebnis(self.desktop, 2, self.d)[db.NOTIZ_SPALTEN[B]])
+
+    def test_letzte_aenderung_zaehlt_ueber_die_schnittstelle(self):
+        """Nach dem Veröffentlichen kennt die Termin-Datei jeden Teilnehmer im Web. Nur dort Geändertes kommt an, am PC
+        Geändertes bleibt; eine ältere Kopie der Datei holt alles noch einmal."""
+        upload = db.upload_vormerken(self.desktop, db.hochgeladener_stand(self.desktop))
+        termin = self._veroeffentlichen(upload.kennung)[0]
+        self.assertEqual([termin["upload_kennung"], self.client.termine()[0]["upload_kennung"]], [upload.kennung] * 2)
+        ohne = self._veroeffentlichen()[0]  # wie eine ältere Desktop-Version
+        self.assertIsNone(ohne["upload_kennung"])
+        self.assertTrue(self.client.loesche_wenn_unveraendert(ohne["schema_name"], self.client.web_stand(ohne["schema_name"])[1]))
+        schema = termin["schema_name"]
+        # dieselbe Kennung aus allen drei Schnittstellen
+        self.assertEqual({termin["kennung"], self.client.termine()[0]["kennung"], self.client.web_stand(schema)[2]}, {termin["kennung"]})
+        self.assertRegex(termin["kennung"], "^[0-9a-f]{64}$")
+
+        def web():
+            liste, _pruefwert, kennung = self.client.web_stand(schema)
+            return db.web_stand(liste, kennung, schema)
+
+        upload, = db.uploads_lesen(self.desktop)
+        self.assertTrue(db.basis_nach_upload(self.desktop, upload, web(), self.client.termine()[0]["upload_kennung"]))
+        zeilen = db.basis_lesen(self.desktop)[web().kennung]
+        self.assertEqual(len(zeilen), len(web().paare))
+        self.assertTrue(db.basis_unberuehrt(zeilen, [e for _t, e in web().paare]))
+        erster = db.importiere_web_staende(self.desktop, [web()])
+        self.assertEqual((erster.aktualisiert, erster.vollstaendig, erster.beide_geaendert, erster.bleibt), (0, True, [], []))
+        kopie = sqlite3.connect(":memory:")
+        self.addCleanup(kopie.close)
+        self.desktop.backup(kopie)
+        ids, im_web = self._web_ids(schema), self.sim.termin_verbindung(schema)
+        db.eintragen_ergebnis(im_web, ids[1], F, 41, 30)
+        db.setze_ergebnis_status(self.desktop, self.d[2], True, False)
+        bericht = db.importiere_web_staende(self.desktop, [web()])
+        self.assertEqual(self._ergebnis(self.desktop, 1, self.d)["suche_flaechensuche"], 41)
+        self.assertTrue(self._ergebnis(self.desktop, 2, self.d)["disqualifiziert"])
+        self.assertEqual(len(bericht.bleibt), 1)
+        kopie.backup(self.desktop)
+        self.assertNotEqual(self._ergebnis(self.desktop, 1, self.d)["suche_flaechensuche"], 41)
+        db.importiere_web_staende(self.desktop, [web()])
+        self.assertEqual(self._ergebnis(self.desktop, 1, self.d)["suche_flaechensuche"], 41)
+
+    def test_letzte_aenderung_zaehlt_auch_im_browser_und_per_skript(self):
+        """sync_termin.py merkt sich beim Veröffentlichen den Stand in der Termin-Datei; Skript und Browser holen nach derselben
+        Regel. Fragen können sie nicht: Im Web gelöschte Punkte bleiben und werden genannt."""
+
+        import sync_termin
+
+        ausgabe, hinweise = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(ausgabe), contextlib.redirect_stderr(hinweise):
+            sync_termin._export(str(self.pfad), "postgresql://test")
+        self.assertEqual(hinweise.getvalue(), "")
+        schema, = self.sim.termine
+        ids, im_web = self._web_ids(schema), self.sim.termin_verbindung(schema)
+        db.eintragen_ergebnis(im_web, ids[1], F, 41, 30)
+        db.eintragen_ergebnis(im_web, ids[5], B, None, None)
+        db.setze_ergebnis_status(self.desktop, self.d[2], True, False)
+
+        self._browser_anmelden()
+        with open(self.pfad, "rb") as datei:
+            antwort = self.browser.post(f"/admin/termine/{schema}/zurueckholen", data={"sqlite_datei": (datei, "desktop.sqlite")},
+                                        content_type="multipart/form-data")
+        text = antwort.get_data(as_text=True)
+        self.assertIn("im Web gelöscht", text)
+        geholt = self.ordner / "geholt.sqlite"
+        geholt.write_bytes(self.browser.get(re.search(r"/admin/termine/download/[\w-]+", text)[0]).data)
+        with contextlib.redirect_stdout(ausgabe):
+            sync_termin._import("postgresql://test", schema, str(self.pfad))
+        self.assertIn("im Web gelöscht", ausgabe.getvalue())
+        browser_datei = db.init_db(str(geholt))
+        self.addCleanup(browser_datei.close)
+        for conn in (self.desktop, browser_datei):
+            self.assertEqual(self._ergebnis(conn, 1, self.d)["suche_flaechensuche"], 41)
+            self.assertTrue(self._ergebnis(conn, 2, self.d)["disqualifiziert"])
+            self.assertEqual(self._ergebnis(conn, 5, self.d)["suche_behaeltnis"], 30)
+        self.assertEqual(db.basis_lesen(self.desktop), db.basis_lesen(browser_datei))
+        # Das Programm fragt danach noch: Skript und Browser haben die Löschung nicht als erledigt vermerkt.
+        stand = db.web_stand(*(lambda s: (s[0], s[2], schema))(self._stand_ueber_api(schema)))
+        self.assertEqual(len(db.offene_fragen(self.desktop, [stand])), 1)
+
+    def _stand_ueber_api(self, schema):
+        self._anmelden()
+        return self.client.web_stand(schema)
+
+    def test_skript_veroeffentlicht_auch_wenn_sich_der_stand_nicht_merken_laesst(self):
+
+        import sync_termin
+
+        hinweise = io.StringIO()
+        with patch_db("basis_nach_export", mock.Mock(side_effect=sqlite3.OperationalError("gesperrt"))), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(hinweise):
+            sync_termin._export(str(self.pfad), "postgresql://test")
+        self.assertEqual(len(self.sim.termine), 1)
+        self.assertIn("ließ sich nicht in der Termin-Datei merken", hinweise.getvalue())
+
+    def test_loeschen_nur_mit_unveraendertem_stand(self):
+        schema = self._veroeffentlichen()[0]["schema_name"]
+        zweiter = self._veroeffentlichen()[0]["schema_name"]
+        _liste, stand, _kennung = self.client.web_stand(schema)
+        ids = self._web_ids(schema)
+        web = self.sim.termin_verbindung(schema)
+        db.eintragen_ergebnis(web, ids[1], F, 41, 30)  # ein Richter trägt nach dem Holen noch etwas ein
+        self.assertFalse(self.client.loesche_wenn_unveraendert(schema, stand))
+        self.assertEqual(self._ergebnis(web, 1, ids)["suche_flaechensuche"], 41)
+        liste, stand, _kennung = self.client.web_stand(schema)
+        self.assertEqual(liste[0]["ergebnis"]["suche_flaechensuche"], 41)
+        self.assertFalse(self.client.loesche_wenn_unveraendert(zweiter, stand))  # der Wert gilt nur für seinen Termin
+        self.assertTrue(self.client.loesche_wenn_unveraendert(schema, stand))
+        self.assertEqual([t["schema_name"] for t in self.client.termine()], [zweiter])
+        self.assertTrue(self.client.loesche_wenn_unveraendert(schema, stand))  # schon weg
+
+    @unittest.skipUnless(importlib.util.find_spec("PySide6"), "PySide6 fehlt")
+    def test_ersetzen_des_web_termins(self):
+        """Holen, hochladen, vergleichen, löschen wie im Programm (desktop_web): mit Notiz, Skizze, Disqualifikation und
+        einem Starter ohne Startnummer stimmen Datei und neuer Web-Termin überein; ein späterer Eintrag verhindert das Löschen."""
+        import desktop_web
+
+        gemerkt = {}
+        for name, ersatz in (("zuordnung_speichern", lambda _a, _p, s: gemerkt.update(zuordnung=s)),
+                             ("ersatz_speichern", lambda _a, _p, s: gemerkt.update(ersatz=s)),
+                             ("ersatz_vergessen", lambda *_a: gemerkt.pop("ersatz", None))):
+            patch = mock.patch.object(desktop_web, name, ersatz)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(desktop_web.desktop_container, "web_stand_lesen", lambda *_a: None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        self.desktop.execute("UPDATE teilnehmer SET startnummer = NULL WHERE startnummer = 2")
+        self.desktop.commit()
+        alt = self._veroeffentlichen()[0]["schema_name"]
+        ids = self._web_ids(alt)
+        web = self.sim.termin_verbindung(alt)
+        db.eintragen_ergebnis(web, ids[1], F, 41, 30)
+        db.eintragen_ergebnis(web, ids[None], F, 33, 22)
+        verbindung = desktop_web.WebEinstellungen("https://x.example.org", _ADMIN, self.fingerabdruck)
+
+        def ersetzen(dazwischen=lambda: None, weitere=()):
+            alte = desktop_web._staende_laden(self.client, verbindung, [], [gemerkt.get("zuordnung", alt), *weitere])
+            self.assertEqual(len(alte), 1 + len(weitere))
+            self.assertTrue(db.importiere_web_staende(self.desktop, [s.web for s in alte]).vollstaendig)
+            dazwischen()
+            ergebnisse = db.ergebnisse_je_teilnehmer(self.desktop)
+            starter = desktop_web._starter_zaehlen(
+                (t, ergebnisse.get(t["id"])) for t in db.list_teilnehmer(self.desktop, nur_teilnehmende=True))
+            kopie = self.ordner / "neu.sqlite"
+            with contextlib.closing(sqlite3.connect(str(kopie))) as ziel:
+                self.desktop.backup(ziel)
+            return desktop_web._neuen_hochladen_und_alte_loeschen(self.client, verbindung, "p", str(kopie), starter, alte, "0a" * 32)
+
+        lauf = ersetzen(lambda: db.eintragen_ergebnis(web, ids[1], F, 47, 36))
+        self.assertEqual((lauf.ausgang, gemerkt), ("geaendert", {}))
+        self.assertEqual([t["schema_name"] for t in self.client.termine()], [alt])
+        lauf = ersetzen()
+        self.assertEqual((lauf.ausgang, gemerkt), ("fertig", {"zuordnung": lauf.neu}))
+        self.assertEqual([t["schema_name"] for t in self.client.termine()], [lauf.neu])
+        werte = {t["startnummer"]: (t["ergebnis"] or {}).get("suche_flaechensuche") for t in self.client.ergebnisse(lauf.neu)}
+        self.assertEqual((werte[1], werte[None]), (47, 33))
+
+        # Mehrere alte auf einmal; in einem wird nach dem Holen eingetragen: Nur dieser bleibt stehen.
+        def basis(schema):  # merkt sich das Programm nach jedem Hochladen
+            stand = desktop_web._staende_laden(self.client, verbindung, [], [schema])[0]
+            upload = db.upload_vormerken(self.desktop, db.hochgeladener_stand(self.desktop))
+            self.assertTrue(db.basis_nach_upload(self.desktop, upload, stand.web, upload.kennung))
+
+        weitere = [self._veroeffentlichen()[0]["schema_name"] for _ in range(2)]
+        for schema in (lauf.neu, *weitere):
+            basis(schema)
+        spaet = self.sim.termin_verbindung(weitere[1])
+        lauf = ersetzen(lambda: db.eintragen_ergebnis(spaet, self._web_ids(weitere[1])[1], F, 48, 37), weitere)
+        self.assertEqual((lauf.ausgang, gemerkt), ("teilweise", {"zuordnung": lauf.neu}))
+        self.assertEqual({t["schema_name"] for t in self.client.termine()}, {weitere[1], lauf.neu})
+        basis(lauf.neu)
+        lauf = ersetzen(weitere=[weitere[1]])
+        self.assertEqual((lauf.ausgang, gemerkt), ("fertig", {"zuordnung": lauf.neu}))
+        self.assertEqual([t["schema_name"] for t in self.client.termine()], [lauf.neu])
+        werte = {t["startnummer"]: (t["ergebnis"] or {}).get("suche_flaechensuche") for t in self.client.ergebnisse(lauf.neu)}
+        self.assertEqual((werte[1], werte[None]), (48, 33))
+
+    def test_waehrend_der_pruefung_kann_niemand_eintragen(self):
+        """Zwischen Prüfen und Löschen gibt es keine Lücke: Dort scheitert das Speichern eines Richters."""
+        schema = self._veroeffentlichen()[0]["schema_name"]
+        _liste, stand, _kennung = self.client.web_stand(schema)
+        versuche, echt = [], app_web._api_pruefwert
+
+        def pruefwert(termin, teilnehmer):
+            wert = echt(termin, teilnehmer)
+            richter = _connect_threadfrei(str(self.ordner / f"{schema}.sqlite"), timeout=0)
+            try:
+                richter.execute("UPDATE ergebnisse SET suche_flaechensuche = 41")
+                richter.commit()
+                versuche.append("gespeichert")
+            except sqlite3.OperationalError as fehler:
+                versuche.append(str(fehler))
+            finally:
+                richter.close()
+            return wert
+
+        with mock.patch.object(app_web, "_api_pruefwert", pruefwert):
+            self.assertTrue(self.client.loesche_wenn_unveraendert(schema, stand))
+        self.assertEqual(versuche, ["database is locked"])
 
     def test_status_von_der_einzelseite_kommt_beim_zurueckholen_an(self):
         # UX-Test Web 19.11.2026 (D1): Disqualifiziert und Abbruch auch auf der Seite je Teilnehmer.

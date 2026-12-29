@@ -45,7 +45,7 @@ from desktop_gemeinsam import (
     _export_dateiname,
     _pfad_anzeige,
 )
-from shs_core import DQ_GRUENDE, abbruch_gruende, po_stichtag_text, stechen_gruppen
+from shs_core import DQ_GRUENDE, DQ_GRUND_HUNDEFUEHRER, po_stichtag_text, stechen_gruppen
 
 
 class DemoFehler(Exception):
@@ -100,19 +100,19 @@ class _DemoSchritteMixin:
                 "2. Termin gespeichert",
                 "Mit OK prüft das Programm die Angaben und legt den Termin an. Ein Termin ist "
                 "genau eine Datei – darin steht alles: Teilnehmer, Zeitplan und Ergebnisse.\n\n"
-                "Oben siehst du jetzt die Reiter, durch die die Demo der Reihe nach geht. "
-                "Den Reiter „Datensicherung“ hat die Demo gesperrt, weil er immer mit deinen "
-                "echten Terminen arbeitet.",
+                "Links siehst du jetzt das Menü mit allen Ansichten, durch die die Demo geht. "
+                "„Datensicherung“ und „Richter am Handy“ hat sie gesperrt, weil beide mit deinen "
+                "echten Terminen arbeiten.",
                 self._aktionen_termin_speichern,
             ),
             DemoSchritt(
                 "3. Einen Teilnehmer erfassen",
-                "Im Reiter „Teilnehmer“ öffnet „Teilnehmer hinzufügen…“ (oder Strg+N von jedem "
-                "Reiter aus) die Erfassungsmaske.\n\n"
+                "Unter „Teilnehmer“ öffnet „Teilnehmer hinzufügen…“ (oder Strg+N von jeder "
+                "Ansicht aus) die Erfassungsmaske.\n\n"
                 f"Wichtig ist das Feld „Prüfung“: „{pruefung_nach_kuerzel('ED1-Trümmerfeld').bezeichnung}“ "
                 "ist eine Einzeldisziplin (ED: Trümmerfeld, Flächensuche oder Behältnisstrecke), "
-                f"„{pruefung_nach_kuerzel('DK1').bezeichnung}“ der Dreikampf aus allen drei. Bei ED "
-                "gibt es genau einen Suchgegenstand.\n\n"
+                f"„{pruefung_nach_kuerzel('DK1').bezeichnung}“ der Dreikampf (DK) aus allen drei. LK ist die "
+                "Leistungsklasse. Bei ED gibt es genau einen Suchgegenstand.\n\n"
                 "Die Startnummer bleibt hier bewusst offen – sie wird gleich für alle "
                 "gemeinsam vergeben.",
                 self._aktionen_teilnehmer_dialog,
@@ -120,8 +120,8 @@ class _DemoSchritteMixin:
             DemoSchritt(
                 "4. Weitere Meldungen",
                 "Die übrigen Meldungen kommen dazu. In der Praxis tippt man sie selten ab: "
-                "Meist kommen sie über das ausfüllbare Anmeldeformular (PDF) oder eine "
-                "Excel-Liste – beides liest der Reiter „Formular-Import“ ein.\n\n"
+                "Meist kommen sie über das ausfüllbare Anmeldeformular (eine PDF-Datei) oder eine "
+                "Tabelle (CSV-Datei, z. B. aus Excel) – beides liest „Meldungen einlesen“ ein.\n\n"
                 "Achte auf die Spalte „Anmerkungen“: Bei Hugo Hansen fehlt die Chip-Nummer. "
                 "Solche orangefarbenen Warnungen sollten vor dem Prüfungstag geklärt sein."
                 + ("" if not self.neue_po else
@@ -142,21 +142,21 @@ class _DemoSchritteMixin:
             ),
             DemoSchritt(
                 "6. Wer hat bezahlt?",
-                "„Bezahlt umschalten“ setzt den Zahlungsstatus für alle markierten "
+                "„Als bezahlt markieren“ setzt den Zahlungsstatus für alle markierten "
                 "Teilnehmer, ohne die Erfassungsmaske zu öffnen – praktisch am Anmeldetisch.\n\n"
-                "Mit dem Filter „Bezahlt“ siehst du sofort, wer noch offen ist: hier Hugo "
-                "Hansen. Das Suchfeld „Suche“ findet jeden Teilnehmer nach Name oder Hund, "
+                "Mit dem Filter „Gebühr“ siehst du sofort, wer noch offen ist: hier Hugo "
+                "Hansen. Das Suchfeld findet jeden Teilnehmer nach Name, Hund oder Startnummer, "
                 "und ein Rechtsklick auf eine Zeile zeigt die Aktionen der Knöpfe.",
                 self._aktionen_bezahlt,
             ),
             DemoSchritt(
                 "7. Zeitplan",
-                "Der Reiter „Zeitplan“ legt für jeden Richter aus den Termindaten eine Spalte "
+                "Der „Zeitplan“ legt für jeden Richter aus den Termindaten eine Spalte "
                 "an. „Automatisch verteilen…“ macht daraus einen ausgewogenen Vorschlag.\n\n"
                 "Dreikampf-Teams laufen dabei nie gleichzeitig bei zwei Richtern und halten "
                 "den Mindestabstand ein. Der Vorschlag lässt sich danach von Hand ändern, "
-                "Start- und Endzeiten rechnet das Programm selbst. Die Seitenleiste "
-                "„Offene Starts“ zeigt, ob jede Prüfung eingeplant ist."
+                "Start- und Endzeiten rechnet das Programm selbst. „Offene Starts“ rechts oder "
+                "die Zeile unter den Spalten zeigt, ob jede Prüfung eingeplant ist."
                 + ("" if not self.neue_po else
                    " Nach der neuen Prüfungsordnung gilt das auch für die beiden Einzeldisziplinen "
                    "eines Hundes (hier Ida): Sie liegen nie gleichzeitig.")
@@ -168,50 +168,49 @@ class _DemoSchritteMixin:
             ),
             DemoSchritt(
                 "8. Ergebnisse eintragen",
-                "Am Prüfungstag kommen die Punkte in die Ergebniserfassung: je Disziplin die "
+                "Am Prüfungstag kommen die Punkte unter „Ergebnisse eintragen“: je Disziplin die "
                 "Suchleistung (0–60) und die Anzeigeleistung (0–40). Beim Dreikampf stehen "
                 "alle drei Disziplinen nebeneinander in einer Zeile.\n\n"
-                "Einfach eine Zelle anklicken und lostippen. Tab springt zur nächsten Zelle, "
-                "Enter übernimmt die Zahl, Entf leert die Zelle.\n\n"
+                "Startnummer eintippen, Enter, dann die Punkte: Enter springt ins nächste Feld und nach dem "
+                "letzten zurück in die Suche. Anklicken und lostippen geht auch, Entf leert die Zelle.\n\n"
                 "Gelbe Zeilen sind noch nicht gespeichert.",
                 self._aktionen_ergebnisse,
             ),
             DemoSchritt(
                 "9. Disqualifikation",
-                "Wird ein Team disqualifiziert, wählt man in der Spalte „Disqualifiziert“ "
-                "(per Klick oder mit der Leertaste) „ohne Grund“ oder den Grund "
-                f"({', '.join(text for text, _ in DQ_GRUENDE.values())}). Die Punktezellen werden dann "
-                "geleert und gesperrt (abgesetzte Fläche); stehen schon Punkte darin, fragt das Programm "
-                "vorher nach."
+                # Knapp halten: Der längste Schritt bestimmt die Breite des Erklärfensters (breite_festlegen). Die
+                # Gründe stehen in den Listen der Tabelle.
+                "Wird ein Team disqualifiziert, wählt man in der Spalte „Disqualifiziert“ (Klick oder Leertaste) den "
+                "Grund oder „ohne Grund“. Das Programm leert und sperrt dann die Punkte; stehen schon welche darin, "
+                "fragt es vorher nach."
                 + ("" if self._mit_stechen else
-                   f" Ab {po_stichtag_text()} gilt die Disqualifikation für alle Starts des Hundes.")
+                   f" Ab {po_stichtag_text()} gilt die Disqualifikation für alle Starts des Hundes, bei "
+                   "unsportlichem Verhalten für alle Starts des Hundeführers.")
                 + f" In der Demo wird {self._frieda_satz()}.\n\n"
-                "Bricht ein Team ab, wählt man in der Spalte „Abbruch“ den Grund "
-                f"({', '.join(text for text, _ in abbruch_gruende(self.neue_po).values())})"
-                ". Die bis dahin "
-                "erreichten Punkte bleiben eintragbar und zählen als Teilbewertung.\n\n"
-                "In beiden Fällen gibt es keine Wertnote und keinen Platz, das Team zählt "
-                "aber bei der Zahl der Starter mit."
+                "Bricht ein Team ab, wählt man den Grund in der Spalte „Abbruch“. Die bis dahin erreichten Punkte "
+                "bleiben eintragbar und zählen als Teilbewertung.\n\n"
+                "In beiden Fällen gibt es keine Wertnote und keinen Platz, das Team zählt aber bei den Startern mit."
                 + ("" if not self.neue_po else
-                   "\n\nIn der Demo wird Ida im Trümmerfeld wegen mangelhafter Sozialverträglichkeit "
-                   "disqualifiziert – beim Speichern gilt das auch für ihre Flächensuche. Lena Lorenz "
-                   "bricht im Dreikampf wegen Fehlverhaltens ab; ihre Punkte bis dahin bleiben stehen."),
+                   "\n\nIda wird im Trümmerfeld disqualifiziert, das gilt auch für ihre Flächensuche. Lena Lorenz "
+                   "bricht im Dreikampf ab.\n\n"
+                   "Felix Fischer startet auch mit Fiete. Deshalb fragt das Programm: „Alle disqualifizieren“ (so in "
+                   "der Demo) oder „Nur Starts von Frieda“. Beim nächsten Schritt schließt sich das Fenster von selbst."),
                 self._aktionen_disqualifikation,
             ),
             DemoSchritt(
                 "10. Speichern",
-                "Erst „Alle Ergebnisse speichern“ (oder Strg+S) schreibt die Eingaben in die "
+                "Erst der Knopf „… Änderungen speichern“ (oder Strg+S) schreibt die Eingaben in die "
                 "Termin-Datei – die gelbe Markierung verschwindet.\n\n"
-                "Vergisst man es doch einmal, fragt das Programm beim Reiterwechsel nach. "
+                "Vergisst man es doch einmal, fragt das Programm beim Wechsel der Ansicht nach. "
                 "Beim Schließen des Programms speichert es automatisch.\n\n"
                 "Notizen aus dem Online-Bewertungsbogen zeigt die Tabelle als kleines Symbol an der "
-                "Disziplin (bei Greta Gerdes im Trümmerfeld): Tooltip zum Lesen, Doppelklick auf das "
-                "Symbol oder Rechtsklick zum Bearbeiten.",
+                "Disziplin (bei Greta Gerdes im Trümmerfeld): Halte die Maus darauf, um sie zu lesen. Mit "
+                "Doppelklick auf das Symbol oder Rechtsklick änderst du sie.",
                 self._aktionen_speichern,
             ),
             DemoSchritt(
-                "11. Auswertung",
-                "Die Auswertung rechnet Wertnoten und Plätze je Leistungsklasse selbst aus. "
+                "11. Rangliste",
+                "Die Rangliste rechnet Wertnoten und Plätze je Leistungsklasse selbst aus. "
                 "ED (höchstens 100 Punkte): ab 96 Vorzüglich, ab 90 Sehr Gut, ab 80 Gut, ab "
                 "70 Befriedigend. Dreikampf (höchstens 300): ab 286, 270, 240 bzw. 210 – und "
                 "in jeder Disziplin mindestens 70 Punkte.\n\n"
@@ -235,52 +234,52 @@ class _DemoSchritteMixin:
                     f"Für Prüfungen ab dem {po_stichtag_text()} entfällt das Stechen. Bei gleicher "
                     "Endpunktzahl entscheidet die bessere Suchleistung (im Dreikampf die Summe "
                     "der drei Suchleistungen), auf jedem Platz. Erst wenn auch sie gleich ist, "
-                    "teilen sich die Teams den Platz. Die Auswertung nennt das unter der Tabelle."
+                    "teilen sich die Teams den Platz. Die Rangliste nennt das unter der Tabelle."
                 ),
                 self._aktionen_stechen,
             ),
             DemoSchritt(
                 "13. Ergebnisliste als PDF",
-                "Im Reiter „Ausdrucke/Export“ liegen alle Ausdrucke: Ergebnisliste, Etiketten "
+                "Unter „Ausdrucke“ liegen alle PDFs und Listen: Ergebnisliste, Etiketten "
                 "(auch für die Behältnisse, mit einstellbarer Größe), Statistik, Bewertungsbögen "
-                "(beim Dreikampf wahlweise ein Blatt je Disziplin), Zeitplan und mehr. Neben jedem Knopf steht "
-                "kurz, was er erzeugt; bleibt die Maus darauf, zeigt ein Tooltip "
+                "(beim Dreikampf wahlweise ein Blatt je Disziplin), Zeitplan und mehr. Neben jedem „Erstellen“ "
+                "steht kurz, wozu; bleibt die Maus auf der Zeile, erscheinen "
                 "Einzelheiten.\n\n"
                 # B1 (UX-Test 12/2026): Ab Werk wird ohne Nachfrage gespeichert (Marco 12.11.2026).
-                # Knapp halten: Ein höheres Erklärfenster verdeckte am echten Bildschirm den markierten
-                # Knopf und musste zusätzlich ausweichen (test_demo_erklaerfenster_bleibt_im_bildschirm…).
+                # Knapp halten: Der längste Schritt bestimmt die Breite des Erklärfensters (breite_festlegen).
                 "Ab Werk speichert das Programm jede Datei ohne Nachfrage im Ablageort, dem Ordner "
                 "„Ausdrucke“ neben dem Termin („Ablageort öffnen“); wer selbst wählen will, nimmt den "
-                "Haken „Dateien ohne Nachfrage …“ heraus (hier oder im Menü „Einstellungen“). Die Demo "
-                "zeigt kurz die „Übersicht“ und erzeugt die Ergebnisliste und den Bewertungsbogen von "
+                "Haken „Dateien ohne Nachfrage …“ heraus (hier oder in den „Einstellungen“). Die Demo "
+                "zeigt kurz „Richter & Behältnisse“ und erzeugt die Ergebnisliste und den Bewertungsbogen von "
                 f"{self._bogen_teilnehmer()[1]} – „PDFs öffnen“ zeigt beide. Auch sie werden am Ende "
                 "gelöscht (noch im PDF-Programm geöffnet: beim nächsten Programmstart)."
                 + ("" if not self.neue_po else
                    " Neue PO: Die Bewertungsbögen zeigen die neuen Verleitungen, bei Lena Lorenz die "
-                   "Teilpunkte; der Behältnis-Bedarf der LK 3 steht in der „Übersicht“."),
+                   "Teilpunkte; die Anzahl Behältnisse steht unter „Richter & Behältnisse“."),
                 self._aktionen_pdf,
+                hinweis_muster=self._pdf_hinweis(),
             ),
             DemoSchritt(
                 "14. Abrechnung der Leistungsrichter",
-                "Im Reiter „Abrechnung Leistungsrichter“ steht je Richter eine Zeile mit den "
+                "Unter „Richter abrechnen“ steht je Richter eine Zeile mit den "
                 "Namen aus den Veranstaltungsdaten. Du trägst die gefahrenen Kilometer (hin und "
                 "zurück) ein; Fahrtkosten und Summe rechnet das Programm aus den Sätzen des "
-                "Termins (Vergütung je km und Tagespauschale), die sich oben und je Richter "
-                "ändern lassen.\n\n"
-                "Darunter erzeugt „Übersicht als PDF…“ die Gesamtabrechnung, „Quittung…“ je "
-                "Richter eine Quittung, und „Export als CSV…“ liefert die Beträge für ein "
+                "Termins (Vergütung je km und Tagespauschale), die sich über „Sätze ändern…“ "
+                "und in der Tabelle je Richter ändern lassen.\n\n"
+                "„Übersicht als PDF…“ erzeugt die Gesamtabrechnung, „Quittung…“ je "
+                "Richter eine Quittung, und „Als CSV speichern…“ liefert die Beträge für ein "
                 "Vereinstool mit Ein- und Ausgaben.",
                 self._aktionen_abrechnung,
             ),
             DemoSchritt(
                 "15. Checkliste zum Prüfungstermin",
-                "Damit am Prüfungstag nichts vergessen wird, gibt es im Reiter „Verwaltung“ eine "
+                "Damit am Prüfungstag nichts vergessen wird, gibt es eine "
                 "Checkliste, gegliedert in Kategorien (zum Beispiel vor, während und nach der "
                 "Prüfung). Erledigtes hakst du ab; oben steht, wie viele Punkte schon erledigt "
                 "sind.\n\n"
                 "Eigene Kategorien und Punkte lassen sich hinzufügen, nicht benötigte "
-                "Schritte ausblenden. Der Knopf „Checkliste“ oben im Fenster springt von jedem "
-                "Reiter aus direkt dorthin.",
+                "Schritte ausblenden (über „Liste anpassen“). Der „Überblick“ zeigt den Stand und "
+                "die nächsten offenen Punkte.",
                 self._aktionen_checkliste,
             ),
             DemoSchritt(
@@ -290,13 +289,13 @@ class _DemoSchritteMixin:
                 "veröffentlichen, die Richter tragen ihre Punkte dann am Tablet oder Handy "
                 "im Browser ein, und die Ergebnisse werden anschließend in den Termin "
                 "übernommen.\n\n"
-                "Im Web gibt es dafür eine Ergebnistabelle wie hier im Reiter „Ergebniserfassung“, "
+                "Im Web gibt es dafür eine Ergebnistabelle wie hier unter „Ergebnisse eintragen“, "
                 "auch mit Disqualifikation und Abbruch; beides kommt beim Zurückholen mit.\n\n"
-                "Veröffentlichen und Zurückholen gehen direkt aus dem Programm: Im Reiter "
-                "„Datensicherung“ liegt die Gruppe „Web-Version“ mit „Ins Web "
-                "veröffentlichen…“, „Ergebnisse aus Web holen…“ und „Web-Verbindung…“ "
+                "Veröffentlichen und Zurückholen gehen direkt aus dem Programm: unter "
+                "„Richter am Handy“ mit „Für die Richter "
+                "veröffentlichen…“ und „Ergebnisse der Richter holen…“ "
                 "(verschlüsselt, mit dem Administrator-Konto der Web-Version). In der Demo "
-                "sind diese Knöpfe gesperrt.\n\n"
+                "ist diese Ansicht gesperrt.\n\n"
                 "Wie das geht, steht im Handbuch in den Kapiteln „Für Richter: Ergebnisse im "
                 "Browser eintragen“ und „Für die Prüfungsleitung: Termin im Web "
                 "veröffentlichen“.",
@@ -308,7 +307,7 @@ class _DemoSchritteMixin:
                 "Mit „Fertig“ wird der Demo-Termin samt Ergebnisliste und Bewertungsbogen gelöscht (eine "
                 "noch im PDF-Programm geöffnete Datei beim nächsten Programmstart). " + zurueck + "\n\n"
                 "Echte Termine löschst du im Startbildschirm über „Löschen…“ – vorher am "
-                "besten im Reiter „Datensicherung“ eine Sicherung erstellen.",
+                "besten unter „Datensicherung“ eine Sicherung erstellen.",
                 self._aktionen_nichts_markieren,
             ),
         ]
@@ -327,15 +326,16 @@ class _DemoSchritteMixin:
         läuft kein Countdown (DemoTour._countdown_starten)."""
         if self._neue_po_waehlbar:
             return ("Zuerst die Wahl der Prüfungsordnung: „Weiter“ spielt eine Prüfung heute nach der "
-                    "bisherigen Prüfungsordnung. „Neue PO vorführen“ spielt stattdessen eine Prüfung nach der "
+                    "bisherigen Prüfungsordnung (PO). „Neue PO vorführen“ spielt stattdessen eine Prüfung nach der "
                     f"neuen Prüfungsordnung (ab {po_stichtag_text()}) – mit einem Hund in zwei Einzeldisziplinen, einer "
-                    "Disqualifikation für beide Starts, einem Abbruch mit Teilpunkten, einem geteilten Platz und "
-                    "der Behältnisstrecke LK 3. Bis du gewählt hast, geht die Demo nicht von allein weiter.\n\n")
+                    "Disqualifikation für mehrere Starts, einem Abbruch mit Teilpunkten, einem geteilten Platz und "
+                    "der Behältnisstrecke in Leistungsklasse 3. Bis du gewählt hast, geht die Demo nicht von allein "
+                    "weiter.\n\n")
         if self.neue_po:
             return (f"Die Demo spielt eine Prüfung am {self._heute.strftime('%d.%m.%Y')} nach der neuen "
                     "Prüfungsordnung – mit einem Hund in zwei Einzeldisziplinen, einer Disqualifikation für "
-                    "beide Starts, einem Abbruch mit Teilpunkten, einem geteilten Platz und der "
-                    "Behältnisstrecke LK 3.\n\n")
+                    "mehrere Starts, einem Abbruch mit Teilpunkten, einem geteilten Platz und der "
+                    "Behältnisstrecke in Leistungsklasse 3.\n\n")
         return ""
 
     @staticmethod
@@ -412,26 +412,33 @@ class _DemoSchritteMixin:
             # Verifikation 04.10.2026, Befund 5: Wurden während Schritt 1 im eigenen Termin
             # noch Ergebnisse eingetippt, wie beim Terminwechsel nachfragen statt sie beim
             # Umschalten auf den Demo-Termin stillschweigend zu verwerfen.
-            if not self.eigenes_fenster and not self._fenster._ungespeicherte_ergebnisse_klaeren(
-                "Trotzdem mit der Demoprüfung weitermachen"
-            ):
+            frage = "Trotzdem mit der Demoprüfung weitermachen"
+            if not self.eigenes_fenster and not (
+                    self._fenster._ungespeicherte_ergebnisse_klaeren(frage) and self._fenster.abrechnung_klaeren(frage)):
                 raise DemoFehler(
                     "Die Demo hält hier an: In deinem Termin gibt es noch nicht gespeicherte "
-                    "Ergebnisse. Nach „Beenden“ bist du wieder in deinem Termin, die Eingaben "
-                    "sind noch da und lassen sich speichern oder korrigieren."
+                    "Ergebnisse oder eine nicht übernommene Eingabe. Nach „Beenden“ bist du wieder "
+                    "in deinem Termin und kannst sie speichern oder korrigieren."
+                )
+            if not self.eigenes_fenster and not self._fenster.loeschen_endgueltig(
+                    "Demoprüfung nach dem Löschen", "Bis zum Umschalten auf den Demo-Termin",
+                    f"{frage}?"):
+                raise DemoFehler(
+                    "Die Demo hält hier an: In deinem Termin lässt sich das Löschen noch zurücknehmen. Nach "
+                    "„Beenden“ bist du wieder dort und holst die Meldungen unter „Teilnehmer“ mit „Rückgängig“ zurück."
                 )
             set_veranstaltung(self.conn, **dialog.veranstaltung_werte())
             self._dialog_schliessen()
             self._fenster._termin_setzen(self.conn, self.pfad, demo=True)
-            self._fenster._tabs.setCurrentWidget(self._fenster.teilnehmer_tab)
-            self._markieren(self._fenster._tabs.tabBar())
+            self._fenster.rahmen.oeffnen("teilnehmer", rueckfrage=False)
+            self._markieren(self._fenster.rahmen.seitenleiste)
 
         return [speichern]
 
     def _aktionen_teilnehmer_dialog(self) -> list[Callable[[], None]]:
         fenster = self._fenster
         tab = fenster.teilnehmer_tab
-        self._reiter_zeigen(tab)
+        self._ansicht_zeigen("teilnehmer")
 
         def oeffnen() -> None:
             self._markieren(tab.hinzufuegen_btn)
@@ -478,7 +485,7 @@ class _DemoSchritteMixin:
 
     def _aktionen_weitere_teilnehmer(self) -> list[Callable[[], None]]:
         tab = self._fenster.teilnehmer_tab
-        self._reiter_zeigen(tab)
+        self._ansicht_zeigen("teilnehmer")
         demo = demo_daten.TEILNEHMER[0]["daten"]
 
         def ersten_speichern() -> None:
@@ -515,7 +522,7 @@ class _DemoSchritteMixin:
         return [ersten_speichern] + [anlegen(t) for t in self._demo_teilnehmer()[1:]]
 
     def _aktionen_startnummern(self) -> list[Callable[[], None]]:
-        self._reiter_zeigen(self._fenster.teilnehmer_tab)  # Teil 10 Nr. 4
+        self._ansicht_zeigen("teilnehmer")  # Teil 10 Nr. 4
         tab = self._fenster.teilnehmer_tab
 
         def vergeben() -> None:
@@ -528,7 +535,7 @@ class _DemoSchritteMixin:
         return [lambda: self._markieren(tab.vergeben_btn), vergeben]
 
     def _aktionen_bezahlt(self) -> list[Callable[[], None]]:
-        self._reiter_zeigen(self._fenster.teilnehmer_tab)  # Teil 10 Nr. 4
+        self._ansicht_zeigen("teilnehmer")  # Teil 10 Nr. 4
         tab = self._fenster.teilnehmer_tab
 
         def markieren_und_umschalten() -> None:
@@ -553,7 +560,7 @@ class _DemoSchritteMixin:
         tab = fenster.zeitplan_tab
 
         # Funktionstest 12/2026, N3: an einem Freitag nach der neuen PO erst um 12:00 beginnen (PO 8.2),
-        # sonst zeigte die Demo ihren eigenen Freitag-Hinweis. Gespeichert, bevor der Reiter erscheint,
+        # sonst zeigte die Demo ihren eigenen Freitag-Hinweis. Gespeichert, bevor die Ansicht erscheint,
         # damit der Hinweis nicht kurz aufblitzt; danach wird das Feld markiert.
         start = demo_daten.zeitplan_start(self._heute)
 
@@ -561,7 +568,7 @@ class _DemoSchritteMixin:
             if start is not None:
                 _aktualisiere_veranstaltung_feld(self.conn, zeitplan_start=start)
             zeitplan_richter_aus_veranstaltung_anlegen(self.conn)
-            self._reiter_zeigen(tab)
+            self._ansicht_zeigen("zeitplan")
             tab.aktualisieren()
             self._markieren(tab.verteilen_btn)
 
@@ -584,8 +591,7 @@ class _DemoSchritteMixin:
         return [zeigen, start_zeigen, lambda: self._markieren(tab.verteilen_btn), verteilen]
 
     def _aktionen_ergebnisse(self) -> list[Callable[[], None]]:
-        tab = self._fenster.ergebnis_tab
-        self._reiter_zeigen(tab)
+        self._ansicht_zeigen("ergebnisse")
         aktionen: list[Callable[[], None]] = []
         for eintrag in self._demo_teilnehmer():
             nachname = demo_daten.schluessel(eintrag)
@@ -596,7 +602,7 @@ class _DemoSchritteMixin:
 
     def _punkte_eintragen(self, nachname: str, disziplin: str, index: int, wert: int) -> list[Callable[[], None]]:
         """Tippt eine Punktzahl Ziffer für Ziffer. Das Feld wird jedes Mal frisch gesucht -
-        baut der Anwender die Tabelle zwischendurch neu auf („Liste aktualisieren“), sind
+        baut der Anwender die Tabelle zwischendurch neu auf („Liste neu laden“), sind
         die alten Felder weg."""
         tab = self._fenster.ergebnis_tab
         feldname = ("suche", "anzeige")[index]
@@ -604,7 +610,7 @@ class _DemoSchritteMixin:
         def zeile() -> int:
             row = tab.zeile_von(self._ids[nachname])
             if row is None or disziplin not in tab.erfassbare_disziplinen(row):
-                raise DemoFehler(f"Die Zeile von {nachname.split()[0]} ist in der Ergebniserfassung nicht zu finden.")
+                raise DemoFehler(f"Die Zeile von {nachname.split()[0]} ist unter „Ergebnisse eintragen“ nicht zu finden.")
             return row
 
         def eintragen(text: str) -> None:
@@ -626,34 +632,43 @@ class _DemoSchritteMixin:
         return aktionen
 
     def _aktionen_disqualifikation(self) -> list[Callable[[], None]]:
-        self._reiter_zeigen(self._fenster.ergebnis_tab)  # Teil 10 Nr. 4
+        self._ansicht_zeigen("ergebnisse")  # Teil 10 Nr. 4
         def setzen(eintrag: dict) -> Callable[[], None]:
             def aktion() -> None:
                 name = demo_daten.schluessel(eintrag)
                 tab = self._fenster.ergebnis_tab
                 row = tab.zeile_von(self._ids[name])
                 if row is None:
-                    raise DemoFehler(f"Die Zeile von {eintrag['daten']['nachname']} ist in der "
-                                     "Ergebniserfassung nicht zu finden.")
+                    raise DemoFehler(f"Die Zeile von {eintrag['daten']['nachname']} ist unter "
+                                     "„Ergebnisse eintragen“ nicht zu finden.")
                 tab.zeile_zeigen(row)
                 wert = eintrag.get("grund") or True
                 if eintrag["status"] == "dq":
+                    # Die Rückfrage nur zeigen (nicht modal): _schritt_zeigen, „Schritt zurück“ und beenden
+                    # schließen sie, der Ablauf wartet nie auf eine Antwort (Marco 23.12.2026).
+                    fenster = tab.dq_rueckfrage_zum_zeigen(row, wert) if zeigt_fenster(eintrag) else None
                     self._ergebniszelle_markieren(self._ids[name], _DQ_SPALTE)
                     tab.status_setzen(row, dq=wert)
+                    if fenster is not None:
+                        self._dialog_zeigen(fenster)
                 else:
                     self._ergebniszelle_markieren(self._ids[name], _ABBRUCH_SPALTE)
                     tab.status_setzen(row, abbruch=wert)
             return aktion
 
-        return [setzen(t) for t in self._demo_teilnehmer() if t.get("status") in ("dq", "abbruch")]
+        def zeigt_fenster(eintrag: dict) -> bool:
+            return self.neue_po and eintrag.get("grund") == DQ_GRUND_HUNDEFUEHRER
+
+        # Der Fall mit dem Fenster zuletzt: Es bleibt bis zum nächsten Schritt stehen.
+        faelle = [t for t in self._demo_teilnehmer() if t.get("status") in ("dq", "abbruch")]
+        return [setzen(t) for t in sorted(faelle, key=zeigt_fenster)]
 
     def _aktionen_speichern(self) -> list[Callable[[], None]]:
-        self._reiter_zeigen(self._fenster.ergebnis_tab)  # Teil 10 Nr. 4
+        self._ansicht_zeigen("ergebnisse")  # Teil 10 Nr. 4
         tab = self._fenster.ergebnis_tab
 
         def speichern() -> None:
-            # Ohne Meldungsfenster zum Übertrag der DQ: Schritt 9 erklärt ihn, und ein Fenster hielte die Demo an.
-            tab.alle_speichern(dq_meldung=False)
+            tab.alle_speichern()
             if tab.hat_ungespeicherte_aenderungen():
                 raise DemoFehler("Nicht alle Ergebnisse ließen sich speichern (siehe Meldung).")
             # Notiz und Skizze wie aus dem Online-Bewertungsbogen zurückgeholt (B20/B21): die Tabelle
@@ -670,13 +685,13 @@ class _DemoSchritteMixin:
         tab = self._fenster.auswertung_tab
 
         def zeigen() -> None:
-            self._reiter_zeigen(tab)
-            self._markieren(tab.tabelle)
+            self._ansicht_zeigen("rangliste")
+            self._markieren(tab.karten_bereich)
 
         return [zeigen]
 
     def _aktionen_stechen(self) -> list[Callable[[], None]]:
-        self._reiter_zeigen(self._fenster.auswertung_tab)  # Teil 10 Nr. 4
+        self._ansicht_zeigen("rangliste")  # Teil 10 Nr. 4
         tab = self._fenster.auswertung_tab
 
         def festlegen() -> None:
@@ -690,13 +705,13 @@ class _DemoSchritteMixin:
                 [],
             )
             if not gruppe:
-                raise DemoFehler("In der Auswertung ist kein offenes Stechen zu finden.")
+                raise DemoFehler("In der Rangliste ist kein offenes Stechen zu finden.")
             setze_stechen_sieger(self.conn, sieger, gruppe)
             tab.aktualisieren()
-            self._markieren(tab.tabelle)
+            self._markieren(tab.karten_bereich)
 
         if not self._mit_stechen:  # PO1: neue PO, nichts festzulegen
-            return [lambda: self._markieren(tab.tabelle)]
+            return [lambda: self._markieren(tab.karten_bereich)]
         return [lambda: self._markieren(tab.stechen_btn), festlegen]
 
     def _bogen_teilnehmer(self) -> tuple[str, str]:
@@ -706,20 +721,25 @@ class _DemoSchritteMixin:
         (eintrag,) = [t for t in self._demo_teilnehmer() if demo_daten.schluessel(t) == name]
         return name, f"{eintrag['daten']['vorname']} {eintrag['daten']['nachname']}"
 
+    def _pdf_hinweis(self) -> str:
+        """Eine Zeile mit dem Ordner statt zwei Pfaden: Das Erklärfenster bleibt so niedriger."""
+        return (f"Gespeichert unter: {_pfad_anzeige(_ausdrucke_ordner(self.pfad))} (Ergebnisliste, Bewertungsbogen "
+                f"{self._bogen_teilnehmer()[1]})")
+
     def _aktionen_pdf(self) -> list[Callable[[], None]]:
         tab = self._fenster.export_tab
 
         def uebersicht() -> None:
             # B8 (UX-Test 12/2026): Übersicht und ein Bewertungsbogen wurden nur erwähnt.
             uebersicht_tab = self._fenster.teilnehmer_uebersicht_tab
-            self._reiter_zeigen(uebersicht_tab)
+            self._ansicht_zeigen("bedarf")
             uebersicht_tab.aktualisieren()
-            self._markieren(uebersicht_tab.behaeltnis_tabelle if self.neue_po else uebersicht_tab.tabelle)
+            self._markieren(uebersicht_tab.behaeltnisse if self.neue_po else uebersicht_tab.tabelle)
 
         uebersicht.pause_ms = self.PAUSE_MS * 4  # kurz stehen lassen
 
         def zeigen() -> None:
-            self._reiter_zeigen(tab)
+            self._ansicht_zeigen("ausdrucke")
             self._markieren(tab.ergebnisliste_btn)
 
         def erzeugen() -> None:
@@ -730,13 +750,11 @@ class _DemoSchritteMixin:
             ziel = os.path.join(ordner, _export_dateiname(self.conn, "Ergebnisliste"))
             pdf_export.erstelle_ergebnisliste_pdf(self.conn, ziel)
             self.pdf_pfad = ziel
-            schluessel, name = self._bogen_teilnehmer()
+            schluessel = self._bogen_teilnehmer()[0]
             bogen = os.path.join(ordner, f"Bewertungsbogen_{schluessel}.pdf")
             pdf_export.erstelle_bewertungsbogen_pdf(self.conn, self._ids[schluessel], bogen)
             self.bogen_pfad = bogen
-            # Eine Zeile mit dem Ordner statt zwei Pfaden: Das höhere Fenster verdeckte sonst am echten
-            # Bildschirm den markierten Knopf und wich danach noch aus - dreimal Ortswechsel im Schritt.
-            self._panel.hinweis(f"Gespeichert unter: {_pfad_anzeige(ordner)} (Ergebnisliste, Bewertungsbogen {name})")
+            self._panel.hinweis(self._pdf_hinweis())
             self._panel.extra("PDFs öffnen", lambda: (self._pdf_oeffnen(ziel), self._pdf_oeffnen(bogen)))
 
         return [uebersicht, zeigen, erzeugen]
@@ -745,17 +763,17 @@ class _DemoSchritteMixin:
         tab = self._fenster.abrechnung_tab
 
         def zeigen() -> None:
-            self._reiter_zeigen(tab)
+            self._ansicht_zeigen("abrechnung")
             tab.aktualisieren()  # die Richternamen stehen erst seit dem Anlegen des Termins fest
             self._markieren(tab.tabelle)
 
         return [zeigen, lambda: self._markieren(tab.uebersicht_btn)]
 
     def _aktionen_checkliste(self) -> list[Callable[[], None]]:
-        tab = self._fenster.verwaltung_tab
+        tab = self._fenster.checkliste_ansicht
 
         def zeigen() -> None:
-            self._reiter_zeigen(tab)
+            self._ansicht_zeigen("checkliste")
             tab.zur_checkliste()
             self._markieren(tab._checkliste_bildlauf)
 

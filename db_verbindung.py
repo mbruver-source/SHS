@@ -62,7 +62,16 @@ CREATE TABLE IF NOT EXISTS veranstaltung (
     -- der erledigten Schritte.
     checkliste TEXT,
     -- Marco 09.11.2026: eigene Kategorien und Punkte der Checkliste (JSON, siehe checkliste.py).
-    checkliste_eigene TEXT
+    checkliste_eigene TEXT,
+    -- Marco 23.12.2026: wann welcher Ausdruck zuletzt erstellt wurde (JSON, siehe checkliste.py), für
+    -- den Hinweis „erstellt, bitte abhaken“. Geschrieben nur von db_stamm.speichere_ausdrucke.
+    ausdrucke TEXT,
+    -- Marco 24.12.2026: Standard-Prüfungsdauer des Zeitplans in Minuten, je Termin (leer = 10). Geschrieben nur
+    -- von db_stamm.speichere_standard_dauer und beim Zurücknehmen.
+    zeitplan_standard_dauer TEXT,
+    -- Marco 25.12.2026: „1“ = „Automatisch verteilen“ legt dieselbe Disziplin nie gleichzeitig zu zwei Richtern.
+    -- Geschrieben nur beim Verteilen und beim Zurücknehmen.
+    zeitplan_disziplin_einzeln TEXT
 );
 
 CREATE TABLE IF NOT EXISTS teilnehmer (
@@ -208,6 +217,9 @@ CREATE TABLE IF NOT EXISTS zeitplan_eintrag (
     -- R-B20 (Marco 05.11.2026): feste Uhrzeit einer Pause („HH:MM“) - ist der Richter vorher
     -- fertig, beginnt sie trotzdem erst dann (Lücke davor). NULL = direkt im Anschluss.
     fest_um TEXT,
+    -- Marco 25.12.2026: 1 = die feste Pause unterbricht den Prüfungsblock davor zwischen zwei Teams, wenn er um diese
+    -- Uhrzeit läuft. NULL = sie beginnt erst danach (Pausen aus der Zeit davor, siehe db_zeitplan._unterbrechungen).
+    teilt_block INTEGER,
     -- Prüfungsblöcke brauchen Art/Leistungsklasse/Disziplin, Pausen dürfen sie nicht
     -- haben (Pausen haben stattdessen optional eine freie Bezeichnung).
     CHECK (
@@ -261,7 +273,7 @@ def _uebersetze_platzhalter(sql: str) -> str:
 class _PostgresCursor:
     """Reicht fetchone()/fetchall() an den echten psycopg2-Cursor durch und stellt
     zusätzlich .lastrowid bereit, das psycopg2 (anders als sqlite3.Cursor) nicht kennt -
-    siehe _PostgresConnection.execute()."""
+    siehe _PostgresConnection.execute() -, dazu .rowcount. Nicht iterierbar: .fetchall() nutzen."""
 
     def __init__(self, roh_cursor, lastrowid: int | None) -> None:
         self._roh_cursor = roh_cursor
@@ -272,6 +284,12 @@ class _PostgresCursor:
 
     def fetchall(self):
         return self._roh_cursor.fetchall()
+
+    @property
+    def rowcount(self) -> int:
+        """Zahl der von UPDATE/DELETE/INSERT getroffenen Zeilen, wie bei sqlite3.Cursor. Nicht nach einem
+        SELECT nutzen: Dort liefert sqlite3 -1, psycopg2 die Zahl der Ergebniszeilen."""
+        return self._roh_cursor.rowcount
 
 class _PostgresConnection:
     """Dünner Kompatibilitäts-Wrapper um eine psycopg2-Verbindung, der die von diesem
@@ -445,6 +463,12 @@ _VERANSTALTUNG_NEUE_SPALTEN = [
     "lr_km_satz", "lr_tagespauschale", "lr_abrechnung",
     # Marco 09.11.2026: Checkliste, siehe Kommentar bei SCHEMA oben.
     "checkliste", "checkliste_eigene",
+    # Marco 23.12.2026: erstellte Ausdrucke, siehe Kommentar bei SCHEMA oben.
+    "ausdrucke",
+    # Marco 24.12.2026: Standard-Prüfungsdauer des Zeitplans, siehe Kommentar bei SCHEMA oben.
+    "zeitplan_standard_dauer",
+    # Marco 25.12.2026: dieselbe Disziplin nicht gleichzeitig, siehe Kommentar bei SCHEMA oben.
+    "zeitplan_disziplin_einzeln",
 ]
 
 @dataclass(frozen=True)
@@ -536,6 +560,8 @@ ANMELDEFORMULAR_VOLLJAEHRIG_JA = "volljaehrig_ja"   # Checkbox, wird nicht gespe
 ANMELDEFORMULAR_VOLLJAEHRIG_NEIN = "volljaehrig_nein"  # Checkbox, wird nicht gespeichert
 
 ANMELDEFORMULAR_UNTERSCHRIFT_DATUM = "unterschrift_datum"  # Textfeld, wird nicht gespeichert
+
+ANMELDEFORMULAR_UNTERSCHRIFT_NAME = "unterschrift_name"  # Textfeld (Name statt Unterschrift), wird nicht gespeichert
 
 def anmeldeformular_gegenstand_feld(stufe: int, nummer: int) -> str:
     """Feldname des n-ten Gegenstands für Leistungsklasse `stufe` (1..stufe; ab der neuen PO hat LK 1 zwei
@@ -681,6 +707,8 @@ _ZEITPLAN_EINTRAG_NEUE_SPALTEN = [
     ("startversatz", "INTEGER NOT NULL DEFAULT 0"),
     # R-B20 (05.11.2026): feste Uhrzeit einer Pause.
     "fest_um",
+    # Marco 25.12.2026: feste Pause unterbricht den laufenden Block.
+    ("teilt_block", "INTEGER"),
 ]
 
 def _migriere_zeitplan_spalten(conn) -> None:
@@ -895,6 +923,8 @@ def init_db(pfad: str) -> sqlite3.Connection:
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        # Sicherheitskorrektur (26.12.2026), Einzelheiten folgen.
+        conn.execute("PRAGMA secure_delete = ON")
         # Sicherheitsprüfung 03.10.2026, H-1: ZUERST fremde Trigger/Views entfernen, bevor
         # irgendetwas in die Datei geschrieben wird (auch nicht die Migrationen).
         _ENTFERNTE_FREMDOBJEKTE = _fremde_trigger_und_views_entfernen(conn)
@@ -965,6 +995,12 @@ def _mit_rollback(funktion):
                 conn.rollback()
             raise
     return mit_rollback
+
+def schreibsperre(conn) -> None:
+    """Beginnt eine Transaktion, in der ab jetzt nur noch diese Verbindung in die Termin-Datei schreiben kann: Was danach gelesen wird, gilt noch
+    beim Schreiben. In einer offenen Transaktion und bei PostgreSQL ändert es nichts."""
+    if isinstance(conn, sqlite3.Connection) and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
 
 def sortierschluessel_text(text) -> str:
     """Sortierschlüssel für Namen und Bezeichnungen nach deutscher Gewohnheit: Umlaute

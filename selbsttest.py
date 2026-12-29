@@ -231,24 +231,27 @@ def _schritte(schritt, ordner, pfad, conn, db, db_import, db_sicherung, pdf_expo
         from PySide6.QtWidgets import QApplication
 
         import app
+        import desktop_container
 
+        desktop_container.AUTOMATISCH = False  # der Selbsttest ruft kein Podman auf
         qapp = QApplication.instance() or QApplication(sys.argv[:1])
         app.deutsche_qt_texte_laden(qapp)
         app._darstellung_anwenden(qapp)
         fenster = app.HauptFenster(conn, str(pfad))
         try:
             fenster.show()
-            for index in range(fenster._tabs.count()):
-                fenster._tabs.setCurrentIndex(index)
+            schluessel_liste = fenster.rahmen.schluessel()
+            for schluessel in schluessel_liste:
+                if not fenster.rahmen.oeffnen(schluessel, rueckfrage=False):
+                    raise AssertionError(f"Ansicht „{schluessel}“ lässt sich nicht öffnen")
                 qapp.processEvents()
-            reiter = fenster._tabs.count()
         finally:
             fenster.hide()
             fenster.deleteLater()
             qapp.processEvents()
-        return f"{reiter} Reiter, Plattform {qapp.platformName()}"
+        return f"{len(schluessel_liste)} Ansichten, Plattform {qapp.platformName()}"
 
-    schritt("Oberfläche mit allen Reitern (PySide6)", oberflaeche)
+    schritt("Oberfläche mit allen Ansichten (PySide6)", oberflaeche)
 
     def symbol():
         # Fehlt symbol/programmsymbol.png im Bundle (build.spec, datas), zeigt das System nur
@@ -316,6 +319,17 @@ def _schritte(schritt, ordner, pfad, conn, db, db_import, db_sicherung, pdf_expo
         return "; ".join(hinweise) or "LICENSE, THIRD_PARTY_LICENSES.txt"
 
     schritt("Lizenztexte", lizenztexte)
+
+    def containerdatei():
+        # Ohne Caddyfile im Bundle (build.spec, datas) scheitert „Container auf diesem Rechner“ erst beim Nutzer.
+        import desktop_container
+
+        r = desktop_container.rahmen()
+        if "reverse_proxy" not in r.caddyfile:
+            raise AssertionError("Caddyfile fehlt oder ist unvollständig")
+        return r.web_image
+
+    schritt("Container-Verwaltung", containerdatei)
 
     def diagnose():
         # diagnose_text fängt fehlende Angaben selbst ab ("(unbekannt)") - im Bundle soll ein

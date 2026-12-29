@@ -7,9 +7,10 @@ Fassade. Bewusst KEIN `import app` (siehe desktop_programm.py).
 
 from __future__ import annotations
 import re
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QFont
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -20,19 +21,30 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
+import pdf_export
 from db import (
     ALLE_DISZIPLINEN,
     ALLE_PRUEFUNGEN,
+    angebotene_pruefungen,
+    chip_ziffern_falsch,
+    get_veranstaltung,
+    list_teilnehmer,
+    neue_po_gilt_fuer_veranstaltung,
+    startnummer_bereiche,
+    vergebene_startnummern,
     DISZIPLIN_SPALTEN,
     FELD_LAENGEN,
     NeuerTeilnehmer,
     SCHULTERHOEHE_MAX,
     abbruch_code,
+    anders_gefuehrt,
     datum_anzeige,
+    datum_oder_none,
     lies_pruefungsdatum,
     gleicher_hund,
     hund_alter_in_monaten,
@@ -42,14 +54,14 @@ from db import (
     pruefung_nach_kuerzel,
     pruefungs_kuerzel,
 )
+from desktop_bausteine import LaengenHinweis, UmbruchLabel, als_hauptknopf, enter_loest_knopf_aus, link_knopf
 from desktop_darstellung import _farbe
-from desktop_gemeinsam import zugaengliche_namen_setzen
+from desktop_gemeinsam import symbol_setzen, zugaengliche_namen_setzen
 from desktop_gemeinsam import (
     _ja_nein,
     _gegenstand_zeile,
     _GEGENSTAND_ZUORDNUNG_FREI,
     _GESCHLECHT_UNBEKANNT,
-    ResponsiveSchriftMixin,
     _startnummer_zeile,
     _zuordnung_oder_none,
 )
@@ -57,6 +69,8 @@ from desktop_dialoge_basis import (
     _groesse_auf_bildschirm_begrenzen,
     _scrollflaeche,
     _speichern_vor_dem_schliessen,
+    _wert,
+    VerwerfenRueckfrage,
 )
 # QS 16.12.2026: _heute für die Ummeldefrist (PO 6.1) kommt aus shs_core; Tests ersetzen es hier im Modul.
 from shs_core import UMMELDUNG_FRIST_TAGE, heute as _heute, ummeldung_zu_spaet
@@ -72,6 +86,8 @@ _MINDESTBREITE_TEXTFELD = 170
 
 #: UX-Test 2026-11, T5: letzter Eintrag der Auswahl „Prüfung“ - blendet Art/LK/Disziplin ein.
 _ANDERE_PRUEFUNG = "andere Prüfung …"
+#: Erster Eintrag, solange die Prüfung aus einem Anmeldeformular fehlt (Marco 24.12.2026, Frage 70)
+_PRUEFUNG_WAEHLEN = "Bitte wählen …"
 
 
 #: Sätze zu Web-Ergebnissen beim Prüfungswechsel (Wortlaut Marco 23.12.2026).
@@ -120,7 +136,23 @@ _MEHRERE_GEGENSTAENDE = re.compile(r"[,;/+&]|\s(und|oder|sowie|u\.)\s", re.IGNOR
 _KLAMMERZUSATZ = re.compile(r"\([^)]*\)")
 
 
-class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
+def erfassen_argumente(conn) -> dict:
+    """Was der TeilnehmerDialog für eine neue Meldung über den Termin wissen muss."""
+    veranstaltung, meldungen = get_veranstaltung(conn), list_teilnehmer(conn)
+    return dict(
+        vergebene_nummern=vergebene_startnummern(conn),
+        namen_je_startnummer={t["startnummer"]: f"{t['nachname']}, {t['vorname']}" for t in meldungen
+                              if t["startnummer"] is not None},
+        bereiche=startnummer_bereiche(veranstaltung),
+        angebotene={p.kuerzel for p in angebotene_pruefungen(veranstaltung)},
+        stichtag=(veranstaltung or {}).get("datum"),
+        # Funktionstest 16.12.2026 (F5): Rückfrage, wenn derselbe Hund in der Prüfung schon gemeldet ist.
+        andere_meldungen=meldungen,
+        neue_po=neue_po_gilt_fuer_veranstaltung(conn),
+    )
+
+
+class TeilnehmerDialog(VerwerfenRueckfrage, QDialog):
     """Formular zum Erfassen und Bearbeiten eines Teilnehmers."""
 
     def __init__(
@@ -136,14 +168,28 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         im_web: bool = False,
         neue_po: bool = False,
         vorlage: dict | None = None,
+        mit_naechstem: bool = False,
+        zuletzt: str = "",
+        anmeldung=None,
+        titel: str | None = None,
     ):
         super().__init__(parent)
+        # „Speichern und nächster“ (nur mit `mit_naechstem`): Der Aufrufer öffnet danach ein neues Fenster und
+        # reicht in `zuletzt` weiter, was gerade gespeichert wurde.
+        self.naechster = False
+        self._mit_naechstem = mit_naechstem
+        self._zuletzt = zuletzt
         # UX-Test 12/2026 (A4, Marco 16.12.2026): `vorlage` = vorhandene Meldung, aus der eine neue Meldung für
         # denselben Hund entsteht (Personen- und Hundedaten vorbelegt, Prüfung und Gegenstand neu). Nur bei einer
         # Neuanlage; Startnummer, Bezahlt und Gegenstände übernimmt sie nicht.
         if vorhandener:
             vorlage = None
-        self.setWindowTitle("Teilnehmer bearbeiten" if vorhandener
+        # Marco 24.12.2026 (Frage 70): `anmeldung` = Formular ohne angekreuzte Prüfung (db_import.AnmeldungOhnePruefung).
+        # Alles Gelesene ist vorbelegt, die Prüfung steht auf „Bitte wählen“, bis der Nutzer sie wählt.
+        self._pruefung_offen = anmeldung is not None
+        self._formular_gegenstaende: dict[int, list[str]] = anmeldung.gegenstaende if anmeldung else {}
+        self._vorgeschlagene_gegenstaende = ["", "", ""]
+        self.setWindowTitle(titel or "Teilnehmer bearbeiten" if titel or vorhandener
                             else "Weitere Disziplin für diesen Hund" if vorlage else "Teilnehmer erfassen")
         # A5: Prüfungsordnung ab 01.01.2027 (Dreikampf und Einzeldisziplin für denselben Hund nur nach Rückfrage).
         self._neue_po = neue_po
@@ -156,6 +202,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # Funktionstest 16.12.2026 (F5): die übrigen Meldungen des Termins (ohne diese), damit
         # dieselbe Meldung eines Hundes nicht ohne Rückfrage ein zweites Mal entsteht.
         self._andere_meldungen = andere_meldungen or []
+        self._keine_teilnahme = bool((vorhandener or {}).get("keine_teilnahme"))
         # Funktionstest 16.12.2026 (V3): bei einem Wechsel der Prüfung automatisch gesetzte Nummer.
         self._umgemeldete_nummer: int | None = None
         # Kürzel der im Termin angebotenen Prüfungen (leer/None: keine Rückfrage), Teil 2 Nr. 13.
@@ -185,6 +232,9 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # Zeilen „Gegenstand 2/3“ (R5) - vor dem Layout-Aufbau noch leer; die Auswahllisten
         # rufen _gegenstand_felder_aktualisieren schon in _felder_erstellen auf.
         self._gegenstand_zeilen: list[QWidget] = []
+        self.klapp: dict[str, QPushButton] = {}  # Titel → Umschalter, siehe _klappbereich
+        self._klapp_felder: dict[str, list[QWidget]] = {}
+        self._klapp_formular: dict[str, QFormLayout] = {}
         self._felder_erstellen()
         self._layout_aufbauen()
 
@@ -202,6 +252,12 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             # UX-Test 03.11.2026, X12 (Marco: vorbelegen + markieren): mit der ersten im
             # Termin angebotenen Prüfung beginnen statt immer mit ED/1/Trümmerfeld.
             erste = next((p for p in ALLE_PRUEFUNGEN if p.kuerzel in self._angebotene), None)
+            if anmeldung:
+                self._person_und_hund_uebernehmen(vars(anmeldung.teilnehmer))
+                self._wurftag_gespeichert = None  # anders als bei einer vorhandenen Meldung noch nie geprüft
+                self._formular_gegenstaende_eintragen()
+                self.art.setCurrentText("DK")  # zeigt alle gelesenen Gegenstände, solange die Prüfung offen ist
+                erste = None
             if vorlage:
                 self._person_und_hund_uebernehmen(vorlage)
                 erste = self._weitere_disziplin_vorschlag(vorlage) or erste
@@ -234,8 +290,10 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             auswahl.currentTextChanged.connect(self._vorschlag_nachfuehren)
             auswahl.currentTextChanged.connect(self._nummer_fuer_neue_pruefung)
             auswahl.currentTextChanged.connect(self._web_hinweis_nachfuehren)
-        self._schriftgroesse_anwenden()
-        self.nachname.setFocus()  # Teil 2 Nr. 6
+        for knopf in self.klapp.values():  # nichts Ausgefülltes verstecken
+            knopf.setChecked(self._ausgefuellt(knopf) > 0)
+        self._beim_oeffnen = self._eingaben()
+        (self.pruefung_auswahl if self._pruefung_offen else self.nachname).setFocus()  # Teil 2 Nr. 6
 
     def _felder_erstellen(self) -> None:
         """Legt alle Eingabe-Widgets als Attribute an (noch ohne Layout/Vorbelegung -
@@ -268,11 +326,18 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         self.schulterhoehe = QSpinBox()
         self.schulterhoehe.setRange(0, SCHULTERHOEHE_MAX)
         self.chip_nr = QLineEdit()
+        self.chip_nr.setPlaceholderText("15 Ziffern")
+        self.chip_hinweis = QLabel("")
+        self.chip_hinweis.setTextFormat(Qt.PlainText)
+        self.chip_hinweis.setWordWrap(True)
         self.rasse = QLineEdit()
         self.wurftag = QLineEdit()
         self.wurftag.setPlaceholderText("TT.MM.JJJJ")
         self.tollwutimpfung_bis = QLineEdit()
         self.tollwutimpfung_bis.setPlaceholderText("TT.MM.JJJJ")
+        self.impf_hinweis = QLabel("")
+        self.impf_hinweis.setTextFormat(Qt.PlainText)
+        self.impf_hinweis.setWordWrap(True)
         self.strasse = QLineEdit()
         self.hausnummer = QLineEdit()
         self.plz = QLineEdit()
@@ -370,6 +435,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             eingabe = getattr(self, feld, None)
             if isinstance(eingabe, QLineEdit) and len(eingabe.text()) <= hoechstens:
                 eingabe.setMaxLength(hoechstens)
+                LaengenHinweis(eingabe)
 
     def _layout_aufbauen(self) -> None:
         """Ordnet die in _felder_erstellen angelegten Widgets in Formularen/Gruppen an und
@@ -405,15 +471,31 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # notfalls scrollt der Dialog waagerecht, statt Eingaben abzuschneiden.
         for feld in gruppe_links.findChildren(QLineEdit):
             feld.setMinimumWidth(_MINDESTBREITE_TEXTFELD)
-        spalten_zeile = QHBoxLayout()
-        spalten_zeile.addWidget(gruppe_links, 1)
-        spalten_zeile.addWidget(gruppe_rechts, 1)
+        self._spalten = QBoxLayout(QBoxLayout.LeftToRight)
+        self._spalten.addWidget(gruppe_links, 1)
+        self._spalten.addWidget(gruppe_rechts, 1)
+        self._gruppen = (gruppe_links, gruppe_rechts)
 
         self._gruppe_halter_aufbauen()
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons = buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        speichern_btn = buttons.button(QDialogButtonBox.Ok)
+        speichern_btn.setText("Speichern")
+        als_hauptknopf(speichern_btn)
+        speichern_btn.setDefault(True)
         buttons.accepted.connect(self._pruefen_und_akzeptieren)
-        buttons.rejected.connect(self.reject)
+        buttons.rejected.connect(self._abbrechen)
+        # Marco 24.12.2026 (Frage 21): Strg+S wirkt wie ein Klick auf „Speichern“, auch aus einem Feld heraus.
+        speichern_btn.setToolTip("Tastenkürzel: Strg+S")
+        self._speichern_kuerzel = QShortcut(QKeySequence.Save, self)
+        self._speichern_kuerzel.setAutoRepeat(False)
+        self._speichern_kuerzel.activated.connect(self._speichern_klicken)
+        if self._mit_naechstem:
+            self.naechster_btn = buttons.addButton("Speichern und nächster", QDialogButtonBox.ActionRole)
+            self.naechster_btn.setToolTip("Speichert und öffnet gleich ein leeres Fenster für den nächsten Teilnehmer")
+            self.naechster_btn.clicked.connect(self._speichern_und_naechster)
+        # Bei Schrift „Sehr groß“ passen Text und Knöpfe nicht nebeneinander, deshalb eine eigene Zeile.
+        self.fuss_label = UmbruchLabel(" · ".join(filter(None, (self._zuletzt, "* Pflichtangabe"))), name="leise")
 
         # CI-Fund (21.09., echter Nutzertest): mit aufgeklapptem Halter-Block (siehe
         # gruppe_halter oben) reichte die feste Startgröße nicht mehr aus - der Block war
@@ -423,9 +505,10 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # verwendet) - nur OK/Abbrechen bleiben fest am unteren Rand, immer erreichbar,
         # unabhängig von Fenstergröße oder aufgeklapptem Halter-Block.
         inhalt_layout = QVBoxLayout()
-        inhalt_layout.addLayout(spalten_zeile)
+        inhalt_layout.addLayout(self._spalten)
         inhalt_layout.addWidget(self.halter_weicht_ab)
         inhalt_layout.addWidget(self.gruppe_halter)
+        inhalt_layout.addStretch()
         inhalt_container = QWidget()
         inhalt_container.setLayout(inhalt_layout)
 
@@ -433,7 +516,10 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(inhalt_scroll, 1)
+        layout.addWidget(self.fuss_label)
         layout.addWidget(buttons)
+        self._inhalt_scroll = inhalt_scroll
+        enter_loest_knopf_aus(self)  # „Speichern“ bleibt der einzige dunkle Knopf, Enter auf einem Umschalter klappt um
 
         # Bewusst gewählte Startgröße statt automatischer (zu hoher) Größe durch die vielen
         # Felder, bei großer Schrift mindestens so breit wie das Formular (Nachtest 2, N2) -
@@ -447,22 +533,72 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         # verfügbaren Bildschirm, damit OK/Abbrechen auch auf kleinen Laptops sichtbar bleiben.
         _groesse_auf_bildschirm_begrenzen(self, *_TEILNEHMER_DIALOG_GROESSE, inhalt=inhalt_container)
 
+    def _klappbereich(self, formular: QFormLayout, titel: str, zeilen) -> None:
+        """Seltener gebrauchte Zeilen hinter einem Umschalter im selben Formular (Entwurf 12/2026). Zugeklappt nennt
+        er, wie viele davon ausgefüllt sind."""
+        knopf = link_knopf(titel)
+        knopf.setCheckable(True)
+        links = QHBoxLayout()
+        links.addWidget(knopf)
+        links.addStretch()
+        formular.addRow(links)
+        for beschriftung, feld in zeilen:
+            formular.addRow(beschriftung, feld)
+        self.klapp[titel] = knopf
+        self._klapp_felder[titel] = [feld for _beschriftung, feld in zeilen]
+        self._klapp_formular[titel] = formular
+        self._klappbereiche_zeigen()
+        # Methoden statt Lambdas: Ein Lambda mit `self` hielte das geschlossene Fenster im Speicher.
+        knopf.toggled.connect(self._umgeklappt)
+
+    def _klappbereiche_zeigen(self) -> None:
+        """Zeilen, Pfeil und Beschriftung jedes Klappbereichs passend zu seinem Umschalter."""
+        for titel, knopf in self.klapp.items():
+            offen = knopf.isChecked()
+            for feld in self._klapp_felder[titel]:
+                self._klapp_formular[titel].setRowVisible(feld, offen)
+            symbol_setzen(knopf, "chevron-down" if offen else "chevron-right")
+            anzahl = self._ausgefuellt(knopf)
+            knopf.setText(titel if offen or not anzahl else f"{titel} ({anzahl} ausgefüllt)")
+
+    def _umgeklappt(self) -> None:
+        self._klappbereiche_zeigen()
+        # Erst nach dem Neuberechnen: Ein neuer senkrechter Rollbalken nimmt den Spalten Breite.
+        QTimer.singleShot(0, self, self._spalten_anordnen)
+
+    def _ausgefuellt(self, knopf: QPushButton) -> int:
+        """Anzahl der ausgefüllten Felder im Klappbereich dieses Umschalters."""
+        titel = next(t for t, k in self.klapp.items() if k is knopf)
+        leer = ("", 0, _GESCHLECHT_UNBEKANNT)
+        return sum(_wert(feld) not in leer for feld in self._klapp_felder[titel])
+
+    def _zum_feld(self, feld: QWidget) -> None:
+        """Bringt ein beanstandetes Feld in den Blick: Klappbereich auf, hinrollen, Fokus."""
+        for titel, felder in self._klapp_felder.items():
+            if feld in felder:
+                self.klapp[titel].setChecked(True)
+        feld.setFocus()
+        # Ein gerade aufgeklapptes Feld hat seinen Platz erst, wenn das Layout neu berechnet ist.
+        QTimer.singleShot(0, self, lambda: self._inhalt_scroll.ensureWidgetVisible(feld))
+
+    def _zur_pruefung(self, feld: QWidget) -> None:
+        """Wie _zum_feld für Art oder LK. Mit angebotenen Prüfungen sind sie meist ausgeblendet, dann zur Auswahl
+        „Prüfung“ - auf einem unsichtbaren Feld käme Getipptes nirgends an (UX-Test 25.12.2026)."""
+        self._zum_feld(feld if feld.isVisible() else self.pruefung_auswahl)
+
     def _gruppe_hundefuehrer(self) -> QGroupBox:
         """Linke Spalte: Hundeführer und Kontakt."""
         form_links = QFormLayout()
         form_links.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form_links.addRow("Nachname*", self.nachname)
         form_links.addRow("Vorname*", self.vorname)
-        form_links.addRow("Geburtsdatum (TT.MM.JJJJ)", self.geburtsdatum)
         form_links.addRow("Verein", self.verein)
-        form_links.addRow("Verband", self.verband)
-        form_links.addRow("Mitgliedsnummer", self.mitgliedsnummer)
-        form_links.addRow("Straße", self.strasse)
-        form_links.addRow("Hausnummer", self.hausnummer)
-        form_links.addRow("PLZ", self.plz)
-        form_links.addRow("Ort", self.ort)
-        form_links.addRow("E-Mail", self.email)
         form_links.addRow("Telefonnummer", self.telefon)
+        form_links.addRow("E-Mail", self.email)
+        self._klappbereich(form_links, "Anschrift, Geburtsdatum, Mitgliedsnummer", (
+            ("Straße", self.strasse), ("Hausnummer", self.hausnummer), ("PLZ", self.plz), ("Ort", self.ort),
+            ("Geburtsdatum (TT.MM.JJJJ)", self.geburtsdatum), ("Mitgliedsnummer", self.mitgliedsnummer),
+            ("Verband", self.verband)))
 
         gruppe_links = QGroupBox("Hundeführer && Kontakt")
         gruppe_links.setLayout(form_links)
@@ -472,22 +608,27 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         """Rechte Spalte: Hund und Prüfungsmeldung (setzt _gegenstand_zeilen und _form_rechts)."""
         form_rechts = QFormLayout()
         form_rechts.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        form_rechts.addRow("Zwingername", self.zwingername)
         form_rechts.addRow("Rufname Hund*", self.rufname_hund)
-        form_rechts.addRow("Rasse", self.rasse)
-        form_rechts.addRow("Geschlecht", self.geschlecht)
-        form_rechts.addRow("Widerristhöhe (cm)", self.schulterhoehe)
         form_rechts.addRow("Chip-Nr.", self.chip_nr)
-        form_rechts.addRow("Wurftag (TT.MM.JJJJ)", self.wurftag)
-        form_rechts.addRow("Tollwutimpfung gültig bis (TT.MM.JJJJ)", self.tollwutimpfung_bis)
-        form_rechts.addRow("Startnummer", _startnummer_zeile(self.startnummer, self.startnummer_unbekannt))
-        form_rechts.addRow("", self.startnummer_hinweis)
-        form_rechts.setRowVisible(self.startnummer_hinweis, False)
+        form_rechts.addRow("", self.chip_hinweis)
+        self._form_rechts = form_rechts
+        self.chip_nr.textChanged.connect(self._chip_hinweis_nachfuehren)
+        self._chip_hinweis_nachfuehren("")
         form_rechts.addRow("Prüfung*", self.pruefung_auswahl)
         form_rechts.addRow("Art*", self.art)
         form_rechts.addRow("Leistungsklasse*", self.stufe)
         form_rechts.addRow("Disziplin (nur bei ED)", self.disziplin)
         form_rechts.addRow("", self.pruefung_hinweis)
+        # Hinweise stehen unter den Prüfungsfeldern, sonst rückt das gerade bediente Feld weg (Verifikation 23.12.2026).
+        form_rechts.addRow("", self.web_hinweis)
+        form_rechts.setRowVisible(self.web_hinweis, False)
+        form_rechts.addRow("Startnummer", _startnummer_zeile(self.startnummer, self.startnummer_unbekannt))
+        form_rechts.addRow("", self.startnummer_hinweis)
+        form_rechts.setRowVisible(self.startnummer_hinweis, False)
+        form_rechts.addRow("Tollwutimpfung gültig bis (TT.MM.JJJJ)", self.tollwutimpfung_bis)
+        form_rechts.addRow("", self.impf_hinweis)
+        self.tollwutimpfung_bis.textChanged.connect(self._impf_hinweis_nachfuehren)
+        self._impf_hinweis_nachfuehren("")
         form_rechts.addRow("Gegenstand 1", _gegenstand_zeile(self.gegenstand_1, self.gegenstand_1_disziplin))
         form_rechts.addRow("", self.gegenstand_hinweis)
         # Marcos Entscheidung R5 (UX-Test 03.11.2026, X4): bei ED ausgeblendet statt nur gesperrt.
@@ -497,15 +638,31 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         ]
         form_rechts.addRow("Gegenstand 2", self._gegenstand_zeilen[0])
         form_rechts.addRow("Gegenstand 3", self._gegenstand_zeilen[1])
-        self._form_rechts = form_rechts
-        # Unter den Prüfungsfeldern, sonst rückt das gerade bediente Feld weg (Verifikation 23.12.2026).
-        form_rechts.insertRow(form_rechts.getWidgetPosition(self.disziplin)[0] + 1, "", self.web_hinweis)
-        form_rechts.setRowVisible(self.web_hinweis, False)
+        self._klappbereich(form_rechts, "Rasse, Zwingername, Geschlecht, Wurftag, Größe", (
+            ("Rasse", self.rasse), ("Zwingername", self.zwingername), ("Geschlecht", self.geschlecht),
+            ("Wurftag (TT.MM.JJJJ)", self.wurftag), ("Widerristhöhe (cm)", self.schulterhoehe)))
         form_rechts.addRow("", self.bezahlt)
 
         gruppe_rechts = QGroupBox("Hund && Prüfung")
         gruppe_rechts.setLayout(form_rechts)
         return gruppe_rechts
+
+    def _chip_hinweis_nachfuehren(self, text: str) -> None:
+        """Marco 24.12.2026 (Frage 71): nur ein Hinweis, keine Sperre. Schon beim Tippen, damit beim Verlassen des Felds
+        nichts verrutscht, was gerade angeklickt wird."""
+        ziffern = chip_ziffern_falsch(text)
+        self.chip_hinweis.setText(f"{ziffern} statt 15 Ziffern, bitte prüfen" if ziffern else "")
+        self.chip_hinweis.setStyleSheet(f"color: {_farbe('warnung').name()};")
+        self._form_rechts.setRowVisible(self.chip_hinweis, bool(ziffern))
+
+    def _impf_hinweis_nachfuehren(self, text: str) -> None:
+        """UX-Test 24.12.2026: Eine am Prüfungstag abgelaufene Tollwutimpfung wurde erst in der Übersicht für die
+        Prüfungsleitung rot. Dieselbe Prüfung wie dort; ein fehlendes oder halb getipptes Datum meldet das Feld nicht."""
+        abgelaufen = datum_oder_none(text) is not None and pdf_export.impfung_hervorheben(text, self._stichtag)
+        tag = lies_pruefungsdatum(self._stichtag)
+        self.impf_hinweis.setText(f"Am Prüfungstag ({tag:%d.%m.%Y}) abgelaufen, bitte prüfen" if abgelaufen else "")
+        self.impf_hinweis.setStyleSheet(f"color: {_farbe('warnung').name()};")
+        self._form_rechts.setRowVisible(self.impf_hinweis, abgelaufen)
 
     def _gruppe_halter_aufbauen(self) -> None:
         """Dritter Block: abweichender Halter (setzt gruppe_halter, anfangs ausgeblendet)."""
@@ -788,6 +945,9 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             if p.kuerzel in self._angebotene:
                 self.pruefung_auswahl.addItem(p.bezeichnung, p.kuerzel)
         self.pruefung_auswahl.addItem(_ANDERE_PRUEFUNG, None)
+        if self._pruefung_offen:
+            self.pruefung_auswahl.insertItem(0, _PRUEFUNG_WAEHLEN, _PRUEFUNG_WAEHLEN)
+            self.pruefung_auswahl.setCurrentIndex(0)
         self._form_rechts.setRowVisible(self.pruefung_auswahl, bool(self._angebotene))
         self._pruefung_auswahl_nachfuehren()
         # Beim Bearbeiten einer nicht angebotenen Prüfung steht gleich „andere Prüfung …“ da.
@@ -802,6 +962,10 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
 
     def _pruefung_auswahl_geaendert(self, _index: int) -> None:
         kuerzel = self.pruefung_auswahl.currentData()
+        self._pruefung_offen = kuerzel == _PRUEFUNG_WAEHLEN
+        if self._pruefung_offen:
+            self._pruefung_details_zeigen(False)
+            return
         pruefung = pruefung_nach_kuerzel(kuerzel) if kuerzel else None
         if pruefung is None:  # „andere Prüfung …“
             self._pruefung_details_zeigen(True)
@@ -810,11 +974,26 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         self.stufe.setCurrentText(str(pruefung.stufe))
         if pruefung.disziplin:
             self.disziplin.setCurrentText(pruefung.disziplin)
+        self._formular_gegenstaende_eintragen(pruefung.stufe)
         self._pruefung_details_zeigen(False)
+
+    def _formular_gegenstaende_eintragen(self, stufe: int | None = None) -> None:
+        """Die Gegenstände aus dem Block der LK `stufe` im Formular; ist der leer oder die Prüfung noch offen, aus dem
+        ersten ausgefüllten Block. Von Hand Geändertes bleibt stehen."""
+        block = self._formular_gegenstaende.get(stufe) or next(iter(self._formular_gegenstaende.values()), None)
+        if block is None:
+            return
+        neu = [*block, "", "", ""][:3]
+        for i, feld in enumerate((self.gegenstand_1, self.gegenstand_2, self.gegenstand_3)):
+            if feld.text() == self._vorgeschlagene_gegenstaende[i]:
+                feld.setText(neu[i])
+        self._vorgeschlagene_gegenstaende = neu
 
     def _pruefung_auswahl_nachfuehren(self, *_args) -> None:
         """Art/LK/Disziplin geändert (auch von außen, z. B. Vorbelegung): die passende
         angebotene Prüfung bzw. „andere Prüfung …“ zeigen, ohne die Felder umzuschalten."""
+        if self._pruefung_offen:
+            return
         index = self.pruefung_auswahl.findData(self._gewaehlte_pruefung())
         if index < 0:
             index = self.pruefung_auswahl.count() - 1
@@ -856,7 +1035,14 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         text = (f"Bitte noch „{namen[0]}“ ausfüllen." if len(namen) == 1
                 else "Bitte noch ausfüllen: " + ", ".join(f"„{n}“" for n in namen) + ".")
         QMessageBox.warning(self, "Fehlende Angaben", text)
-        leer[0][0].setFocus()
+        self._zum_feld(leer[0][0])
+        return False
+
+    def _pruefung_gewaehlt_pruefen(self) -> bool:
+        if not self._pruefung_offen:
+            return True
+        QMessageBox.warning(self, "Fehlende Angaben", "Bitte noch die Prüfung wählen.")
+        self._zum_feld(self.pruefung_auswahl)
         return False
 
     def _datumsfelder_pruefen(self) -> bool:
@@ -870,7 +1056,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
                 normalisiere_datum(feld.text())
             except ValueError as fehler:
                 QMessageBox.warning(self, "Ungültiges Datum", f"{bezeichnung}: {fehler}")
-                feld.setFocus()
+                self._zum_feld(feld)
                 return False
         return True
 
@@ -887,7 +1073,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
                     self, "Datum in der Zukunft",
                     f"{bezeichnung} {datum_anzeige(wert)} liegt {bezug}. Trotzdem speichern?",
                 ):
-                    feld.setFocus()
+                    self._zum_feld(feld)
                     return False
         return True
 
@@ -907,7 +1093,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             f"Prüfungsordnung müssen Hunde mindestens {MINDESTALTER_HUND_MONATE} Monate alt sein. Trotzdem speichern?",
         ):
             return True
-        self.wurftag.setFocus()
+        self._zum_feld(self.wurftag)
         return False
 
     def _ummeldung_pruefen(self) -> bool:
@@ -926,7 +1112,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             "angenommen wird, entscheidet die Prüfungsleitung. Trotzdem ändern?",
         ):
             return True
-        self.stufe.setFocus()
+        self._zur_pruefung(self.stufe)
         return False
 
     def _wechsel_mit_ergebnissen_pruefen(self, kuerzel: str, name: str) -> bool:
@@ -949,8 +1135,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             f"{folge}\n\n{web}Prüfung trotzdem ändern?",
         ):
             return True
-        # Mit angebotenen Prüfungen ist „Art“ meist ausgeblendet, dann zurück zur Auswahl „Prüfung“.
-        (self.art if self.art.isVisible() else self.pruefung_auswahl).setFocus()
+        self._zur_pruefung(self.art)
         return False
 
     def _startnummer_frei_pruefen(self) -> bool:
@@ -966,6 +1151,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             "fest“ setzen, oder die beiden Startnummern anschließend über „Startnummer "
             "tauschen…“ in der Teilnehmerliste direkt miteinander tauschen.",
         )
+        self._zum_feld(self.startnummer)
         return False
 
     def _pruefung_angeboten_pruefen(self, kuerzel: str, name: str) -> bool:
@@ -977,7 +1163,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             f"„{name}“ wird in diesem Termin nicht angeboten (Veranstaltungsdaten). Trotzdem speichern?",
         ):
             return True
-        self.stufe.setFocus()
+        self._zur_pruefung(self.stufe)
         return False
 
     def _startnummernbereich_pruefen(self, kuerzel: str, name: str) -> bool:
@@ -996,7 +1182,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             f"für „{name}“. Trotzdem speichern?",
         ):
             return True
-        self.startnummer.setFocus()
+        self._zum_feld(self.startnummer)
         return False
 
     def _ed_gegenstaende_pruefen(self, kuerzel: str) -> bool:
@@ -1016,6 +1202,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
                 "Bei einer Einzeldisziplin (ED) gibt es nur einen Gegenstand. Diese Einträge "
                 f"werden nicht gespeichert:\n\n{verworfen}\n\nTrotzdem speichern?",
             ):
+                self._zum_feld(self.gegenstand_1)
                 return False
         # UX-Test 2026-11, T6: „Schlüsselbund, Socke“ in Gegenstand 1 wurde bei ED ohne Nachfrage
         # angenommen. Rückfrage nur nach einer Änderung (wie X11), Vorgabe Nein.
@@ -1032,7 +1219,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
                 "(ED) gibt es nur einen Gegenstand – einen weiteren bitte mit dem Teilnehmer "
                 "klären.\n\nTrotzdem so speichern?",
             ):
-                self.gegenstand_1.setFocus()
+                self._zum_feld(self.gegenstand_1)
                 return False
         return True
 
@@ -1072,6 +1259,11 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             "gleichen Text in mehrere Gegenstand-Felder eintragen und dort jeweils eine "
             "andere Disziplin zuordnen.",
         )
+        # Zum zweiten Feld mit derselben Disziplin, dort lässt sie sich ändern.
+        self._zum_feld([zuordnung for text_feld, zuordnung in (
+            (self.gegenstand_1, self.gegenstand_1_disziplin), (self.gegenstand_2, self.gegenstand_2_disziplin),
+            (self.gegenstand_3, self.gegenstand_3_disziplin),
+        ) if text_feld.text().strip() and zuordnung.currentText() == doppelt_vergeben[0]][1])
         return False
 
     def _doppelte_meldung_pruefen(self, kuerzel: str, name: str) -> bool:
@@ -1083,8 +1275,16 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         eingabe = self._hund_eingabe_merkmale()
         if not self._andere_meldungen or (kuerzel, eingabe) == self._gespeicherte_meldung:
             return True
+        fremde = anders_gefuehrt(eingabe, self._andere_meldungen) if self._neue_po else []
+        if fremde and not self._anderer_hundefuehrer_bestaetigt(eingabe, fremde, name):
+            return False
         gleiche = [t for t in self._andere_meldungen if gleicher_hund(eingabe, t)]
-        hund = f"{eingabe['rufname_hund']} ({eingabe['vorname']} {eingabe['nachname']})"
+
+        def gemeldet(t: dict) -> str:
+            # Aus der bestehenden Meldung: Bei gleicher Kennzeichnung kann der Hundeführer ein anderer sein.
+            person = " ".join(teil for teil in (t.get("vorname"), t.get("nachname")) if teil)
+            return (t.get("rufname_hund") or "Der Hund") + (f" ({person})" if person else "")
+
         doppelt = [t for t in gleiche if pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"]) == kuerzel]
         art = self.art.currentText()
         disziplin = self.disziplin.currentText() if art == "ED" else None
@@ -1094,15 +1294,15 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             nummer = doppelt[0].get("startnummer")
             mit_nummer = f" (Start-Nr. {nummer})" if nummer is not None else ""
             titel = "Schon gemeldet"
-            frage = (f"{hund} ist in „{name}“ schon gemeldet{mit_nummer}. Eine zweite Meldung in derselben "
-                     "Prüfung bekäme eine eigene Startnummer.\n\nTrotzdem noch einmal speichern?")
+            frage = (f"{gemeldet(doppelt[0])} ist in „{name}“ schon gemeldet{mit_nummer}. Eine zweite Meldung in "
+                     "derselben Prüfung bekäme eine eigene Startnummer.\n\nTrotzdem noch einmal speichern?")
         elif andere_lk and self._gespeicherte_meldung is None:
             bisher = pruefung_nach_kuerzel(pruefungs_kuerzel(andere_lk[0]["art"], andere_lk[0]["stufe"],
                                                               andere_lk[0]["disziplin"]))
             bisher_name = bisher.bezeichnung if bisher else f"LK {andere_lk[0]['stufe']}"
             titel = "Ummeldung?"
-            frage = (f"{hund} ist schon in „{bisher_name}“ gemeldet. Für eine Ummeldung nach „{name}“ bitte "
-                     "die bestehende Meldung ändern („Bearbeiten…“), statt eine zweite anzulegen.\n\n"
+            frage = (f"{gemeldet(andere_lk[0])} ist schon in „{bisher_name}“ gemeldet. Für eine Ummeldung nach "
+                     f"„{name}“ bitte die bestehende Meldung ändern („Bearbeiten…“), statt eine zweite anzulegen.\n\n"
                      "Trotzdem zusätzlich anlegen?")
         elif mischung := self._dreikampf_und_einzeldisziplin(gleiche, art):
             # UX-Test 12/2026 (A5, Marco 16.12.2026): von Hand eine Rückfrage wie die Hinweise beim Import - vorher
@@ -1110,14 +1310,38 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             andere = pruefung_nach_kuerzel(pruefungs_kuerzel(mischung["art"], mischung["stufe"], mischung["disziplin"]))
             andere_name = andere.bezeichnung if andere else leistungsklasse_label(mischung)
             titel = "Laut PO nicht zulässig"
-            frage = (f"{hund} ist schon in „{andere_name}“ gemeldet. Dreikampf und Einzeldisziplin für denselben "
-                     "Hund sind laut Prüfungsordnung nicht zulässig (je Hund ein Dreikampf oder bis zu zwei "
+            frage = (f"{gemeldet(mischung)} ist schon in „{andere_name}“ gemeldet. Dreikampf und Einzeldisziplin für "
+                     "denselben Hund sind laut Prüfungsordnung nicht zulässig (je Hund ein Dreikampf oder bis zu zwei "
                      "verschiedene Einzeldisziplinen).\n\nTrotzdem speichern?")
         else:
             return True
         if _ja_nein(self, titel, frage):
             return True
-        self.rufname_hund.setFocus()
+        self._zum_feld(self.rufname_hund)
+        return False
+
+    def _anderer_hundefuehrer_bestaetigt(self, eingabe: dict, fremde: list[dict], name: str) -> bool:
+        """Neue PO 6.1 (Marco 23.12.2026): Derselbe Hund (Chip- oder Tätowiernummer) ist schon bei einem anderen
+        Hundeführer gemeldet - Rückfrage mit beiden Meldungen, Vorgabe „Nein“, keine Sperre. Beim Bearbeiten nur, wenn
+        das erst durch die Änderung entsteht; nicht für eine Meldung mit „keine Teilnahme“."""
+        bisher = [] if self._gespeicherte_meldung is None else anders_gefuehrt(self._gespeicherte_meldung[1], fremde)
+        if self._keine_teilnahme or len(bisher) == len(fremde):
+            return True
+
+        def zeile(t: dict, pruefung: str) -> str:
+            nummer = f", Start-Nr. {t['startnummer']}" if t.get("startnummer") is not None else ""
+            return f"{t.get('rufname_hund') or 'Hund'} mit {t.get('vorname')} {t.get('nachname')} ({pruefung}{nummer})"
+
+        if _ja_nein(
+            self, "Hund mit anderem Hundeführer gemeldet",
+            "Laut Prüfungsordnung (6.1) darf ein Hund an einem Prüfungstag nur von einem Hundeführer vorgeführt "
+            "werden. Diese Chip- oder Tätowiernummer ist bei mehreren Hundeführern eingetragen:\n\n"
+            f"• Diese Meldung: {zeile(eingabe, name)}\n"
+            + "\n".join(f"• Schon gemeldet: {zeile(t, leistungsklasse_label(t))}" for t in fremde)
+            + "\n\nTrotzdem speichern?",
+        ):
+            return True
+        self._zum_feld(self.chip_nr)
         return False
 
     def _dreikampf_und_einzeldisziplin(self, gleiche: list[dict], art: str) -> dict | None:
@@ -1128,8 +1352,40 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
         return next((t for t in gleiche if not t.get("keine_teilnahme") and t.get("art") in ("DK", "ED")
                      and t["art"] != art), None)
 
-    def _pruefen_und_akzeptieren(self) -> None:
-        if not (self._pflichtfelder_pruefen() and self._datumsfelder_pruefen()
+    def _eingaben(self, ohne: tuple = ()) -> list:
+        """„pruefung_auswahl“ zählt nicht: Sie zeigt nur Art/LK/Disziplin an."""
+        return super()._eingaben((self.pruefung_auswahl, *ohne))
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if self.isVisible():  # vor dem Anzeigen hat der Rollbereich noch nicht seine Breite
+            self._spalten_anordnen()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._spalten_anordnen()
+
+    def _spalten_anordnen(self) -> None:
+        """Zwei Spalten, solange die Breite reicht, sonst untereinander statt waagerechtem Rollen."""
+        noetig = sum(g.minimumSizeHint().width() for g in self._gruppen) + self._spalten.spacing() + 24
+        richtung = (QBoxLayout.LeftToRight if noetig <= self._inhalt_scroll.viewport().width()
+                    else QBoxLayout.TopToBottom)
+        if self._spalten.direction() != richtung:
+            self._spalten.setDirection(richtung)
+
+    def _speichern_klicken(self) -> None:
+        """Wie der Mausklick: Erst nimmt der Knopf dem Feld den Fokus (ein Zahlenfeld übernimmt dabei, was gerade
+        getippt ist), dann löst er aus; gesperrt (Demoprüfung) passiert nichts."""
+        knopf = self.buttons.button(QDialogButtonBox.Ok)
+        if knopf.isEnabled():
+            knopf.setFocus()
+            knopf.click()
+
+    def _speichern_und_naechster(self) -> None:
+        self._pruefen_und_akzeptieren(naechster=True)
+
+    def _pruefen_und_akzeptieren(self, naechster: bool = False) -> None:
+        if not (self._pflichtfelder_pruefen() and self._pruefung_gewaehlt_pruefen() and self._datumsfelder_pruefen()
                 and self._zukunftsdaten_pruefen() and self._hundealter_pruefen()
                 and self._startnummer_frei_pruefen()):
             return
@@ -1149,6 +1405,7 @@ class TeilnehmerDialog(ResponsiveSchriftMixin, QDialog):
             return
         if not _speichern_vor_dem_schliessen(self, self._speichern):
             return
+        self.naechster = naechster
         self.accept()
 
     def _gegenstaende_ergebnis(self) -> dict:
@@ -1261,6 +1518,7 @@ class StartnummerTauschenDialog(QDialog):
         layout.addWidget(hinweis)
         layout.addWidget(self.partner_combo)
         layout.addWidget(buttons)
+        enter_loest_knopf_aus(self)
 
     def ausgewaehlte_partner_id(self) -> int | None:
         return self.partner_combo.currentData()

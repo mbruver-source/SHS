@@ -9,7 +9,8 @@ import unittest
 import db
 
 # Von unten nach oben: ein Modul darf nur Module weiter links importieren.
-SCHICHTEN = ["db_verbindung", "db_stamm", "db_ergebnisse", "db_zeitplan", "db_termine", "db_web", "db_sync"]
+SCHICHTEN = ["db_verbindung", "db_stamm", "db_ergebnisse", "db_zeitplan", "db_disqualifikation",
+             "db_termine", "db_web", "db_web_basis", "db_sync"]
 ORDNER = pathlib.Path(__file__).resolve().parent
 
 

@@ -226,12 +226,14 @@ def hole_fingerabdruck(adresse: str, zeitgrenze: float | None = None) -> str:
 # --- Multipart -----------------------------------------------------------------------------------
 
 def baue_multipart(feldname: str, dateiname: str, inhalt: bytes,
-                   inhaltstyp: str = "application/octet-stream") -> tuple[bytes, str]:
-    """Baut einen multipart/form-data-Body mit einem Dateifeld. Liefert (Body, Content-Type-Header).
+                   inhaltstyp: str = "application/octet-stream", felder: dict[str, str] | None = None) -> tuple[bytes, str]:
+    """Baut einen multipart/form-data-Body mit einem Dateifeld, davor die Textfelder `felder`. Liefert (Body, Content-Type-Header).
     Anführungszeichen, Backslashes und Zeilenumbrüche im Namen werden entfernt (kein Header-Einschleusen)."""
     sauber = re.sub(r'["\\\r\n]', "_", dateiname) or "datei"
     grenze = "----shs" + secrets.token_hex(16)
-    kopf = (
+    kopf = "".join(f'--{grenze}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{wert}\r\n'
+                   for name, wert in (felder or {}).items()).encode("utf-8")
+    kopf += (
         f"--{grenze}\r\n"
         f'Content-Disposition: form-data; name="{feldname}"; filename="{sauber}"\r\n'
         f"Content-Type: {inhaltstyp}\r\n\r\n"
@@ -257,9 +259,40 @@ def teilnehmer_aus_antwort(eintrag):
 
 # --- Client --------------------------------------------------------------------------------------
 
-def _fehlertext_aus(daten) -> str | None:
-    if isinstance(daten, dict) and isinstance(daten.get("fehler"), str):
-        text = "".join(c if c.isprintable() else " " for c in daten["fehler"]).strip()
+_HEX_64 = re.compile("[0-9a-f]{64}")
+
+
+def _hexwert(daten: dict, schluessel: str) -> str | None:
+    """Prüfwert oder Kennung aus einer Antwort; None, wenn sie fehlt (älterer Server) oder nicht so aussieht."""
+    wert = daten.get(schluessel)
+    return wert if isinstance(wert, str) and _HEX_64.fullmatch(wert) else None
+
+
+_SCHEMA_NAME = re.compile("[A-Za-z0-9_]{1,80}")
+
+
+def _termin_aus_antwort(termin) -> dict | None:
+    """Ein Termin aus einer Antwort: schema_name, verein, ort, datum, veroeffentlicht (Text oder None), anzahl_teilnehmer (Zahl
+    oder None), lesbar, kennung und upload_kennung (None bei einem älteren Server). Verein, Ort und Datum fehlen, wenn der Server
+    sie nicht nennt. Texte bleiben, wie sie sind, sie werden mit der Datei verglichen; gekürzt wird bei der Anzeige. None: unbrauchbar."""
+    if not isinstance(termin, dict) or not isinstance(termin.get("schema_name"), str) or not _SCHEMA_NAME.fullmatch(
+            termin["schema_name"]):
+        return None
+    anzahl = termin.get("anzahl_teilnehmer")
+    return {
+        "schema_name": termin["schema_name"],
+        **{f: termin[f] if isinstance(termin[f], str) else None for f in ("verein", "ort", "datum", "veroeffentlicht") if f in termin},
+        "anzahl_teilnehmer": anzahl if type(anzahl) is int and 0 <= anzahl < 1_000_000 else None,
+        "lesbar": termin.get("lesbar", True) is not False,
+        "kennung": _hexwert(termin, "kennung"),
+        "upload_kennung": _hexwert(termin, "upload_kennung"),
+    }
+
+
+def _servertext(daten, schluessel: str) -> str | None:
+    """Meldung des Servers für die Anzeige: nur sichtbare Zeichen, höchstens _MAX_FEHLERTEXT lang; None, wenn sie fehlt."""
+    if isinstance(daten, dict) and isinstance(daten.get(schluessel), str):
+        text = "".join(c if c.isprintable() else " " for c in daten[schluessel]).strip()
         return text[:_MAX_FEHLERTEXT] or None
     return None
 
@@ -323,7 +356,7 @@ class WebClient:
 
     @staticmethod
     def _status_melden(status: int, header: dict, daten) -> None:
-        text = _fehlertext_aus(daten)
+        text = _servertext(daten, "fehler")
         if status == 429:
             warte = header.get("retry-after", "")
             if warte.isascii() and warte.isdigit() and len(warte) <= 7:
@@ -353,15 +386,16 @@ class WebClient:
         self.gueltig_sekunden = gueltig if isinstance(gueltig, int) and not isinstance(gueltig, bool) else None
 
     def termine(self) -> list[dict]:
-        """Die auf dem Server veröffentlichten Termine (schema_name, verein, ort, datum, anzahl_teilnehmer)."""
+        """Die auf dem Server veröffentlichten Termine, siehe _termin_aus_antwort."""
         daten = self._json("GET", "/api/termine", erwartet=(200,))
         liste = daten.get("termine")
         if not isinstance(liste, list):
             raise WebFehler("Die Terminliste des Servers hatte ein unerwartetes Format.")
-        return [t for t in liste if isinstance(t, dict) and isinstance(t.get("schema_name"), str)]
+        return [t for t in map(_termin_aus_antwort, liste) if t is not None]
 
-    def veroeffentlichen(self, sqlite_pfad: str) -> tuple[dict, str | None]:
-        """Lädt eine (Kopie der) Termin-Datei hoch. Liefert (Termin-Info, dublette_hinweis oder None)."""
+    def veroeffentlichen(self, sqlite_pfad: str, upload_kennung: str | None = None) -> tuple[dict, str | None]:
+        """Lädt eine (Kopie der) Termin-Datei hoch. Liefert (Termin-Info, dublette_hinweis oder None). `upload_kennung` legt der
+        Server zu dem neuen Termin ab und nennt sie in jeder Terminliste; ein älterer übergeht sie."""
         try:
             groesse = os.path.getsize(sqlite_pfad)
             if groesse > MAX_UPLOAD_BYTES:
@@ -370,21 +404,45 @@ class WebClient:
                 inhalt = datei.read()
         except OSError as exc:
             raise WebFehler(f"Die Termin-Datei ließ sich nicht lesen ({type(exc).__name__}).") from None
-        koerper, inhaltstyp = baue_multipart("sqlite_datei", "termin.sqlite", inhalt)
+        koerper, inhaltstyp = baue_multipart(
+            "sqlite_datei", "termin.sqlite", inhalt, felder={"upload_kennung": upload_kennung} if upload_kennung else None)
         daten = self._json("POST", "/api/termine", erwartet=(200, 201), koerper=koerper,
                            inhaltstyp=inhaltstyp, zeitgrenze=ZEITGRENZE_UPLOAD_SEKUNDEN)  # ggf. von Tests ersetzbar (Modulkonstante)
-        termin = daten.get("termin")
-        if not isinstance(termin, dict) or not isinstance(termin.get("schema_name"), str):
+        termin = _termin_aus_antwort(daten.get("termin"))
+        if termin is None:
             raise WebFehler("Der Server hat den Termin nicht bestätigt (unerwartete Antwort).")
-        hinweis = daten.get("dublette_hinweis")
-        return termin, (hinweis if isinstance(hinweis, str) and hinweis.strip() else None)
+        return termin, _servertext(daten, "dublette_hinweis")
+
+    @staticmethod
+    def _termin_pfad(schema_name: str) -> str:
+        if not _SCHEMA_NAME.fullmatch(schema_name or ""):
+            raise WebFehler("Die Termin-Kennung ist ungültig.")
+        return f"/api/termine/{schema_name}"
 
     def ergebnisse(self, schema_name: str) -> list[dict]:
         """Teilnehmer des Termins mit ihren Ergebnissen (siehe db_sync.importiere_ergebnisse_aus_liste)."""
-        if not re.fullmatch(r"[A-Za-z0-9_]{1,80}", schema_name or ""):
-            raise WebFehler("Die Termin-Kennung ist ungültig.")
-        daten = self._json("GET", f"/api/termine/{schema_name}/ergebnisse", erwartet=(200,))
+        return self.web_stand(schema_name)[0]
+
+    def web_stand(self, schema_name: str) -> tuple[list[dict], str | None, str | None]:
+        """Wie ergebnisse(), dazu der Prüfwert dieses Stands für loesche_wenn_unveraendert() und die Kennung des Termins für
+        die Vergleichsbasis (db_web_basis). Bei einem älteren Server None: Er kann nicht geprüft löschen, und es gibt keine
+        Basis."""
+        daten = self._json("GET", f"{self._termin_pfad(schema_name)}/ergebnisse", erwartet=(200,))
         liste = daten.get("teilnehmer")
         if not isinstance(liste, list):
             raise WebFehler("Die Ergebnisliste des Servers hatte ein unerwartetes Format.")
-        return [teilnehmer_aus_antwort(eintrag) for eintrag in liste]
+        return [teilnehmer_aus_antwort(eintrag) for eintrag in liste], _hexwert(daten, "pruefwert"), _hexwert(daten, "kennung")
+
+    def loesche_wenn_unveraendert(self, schema_name: str, pruefwert: str) -> bool:
+        """Löscht den Termin auf dem Server, wenn dort seit dem Holen (`pruefwert`) nichts geändert wurde. True: Es gibt ihn
+        nicht mehr. False: Er wurde geändert und steht noch da. Nach jedem anderen Fehler ist offen, ob er gelöscht ist."""
+        try:
+            daten = self._json("POST", f"{self._termin_pfad(schema_name)}/loeschen", erwartet=(200,),
+                               json_daten={"pruefwert": pruefwert})
+        except ServerFehler as fehler:
+            if fehler.status in (404, 409):
+                return fehler.status == 404
+            raise
+        if daten.get("geloescht") is not True:
+            raise WebFehler("Der Server hat das Löschen nicht bestätigt (unerwartete Antwort).")
+        return True

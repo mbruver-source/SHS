@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block titel %}Ersteinrichtung – SHS Prüfung{% endblock %}
+{% block main_attr %} class="schmal"{% endblock %}
 {% block inhalt %}
+{% if fehler and not code_nicht_konfiguriert %}<div class="fehler" role="alert">{{ fehler }}</div>{% endif %}
 <div class="karte">
   <h1>Ersteinrichtung</h1>
   {% if code_nicht_konfiguriert %}
   {# Codeprüfung 22.09., G1: ohne SHS_ADMIN_SETUP_CODE keine Ersteinrichtung - siehe app_web.py. #}
-  <div class="fehler">
+  <div class="fehler" role="alert">
     Die Ersteinrichtung ist gesperrt, weil kein Einrichtungs-Code konfiguriert ist.
     Bitte die Datei <code>secrets/admin_setup_code.txt</code> anlegen (bzw. ohne Container
     <code>SHS_ADMIN_SETUP_CODE</code> setzen, siehe README_CONTAINER.md, Abschnitt
@@ -22,7 +24,6 @@
     Zur Absicherung wird zusätzlich der Einrichtungs-Code aus der Server-Konfiguration
     (Datei <code>secrets/admin_setup_code.txt</code>) abgefragt.
   </p>
-  {% if fehler %}<div class="fehler">{{ fehler }}</div>{% endif %}
   <form method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label for="einrichtungs_code">Einrichtungs-Code</label>
@@ -33,7 +34,7 @@
            autocapitalize="none" autocorrect="off" spellcheck="false" autofocus
            style="font-family: ui-monospace, Consolas, monospace;">
     <label for="benutzername">Benutzername</label>
-    <input type="text" id="benutzername" name="benutzername" autocomplete="username" required
+    <input type="text" id="benutzername" name="benutzername" value="{{ benutzername }}" autocomplete="username" required
            autocapitalize="none" autocorrect="off" spellcheck="false">
     <label for="passwort">Passwort</label>
     <input type="password" id="passwort" name="passwort" autocomplete="new-password" minlength="8" required
@@ -42,7 +43,7 @@
     <label for="passwort_wiederholung">Passwort wiederholen</label>
     <input type="password" id="passwort_wiederholung" name="passwort_wiederholung"
            autocomplete="new-password" minlength="8" required>
-    <p><button type="submit">Administrator einrichten</button></p>
+    <p class="knopfreihe ganz"><button type="submit">Administrator einrichten</button></p>
   </form>
   {% endif %}
 </div>

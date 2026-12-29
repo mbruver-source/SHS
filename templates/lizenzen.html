@@ -1,15 +1,18 @@
 {% extends "base.html" %}
 {% block titel %}Lizenzen – SHS Prüfung{% endblock %}
 {% block inhalt %}
-<div class="karte">
+<div class="seitenkopf">
   <h1>Lizenzen</h1>
+  {% if not session.get('benutzername') %}<a class="knopf knopf-sekundaer" href="{{ url_for('login') }}">Zur Anmeldung</a>{% endif %}
+</div>
+<div class="karte">
   <p>Das SHS-Prüfungsprogramm steht unter der MIT-Lizenz (englisches Original):</p>
-  <pre class="lizenztext">{{ lizenz }}</pre>
+  {# tabindex: ein Rollbereich ohne Links ist sonst mit der Tastatur nicht erreichbar. #}
+  <pre class="lizenztext" tabindex="0">{{ lizenz }}</pre>
 </div>
 <div class="karte">
   <h2>Fremdkomponenten</h2>
   <p>Die Web-Version nutzt Komponenten anderer Projekte, jeweils unter deren eigener Lizenz:</p>
-  <pre class="lizenztext">{{ drittlizenzen }}</pre>
+  <pre class="lizenztext" tabindex="0">{{ drittlizenzen }}</pre>
 </div>
-{% if not session.get('benutzername') %}<p><a href="{{ url_for('login') }}">Zur Anmeldung</a></p>{% endif %}
 {% endblock %}

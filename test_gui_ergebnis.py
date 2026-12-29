@@ -4,11 +4,13 @@ Fixtures und Hilfen stehen in gui_hilfen.py (Aufteilung von test_app_gui.py, 11.
 
 from __future__ import annotations
 
+import gc
 import os
+import sqlite3
 import sys
 import pytest
 from contextlib import closing
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 from app import HauptFenster
@@ -19,6 +21,7 @@ from desktop_ergebnis import ErgebnisTab
 from desktop_gemeinsam import _ERGEBNIS_SPALTEN_JE_DISZIPLIN, _ergebnis_spaltenbreiten_verteilen
 from db import (
     NeuerTeilnehmer,
+    berechne_auswertung,
     eintragen_ergebnis,
     get_ergebnis,
     init_db,
@@ -26,9 +29,10 @@ from db import (
     set_veranstaltung,
     setze_ergebnis_status,
     setze_keine_teilnahme,
+    setze_status_mehrere,
     update_teilnehmer,
 )
-from db import ALLE_DISZIPLINEN
+from db import ALLE_DISZIPLINEN, DQ_GRUENDE
 from desktop_gemeinsam import _ABBRUCH_SPALTE, _DQ_SPALTE, _STATUS_SPALTE, symbol
 from desktop_darstellung import _farbe
 from gui_hilfen import *  # noqa: F401,F403
@@ -45,16 +49,16 @@ def test_ergebnis_tab_laedt_nach_abgelehntem_speichern_neu_und_behaelt_eingaben(
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     ergebnis_tab = fenster.ergebnis_tab
     zeile_da = _ergebnis_zeile(ergebnis_tab, "Da")
     ergebnis_tab.punkte_eintragen(zeile_da, "Flächensuche", "50", "30")
     assert ergebnis_tab.hat_ungespeicherte_aenderungen()
 
     rueckfragen_beantworten(monkeypatch, QMessageBox.No)
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
     setze_keine_teilnahme(conn, fehlt, True)
-    fenster._tabs.setCurrentWidget(ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
 
     assert _ergebnis_nachnamen(ergebnis_tab) == ["Da"]
     assert ergebnis_tab.punkte(0, "Flächensuche") == ("50", "30")
@@ -75,7 +79,7 @@ def test_ergebnis_tab_neuladen_ueberschreibt_zwischenzeitliche_ergebnisse_nicht(
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     ergebnis_tab = fenster.ergebnis_tab
 
     def zeile(nachname):
@@ -85,10 +89,10 @@ def test_ergebnis_tab_neuladen_ueberschreibt_zwischenzeitliche_ergebnisse_nicht(
     ergebnis_tab.status_setzen(zeile("Dq"), dq=True)
 
     rueckfragen_beantworten(monkeypatch, QMessageBox.No)
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
     # Inzwischen kommt für den unberührten Teilnehmer ein Ergebnis in die DB.
     eintragen_ergebnis(conn, unberuehrt, "Flächensuche", 55, 35)
-    fenster._tabs.setCurrentWidget(ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
 
     assert ergebnis_tab.punkte(zeile("Unberuehrt"), "Flächensuche") == ("55", "35")
     assert not ergebnis_tab.zeile_ungespeichert(zeile("Unberuehrt"))
@@ -152,14 +156,14 @@ def test_ergebnis_tab_kein_hinweis_bei_selbst_gesetztem_dq(qtbot, termin, monkey
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     ergebnis_tab = fenster.ergebnis_tab
     ergebnis_tab.status_setzen(0, dq=True)
 
     rueckfragen_beantworten(monkeypatch, QMessageBox.No)
     hinweise = meldungen_sammeln(monkeypatch, "information")
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
-    fenster._tabs.setCurrentWidget(ergebnis_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
+    fenster.rahmen.oeffnen("ergebnisse")
 
     assert hinweise == []
     assert ergebnis_tab.status(0)[0]
@@ -177,15 +181,15 @@ def test_ergebnis_tab_meldet_verworfene_eingabe_bei_zwischenzeitlichem_dq(qtbot,
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     ergebnis_tab = fenster.ergebnis_tab
     ergebnis_tab.punkte_eintragen(0, "Flächensuche", "50", "30")
 
     rueckfragen_beantworten(monkeypatch, QMessageBox.No)
     hinweise = meldungen_sammeln(monkeypatch, "information")
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
     setze_ergebnis_status(conn, tid, disqualifiziert=True, abbruch=False)
-    fenster._tabs.setCurrentWidget(ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
 
     assert len(hinweise) == 1
     assert "Getippt, Max" in hinweise[0]
@@ -212,9 +216,9 @@ def test_ergebnis_tab_tabwechsel_baut_nach_aenderung_neu(qtbot, termin):
     tid = _teilnehmer_anlegen(conn, nachname="Da", startnummer=1)
     fenster, ergebnis_tab = _fenster_auf_ergebnis_tab(qtbot, conn, pfad)
 
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
     eintragen_ergebnis(conn, tid, "Flächensuche", 55, 35)
-    fenster._tabs.setCurrentWidget(ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
 
     assert ergebnis_tab.punkte(0, "Flächensuche") == ("55", "35")
 
@@ -225,10 +229,10 @@ def test_ergebnis_tab_tabwechsel_erkennt_aenderung_ueber_andere_verbindung(qtbot
     tid = _teilnehmer_anlegen(conn, nachname="Da", startnummer=1)
     fenster, ergebnis_tab = _fenster_auf_ergebnis_tab(qtbot, conn, pfad)
 
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
     with closing(init_db(pfad)) as andere:
         eintragen_ergebnis(andere, tid, "Flächensuche", 44, 22)
-    fenster._tabs.setCurrentWidget(ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
 
     assert ergebnis_tab.punkte(0, "Flächensuche") == ("44", "22")
 
@@ -398,16 +402,17 @@ def test_alle_speichern_ueber_schwelle_speichert_alles_in_einer_transaktion(qtbo
         ergebnis_tab.punkte_eintragen(zeile, "Flächensuche", suche, anzeige)
     ergebnis_tab.status_setzen(1, abbruch=True)  # Abbruch beim Zweiten
     commits = []
-    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", _commit_zaehlen(commits, setze_ergebnis_status))
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_status_mehrere", _commit_zaehlen(commits, setze_status_mehrere))
     monkeypatch.setattr("desktop_ergebnis_speichern.eintragen_ergebnis", _commit_zaehlen(commits, eintragen_ergebnis))
 
     ergebnis_tab.alle_speichern()
 
-    assert commits == [False, False]
+    assert commits == [False] * 3  # Status, Punkte beider Starts (auch beim Abbruch ohne Grund, Marco 23.12.2026)
     assert not conn.in_transaction
     with closing(init_db(pfad)) as andere:
         assert get_ergebnis(andere, erster)["suche_flaechensuche"] == 50
-        assert get_ergebnis(andere, zweiter)["abbruch"] == 1
+        e = get_ergebnis(andere, zweiter)
+        assert (e["abbruch"], e["suche_flaechensuche"]) == (1, 44)
     assert not ergebnis_tab.hat_ungespeicherte_aenderungen()
 
 
@@ -517,10 +522,8 @@ def test_ergebnis_loeschen_durch_leeren_beider_felder_wird_gespeichert(qtbot, te
     ergebnis_tab.punkte_eintragen(0, "Flächensuche", "", "")
     assert ergebnis_tab.zeile_ungespeichert(0)
 
-    speichern_btn = next(
-        b for b in fenster.findChildren(QPushButton) if b.text() == "Alle Ergebnisse speichern"
-    )
-    qtbot.mouseClick(speichern_btn, Qt.MouseButton.LeftButton)
+    assert ergebnis_tab.speichern_btn.text() == "1 Änderung speichern"
+    qtbot.mouseClick(ergebnis_tab.speichern_btn, Qt.MouseButton.LeftButton)
 
     # In der DB wirklich gelöscht (NULL), nicht nur optisch leer in der Tabelle.
     zeile = conn.execute(
@@ -559,10 +562,8 @@ def test_ergebnis_nur_ein_feld_geleert_zeigt_fehlermeldung_statt_stillem_datenve
 
     monkeypatch.setattr("app.QMessageBox.warning", _warnung)
 
-    speichern_btn = next(
-        b for b in fenster.findChildren(QPushButton) if b.text() == "Alle Ergebnisse speichern"
-    )
-    qtbot.mouseClick(speichern_btn, Qt.MouseButton.LeftButton)
+    assert ergebnis_tab.speichern_btn.text() == "1 Änderung speichern"
+    qtbot.mouseClick(ergebnis_tab.speichern_btn, Qt.MouseButton.LeftButton)
 
     assert warnung_gezeigt.get("ja") is True
     # Codeprüfung 22.09., G6: Meldung kommt aus der gemeinsamen Regel db.pruefe_ergebnis_eingabe
@@ -721,8 +722,14 @@ def test_ergebnis_tabelle_schrumpft_punktespalten_nicht_unter_minimum_bei_schmal
 
     suche_spalte, _anzeige_spalte = _ERGEBNIS_SPALTEN_JE_DISZIPLIN["Flächensuche"]
     # Bei dieser Breite ist ein Scrollbalken erwartet/akzeptabel - hier wird nur geprüft,
-    # dass die Punkte-Eingabespalte dabei nicht unter ihr Minimum schrumpft.
-    assert tab.tabelle.columnWidth(suche_spalte) >= 56
+    # dass die Punkte-Eingabespalte dabei nicht unter ihr Minimum schrumpft: ein zweistelliger Wert mit
+    # Rahmen und die (seit 23.12.2026 bei Enge kurze) Überschrift „Suche“.
+    from PySide6.QtGui import QFontMetrics
+
+    schrift = tab.tabelle.font()
+    noetig = max(QFontMetrics(desktop_ergebnis_zellen.halbfett(schrift)).horizontalAdvance("88") + 24,
+                 QFontMetrics(desktop_ergebnis_zellen.kleine_schrift(schrift)).horizontalAdvance("Suche") + 7)
+    assert tab.tabelle.columnWidth(suche_spalte) >= noetig
 
 
 # Hinweis: dass Spalten bei genügend Platz NICHT über ihre natürliche Breite hinaus
@@ -1004,43 +1011,30 @@ def test_ergebnis_sortierung_bleibt_nach_aktualisieren_erhalten(qtbot, conn):
     assert namen() == ["Zorn, Max", "Meier, Max", "Adler, Max"]
 
 
-@pytest.mark.langsam
-def test_ergebnistabelle_sehr_gross_nur_maximiert_voll(qtbot, termin, darstellung_speicher):
-    """Marcos Entscheidung R6 (UX-Test 03.11.2026): bei „Sehr groß“ nutzt die Ergebnistabelle
-    nicht maximiert nur Faktor 1,15, maximiert den vollen Faktor 1,3."""
-    conn, pfad = termin
-    fenster = HauptFenster(conn, pfad)
-    qtbot.addWidget(fenster)
-    # Der Offscreen-Bildschirm ist kleiner als das Testfenster - das Einpassen nach dem
-    # Schriftwechsel (05.11.2026) würde es sonst verkleinern.
-    fenster._an_bildschirm_anpassen = lambda: None
-    fenster.resize(1400, 820)
-    fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
-    fenster._schrift_actions["normal"].trigger()
-    tab = fenster.ergebnis_tab
-    tab._spaltenbreiten_anpassen()
-    normal_pt = tab._tabelle_pt
+def test_ergebnistabelle_schrift_nie_unter_11_pt(qtbot, conn):
+    """Umbau 23.12.2026 (ersetzt R6 vom 03.11.2026, Faktor 1,15 bis zum Maximieren): Die Tabelle nimmt die
+    Schriftstufe, soweit der Platz reicht, und wird bei Enge kleiner, aber nie unter 11 pt - auch nicht, wenn
+    sie dann quer rollt."""
+    from PySide6.QtGui import QFont
 
-    fenster._schrift_actions["sehr_gross"].trigger()
-    tab._spaltenbreiten_anpassen()
-    assert tab._tabelle_pt == pytest.approx(normal_pt * 1.15, abs=0.15)
-
-    echtes_is_maximized = fenster.isMaximized
-    fenster.isMaximized = lambda: True  # offscreen-Maximieren ändert die Breite nicht verlässlich
-    try:
-        # Verifikation A3b/A5b, Befund 1: unter Windows kommt das resizeEvent vor dem
-        # Zustandswechsel - erst der WindowStateChange darf neu rechnen.
-        fenster.changeEvent(QEvent(QEvent.WindowStateChange))
-        qtbot.waitUntil(lambda: tab._tabelle_pt == pytest.approx(normal_pt * 1.3, abs=0.15), timeout=2000)
-    finally:
-        fenster.isMaximized = echtes_is_maximized
-        fenster._schrift_actions["normal"].trigger()
+    _teilnehmer_anlegen(conn, art="DK", disziplin=None)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    for faktor in (1.0, 1.15, 1.3):  # Normal, Groß, Sehr groß
+        schrift = QFont(tab.font())
+        schrift.setPointSizeF(11 * faktor)
+        tab.setFont(schrift)
+        for breite in (600, 1000, 1130, 1800):
+            tab.resize(breite, 600)
+            tab._spaltenbreiten_anpassen()
+            pt = tab.tabelle.font().pointSizeF()
+            assert 11 <= pt <= 11 * faktor + 0.06, (faktor, breite, pt)
+        assert pt == pytest.approx(11 * faktor, abs=0.06), faktor  # bei 1800 px volle Größe
+        assert tab.tabelle.rowHeight(0) == desktop_ergebnis_zellen.zeilenhoehe(tab.tabelle.font())
 
 
 def test_strg_s_speichert_in_der_ergebniserfassung(qtbot, termin, monkeypatch):
     """UX-Test 02.10.2026, K11: Strg+S löst in der Ergebniserfassung "Alle Ergebnisse
-    speichern" aus, solange der Fokus im Reiter liegt."""
+    speichern" aus. UX-Test 24.12.2026: in der ganzen Ansicht, auch mit dem Fokus in der Seitenleiste."""
     conn, pfad = termin
     set_veranstaltung(conn, verein="SGV Köppern e.V.", datum="2026-09-19")
     _teilnehmer_anlegen(conn)
@@ -1049,16 +1043,16 @@ def test_strg_s_speichert_in_der_ergebniserfassung(qtbot, termin, monkeypatch):
     qtbot.addWidget(fenster)
     fenster.show()
     tab = fenster.ergebnis_tab
-    fenster._tabs.setCurrentWidget(tab)
+    fenster.rahmen.oeffnen("ergebnisse")
 
     aufrufe = []
     monkeypatch.setattr(type(tab), "alle_speichern", lambda self: aufrufe.append(True))
 
     # Verdrahtung unabhängig vom Fensterfokus (Verbesserungen V1, 19.10.2026): genau ein
-    # Strg+S-Kürzel am Reiter, nur gültig, solange der Fokus in diesem Reiter liegt.
+    # Strg+S-Kürzel an der Ansicht; mit WindowShortcut gilt es, solange sie zu sehen ist.
     kuerzel = [k for k in tab.findChildren(QShortcut) if k.key() == QKeySequence(QKeySequence.Save)]
     assert len(kuerzel) == 1
-    assert kuerzel[0].context() == Qt.WidgetWithChildrenShortcut
+    assert kuerzel[0].context() == Qt.WindowShortcut
     kuerzel[0].activated.emit()
     assert aufrufe == [True]
     aufrufe.clear()
@@ -1086,7 +1080,7 @@ def test_strg_s_speichert_in_der_ergebniserfassung(qtbot, termin, monkeypatch):
     assert aufrufe == [True, True]
 
     # In einem anderen Reiter löst Strg+S nicht aus.
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    fenster.rahmen.oeffnen("teilnehmer")
     fenster.teilnehmer_tab.setFocus()
     qtbot.keyClick(fenster.teilnehmer_tab, Qt.Key_S, Qt.ControlModifier)
     assert aufrufe == [True, True]
@@ -1144,10 +1138,6 @@ def test_komma_in_punktefeld_gibt_hinweis(qtbot, termin):
     finally:
         QLocale.setDefault(vorher)
 
-    # Nachtest 2 (N8): eine Eingabe mit abgelehntem Zeichen wird nicht übernommen.
-    assert tab.punkte(0, "Flächensuche")[0] == ""
-    # N6 (UX-Nachtest): bleibt hervorgehoben stehen - seit X8 (03.11.2026), bis die nächste
-    # Zelle bearbeitet wird; eine Eingabe von außen (punkte_eintragen) nimmt ihn ebenfalls weg.
     # Desktop-Prüfung 14.10.2026, Teil 3 Nr. 2: als Klartext in einem eigenen Label, die
     # Hervorhebung kommt aus dessen Stylesheet (vorher stand rohes HTML in der Statuszeile).
     assert tab.hinweis_label.text().startswith("Nur ganze Punkte von 0 bis 60 eingeben (keine Kommazahlen)")
@@ -1155,9 +1145,14 @@ def test_komma_in_punktefeld_gibt_hinweis(qtbot, termin):
     assert "<" not in tab.hinweis_label.text()
     assert "font-weight: bold" in tab.hinweis_label.styleSheet()
     assert not tab.hinweis_label.isHidden()
+    # Nachtest 2 (N8): kein Wert der Zelle; seit 24.12.2026 bleibt die Eingabe darin rot stehen, der Grund darunter.
+    assert tab.punkte(0, "Flächensuche")[0] == ""
+    assert tab.zellzustand(0, "Flächensuche", "suche") == {
+        "zu_hoch": True, "tooltip": "„45,5“ ist keine ganze Zahl.",
+        "hintergrund": _farbe("ungespeichert_bg").name().lower()}
+    assert "„45,5“ ist keine ganze Zahl" in tab.zu_hoch_label.text()
     tab.punkte_eintragen(0, "Flächensuche", suche="4")
-    assert tab.hinweis_label.text() == ""
-    assert tab.hinweis_label.isHidden()
+    assert tab.hinweis_label.text() == "" and tab.hinweis_label.isHidden() and tab.zu_hoch_label.isHidden()
 
 
 def test_ergebnis_infozellen_nicht_editierbar_und_sortierpfeil(qtbot, conn):
@@ -1180,7 +1175,7 @@ def test_ergebnis_infozellen_nicht_editierbar_und_sortierpfeil(qtbot, conn):
     assert kopf.sortIndicatorOrder() == Qt.DescendingOrder
 
 
-def test_ergebnis_lostippen_ersetzt_wert_und_enter_bleibt_in_der_zelle(qtbot, conn):
+def test_ergebnis_lostippen_ersetzt_wert_und_enter_geht_ins_naechste_feld(qtbot, conn):
     tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche")
     eintragen_ergebnis(conn, tid, "Flächensuche", 17, 20)
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
@@ -1193,11 +1188,10 @@ def test_ergebnis_lostippen_ersetzt_wert_und_enter_bleibt_in_der_zelle(qtbot, co
     qtbot.keyClick(editor, Qt.Key_2)
     qtbot.keyClick(editor, Qt.Key_Return)
 
-    # Qt übernimmt per verzögertem Aufruf - danach ist der Wert drin, ohne dass punkte()
-    # selbst übernehmen müsste.
-    qtbot.waitUntil(lambda: tab.tabelle.indexWidget(tab.tabelle.currentIndex()) is None, timeout=WARTEZEIT_MS)
+    # Sofort übernommen, ohne dass punkte() selbst übernehmen müsste; der Cursor steht im Feld „Anzeige“.
     assert tab.tabelle.item(0, spalte).text() == "42"
-    assert (tab.tabelle.currentRow(), tab.tabelle.currentColumn()) == (0, spalte)
+    assert (tab.tabelle.currentRow(), tab.tabelle.currentColumn()) == (0, spalte + 1)
+    assert tab.tabelle.indexWidget(tab.tabelle.currentIndex()).selectedText() == "20"
     assert tab.punkte(0, "Flächensuche") == ("42", "20")
     assert tab.zeile_ungespeichert(0)
 
@@ -1270,12 +1264,11 @@ def test_ergebnis_strg_tab_wechselt_den_reiter(qtbot, termin):
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
-    index_vorher = fenster._tabs.currentIndex()
+    fenster.rahmen.oeffnen("ergebnisse")
     tab = fenster.ergebnis_tab
     tab.tabelle.setCurrentCell(0, _ERGEBNIS_SPALTEN_JE_DISZIPLIN["Flächensuche"][0])
     qtbot.keyClick(tab.tabelle, Qt.Key_Tab, Qt.ControlModifier)
-    assert fenster._tabs.currentIndex() != index_vorher
+    assert fenster.rahmen.aktueller_schluessel() == "web"  # die nächste in der Seitenleiste
 
 
 def test_ergebnis_entf_leert_die_markierte_punktezelle(qtbot, conn):
@@ -1591,21 +1584,27 @@ def test_ergebnis_speichermeldung_zaehlt_teilnehmer(qtbot, conn):
     assert tab.status_label.text() == "2 Teilnehmer gespeichert."
 
 
-def test_ergebnis_abbruch_spalte_fasst_jeden_grund(qtbot, conn):
-    """UX-Test 2026-11, T3: Im Nachtest stand „letzung H“ - die Spalte fasst den längsten
-    Grund samt Rand und Pfeil, schmal wie breit."""
+def test_ergebnis_abbruch_spalte_fasst_jeden_eingetragenen_grund(qtbot, conn):
+    """UX-Test 2026-11, T3: Im Nachtest stand „letzung H“ - die Spalte fasst den Grund samt Rand und Pfeil,
+    sobald er gewählt ist (seit 23.12.2026 misst sie nur die eingetragenen Gründe), und gibt den Platz nach der
+    Rücknahme wieder her."""
+    from PySide6.QtGui import QFontMetrics
+
+    from desktop_ergebnis import _AbbruchDelegate
+    from shs_core import ABBRUCH_GRUENDE
+
     _teilnehmer_anlegen(conn, disziplin="Flächensuche")
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    for breite in (900, 1600):
+    for breite in (1250, 1600):
         tab.resize(breite, 600)
-        tab._spaltenbreiten_anpassen()
-        metrik = tab.tabelle.fontMetrics()
-        from shs_core import ABBRUCH_GRUENDE
-
-        laengster = max(metrik.horizontalAdvance(text) for text, _ in ABBRUCH_GRUENDE.values())
-        from desktop_ergebnis import _AbbruchDelegate
-
-        assert tab.tabelle.columnWidth(_ABBRUCH_SPALTE) >= laengster + _AbbruchDelegate.PLATZ_NEBEN_TEXT
+        ohne = tab.tabelle.columnWidth(_ABBRUCH_SPALTE)
+        for code, (text, _) in ABBRUCH_GRUENDE.items():
+            tab.status_setzen(0, abbruch=code)
+            metrik = QFontMetrics(desktop_ergebnis_zellen.kleine_schrift(tab.tabelle.font()))
+            noetig = metrik.horizontalAdvance(text) + _AbbruchDelegate.PLATZ_NEBEN_TEXT
+            assert tab.tabelle.columnWidth(_ABBRUCH_SPALTE) >= noetig, (breite, text)
+        tab.status_setzen(0, abbruch=False)
+        assert tab.tabelle.columnWidth(_ABBRUCH_SPALTE) == ohne
 
 
 def test_ergebnis_zu_hoch_schon_beim_tippen(qtbot, conn):
@@ -1627,8 +1626,10 @@ def test_ergebnis_zu_hoch_schon_beim_tippen(qtbot, conn):
     # Übernehmen: der Hinweis vom Tippen weicht dem roten Klartext unter der Tabelle (X7).
     qtbot.keyClicks(editor, "9")  # "69"
     assert tab.hinweis_label.isVisible()
-    qtbot.keyClick(editor, Qt.Key_Return)
-    qtbot.waitUntil(lambda: tab.tabelle.indexWidget(tab.tabelle.currentIndex()) is None, timeout=WARTEZEIT_MS)
+    for taste in (Qt.Key_Return, Qt.Key_Tab):  # beide halten den Wert fest (UX-Test 24.12.2026)
+        qtbot.keyClick(editor, taste)
+        assert tab.tabelle.indexWidget(tab.tabelle.currentIndex()) is editor and editor.text() == "69"
+    tab.tabelle.offenen_editor_beenden()  # z. B. beim Wechsel der Ansicht: übernommen, rot, nicht speicherbar
     assert not tab.hinweis_label.isVisible()
     assert tab.zellzustand(0, "Flächensuche", "suche")["zu_hoch"]
     assert tab.zu_hoch_label.isVisible()
@@ -1638,17 +1639,15 @@ def test_ergebnis_zu_hoch_schon_beim_tippen(qtbot, conn):
     qtbot.keyClicks(editor, "3,0")
     assert tab.hinweis_label.text().startswith("Nur ganze Punkte")
 
-    # Verifikation B1: „6,5“ - aus der 5 wird 65. Beide Hinweise stehen da, und nach der
-    # Rücktaste bleibt der Komma-Hinweis (X8) stehen.
+    # „6,5“ bleibt so stehen (Marco 24.12.2026), der Hinweis bis zum gültigen Wert.
     editor = tab.zelle_bearbeiten(0, "Flächensuche", "suche")
     editor.clear()
     qtbot.keyClicks(editor, "6,5")
-    assert editor.text() == "65"
-    zeilen = tab.hinweis_label.text().split("\n")
-    assert zeilen[0].startswith("Höchstens 60 Punkte") and zeilen[1].startswith("Nur ganze Punkte")
+    assert editor.text() == "6,5" and "border: 2px solid" in editor.styleSheet()
     qtbot.keyClick(editor, Qt.Key_Backspace)
-    assert tab.hinweis_label.isVisible()
-    assert tab.hinweis_label.text().startswith("Nur ganze Punkte")
+    assert tab.hinweis_label.isVisible() and "„6,“ lässt sich nicht speichern" in tab.hinweis_label.text()
+    qtbot.keyClick(editor, Qt.Key_Backspace)
+    assert not tab.hinweis_label.isVisible() and "border" not in editor.styleSheet()
 
     # Escape verwirft die Eingabe - der Hinweis vom Tippen geht mit.
     qtbot.keyClicks(editor, "5")
@@ -1681,6 +1680,9 @@ def test_ergebnis_wert_ueber_maximum_zeigt_klartext(qtbot, conn):
     assert tab.hinweis_label.isHidden()
     assert not tab.zu_hoch_label.isHidden()
     tab.punkte_eintragen(1, "Flächensuche", anzeige="35")
+    assert tab.zu_hoch_label.text() == ("Rot umrandet, so nicht speicherbar - bitte berichtigen oder löschen: "
+                                        "Nr. 1 Erster: Flächensuche Anzeige „3,“ ist keine ganze Zahl")
+    tab.punkte_eintragen(0, "Flächensuche", anzeige="3")
     assert tab.zu_hoch_label.isHidden()
 
 
@@ -1702,18 +1704,18 @@ def test_komma_hinweis_bleibt_nach_der_naechsten_ziffer(qtbot, conn):
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
     editor = tab.zelle_bearbeiten(0, "Flächensuche", "suche")
     qtbot.keyClicks(editor, "4,5")
-    assert editor.text() == "45"
+    assert editor.text() == "4,5"
     assert not tab.hinweis_label.isHidden()
-    assert "der bisherige Wert bleibt" in tab.hinweis_label.text()
+    assert "„4,5“ lässt sich nicht speichern" in tab.hinweis_label.text()
     qtbot.keyClick(editor, Qt.Key_Return)
     assert not tab.hinweis_label.isHidden()  # Übernehmen lässt ihn stehen
     tab.zelle_bearbeiten(0, "Flächensuche", "anzeige")
     assert tab.hinweis_label.isHidden()
 
 
-def test_punkte_mit_abgelehntem_zeichen_werden_nicht_uebernommen(qtbot, conn):
+def test_punkte_mit_abgelehntem_zeichen_werden_nicht_uebernommen(qtbot, conn, monkeypatch):
     """Nachtest 2, N8 (Marco 04.11.2026): Aus „4,5“ wurde 45 und überschrieb den alten Wert.
-    Jetzt bleibt der alte Wert, die Statuszeile sagt es, und der Hinweis nennt den Grund.
+    Jetzt bleibt der alte Wert, die Eingabe steht rot darüber (24.12.2026), und der Hinweis nennt den Grund.
     Wer das Feld leert und neu tippt, dessen Eingabe gilt wieder."""
     tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=7)
     eintragen_ergebnis(conn, tid, "Flächensuche", 47, 20)
@@ -1724,10 +1726,10 @@ def test_punkte_mit_abgelehntem_zeichen_werden_nicht_uebernommen(qtbot, conn):
     assert "(keine Kommazahlen)" in tab.hinweis_label.text()
     qtbot.keyClick(editor, Qt.Key_Return)
     assert tab.punkte(0, "Flächensuche")[0] == "47"
-    assert tab.status_label.text().startswith("Nr. 7 Muster: Eingabe nicht übernommen")
-    assert "„47“" in tab.status_label.text()
+    assert "Nr. 7 Muster: Flächensuche Suche „4,5“ ist keine ganze Zahl" in tab.zu_hoch_label.text()
 
     editor = tab.zelle_bearbeiten(0, "Flächensuche", "suche")
+    assert editor.text() == editor.selectedText() == "4,5"
     qtbot.keyClicks(editor, "4x")
     assert "(keine Buchstaben)" in tab.hinweis_label.text()
     editor.clear()  # Feld geleert: die neue Eingabe gilt
@@ -1737,18 +1739,21 @@ def test_punkte_mit_abgelehntem_zeichen_werden_nicht_uebernommen(qtbot, conn):
 
     editor = tab.zelle_bearbeiten(0, "Flächensuche", "anzeige")
     qtbot.keyClicks(editor, "123")
-    assert "(höchstens zwei Ziffern)" in tab.hinweis_label.text()
+    assert "123 ist zu hoch" in tab.hinweis_label.text()
+    editor.clear()
+    qtbot.keyClicks(editor, "020")  # führende Nullen zählen nicht
 
     # Der erste Grund bleibt („4,55“ ist ein Komma-Fehler, kein Ziffern-Fehler).
     editor = tab.zelle_bearbeiten(0, "Flächensuche", "suche")
     qtbot.keyClicks(editor, "4,55")
     assert "(keine Kommazahlen)" in tab.hinweis_label.text()
     # Speichern mit offenem Feld: die Meldung geht nicht unter (Verifikation B14).
+    meldungen_sammeln(monkeypatch, "warning")
     tab.alle_speichern()
-    assert tab.punkte(0, "Flächensuche")[0] == "48"
-    assert tab.status_label.text().startswith("Nr. 7 Muster: Eingabe nicht übernommen")
+    assert tab.punkte(0, "Flächensuche") == ("48", "20")
+    assert tab.status_label.text().startswith("Keine ganze Zahl, nicht gespeichert: Nr. 7 Muster, Flächensuche Suche „4,55“.")
 
-    # Ein abgelehntes erstes Zeichen bei markiertem Wert fällt nur weg - die Zahl danach gilt.
+    # Ein unpassendes erstes Zeichen bei markiertem Wert fällt nur weg - die Zahl danach gilt.
     editor = tab.zelle_bearbeiten(0, "Flächensuche", "suche")
     qtbot.keyClicks(editor, ",44")
     qtbot.keyClick(editor, Qt.Key_Return)
@@ -1757,7 +1762,7 @@ def test_punkte_mit_abgelehntem_zeichen_werden_nicht_uebernommen(qtbot, conn):
 
 def test_komma_hinter_einstelligem_wert_wird_nicht_uebernommen(qtbot, conn):
     """QS B22, K1: Steht schon „4“ in der Zelle und wird hinter der 4 „,5“ getippt, darf nicht
-    45 gespeichert werden - die 4 bleibt, die Statuszeile meldet die Verwerfung. Ist der Wert
+    45 gespeichert werden - die 4 bleibt, „4,5“ steht rot darüber. Ist der Wert
     dagegen noch ganz markiert, ersetzt die Zahl nach dem Komma ihn wie gewohnt."""
     tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=7)
     eintragen_ergebnis(conn, tid, "Flächensuche", 4, 20)
@@ -1770,8 +1775,7 @@ def test_komma_hinter_einstelligem_wert_wird_nicht_uebernommen(qtbot, conn):
     assert "(keine Kommazahlen)" in tab.hinweis_label.text()
     qtbot.keyClick(editor, Qt.Key_Return)
     assert tab.punkte(0, "Flächensuche")[0] == "4"
-    assert tab.status_label.text().startswith("Nr. 7 Muster: Eingabe nicht übernommen")
-    qtbot.keyClick(editor, Qt.Key_Escape)  # Enter lässt das Feld offen
+    assert "„4,5“ ist keine ganze Zahl" in tab.zu_hoch_label.text()
 
     editor = tab.zelle_bearbeiten(0, "Flächensuche", "suche")
     qtbot.keyClicks(editor, ",5")  # Wert noch markiert: das Komma fällt weg, die 5 ersetzt
@@ -1783,18 +1787,15 @@ def test_ablehnungsgrund_je_zeichen():
     """QS B22, W4: der Grund im Hinweis, ohne Oberfläche geprüft."""
     from desktop_ergebnis import _ablehnungsgrund
 
-    assert _ablehnungsgrund("7") == "höchstens zwei Ziffern"
-    assert _ablehnungsgrund(",") == _ablehnungsgrund(".") == "keine Kommazahlen"
-    assert _ablehnungsgrund("x") == _ablehnungsgrund("Ä") == "keine Buchstaben"
-    assert _ablehnungsgrund("-") == _ablehnungsgrund("") == "nur Ziffern"
-    from desktop_ergebnis_zellen import _EINGEFUEGT
-    assert _ablehnungsgrund(_EINGEFUEGT) == "nur ganze Zahlen einfügen"
+    assert _ablehnungsgrund("4,5x") == _ablehnungsgrund("4.") == "keine Kommazahlen"
+    assert _ablehnungsgrund("4x,") == _ablehnungsgrund("Ä") == "keine Buchstaben"
+    assert _ablehnungsgrund("-5") == _ablehnungsgrund("4 5") == _ablehnungsgrund(" ") == "nur Ziffern"
 
 
 def test_ergebnis_abbruch_spalte_zeigt_den_ganzen_grund(qtbot, termin):
-    """Nachtest 2, N1/N2: Die Abbruch-Spalte ist auch bei leeren Zellen so breit wie der
-    längste Grund, und die Status-Spalte ragt bei großer Schrift nicht über den Rand."""
-    from PySide6.QtGui import QFontMetrics
+    """Nachtest 2, N1/N2: Die Abbruch-Spalte ist so breit wie der längste eingetragene Grund, und die
+    Status-Spalte ragt bei großer Schrift nicht über den Rand."""
+    from PySide6.QtGui import QFont, QFontMetrics
     from PySide6.QtWidgets import QStyleOptionViewItem
 
     import desktop_darstellung
@@ -1811,21 +1812,20 @@ def test_ergebnis_abbruch_spalte_zeigt_den_ganzen_grund(qtbot, termin):
     tab.alle_speichern()  # Status „Abbruch“, der Grund steht in der Abbruch-Spalte
     laengster = ABBRUCH_GRUENDE[laengster_code][0]
     for faktor in (1.0, 1.15):  # Normal, Groß
-        desktop_darstellung._schrift_faktor = faktor
-        try:
-            tab.resize(1900, 700)
-            tab.show()
-            qtbot.waitExposed(tab)
-            tab._tabelle_pt = None
-            tab._spaltenbreiten_anpassen()
-            t = tab.tabelle
-            opt = QStyleOptionViewItem()
-            t.initViewItemOption(opt)
-            noetig = QFontMetrics(opt.font).horizontalAdvance(laengster) + desktop_ergebnis_zellen._AbbruchDelegate.PLATZ_NEBEN_TEXT
-            assert t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) >= noetig
-            assert sum(t.columnWidth(c) for c in range(t.columnCount())) <= t.viewport().width()
-        finally:
-            desktop_darstellung._schrift_faktor = 1.0
+        schrift = QFont(tab.font())
+        schrift.setPointSizeF(desktop_darstellung.GRUNDSCHRIFT_PT * faktor)
+        tab.setFont(schrift)
+        tab.resize(1900, 700)
+        tab.show()
+        qtbot.waitExposed(tab)
+        t = tab.tabelle
+        opt = QStyleOptionViewItem()
+        t.initViewItemOption(opt)
+        assert opt.font.pointSizeF() == pytest.approx(11 * faktor)
+        noetig = (QFontMetrics(desktop_ergebnis_zellen.kleine_schrift(opt.font)).horizontalAdvance(laengster)
+                  + desktop_ergebnis_zellen._AbbruchDelegate.PLATZ_NEBEN_TEXT)
+        assert t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) >= noetig
+        assert sum(t.columnWidth(c) for c in range(t.columnCount())) <= t.viewport().width()
 
 
 def test_ergebnis_dq_spalte_zeigt_den_grund_ganz(qtbot, termin):
@@ -1834,8 +1834,7 @@ def test_ergebnis_dq_spalte_zeigt_den_grund_ganz(qtbot, termin):
     die Kurzform - nie mit „…“; die Tabelle passt weiter ohne Querscrollen. Ab 1920 px bei normaler Schrift
     passt jeder Grund ganz (Build 1.0.66, Marco 16.12.2026: bis dahin gehen lesbare Kopfzeilen vor, vorher galt
     das schon ab 1600 px)."""
-    from PySide6.QtGui import QFontMetrics
-    from PySide6.QtWidgets import QStyleOptionViewItem
+    from PySide6.QtGui import QFont, QFontMetrics
 
     import desktop_darstellung
     import desktop_gemeinsam
@@ -1852,38 +1851,40 @@ def test_ergebnis_dq_spalte_zeigt_den_grund_ganz(qtbot, termin):
     app.setStyleSheet(desktop_darstellung._erzeuge_qss())
     tab = ErgebnisTab(conn)
     qtbot.addWidget(tab)
-    tab.status_setzen(0, dq="sozialvertraeglichkeit")
-    tab.alle_speichern(meldungen=False)
-    tab.isMaximized = lambda: True  # „Sehr groß“ wirkt voll nur maximiert (R6)
     platz = desktop_ergebnis_zellen._AbbruchDelegate.PLATZ_NEBEN_TEXT
     try:
         for breite, faktor in [(b, f) for b in (1280, 1366, 1600, 1920) for f in (1.0, 1.15, 1.3)]:
-            desktop_darstellung._schrift_faktor = faktor  # Normal, Groß, Sehr groß
+            schrift = QFont(app.font())
+            schrift.setPointSizeF(desktop_darstellung.GRUNDSCHRIFT_PT * faktor)  # Normal, Groß, Sehr groß
+            tab.setFont(schrift)
             tab.resize(breite, 700)
             tab.show()
             qtbot.waitExposed(tab)
-            tab._tabelle_pt = None
-            tab._spaltenbreiten_anpassen()
             t = tab.tabelle
-            opt = QStyleOptionViewItem()
-            t.initViewItemOption(opt)
-            metrik = QFontMetrics(opt.font)
-            text_breite = t.columnWidth(desktop_gemeinsam._DQ_SPALTE) - platz
-            for code, (text, _) in DQ_GRUENDE.items():
+            for zeile, (code, (text, _)) in enumerate(DQ_GRUENDE.items()):
+                # Seit 23.12.2026 zählen nur die eingetragenen Gründe.
+                tab.status_setzen(zeile, dq=code)
                 # Build 1.0.66: die kürzeste Form (bei Enge „Unsportlich“) passt immer.
+                metrik = QFontMetrics(desktop_ergebnis_zellen.kleine_schrift(t.font()))
+                text_breite = t.columnWidth(desktop_gemeinsam._DQ_SPALTE) - platz
                 kurz = desktop_ergebnis_zellen.DQ_KURZTEXTE_ENG.get(code, desktop_ergebnis_zellen.DQ_KURZTEXTE[code])
                 assert metrik.horizontalAdvance(kurz) <= text_breite, (breite, faktor, kurz)
                 if (breite, faktor) == (1920, 1.0):
                     assert metrik.horizontalAdvance(text) <= text_breite, text
+                tab.status_setzen(zeile, dq=False)
             # Abbruch: die kürzeste Form der Zelle (ohne „(Teilbewertung)“, zuletzt ABBRUCH_KURZTEXTE) passt immer.
-            abbruch_breite = t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) - platz
             for code, (text, _) in ABBRUCH_GRUENDE_2027.items():
+                tab.status_setzen(3, abbruch=code)
+                metrik = QFontMetrics(desktop_ergebnis_zellen.kleine_schrift(t.font()))
+                abbruch_breite = t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) - platz
                 kurz = desktop_ergebnis_zellen.ABBRUCH_KURZTEXTE.get(code, text.removesuffix(TEILBEWERTUNG_ZUSATZ))
                 assert metrik.horizontalAdvance(kurz) <= abbruch_breite, (breite, faktor, kurz)
+            tab.status_setzen(3, abbruch=False)
+            # Kein Querrollen mehr, auch bei 1280 px und „Sehr groß“ (die Seitenleiste fehlt hier; mit ihr prüft
+            # es test_ergebnis_passt_neben_der_seitenleiste).
             summe = sum(t.columnWidth(c) for c in range(t.columnCount()))
             assert summe <= t.viewport().width(), (breite, faktor, summe, t.viewport().width())
     finally:
-        desktop_darstellung._schrift_faktor = 1.0
         app.setFont(schrift_vorher)
         app.setStyleSheet(stil_vorher)
 
@@ -1904,39 +1905,39 @@ def test_ergebnis_kopfzeilen_bleiben_lesbar_wenn_es_eng_wird(qtbot, termin):
     app.setStyleSheet(desktop_darstellung._erzeuge_qss())
     tab = ErgebnisTab(conn)
     qtbot.addWidget(tab)
+    from PySide6.QtGui import QFontMetrics
+
+    tab.status_setzen(0, dq="sozialvertraeglichkeit")
+    tab.status_setzen(1, abbruch="verletzung_hund")
     try:
-        tab.resize(1360, 700)  # Reiterinhalt im Hauptfenster mit 1400 px
         tab.show()
         qtbot.waitExposed(tab)
-        tab._tabelle_pt = None
-        tab._spaltenbreiten_anpassen()
         t = tab.tabelle
-        from PySide6.QtGui import QFont, QFontMetrics
-
-        kopf_schrift = QFont(t.font())
-        kopf_schrift.setWeight(QFont.Weight.DemiBold)  # wie im Stylesheet (font-weight: 600)
-        kopf = QFontMetrics(kopf_schrift)
-        punktespalten = sorted(c for paar in _ERGEBNIS_SPALTEN_JE_DISZIPLIN.values() for c in paar)
-        for c in punktespalten:
-            text = t.horizontalHeaderItem(c).text()
-            # Der Text selbst passt samt Rand (padding 6 px je Seite); die Spalte plant 16 px Reserve ein,
-            # in der sortierten Spalte 12 px mehr für den Pfeil.
-            noetig = max(kopf.horizontalAdvance(zeile) for zeile in text.split("\n")) + 12
-            assert t.columnWidth(c) >= noetig, (text, t.columnWidth(c), noetig)
-        # Die Kurzformen passen weiter, und die Tabelle scrollt nicht quer.
+        for breite in (900, 1000, 1360):  # 1000 px: weniger, als die Seitenleiste bei 1280 px und „Groß“ übrig lässt
+            tab.resize(breite, 700)
+            tab._spaltenbreiten_anpassen()
+            klein = QFontMetrics(desktop_ergebnis_zellen.kleine_schrift(t.font()))  # so malt ErgebnisKopf
+            for c in range(t.columnCount()):
+                if not t.isColumnHidden(c):
+                    text = t.horizontalHeaderItem(c).text()
+                    assert t.columnWidth(c) >= klein.horizontalAdvance(text) + 6, (breite, text, t.columnWidth(c))
+        # Bei 1360 px passen auch die Kurzformen, und die Tabelle scrollt nicht quer.
         platz = desktop_ergebnis_zellen._AbbruchDelegate.PLATZ_NEBEN_TEXT
-        metrik = t.fontMetrics()
         dq_text = t.columnWidth(desktop_gemeinsam._DQ_SPALTE) - platz
-        for code, kurz in desktop_ergebnis_zellen.DQ_KURZTEXTE.items():
-            kurz = desktop_ergebnis_zellen.DQ_KURZTEXTE_ENG.get(code, kurz)
-            assert metrik.horizontalAdvance(kurz) <= dq_text, kurz
+        assert klein.horizontalAdvance("Sozialverträglichkeit") <= dq_text
         abbruch_text = t.columnWidth(desktop_gemeinsam._ABBRUCH_SPALTE) - platz
-        for kurz in (*desktop_ergebnis_zellen.ABBRUCH_KURZTEXTE.values(), "Verletzung Hund"):
-            assert metrik.horizontalAdvance(kurz) <= abbruch_text, kurz
+        assert klein.horizontalAdvance("Verletzung Hund") <= abbruch_text
         assert sum(t.columnWidth(c) for c in range(t.columnCount())) <= t.viewport().width()
     finally:
         app.setFont(schrift_vorher)
         app.setStyleSheet(stil_vorher)
+
+
+def test_hilfsfunktion_haelt_das_fenster_bis_zum_testende(qtbot, termin, monkeypatch):
+    """„_PunkteItem already deleted“: Die Speicherbereinigung räumte das nicht gehaltene Fenster mitten im Test ab."""
+    _conn, tab, _erster, _meldungen = _zwei_eingaben_mit_fehler_beim_zweiten(qtbot, termin, monkeypatch, sammeln_ab=200)
+    gc.collect()
+    assert tab.zeile_ungespeichert(1)
 
 
 def test_dq_zelle_zeigt_kurzform_wenn_der_grund_nicht_passt(qtbot):
@@ -1973,16 +1974,20 @@ def test_dq_zelle_zeigt_kurzform_wenn_der_grund_nicht_passt(qtbot):
 
 
 def test_ergebnis_sortierte_spalte_bekommt_platz_fuer_den_pfeil(qtbot, conn):
-    """Build 1.0.66: Nur die Spalte, nach der sortiert ist, plant 12 px mehr für den Sortierpfeil ein."""
+    """Build 1.0.66: Nur die Spalte, nach der sortiert ist, plant Platz für den Sortierpfeil ein."""
+    from desktop_ergebnis_aufbau import PFEIL_PLATZ
+
     _teilnehmer_anlegen(conn, disziplin="Flächensuche")
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.resize(500, 600)  # zu schmal: jede Spalte hat genau ihre Mindestbreite
+    tab._spaltenbreiten_anpassen()
     suche, anzeige = _ERGEBNIS_SPALTEN_JE_DISZIPLIN["Trümmerfeld"]
-    _nat, vorher, _harte = tab._spaltenminima()
-    tab.tabelle.horizontalHeader().sectionClicked.emit(suche)
-    assert tab._sortierspalte == suche
-    _nat, nachher, _harte = tab._spaltenminima()
-    assert nachher[suche] == vorher[suche] + 12
-    assert nachher[anzeige] == vorher[anzeige]
+    vorher = [tab.tabelle.columnWidth(c) for c in range(tab.tabelle.columnCount())]
+    tab.tabelle.horizontalHeader().sectionClicked.emit(anzeige)
+    assert tab._sortierspalte == anzeige
+    nachher = [tab.tabelle.columnWidth(c) for c in range(tab.tabelle.columnCount())]
+    assert nachher[anzeige] == vorher[anzeige] + PFEIL_PLATZ
+    assert nachher[suche] == vorher[suche]
 
 
 def test_dq_zelle_zeigt_bei_enge_unsportlich(qtbot):
@@ -2193,7 +2198,7 @@ def test_ergebnis_meldet_mehrere_alte_disziplinen_in_einer_zeile(qtbot, conn, mo
 
 
 def test_ergebniserfassung_leere_zeile_zeigt_noch_kein_ergebnis(qtbot, termin):
-    """UX-Test 02.10.2026, K1: leere Zeilen zeigen "noch kein Ergebnis" statt
+    """UX-Test 02.10.2026, K1: leere Zeilen zeigen "offen" (bis 23.12.2026 "noch kein Ergebnis") statt
     "gespeichert"; nach dem Speichern eines Ergebnisses "gespeichert" mit Haken-Symbol."""
     from desktop_gemeinsam import _STATUS_SPALTE
 
@@ -2202,7 +2207,7 @@ def test_ergebniserfassung_leere_zeile_zeigt_noch_kein_ergebnis(qtbot, termin):
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     tab = fenster.ergebnis_tab
-    assert tab.tabelle.item(0, _STATUS_SPALTE).text() == "noch kein Ergebnis"
+    assert tab.tabelle.item(0, _STATUS_SPALTE).text() == "offen"
     assert tab.tabelle.item(0, _STATUS_SPALTE).icon().isNull()
     tab.punkte_eintragen(0, "Flächensuche", "50", "30")
     assert tab.tabelle.item(0, _STATUS_SPALTE).text() == "nicht gespeichert"
@@ -2260,6 +2265,28 @@ def _suche_spalte(disziplin):
     return _ERGEBNIS_SPALTEN_JE_DISZIPLIN[disziplin][0]
 
 
+def test_notizdialog_enter_loest_den_fokussierten_knopf_aus(qtbot):
+    dialog = desktop_ergebnis_zellen._NotizDialog(None, "Notiz", "alt")
+    qtbot.addWidget(dialog)
+    beendet = []
+    dialog.finished.connect(beendet.append)
+    dialog.show()
+    dialog.activateWindow()
+    qtbot.waitUntil(dialog.isActiveWindow, timeout=2000)
+    ok, abbrechen = (next(b for b in dialog.findChildren(QPushButton) if b.text() == t) for t in ("OK", "Abbrechen"))
+    dialog.feld.setFocus()
+    qtbot.keyClick(dialog.feld, Qt.Key_Return)
+    assert dialog.text() == "alt\n" and beendet == [] and dialog.isVisible()
+    abbrechen.setFocus()
+    assert ok.isDefault() and not abbrechen.isDefault()  # nur „OK“ bleibt dunkel
+    qtbot.keyClick(abbrechen, Qt.Key_Return)
+    assert beendet == [0]
+    dialog.show()
+    ok.setFocus()
+    qtbot.keyClick(ok, Qt.Key_Return)
+    assert beendet == [0, 1]
+
+
 def test_notiz_symbol_und_tooltip_bei_vorhandener_notiz(qtbot, termin):
     conn, _ = termin
     tab, _ = _notiz_tab(qtbot, conn, "Hund war unruhig")
@@ -2303,7 +2330,7 @@ def test_notiz_kontextmenue_erscheint_im_menue(qtbot, termin, monkeypatch):
     aktionen = menue.actions()
     assert aktionen[0].text() == "Notiz zu Flächensuche …"
     assert aktionen[1].isSeparator()
-    assert aktionen[2].text() == "Alle Ergebnisse speichern"  # die Knopf-Einträge bleiben
+    assert aktionen[2].text() == tab.speichern_btn.text() == "Alles gespeichert"  # die Knopf-Einträge bleiben
     aktionen[0].trigger()
     assert aufgerufen == [(0, _suche_spalte("Flächensuche"))]
 
@@ -2374,6 +2401,9 @@ def test_notiz_doppelklick_auf_symbol_oeffnet_dialog_sonst_punktefeld(qtbot, ter
     QTest.mouseDClick(ansicht, Qt.LeftButton, Qt.NoModifier, rechteck.bottomLeft() + QPoint(6, -4))
     assert geoeffnet == [(0, spalte)]
     assert tab.tabelle.indexWidget(tab.tabelle.model().index(0, spalte)) is not None
+    # QTest.mouseDClick lässt die Taste gedrückt; das störte alle folgenden Tests im selben Prozess.
+    QTest.mouseRelease(ansicht, Qt.LeftButton, Qt.NoModifier, rechteck.bottomLeft() + QPoint(6, -4))
+    assert QApplication.mouseButtons() == Qt.NoButton
 
 
 # --- Neue Prüfungsordnung ab 01.01.2027 (PO_01012027.md, PO3-PO5) -------------------------------
@@ -2430,199 +2460,590 @@ def test_ergebnis_abbruchgruende_nach_datum(qtbot, conn):
     assert fehlverhalten in angeboten()
 
 
-def test_ergebnis_dq_gilt_ab_neuer_po_fuer_alle_starts_des_hundes(qtbot, conn):
-    """PO3: Ab der neuen PO zeigt die Tabelle nach dem Speichern auch die übrigen Starts desselben
-    Hundes als disqualifiziert (ohne Neuaufbau), mit einem Hinweis; vorher nur den eigenen Start."""
-    from db import ergebnisse_je_teilnehmer
+HF, SOZIAL = "fehlverhalten_hf", "sozialvertraeglichkeit"
 
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
+
+def _dq_fragen(monkeypatch, *antworten):
+    """Ersetzt das Fenster der DQ-Rückfrage: merkt (Titel, Text, Knopftexte) und antwortet der Reihe nach mit
+    „alle“, „hund“ oder None (Abbrechen)."""
+    fragen = []
+
+    def fenster(_tab, titel, text, knoepfe):
+        fragen.append((titel, text, [beschriftung for _kennung, beschriftung in knoepfe]))
+        return antworten[min(len(fragen), len(antworten)) - 1] if antworten else pytest.fail(text)
+
+    monkeypatch.setattr("desktop_ergebnis_dq._ErgebnisDqMixin._dq_fenster", fenster)
+    return fragen
+
+
+def _dq_werte(conn, *ids):
+    from db import dq_wert
+
+    return [dq_wert(get_ergebnis(conn, tid)) for tid in ids]
+
+
+def _dq_termin(conn, datum="2027-03-06"):
+    """Max Muster mit Alma (zwei Starts) und Rex (ein Start)."""
+    set_veranstaltung(conn, verein="SGV", datum=datum)
+    return (_teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1, rufname_hund="Alma"),
+            _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2, rufname_hund="Alma"),
+            _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex"))
+
+
+def test_dq_unsportlich_fragt_bei_der_auswahl(qtbot, conn, monkeypatch):
+    """Marco 23.12.2026: Rückfrage gleich bei der Auswahl, mit Punkte-Satz in EINEM Fenster; danach stehen alle
+    betroffenen Zeilen als ungespeichert da, das Speichern fragt und meldet nichts mehr."""
+    ids = _dq_termin(conn)
+    fragen = _dq_fragen(monkeypatch, None, "hund", "alle")
+    rueckfragen_sammeln(monkeypatch, QMessageBox.No)  # die Punkte-Rückfrage darf nicht zusätzlich kommen
+    infos = meldungen_sammeln(monkeypatch, "information")
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    zeile_zweiter = tab.zeile_von(zweiter)
-    tab.punkte_eintragen(zeile_zweiter, "Trümmerfeld", suche=50)  # ungespeichert, verfällt mit der DQ
-    tab.status_setzen(tab.zeile_von(erster), dq="sozialvertraeglichkeit")
-    kennung = tab.aufbau_kennung
-    tab.alle_speichern(meldungen=False)
+    tab.punkte_eintragen(0, "Flächensuche", suche=47, anzeige=33)
+    tab.punkte_eintragen(2, "Trümmerfeld", suche=50, anzeige=30)
+    text_hf = DQ_GRUENDE[HF][0]
 
-    assert tab.aufbau_kennung == kennung
-    assert tab.dq_grund(zeile_zweiter) == "sozialvertraeglichkeit"
-    assert tab.zelle_gesperrt(zeile_zweiter, "Trümmerfeld")
-    assert not tab.zeile_ungespeichert(zeile_zweiter)
-    assert tab.dq_grund(tab.zeile_von(anderer)) is None
-    assert "Auch disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld)." in tab.status_label.text()
-    ergebnisse = ergebnisse_je_teilnehmer(conn)
-    assert (ergebnisse[zweiter]["disqualifiziert"], ergebnisse[zweiter]["dq_grund"]) == (1, "sozialvertraeglichkeit")
-    assert ergebnisse[zweiter]["suche_truemmerfeld"] is None
+    _abbruch_auswahl(qtbot, tab, 0, text_hf, spalte=_DQ_SPALTE)  # Abbrechen
+    (titel, text, knoepfe), = fragen
+    assert titel == "Disqualifizieren" and knoepfe == ["Alle disqualifizieren", "Nur Starts von Alma"]
+    assert "gilt für alle Starts von Max Muster" in text
+    assert "Nr. 2 Max Muster mit Alma" in text and "Nr. 3 Max Muster mit Rex" in text
+    assert text.count("hat schon Punkte") == 2 and "Die eingetragenen Punkte (Flächensuche 47/33)" in text
+    assert [tab.dq_grund(z) for z in range(3)] == [None] * 3
+    assert tab.punkte(0, "Flächensuche") == ("47", "33")
+
+    _abbruch_auswahl(qtbot, tab, 0, text_hf, spalte=_DQ_SPALTE)  # nur dieser Hund
+    assert [tab.dq_grund(z) for z in range(3)] == [HF, HF, None]
+    tab.aktualisieren()
+    _abbruch_auswahl(qtbot, tab, 0, text_hf, spalte=_DQ_SPALTE)  # alle
+    assert [tab.dq_grund(z) for z in range(3)] == [HF] * 3
+    assert all(tab.zeile_ungespeichert(z) for z in range(3))
+    assert _dq_werte(conn, *ids) == [None] * 3
+    kennung = tab.aufbau_kennung
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [HF] * 3
+    assert len(fragen) == 3 and infos == [] and tab.aufbau_kennung == kennung
+    assert tab.status_label.text() == "3 Teilnehmer gespeichert."
     assert not tab.hat_ungespeicherte_aenderungen()
 
 
-def test_ergebnis_dq_ruecknahme_nennt_zurueckgezogenen_start(qtbot, conn):
-    """Verifikation 16.12.2026: Die DQ geht seit N2 auch auf einen Start mit „keine Teilnahme“ über, der nicht in
-    der Tabelle steht. Nimmt man sie am Desktop zurück, nennt der Hinweis ihn; nach alter PO nicht."""
-    from db import get_ergebnis, setze_ergebnis_status
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zurueckgezogen = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    setze_keine_teilnahme(conn, zurueckgezogen, True)
-    assert setze_ergebnis_status(conn, erster, True, False) == [zurueckgezogen]
+@pytest.mark.parametrize("taste", [None, Qt.Key_Delete, Qt.Key_Backspace])
+def test_dq_ruecknahme_fragt_auch_bei_entf_und_ruecktaste(qtbot, conn, monkeypatch, taste):
+    """a) und e): Die Rücknahme gilt für alle Starts, auch zurückgezogene; ein Abbruch gilt danach wieder."""
+    ids = _dq_termin(conn)
+    setze_ergebnis_status(conn, ids[2], False, True, abbruch_grund="krankheit")
+    setze_ergebnis_status(conn, ids[0], True, False, dq_grund=HF)
+    setze_keine_teilnahme(conn, ids[1], True)
+    fragen = _dq_fragen(monkeypatch, None, "alle")
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
+
+    def zuruecknehmen():
+        if taste is None:
+            _abbruch_auswahl(qtbot, tab, 0, "nicht disqualifiziert", spalte=_DQ_SPALTE)
+        else:
+            tab.tabelle.setCurrentCell(0, _DQ_SPALTE)
+            qtbot.keyClick(tab.tabelle, taste)
+
+    zuruecknehmen()
+    assert fragen[0][0] == "Disqualifikation zurücknehmen" and fragen[0][2] == ["Alle zurücknehmen"]
+    assert "Nr. 2 Max Muster mit Alma (Trümmer LK 1, keine Teilnahme)" in fragen[0][1]
+    assert tab.dq_grund(0) == HF and not tab.hat_ungespeicherte_aenderungen()
+    zuruecknehmen()
+    assert (tab.dq_grund(0), tab.dq_grund(1), tab.abbruch_grund(1)) == (None, None, "krankheit")
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [None] * 3
+    assert get_ergebnis(conn, ids[2])["abbruch_grund"] == "krankheit"
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+
+def test_dq_grundwechsel_und_eigener_grund_des_zweiten_hundes(qtbot, conn, monkeypatch):
+    ids = _dq_termin(conn)
+    setze_ergebnis_status(conn, ids[0], True, False)
+    fragen = _dq_fragen(monkeypatch, "alle")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE[HF][0], spalte=_DQ_SPALTE)  # c)
+    assert [tab.dq_grund(z) for z in range(3)] == [HF] * 3
+    _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE[SOZIAL][0], spalte=_DQ_SPALTE)  # b)
+    assert [tab.dq_grund(z) for z in range(3)] == [SOZIAL, SOZIAL, None]
+    assert fragen[-1][2] == ["Grund ändern"] and "Wird wieder frei:" in fragen[-1][1]
+    # Rex mit eigenem Grund: behält ihn; fällt er weg, bleibt Rex wegen der Person disqualifiziert.
+    anzahl = len(fragen)
+    _abbruch_auswahl(qtbot, tab, 2, DQ_GRUENDE[SOZIAL][0], spalte=_DQ_SPALTE)
+    assert len(fragen) == anzahl  # d) kein weiterer Start betroffen: keine Frage
+    _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE[HF][0], spalte=_DQ_SPALTE)
+    assert tab.dq_grund(2) == SOZIAL and "Unverändert disqualifiziert:" in fragen[-1][1]
+    _abbruch_auswahl(qtbot, tab, 2, "nicht disqualifiziert", spalte=_DQ_SPALTE)
+    assert fragen[-1][0] == "Disqualifikation bleibt" and fragen[-1][2] == ["Grund ändern"]
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [HF] * 3
+
+
+def test_dq_gleicher_hund_mit_anderem_hundefuehrer(qtbot, conn, monkeypatch):
+    """Marco 23.12.2026: unsportliches Verhalten trifft nur die Person, der Grund Hund auch den Start desselben
+    Hundes mit einem anderen Hundeführer."""
+    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
+    chip = "999000000000001"
+    ids = [_teilnehmer_anlegen(conn, startnummer=nr, vorname=vorname, chip_nr=chip)
+           for nr, vorname in ((1, "Max"), (2, "Jan"))]
+    fragen = _dq_fragen(monkeypatch, "alle")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE[HF][0], spalte=_DQ_SPALTE)
+    assert fragen == [] and [tab.dq_grund(z) for z in (0, 1)] == [HF, None]
+    _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE[SOZIAL][0], spalte=_DQ_SPALTE)
+    assert len(fragen) == 1 and [tab.dq_grund(z) for z in (0, 1)] == [SOZIAL, SOZIAL]
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [SOZIAL] * 2
+
+
+def test_dq_status_setzen_und_stilles_speichern_fragen_nie(qtbot, conn, monkeypatch):
+    """Demo und Sitzungsende: status_setzen gilt für alle Starts ohne Frage; übernimmt das Speichern ein noch
+    offenes Auswahlfeld, erscheint ebenfalls keine."""
+    ids = _dq_termin(conn)
+    fragen = _dq_fragen(monkeypatch)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(0, dq=HF)
+    assert [tab.dq_grund(z) for z in range(3)] == [HF] * 3
+    tab.status_setzen(0, dq=False)
+    assert not tab.hat_ungespeicherte_aenderungen()
+    index = tab.tabelle.model().index(0, _DQ_SPALTE)
+    tab.tabelle.setCurrentIndex(index)
+    tab.tabelle.editItem(tab.tabelle.item(0, _DQ_SPALTE))
+    combo = tab.tabelle.indexWidget(index)
+    combo.setCurrentIndex(combo.findData(SOZIAL))  # gewählt, aber noch nicht übernommen
     tab.alle_speichern(meldungen=False)
-    assert not get_ergebnis(conn, erster)["disqualifiziert"]
-    assert get_ergebnis(conn, zurueckgezogen)["disqualifiziert"]
-    assert ("Weiter disqualifiziert (zurückgezogene Meldung desselben Hundes): Nr. 2 Max Muster (Trümmerfeld)."
-            in tab.status_label.text())
-
-    # Ohne Rücknahme (nur Punkte) kein Hinweis.
-    tab.punkte_eintragen(tab.zeile_von(erster), "Flächensuche", suche=50, anzeige=30)
-    tab.alle_speichern(meldungen=False)
-    assert "Weiter disqualifiziert" not in tab.status_label.text()
+    assert fragen == [] and _dq_werte(conn, *ids) == [SOZIAL, SOZIAL, None]
 
 
-def test_ergebnis_dq_ruecknahme_nennt_teilnehmenden_start(qtbot, conn, monkeypatch):
-    """A1 (UX-Test 12/2026): Nach der Rücknahme nennt der Desktop wie das Web auch einen teilnehmenden Start
-    desselben Hundes, der disqualifiziert bleibt - in der Statuszeile und als Meldung. Nimmt dasselbe Speichern
-    beide Starts zurück, gibt es keinen Hinweis."""
-    from db import get_ergebnis, setze_ergebnis_status
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    assert setze_ergebnis_status(conn, erster, True, False) == [zweiter]
-    infos = meldungen_sammeln(monkeypatch, "information", merke="titel_text")
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
-    tab.alle_speichern()
-    assert get_ergebnis(conn, zweiter)["disqualifiziert"]
-    satz = ("Weiter disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld). Die Rücknahme gilt nur für "
-            "diesen Start; bei Bedarf dort einzeln zurücknehmen.")
-    assert satz in tab.status_label.text()
-    assert infos == [("Disqualifikation", satz)]
-
-    # Beide Starts im selben Speichern zurückgenommen (der erste wieder disqualifiziert, dann beide zurück).
-    setze_ergebnis_status(conn, erster, True, False)
-    tab.aktualisieren()
-    infos.clear()
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
-    tab.status_setzen(tab.zeile_von(zweiter), dq=False)
-    tab.alle_speichern()
-    assert "Weiter disqualifiziert" not in tab.status_label.text()
-    assert infos == []
-
-
-def test_ergebnis_dq_ruecknahme_vor_teilfehler_wird_genannt(qtbot, conn, monkeypatch):
-    """A1 (Verifikation): Ohne Sammelmodus bleibt eine Rücknahme vor dem Datenbankfehler gespeichert; der weiter
-    disqualifizierte Start steht dann in der Statuszeile und im Fehlerfenster (kein zweites Fenster)."""
-    from db import get_ergebnis, setze_ergebnis_status
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
-    setze_ergebnis_status(conn, erster, True, False)
-    fehlerfenster = []
-    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda _p, _e, text: fehlerfenster.append(text))
-    infos = meldungen_sammeln(monkeypatch, "information")
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
-    tab.status_setzen(tab.zeile_von(anderer), abbruch=True)
-    echt = desktop_ergebnis_speichern.setze_ergebnis_status
-
-    def anderer_scheitert(conn_, tid, *args, **kwargs):
-        if tid == anderer:
-            _schreibfehler()
-        return echt(conn_, tid, *args, **kwargs)
-
-    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", anderer_scheitert)
-    tab.alle_speichern()
-    assert not get_ergebnis(conn, erster)["disqualifiziert"]
-    assert get_ergebnis(conn, zweiter)["disqualifiziert"]
-    satz = "Weiter disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld)."
-    assert satz in tab.status_label.text()
-    assert len(fehlerfenster) == 1 and satz in fehlerfenster[0] and infos == []
-
-
-def test_ergebnis_dq_ruecknahme_teilnehmend_kein_hinweis_nach_rollback_und_alter_po(qtbot, conn, monkeypatch):
-    """A1: Kein Hinweis auf weiter disqualifizierte Starts, wenn das Speichern scheitert, und nicht nach alter PO."""
-    from db import get_ergebnis, setze_ergebnis_status
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
-    setze_ergebnis_status(conn, erster, True, False)
-    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 1)
-    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *a, **k: None)
-    infos = meldungen_sammeln(monkeypatch, "information")
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
-    tab.status_setzen(tab.zeile_von(anderer), abbruch=True)
-    echt = desktop_ergebnis_speichern.setze_ergebnis_status
-
-    def anderer_scheitert(conn_, tid, *args, **kwargs):
-        if tid == anderer:
-            _schreibfehler()
-        return echt(conn_, tid, *args, **kwargs)
-
-    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", anderer_scheitert)
-    tab.alle_speichern()
-    assert get_ergebnis(conn, erster)["disqualifiziert"]
-    assert "Weiter disqualifiziert" not in tab.status_label.text() and infos == []
-
-    # Alte PO: beide Starts von Hand disqualifiziert, einer zurückgenommen - kein Hinweis.
-    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", echt)
-    set_veranstaltung(conn, verein="SGV", datum="2026-12-12")
-    setze_ergebnis_status(conn, zweiter, True, False)
-    tab.aktualisieren()
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
-    tab.alle_speichern()
-    assert not get_ergebnis(conn, erster)["disqualifiziert"] and get_ergebnis(conn, zweiter)["disqualifiziert"]
-    assert "Weiter disqualifiziert" not in tab.status_label.text() and infos == []
-
-
-def test_ergebnis_dq_uebertrag_als_meldung(qtbot, conn, monkeypatch):
-    """B4 (UX-Test 12/2026): Der Übertrag der DQ auf weitere Starts erscheint auch als Meldung. Steht im selben
-    Speichern ein Eingabefehler (zu hoher Wert), stehen beide in EINEM Fenster - die Fehlermeldung lenkte vom
-    Übertrag ab -, mit dem Rat, beim Richter nachzufragen (B9e). dq_meldung=False (Demo) zeigt kein Fenster."""
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    andere = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, nachname="Lotte", rufname_hund="Rex")
-    infos = meldungen_sammeln(monkeypatch, "information", merke="titel_text")
+@pytest.mark.parametrize("sammeln_ab", [0, 200])
+def test_dq_mitdisqualifizierte_punkte_werden_gespeichert(qtbot, conn, monkeypatch, sammeln_ab):
+    """Getippte Punkte gehen bei einer Disqualifikation nicht verloren, auch nicht beim Sortieren und Neuladen - beim
+    selbst gewählten Start (Marco 23.12.2026) wie beim mitdisqualifizierten."""
+    ids = _dq_termin(conn)
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", sammeln_ab)
     warnungen = meldungen_sammeln(monkeypatch, "warning")
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq="sozialvertraeglichkeit")
+    tab.punkte_eintragen(0, "Flächensuche", suche=47, anzeige=33)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
+    tab.status_setzen(0, dq=HF)
+    tab._spalte_geklickt(1)
+    tab._spalte_geklickt(1)
+    tab.aktualisieren_eingaben_erhalten()
+    zeile = tab.zeile_von(ids[1])
+    assert tab.punkte(zeile, "Trümmerfeld") == ("", "") and tab.zeile_ungespeichert(zeile)
     tab.alle_speichern()
-    satz = "Auch disqualifiziert (gleicher Hund): Nr. 2 Max Muster (Trümmerfeld)."
-    assert infos == [("Disqualifikation", satz)] and warnungen == []
+    assert warnungen == [] and _dq_werte(conn, *ids) == [HF] * 3
+    e = get_ergebnis(conn, ids[1])
+    assert (e["suche_truemmerfeld"], e["anzeige_truemmerfeld"]) == (50, 30)
+    e = get_ergebnis(conn, ids[0])
+    assert (e["suche_flaechensuche"], e["anzeige_flaechensuche"]) == (47, 33)
+    assert not tab.hat_ungespeicherte_aenderungen()
+    tab.status_setzen(tab.zeile_von(ids[0]), dq=False)
+    assert tab.punkte(tab.zeile_von(ids[0]), "Flächensuche") == ("47", "33")
+    assert tab.punkte(tab.zeile_von(ids[1]), "Trümmerfeld") == ("50", "30")
 
-    # Neu disqualifiziert und zugleich ein zu hoher Wert: eine Warnung mit beidem.
-    from db import setze_ergebnis_status
-    setze_ergebnis_status(conn, erster, False, False)
-    setze_ergebnis_status(conn, tab.teilnehmer_der_zeile(1)["id"], False, False)
-    tab.aktualisieren()
-    infos.clear()
-    tab.status_setzen(tab.zeile_von(erster), dq=True)
-    tab.punkte_eintragen(tab.zeile_von(andere), "Trümmerfeld", suche=65, anzeige=30)
+
+@pytest.mark.parametrize("punkte, text", [
+    ({"suche": "45,"}, "Suche „45,“ (keine ganze Zahl)"), ({"suche": "65"}, "Suche 65 (höchstens 60)"),
+    ({"suche": "505", "anzeige": "30"}, "Suche 505 (höchstens 60), Anzeige 30"),
+    ({"suche": "4x", "anzeige": "30"}, "Suche „4x“ (keine ganze Zahl), Anzeige 30"),
+    ({"suche": "50", "anzeige": "45"}, "Suche 50, Anzeige 45 (höchstens 40)")])
+@pytest.mark.parametrize("gewaehlt", [0, 1])  # mitdisqualifiziert, selbst gewählt
+@pytest.mark.parametrize("sammeln_ab, gespeichert", [(0, (None, None)), (200, (41, 21))])
+def test_dq_verwirft_unzulaessige_eingaben_mit_meldung(
+        qtbot, conn, monkeypatch, punkte, text, gewaehlt, sammeln_ab, gespeichert):
+    """Marco 24.12.2026: Alle Arten gleich, nichts entfällt still; die Disqualifikation wird gespeichert."""
+    ids = _dq_termin(conn)
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", sammeln_ab)
+    eintragen_ergebnis(conn, ids[1], "Trümmerfeld", *gespeichert)
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    infos = meldungen_sammeln(monkeypatch, "information", merke="titel_text")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(1, "Trümmerfeld", **punkte)
+    tab.status_setzen(gewaehlt, dq=SOZIAL)
+    tab._spalte_geklickt(1)
     tab.alle_speichern()
-    assert infos == []
-    (warnung,) = warnungen
-    assert "Suche höchstens 60 Punkte (eingegeben: 65)" in warnung
-    assert "bitte beim Richter nachfragen" in warnung
-    assert "Zur Disqualifikation:\n" + satz in warnung
+    (titel, meldung), = infos
+    assert titel == "Eingaben verworfen" and warnungen == []
+    assert meldung.startswith("Folgende noch nicht gespeicherte Eingaben wurden verworfen:\n\nNr. ")
+    assert meldung.endswith(f": Trümmerfeld {text} – disqualifiziert")
+    assert _dq_werte(conn, *ids) == [SOZIAL, SOZIAL, None]
+    e = get_ergebnis(conn, ids[1])
+    assert (e["suche_truemmerfeld"], e["anzeige_truemmerfeld"]) == gespeichert
+    assert not tab.hat_ungespeicherte_aenderungen() and tab.abgelehnte_eingabe() is None
+    tab.alle_speichern()
+    assert len(infos) == 1
+    zeile = tab.zeile_von(ids[1])
+    tab.status_setzen(zeile, dq=False)  # es gilt wieder der gespeicherte Stand
+    assert tab.punkte(zeile, "Trümmerfeld") == tuple("" if p is None else str(p) for p in gespeichert)
+    assert tab.zu_hoch_label.isHidden()
 
-    # Demo: kein Fenster, die Statuszeile nennt den Übertrag weiter.
-    setze_ergebnis_status(conn, erster, False, False)
-    setze_ergebnis_status(conn, tab.teilnehmer_der_zeile(1)["id"], False, False)
+
+def test_abbruch_ohne_grund_verwirft_unzulaessige_eingaben_mit_meldung(qtbot, conn, monkeypatch):
+    """Bis 31.12.2026 sperrt auch er die Punkte; mit Grund bleiben sie offen und die Eingabe rot stehen."""
+    set_veranstaltung(conn, verein="SGV", datum="2026-03-13")
+    _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=7)
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(0, "Flächensuche", suche="45,")
+    tab.status_setzen(0, abbruch="verletzung_hund")
+    tab.alle_speichern()
+    assert infos == [] and tab.abgelehnte_eingabe() is not None
+    tab.status_setzen(0, abbruch="ohne_grund")
+    tab.alle_speichern()
+    assert len(infos) == 1 and infos[0].endswith(": Flächensuche Suche „45,“ (keine ganze Zahl) – Abbruch ohne Grund")
+    assert tab.abgelehnte_eingabe() is None
+
+
+def test_dq_unzulaessige_eingaben_nach_gescheitertem_speichern_noch_da(qtbot, conn, monkeypatch):
+    ids = _dq_termin(conn)
+    monkeypatch.setattr("desktop_ergebnis_speichern._db_fehler_anzeigen", lambda *_a: None)
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche="45,")
+    tab.status_setzen(1, dq=SOZIAL)
+    with monkeypatch.context() as m:
+        m.setattr("desktop_ergebnis_speichern.setze_status_mehrere", _schreibfehler)
+        tab.alle_speichern()
+    assert infos == [] and _dq_werte(conn, *ids) == [None, None, None]
+    tab.status_setzen(1, dq=False)
+    assert "„45,“" in tab.abgelehnte_eingabe()
+    tab.punkte_eintragen(1, "Trümmerfeld", suche="")
+
+
+@pytest.mark.parametrize("punkte, grund", [({"suche": 50}, "Bitte Suche UND Anzeige eintragen")])
+@pytest.mark.parametrize("gewaehlt", [0, 1])  # mitdisqualifiziert, selbst gewählt
+def test_dq_halbe_punkte_werden_gemeldet(qtbot, conn, monkeypatch, punkte, grund, gewaehlt):
+    ids = _dq_termin(conn)
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(1, "Trümmerfeld", **punkte)
+    tab.status_setzen(gewaehlt, dq=SOZIAL)
+    tab.alle_speichern()
+    assert len(warnungen) == 1 and grund in warnungen[0] and "Dieser Start ist disqualifiziert" in warnungen[0]
+    assert _dq_werte(conn, *ids) == [SOZIAL, SOZIAL, None]
+    assert get_ergebnis(conn, ids[1])["suche_truemmerfeld"] is None
+    assert tab.zeile_ungespeichert(1) and tab.hat_ungespeicherte_aenderungen()
+    tab.status_setzen(0, dq=False)  # die Eingabe steht wieder da
+    assert tab.punkte(1, "Trümmerfeld")[0] == str(punkte["suche"])
+
+
+def test_dq_mitdisqualifizierte_punkte_ueberstehen_gescheitertes_speichern(qtbot, conn, monkeypatch):
+    ids = _dq_termin(conn)
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 0)
+    monkeypatch.setattr("desktop_ergebnis_speichern._db_fehler_anzeigen", lambda *_a: None)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
+    tab.status_setzen(0, dq=HF)
+    with monkeypatch.context() as m:
+        m.setattr("desktop_ergebnis_speichern.eintragen_ergebnis",
+                  lambda *_a, **_k: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+        tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [None] * 3 and tab.hat_ungespeicherte_aenderungen()
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [HF] * 3 and get_ergebnis(conn, ids[1])["suche_truemmerfeld"] == 50
+
+
+def test_dq_lesefehler_beim_stillen_speichern_ohne_fenster(qtbot, conn, monkeypatch):
+    """Sitzungsende mit offener Auswahl und Lesefehler: kein Fenster, protokolliert, gilt als ungespeichert; das
+    nächste Speichern holt die Auswahl nach."""
+    ids = _dq_termin(conn)
+    fragen = _dq_fragen(monkeypatch)
+    protokoll = []
+    monkeypatch.setattr("desktop_ergebnis_dq._db_fehler_anzeigen", lambda *_a: pytest.fail("Fenster"))
+    monkeypatch.setattr("desktop_ergebnis_dq.fehler_protokollieren", protokoll.append)
+    meldungen_sammeln(monkeypatch, "warning")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    index = tab.tabelle.model().index(0, _DQ_SPALTE)
+    tab.tabelle.setCurrentIndex(index)
+    tab.tabelle.editItem(tab.tabelle.item(0, _DQ_SPALTE))
+    combo = tab.tabelle.indexWidget(index)
+    combo.setCurrentIndex(combo.findData(SOZIAL))
+    with monkeypatch.context() as m:
+        m.setattr("desktop_ergebnis_dq.dq_vorschau",
+                  lambda *_a, **_k: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+        assert tab.hat_ungespeicherte_aenderungen() and len(protokoll) == 1
+        tab.alle_speichern(meldungen=False)
+        assert tab.hat_ungespeicherte_aenderungen() and _dq_werte(conn, *ids) == [None] * 3
+    tab.alle_speichern(meldungen=False)
+    assert fragen == [] and _dq_werte(conn, *ids) == [SOZIAL, SOZIAL, None]
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+
+def _dq_auswahl_offen(tab, zeile, grund):
+    """Grund in der Auswahlliste gewählt, das Feld aber noch offen (nicht übernommen)."""
+    index = tab.tabelle.model().index(zeile, _DQ_SPALTE)
+    tab.tabelle.setCurrentIndex(index)
+    tab.tabelle.editItem(tab.tabelle.item(zeile, _DQ_SPALTE))
+    combo = tab.tabelle.indexWidget(index)
+    combo.setCurrentIndex(combo.findData(grund))
+
+
+@pytest.mark.parametrize("antwort, erwartet", [("alle", [SOZIAL, SOZIAL, None]), (None, [None] * 3)])
+def test_dq_nach_lesefehler_fragt_das_speichern_von_hand(qtbot, conn, monkeypatch, antwort, erwartet):
+    """Konnte die Auswahl wegen eines Lesefehlers nicht eingetragen werden, fragt Speichern von Hand (Knopf, Strg+S)
+    danach wie bei der Auswahl, statt sie ohne Frage für alle Starts einzutragen."""
+    ids = _dq_termin(conn)
+    fragen = _dq_fragen(monkeypatch, antwort)
+    monkeypatch.setattr("desktop_ergebnis_dq.fehler_protokollieren", lambda *_a: None)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    _dq_auswahl_offen(tab, 0, SOZIAL)
+    with monkeypatch.context() as m:
+        m.setattr("desktop_ergebnis_dq.dq_vorschau",
+                  lambda *_a, **_k: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+        assert tab.hat_ungespeicherte_aenderungen()
+    tab._von_hand_speichern()
+    assert len(fragen) == 1 and "Nr. 2 Max Muster mit Alma" in fragen[0][1]
+    assert _dq_werte(conn, *ids) == erwartet
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+
+@pytest.mark.parametrize("ausloeser_dq, zeile, disziplin, neuer_grund", [
+    (SOZIAL, 1, "Trümmerfeld", "ohne_grund"),  # Alma, zweiter Start: Grund geändert
+    (HF, 2, "Trümmerfeld", SOZIAL),  # Rex über „unsportlich“ mit disqualifiziert, danach eigener Grund
+])
+def test_dq_grundwechsel_beim_mitdisqualifizierten_start_behaelt_punkte(
+        qtbot, conn, monkeypatch, ausloeser_dq, zeile, disziplin, neuer_grund):
+    ids = _dq_termin(conn)
+    _dq_fragen(monkeypatch, "alle")
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(zeile, disziplin, suche=50, anzeige=30)
+    _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE[ausloeser_dq][0], spalte=_DQ_SPALTE)
+    tab._dq_auswaehlen(zeile, neuer_grund)
+    assert tab.dq_grund(zeile) == neuer_grund
+    tab.alle_speichern()
+    e = get_ergebnis(conn, ids[zeile])
+    assert (e["suche_truemmerfeld"], e["anzeige_truemmerfeld"]) == (50, 30) and warnungen == []
+    tab._dq_auswaehlen(0, None)
+    tab._dq_auswaehlen(zeile, None)
+    assert tab.dq_grund(zeile) is None and tab.punkte(zeile, disziplin) == ("50", "30")
+
+
+@pytest.mark.parametrize("neu_aufbauen", [False, True])
+def test_abbruch_ohne_grund_alte_po_speichert_getippte_punkte_mit(qtbot, conn, monkeypatch, neu_aufbauen):
+    """Marco 23.12.2026 („Auch mitspeichern“): Der Abbruch ohne Grund (nur alte PO) folgt derselben Regel wie die
+    Disqualifikation: gespeichert, aber nicht gewertet, nach der Rücknahme zählen die Punkte."""
+    tid = _dq_termin(conn, datum="2026-12-31")[0]
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(0, "Flächensuche", suche=47, anzeige=33)
+    tab.status_setzen(0, abbruch=True)
+    assert tab.zelle_gesperrt(0, "Flächensuche")
+    if neu_aufbauen:
+        tab.aktualisieren_eingaben_erhalten()
+        assert tab.zelle_gesperrt(0, "Flächensuche") and tab.zeile_ungespeichert(0)
+    tab.alle_speichern()
+
+    def gewertet():
+        return next(e.wertnote.punkte for e in berechne_auswertung(conn)[0] if e.id == str(tid))
+
+    e = get_ergebnis(conn, tid)
+    assert e["abbruch"] and (e["suche_flaechensuche"], e["anzeige_flaechensuche"]) == (47, 33) and gewertet() == 0
+    assert warnungen == infos == [] and not tab.hat_ungespeicherte_aenderungen()
+    tab.status_setzen(0, abbruch=False)
+    assert tab.punkte(0, "Flächensuche") == ("47", "33")
+    tab.alle_speichern()
+    assert gewertet() == 80
+
+
+def test_abbruch_ohne_grund_alte_po_meldet_halbe_und_fremde_punkte(qtbot, conn, monkeypatch):
+    ids = _dq_termin(conn, datum="2026-12-31")
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(0, "Flächensuche", suche=50)
+    tab.status_setzen(0, abbruch=True)
+    tab.alle_speichern()
+    assert len(warnungen) == 1 and "Bitte Suche UND Anzeige eintragen" in warnungen[0]
+    assert "Abbruch ohne Grund" in warnungen[0] and "ist disqualifiziert" not in warnungen[0]
+    assert get_ergebnis(conn, ids[0])["suche_flaechensuche"] is None and tab.zeile_ungespeichert(0)
+    eintragen_ergebnis(conn, ids[0], "Flächensuche", 41, 21)
+    tab.aktualisieren_eingaben_erhalten()
+    assert len(infos) == 1 and "(Flächensuche: inzwischen andere Punkte gespeichert)" in infos[0]
+    tab.status_setzen(0, abbruch=False)
+    assert tab.punkte(0, "Flächensuche") == ("41", "21")
+    # Hat jemand anderes den Abbruch gespeichert, werden offene Punkte weiter verworfen und genannt.
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
+    setze_ergebnis_status(conn, ids[1], False, True)
+    tab.aktualisieren_eingaben_erhalten()
+    assert len(infos) == 2 and "inzwischen „Disqualifiziert“ oder „Abbruch“ gespeichert" in infos[1]
+    tab.alle_speichern()
+    assert get_ergebnis(conn, ids[1])["suche_truemmerfeld"] is None
+
+
+def test_dq_inzwischen_gespeichert_verwirft_offene_punkte(qtbot, conn, monkeypatch):
+    """Hat jemand anderes den Start disqualifiziert, während hier noch offene Punkte standen, werden sie weiter
+    verworfen und genannt (Marco 02.10.2026) - mitgespeichert wird nur bei einer Auswahl hier."""
+    ids = _dq_termin(conn)
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
+    setze_ergebnis_status(conn, ids[1], True, False)
+    tab.aktualisieren_eingaben_erhalten()
+    assert len(infos) == 1 and "inzwischen „Disqualifiziert“ oder „Abbruch“ gespeichert" in infos[0]
+    tab.alle_speichern()
+    assert get_ergebnis(conn, ids[1])["suche_truemmerfeld"] is None
+
+
+@pytest.mark.parametrize("inzwischen, gemeldet, am_ende", [
+    ((41, 21), True, (41, 21)),  # die Datei gilt, die Eingabe wird verworfen und genannt
+    ((50, 30), False, (50, 30)),  # dasselbe wie die Eingabe: nichts zu melden
+    (None, False, (50, 30)),  # unverändert: die Eingabe bleibt
+])
+@pytest.mark.parametrize("vorher, gewaehlt", [(None, 0), ((10, 10), 0), (None, 1)])
+def test_dq_verdeckte_punkte_ueberschreiben_keine_neueren(qtbot, conn, monkeypatch, vorher, gewaehlt, inzwischen,
+                                                          gemeldet, am_ende):
+    """Punkte eines disqualifizierten Starts sind nicht zu sehen: Steht beim Neuladen etwas anderes in der Datei
+    als beim Laden, bleibt der gespeicherte Wert, und „Eingaben verworfen“ nennt den Start."""
+    ids = _dq_termin(conn)
+    if vorher:
+        eintragen_ergebnis(conn, ids[1], "Trümmerfeld", *vorher)
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
+    tab.status_setzen(gewaehlt, dq=SOZIAL)
+    if inzwischen:
+        eintragen_ergebnis(conn, ids[1], "Trümmerfeld", *inzwischen)
+    tab.aktualisieren_eingaben_erhalten()
+    assert len(infos) == gemeldet
+    if gemeldet:
+        assert "Muster, Max (Trümmerfeld: inzwischen andere Punkte gespeichert)" in infos[0]
+    tab._spalte_geklickt(1)  # Sortieren baut noch einmal neu auf
+    tab.alle_speichern()
+    e = get_ergebnis(conn, ids[1])
+    assert (e["suche_truemmerfeld"], e["anzeige_truemmerfeld"]) == am_ende and len(infos) == gemeldet
+    tab.status_setzen(tab.zeile_von(ids[0]), dq=False)
+    assert tab.punkte(tab.zeile_von(ids[1]), "Trümmerfeld") == tuple(map(str, am_ende))
+
+
+def test_dq_inzwischen_zurueckgenommen_zeigt_die_offenen_punkte_wieder(qtbot, conn, monkeypatch):
+    """Ist die Disqualifikation inzwischen anderswo zurückgenommen, stehen die noch offenen Punkte wieder sichtbar in
+    den Zellen - dann wird nichts verworfen."""
+    ids = _dq_termin(conn)
+    meldungen_sammeln(monkeypatch, "warning")
+    infos = meldungen_sammeln(monkeypatch, "information")
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50)  # halb, bleibt beim Speichern offen
+    tab.status_setzen(1, dq=SOZIAL)
+    tab.alle_speichern()
+    setze_ergebnis_status(conn, ids[1], False, False)
+    eintragen_ergebnis(conn, ids[1], "Trümmerfeld", 41, 21)
+    tab.aktualisieren_eingaben_erhalten()
+    assert infos == [] and tab.dq_grund(1) is None
+    assert tab.punkte(1, "Trümmerfeld") == ("50", "") and tab.zeile_ungespeichert(1)
+
+
+def test_dq_fenster_abbrechen_ist_vorgabe(qtbot, conn, monkeypatch):
+    """Das echte Fenster: „Abbrechen“ ist Vorgabe- und Escape-Knopf, der Text wird nicht als HTML gelesen."""
+    _dq_termin(conn)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    gesehen = []
+
+    def exec_(fenster):
+        gesehen.append((fenster.defaultButton().text(), fenster.escapeButton().text(), fenster.textFormat()))
+        next(k for k in fenster.buttons() if k.text() == ziel).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+    for ziel, erwartet in (("Abbrechen", None), ("Alle disqualifizieren", "alle"), ("Nur Starts von A && B", "hund")):
+        assert tab._dq_fenster("Titel", "<b>x</b>", [("alle", "Alle disqualifizieren"),
+                                                      ("hund", "Nur Starts von A & B")]) == erwartet
+    assert set(gesehen) == {("Abbrechen", "Abbrechen", Qt.PlainText)}
+
+
+@pytest.mark.parametrize("weg", ["auswahl", "strg_s"])
+@pytest.mark.parametrize("knopf, erwartet", [("Abbrechen", [None, None, None]), ("Alle disqualifizieren", [HF] * 3)])
+def test_dq_echtes_fenster_ueber_auswahl_und_speichern(qtbot, conn, monkeypatch, weg, knopf, erwartet):
+    """Das echte Fenster in seiner eigenen Ereignisschleife (nimmt dem Auswahlfeld den Fokus): genau eine Frage.
+    Strg+S mit noch offener Auswahl fragt ebenso, Speichern über das Programm nicht (Test oben)."""
+    ids = _dq_termin(conn)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.activateWindow()
+    fragen = []
+
+    def druecken():
+        fenster = QApplication.activeModalWidget()
+        if isinstance(fenster, QMessageBox):
+            fragen.append(fenster.text())
+            next(k for k in fenster.buttons() if k.text() == knopf).click()
+
+    uhr = QTimer()
+    uhr.timeout.connect(druecken)
+    uhr.start(150)
+    if weg == "auswahl":
+        _abbruch_auswahl(qtbot, tab, 0, DQ_GRUENDE[HF][0], spalte=_DQ_SPALTE)
+        tab.alle_speichern()
+    else:
+        index = tab.tabelle.model().index(0, _DQ_SPALTE)
+        tab.tabelle.setCurrentIndex(index)
+        tab.tabelle.editItem(tab.tabelle.item(0, _DQ_SPALTE))
+        combo = tab.tabelle.indexWidget(index)
+        combo.setCurrentIndex(combo.findData(HF))
+        tab._von_hand_speichern()
+    uhr.stop()
+    qtbot.wait(50)  # ausstehende Löschungen des Auswahlfelds
+    assert len(fragen) == 1
+    assert _dq_werte(conn, *ids) == erwartet and not tab.hat_ungespeicherte_aenderungen()
+
+
+def test_dq_ohne_zeile_ueberlebt_wechsel_der_teilnahme(qtbot, conn, monkeypatch):
+    """Eine noch nicht gespeicherte DQ eines zurückgezogenen Starts bleibt gemerkt, wenn er wiederhergestellt
+    wird, und umgekehrt; „Liste aktualisieren“ verwirft sie."""
+    ids = _dq_termin(conn)
+    setze_keine_teilnahme(conn, ids[1], True)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(0, dq=SOZIAL)
+    setze_keine_teilnahme(conn, ids[1], False)
+    tab.aktualisieren_eingaben_erhalten()
+    assert tab.dq_grund(tab.zeile_von(ids[1])) == SOZIAL
+    setze_keine_teilnahme(conn, ids[1], True)
+    tab.aktualisieren_eingaben_erhalten()
+    assert tab.zeile_von(ids[1]) is None
+    tab.alle_speichern(meldungen=False)
+    assert _dq_werte(conn, *ids) == [SOZIAL, SOZIAL, None]
+    tab.status_setzen(0, dq=False)
     tab.aktualisieren()
-    warnungen.clear()
-    tab.status_setzen(tab.zeile_von(erster), dq=True)
-    tab.alle_speichern(dq_meldung=False)
-    assert infos == [] and warnungen == []
-    assert satz in tab.status_label.text()
+    assert not tab.hat_ungespeicherte_aenderungen()
+
+
+@pytest.mark.parametrize("sammeln_ab", [1, 200])
+def test_dq_speicherfehler_laesst_alles_ungespeichert(qtbot, conn, monkeypatch, sammeln_ab):
+    """Scheitert das Schreiben, ist nichts gespeichert und alle Eingaben stehen weiter da - auch die gemerkte DQ
+    des zurückgezogenen Starts; der nächste Versuch gelingt."""
+    ids = _dq_termin(conn)
+    setze_keine_teilnahme(conn, ids[1], True)
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", sammeln_ab)
+    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *_a, **_k: None)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(0, dq=HF)
+    echt = desktop_ergebnis_speichern.setze_status_mehrere
+
+    def erst_schreiben_dann_fehler(conn_, *args, **kwargs):
+        echt(conn_, *args, **{**kwargs, "commit": False})
+        conn_.rollback()
+        _schreibfehler()
+
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_status_mehrere", erst_schreiben_dann_fehler)
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [None] * 3 and not conn.in_transaction
+    assert [tab.dq_grund(z) for z in (0, 1)] == [HF, HF] and all(tab.zeile_ungespeichert(z) for z in (0, 1))
+    monkeypatch.setattr("desktop_ergebnis_speichern.setze_status_mehrere", echt)
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [HF] * 3
+
+
+def test_dq_punktefehler_im_sammelspeichern_rollt_auch_die_dq_zurueck(qtbot, conn, monkeypatch):
+    ids = _dq_termin(conn)
+    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 1)
+    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *_a, **_k: None)
+    setze_keine_teilnahme(conn, ids[1], True)
+    tab = _ergebnis_tab_gezeigt(qtbot, conn)
+    tab.status_setzen(0, dq=SOZIAL)
+    tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
+    monkeypatch.setattr("desktop_ergebnis_speichern.eintragen_ergebnis", _schreibfehler)
+    tab.alle_speichern()
+    assert _dq_werte(conn, *ids) == [None] * 3 and tab.dq_grund(0) == SOZIAL
+    assert tab._dq_ohne_zeile == {ids[1]: SOZIAL} and tab.punkte(1, "Trümmerfeld") == ("50", "30")
 
 
 def test_ergebnis_zu_hoch_rat_richter_nachfragen(qtbot, conn):
@@ -2666,10 +3087,9 @@ def test_ergebnis_dq_mit_punkten_fragt_vorher(qtbot, conn, monkeypatch):
 
 def test_ergebnis_dq_merkt_getippte_punkte_bis_zum_speichern(qtbot, conn, monkeypatch):
     """B4 (Marco 16.12.2026, „Getippte Punkte merken“): Getippte, noch nicht gespeicherte Punkte kommen bei der
-    Rücknahme der DQ vor dem Speichern wieder. Gespeichert wird bei DQ ohne sie; danach bringt die Rücknahme
-    den gespeicherten Stand zurück (wie bisher)."""
-    from db import get_ergebnis
-
+    Rücknahme der DQ vor dem Speichern wieder. Seit 23.12.2026 (Marco) werden sie mit der DQ gespeichert, auch bei
+    Prüfungen bis 31.12.2026 (dieser Termin), aber nicht gewertet; nach der Rücknahme zählen sie wieder."""
+    set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
     erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
     zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2, rufname_hund="Rex")
     rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
@@ -2680,13 +3100,18 @@ def test_ergebnis_dq_merkt_getippte_punkte_bis_zum_speichern(qtbot, conn, monkey
     _abbruch_auswahl(qtbot, tab, 0, "nicht disqualifiziert", spalte=_DQ_SPALTE)
     assert tab.punkte(0, "Flächensuche") == ("47", "33") and tab.zeile_ungespeichert(0)
 
-    # Mit DQ gespeichert: ohne die getippten Punkte; die Rücknahme danach bringt den gespeicherten Stand.
+    def gewertet():
+        return next(e.wertnote.punkte for e in berechne_auswertung(conn)[0] if e.id == str(erster))
+
     _abbruch_auswahl(qtbot, tab, 0, "disqualifiziert (ohne Grund)", spalte=_DQ_SPALTE)
     tab.alle_speichern(meldungen=False)
     e = get_ergebnis(conn, erster)
-    assert e["disqualifiziert"] and e["suche_flaechensuche"] is None
+    assert e["disqualifiziert"] and (e["suche_flaechensuche"], e["anzeige_flaechensuche"]) == (47, 33)
+    assert not tab.hat_ungespeicherte_aenderungen() and gewertet() == 0
     _abbruch_auswahl(qtbot, tab, 0, "nicht disqualifiziert", spalte=_DQ_SPALTE)
-    assert tab.punkte(0, "Flächensuche") == ("", "")
+    assert tab.punkte(0, "Flächensuche") == ("47", "33")
+    tab.alle_speichern(meldungen=False)
+    assert gewertet() == 80
 
     # Gespeicherte Punkte kommen wie bisher zurück.
     tab.punkte_eintragen(1, "Trümmerfeld", suche=50, anzeige=30)
@@ -2696,149 +3121,6 @@ def test_ergebnis_dq_merkt_getippte_punkte_bis_zum_speichern(qtbot, conn, monkey
     assert get_ergebnis(conn, zweiter)["disqualifiziert"]
     _abbruch_auswahl(qtbot, tab, 1, "nicht disqualifiziert", spalte=_DQ_SPALTE)
     assert tab.punkte(1, "Trümmerfeld") == ("50", "30")
-
-
-def test_ergebnis_dq_ruecknahme_alte_po_ohne_hinweis(qtbot, conn):
-    """Verifikation 16.12.2026: Nach alter PO nennt die Rücknahme keine zurückgezogene Meldung, auch wenn diese
-    (von Hand) disqualifiziert ist - die PO kennt dort keine Weitergabe."""
-    from db import get_ergebnis, setze_ergebnis_status
-
-    set_veranstaltung(conn, verein="SGV", datum="2026-12-12")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zurueckgezogen = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    setze_keine_teilnahme(conn, zurueckgezogen, True)
-    assert setze_ergebnis_status(conn, erster, True, False) == []
-    setze_ergebnis_status(conn, zurueckgezogen, True, False)
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
-    tab.alle_speichern(meldungen=False)
-    assert not get_ergebnis(conn, erster)["disqualifiziert"]
-    assert get_ergebnis(conn, zurueckgezogen)["disqualifiziert"]
-    assert "Weiter disqualifiziert" not in tab.status_label.text()
-
-
-def test_ergebnis_dq_ruecknahme_kein_hinweis_nach_rollback(qtbot, conn, monkeypatch):
-    """Verifikation 16.12.2026: Scheitert ein Sammelspeichern (eine Transaktion) nach der Rücknahme, wird alles
-    zurückgerollt; der Hinweis „Weiter disqualifiziert …“ darf dann nicht erscheinen."""
-    from db import get_ergebnis, setze_ergebnis_status
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zurueckgezogen = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    anderer = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
-    setze_keine_teilnahme(conn, zurueckgezogen, True)
-    assert setze_ergebnis_status(conn, erster, True, False) == [zurueckgezogen]
-    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 1)
-    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *a, **k: None)
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq=False)
-    tab.status_setzen(tab.zeile_von(anderer), abbruch=True)
-    echt = desktop_ergebnis_speichern.setze_ergebnis_status
-
-    def anderer_scheitert(conn_, tid, *args, **kwargs):
-        if tid == anderer:
-            _schreibfehler()
-        return echt(conn_, tid, *args, **kwargs)
-
-    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", anderer_scheitert)
-    tab.alle_speichern()
-    assert get_ergebnis(conn, erster)["disqualifiziert"]
-    assert "nichts gespeichert" in tab.status_label.text()
-    assert "Weiter disqualifiziert" not in tab.status_label.text()
-
-
-def test_ergebnis_dq_beide_starts_von_hand_ohne_hinweis(qtbot, conn):
-    """PO3: Sind beide Starts schon von Hand disqualifiziert, nennt der Hinweis niemanden; eine spätere
-    Änderung nur des Grundes löst ihn auch nicht aus. Übertragen wird nur beim Neu-Disqualifizieren
-    (Verifikation 15.12.2026, A2): von Hand gesetzte Gründe bleiben je Start bestehen."""
-    from db import ergebnisse_je_teilnehmer
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq="sozialvertraeglichkeit")
-    tab.status_setzen(tab.zeile_von(zweiter), dq="fehlverhalten_hf")
-    tab.alle_speichern(meldungen=False)
-    assert "Auch disqualifiziert" not in tab.status_label.text()
-    ergebnisse = ergebnisse_je_teilnehmer(conn)
-    assert (ergebnisse[erster]["dq_grund"], ergebnisse[zweiter]["dq_grund"]) == (
-        "sozialvertraeglichkeit", "fehlverhalten_hf")
-    assert tab.dq_grund(tab.zeile_von(erster)) == "sozialvertraeglichkeit"
-    assert not tab.hat_ungespeicherte_aenderungen()
-
-    tab.status_setzen(tab.zeile_von(erster), dq="fehlverhalten_hf")
-    tab.alle_speichern(meldungen=False)
-    assert "Auch disqualifiziert" not in tab.status_label.text()
-    assert tab.dq_grund(tab.zeile_von(zweiter)) == "fehlverhalten_hf"
-    assert not tab.hat_ungespeicherte_aenderungen()
-
-
-def test_ergebnis_dq_ruecknahme_im_selben_speichern_bleibt(qtbot, conn):
-    """Verifikation 15.12.2026, B2: Wird in einem Speichern ein Start neu disqualifiziert und beim
-    anderen Start desselben Hundes die DQ zurückgenommen, geht die Rücknahme nicht verloren."""
-    from db import ergebnisse_je_teilnehmer, setze_ergebnis_status
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    setze_ergebnis_status(conn, zweiter, True, False)
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(zweiter), dq=False)
-    tab.status_setzen(tab.zeile_von(erster), dq=True)
-    tab.alle_speichern(meldungen=False)
-    assert tab.dq_grund(tab.zeile_von(zweiter)) is None
-    assert ergebnisse_je_teilnehmer(conn)[zweiter]["disqualifiziert"] == 0
-    assert ergebnisse_je_teilnehmer(conn)[erster]["disqualifiziert"] == 1
-
-
-def test_ergebnis_dq_gescheitertes_sammelspeichern_setzt_mit_disqualifizierte_zeile_zurueck(
-    qtbot, conn, monkeypatch
-):
-    """Prüfung 15.12.2026: Scheitert „Alle speichern“ im Sammelmodus, nachdem PO3 die DQ von A in die
-    Zeile von B (gleicher Hund) geschrieben hat, steht B wieder wie vorher da (keine DQ, die
-    ungespeicherten Punkte zurück) - sonst speicherte das nächste Speichern bei B eine DQ, die niemand
-    eingegeben hat, auch wenn die DQ bei A inzwischen zurückgenommen ist."""
-    from db import ergebnisse_je_teilnehmer
-
-    set_veranstaltung(conn, verein="SGV", datum="2027-03-06")
-    a = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
-    b = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
-    c = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=3, rufname_hund="Rex")
-    monkeypatch.setattr("desktop_ergebnis_speichern._SAMMELSPEICHERN_UEBER_TEILNEHMER", 1)
-    ueberall_ersetzen(monkeypatch, "_db_fehler_anzeigen", lambda *a_, **k_: None)
-    tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    zeile_a, zeile_b, zeile_c = tab.zeile_von(a), tab.zeile_von(b), tab.zeile_von(c)
-    assert (zeile_a, zeile_b, zeile_c) == (0, 1, 2)
-    tab.punkte_eintragen(zeile_b, "Trümmerfeld", suche=50, anzeige=20)
-    tab.status_setzen(zeile_a, dq=True)
-    tab.status_setzen(zeile_c, abbruch=True)
-    echt = desktop_ergebnis_speichern.setze_ergebnis_status
-
-    def c_scheitert(conn_, tid, *a_, **k_):
-        if tid == c:
-            _schreibfehler()
-        return echt(conn_, tid, *a_, **k_)
-
-    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", c_scheitert)
-    tab.alle_speichern()  # Fehlerfenster oben ersetzt
-
-    assert not conn.in_transaction
-    assert tab.status_label.text() == "Speichern abgebrochen – nichts gespeichert."
-    assert tab.dq_grund(zeile_b) is None
-    assert not tab.zelle_gesperrt(zeile_b, "Trümmerfeld")
-    assert tab.punkte(zeile_b, "Trümmerfeld") == ("50", "20")
-    assert tab.dq_grund(zeile_a) == "ohne_grund"  # die eigene Eingabe bleibt stehen
-    assert all(tab.zeile_ungespeichert(z) for z in (zeile_a, zeile_b, zeile_c))
-
-    monkeypatch.setattr("desktop_ergebnis_speichern.setze_ergebnis_status", echt)
-    tab.status_setzen(zeile_a, dq=False)
-    tab.alle_speichern(meldungen=False)
-    ergebnisse = ergebnisse_je_teilnehmer(conn)
-    assert (ergebnisse[a]["disqualifiziert"], ergebnisse[b]["disqualifiziert"]) == (0, 0)
-    assert ergebnisse[b]["suche_truemmerfeld"] == 50
-    assert ergebnisse[c]["abbruch"] == 1
-    assert not tab.hat_ungespeicherte_aenderungen()
 
 
 def test_dq_bezeichnung_zeigt_den_kurzen_namen_des_grundes():
@@ -2851,12 +3133,13 @@ def test_dq_bezeichnung_zeigt_den_kurzen_namen_des_grundes():
     assert desktop_ergebnis_zellen._dq_bezeichnung(None) == ""
 
 
-def test_ergebnis_dq_vor_neuer_po_nur_fuer_den_eigenen_start(qtbot, conn):
+def test_ergebnis_dq_vor_neuer_po_nur_fuer_den_eigenen_start(qtbot, conn, monkeypatch):
+    fragen = _dq_fragen(monkeypatch)
     set_veranstaltung(conn, verein="SGV", datum="2026-12-31")
     erster = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=1)
     zweiter = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=2)
     tab = _ergebnis_tab_gezeigt(qtbot, conn)
-    tab.status_setzen(tab.zeile_von(erster), dq=True)
+    _abbruch_auswahl(qtbot, tab, tab.zeile_von(erster), DQ_GRUENDE[HF][0], spalte=_DQ_SPALTE)
     tab.alle_speichern(meldungen=False)
+    assert fragen == [] and tab.dq_grund(tab.zeile_von(erster)) == HF
     assert tab.dq_grund(tab.zeile_von(zweiter)) is None
-    assert "Auch disqualifiziert" not in tab.status_label.text()

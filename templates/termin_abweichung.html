@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block titel %}Nicht gespeichert – SHS Prüfung{% endblock %}
+{# Siehe app_web._termin_abweichung. #}
+{% macro name(t) %}{{ t.verein or "(ohne Vereinsnamen)" }}{% if t.ort %}, {{ t.ort }}{% endif %}, {{ t.datum | datum or "ohne Datum" }}{% endmacro %}
+{% block inhalt %}
+<div class="karte">
+  <h1>Nicht gespeichert</h1>
+  <div class="fehler warnung" role="alert"><strong>Es wurde nichts gespeichert.</strong>
+    {% if formular_termin and gewaehlter_termin %}
+    Die Seite gehört zu einem anderen Termin als dem, der jetzt gewählt ist.
+    {% elif formular_termin %}
+    Es ist kein Termin mehr gewählt.
+    {% else %}
+    Der Termin dieser Seite ist nicht mehr bekannt oder nicht mehr veröffentlicht. Das passiert auch, wenn die Seite schon vor einem Update der
+    Web-Version offen war.
+    {% endif %}
+  </div>
+  {% if formular_termin %}<p>Deine Eingaben gehören zu: <strong>{{ name(formular_termin) }}</strong></p>{% endif %}
+  {% if gewaehlter_termin %}<p>Gewählt ist: <strong>{{ name(gewaehlter_termin) }}</strong></p>{% endif %}
+
+  {% if formular_termin %}
+  <form method="post" action="{{ ziel_url }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for feld, wert in felder %}<input type="hidden" name="{{ feld }}" value="{{ wert }}">
+    {% endfor %}
+    <p class="knopfreihe"><button type="submit" name="termin_wechseln" value="1">Zum Termin der Eingaben wechseln</button></p>
+    <p><small>Deine Eingaben stehen dann wieder im Formular; gespeichert wird erst, wenn du dort speicherst.</small></p>
+  </form>
+  {% else %}
+  <p>Mit „Zurück“ im Browser siehst du deine Eingaben eventuell noch einmal, um sie zu notieren.</p>
+  {% endif %}
+  <p class="knopfreihe"><a class="knopf knopf-sekundaer" href="{{ url_for('teilnehmerliste') }}">{% if gewaehlter_termin %}Zur Teilnehmerliste des gewählten Termins{% else %}Termin wählen{% endif %}</a></p>
+</div>
+{% endblock %}

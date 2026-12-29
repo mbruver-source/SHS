@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import datetime
 import errno
 import html
 import inspect
@@ -25,8 +26,19 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QLibraryInfo, QLocale, QRectF, QSettings, QSize, Qt, QTranslator, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon, QImage, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QLibraryInfo, QLocale, QObject, QRectF, QSettings, QSize, Qt, QTranslator, QUrl
+from PySide6.QtGui import (
+    QDesktopServices,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+    QTextLayout,
+    QTextOption,
+)
 # QtSvg ausdrücklich importieren, damit PyInstaller das Modul samt Bibliothek mitnimmt
 # (Symbole, siehe symbol() unten; der Selbsttest prüft es in der gebauten Fassung).
 from PySide6.QtSvg import QSvgRenderer
@@ -40,12 +52,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QSizePolicy,
     QSpinBox,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+import checkliste
 from db import (
     ALLE_DISZIPLINEN,
     SCHRITTGRENZE_TEXT,
@@ -53,10 +67,16 @@ from db import (
     lies_datum,
     pruefung_sortierschluessel,
     set_veranstaltung,
+    speichere_ausdrucke,
+    zeitplan_bezeichnung,
+    zeitplan_gruppen_status,
+    zeitplan_schaeden,
+    zeitplan_start_hinweis,
     zeitplan_ueberschneidungen,
 )
 import desktop_darstellung
 import pdf_export
+from desktop_ungespeichert import ERSTELLEN, ergebnisse_klaeren
 
 
 def _aktualisiere_veranstaltung_feld(conn, **overrides) -> None:
@@ -66,9 +86,10 @@ def _aktualisiere_veranstaltung_feld(conn, **overrides) -> None:
 
     Desktop-Prüfung 14.10.2026 (Teil 2 Nr. 11): die Felder kommen aus der Signatur von
     set_veranstaltung statt aus einer Liste von Hand - eine neue Spalte ginge sonst bei
-    jeder Änderung von Zeitplan-Start oder Mindestabstand still verloren."""
+    jeder Änderung von Zeitplan-Start oder Mindestabstand still verloren. `commit` ist kein Feld: Als None
+    übergeben blieb die Änderung ungespeichert (24.12.2026)."""
     aktuell = get_veranstaltung(conn) or {}
-    felder = [name for name in inspect.signature(set_veranstaltung).parameters if name != "conn"]
+    felder = [name for name in inspect.signature(set_veranstaltung).parameters if name not in ("conn", "commit")]
     werte = {name: aktuell.get(name) for name in felder}
     werte["verein"] = werte["verein"] or ""
     werte["datum"] = werte["datum"] or ""
@@ -78,7 +99,7 @@ def _aktualisiere_veranstaltung_feld(conn, **overrides) -> None:
 
 class _Ablageort:
     """Gemeinsamer, veränderlicher Ablageort für alle Export-Buttons EINES Termins
-    (Reiter "Teilnehmer", "Auswertung", "Zeitplan" und "Ausdrucke/Export")
+    (Teilnehmer, Rangliste, Zeitplan, Ausdrucke …)
     - ein einzelnes, von allen diesen Tabs geteiltes Objekt statt
     je ein eigener String pro Tab. Wählt der Nutzer beim Speichern bewusst einen anderen
     Ordner, gilt dieser dadurch sofort auch als neuer Standard-Speicherort im jeweils
@@ -173,6 +194,36 @@ def _wartecursor():
         yield
     finally:
         QApplication.restoreOverrideCursor()
+
+
+def _zeilen_umbrechen(text: str, schrift: QFont, breite: int, hoechstens: int) -> tuple[list[str], bool]:
+    """Bricht `text` auf höchstens so viele Zeilen um, die letzte endet notfalls mit „…“. Lange Pfade ohne
+    Leerzeichen brechen mitten im Wort. Liefert die Zeilen und ob etwas fehlt."""
+    text = text.replace("\n", "\u2028")
+    roh = text.encode("utf-16-le")  # Qt zählt in UTF-16, Python in Zeichen
+    anordnung = QTextLayout(text, schrift)
+    regel = QTextOption()
+    regel.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+    anordnung.setTextOption(regel)
+    grenzen = []
+    anordnung.beginLayout()
+    while len(grenzen) < hoechstens:
+        zeile = anordnung.createLine()
+        if not zeile.isValid():
+            break
+        zeile.setLineWidth(max(breite, 1))
+        grenzen.append((zeile.textStart(), zeile.textStart() + zeile.textLength()))
+    anordnung.endLayout()
+
+    def stueck(von: int, bis: int | None) -> str:
+        return roh[2 * von:None if bis is None else 2 * bis].decode("utf-16-le", "replace").strip("\u2028 ")
+
+    zeilen = [stueck(a, b) for a, b in grenzen]
+    gekuerzt = bool(grenzen) and bool(stueck(grenzen[-1][1], None))
+    if gekuerzt:
+        rest = stueck(grenzen[-1][0], None).replace("\u2028", " ")
+        zeilen[-1] = QFontMetrics(schrift).elidedText(rest, Qt.ElideRight, breite)
+    return zeilen, gekuerzt
 
 
 def _klartext_tooltip(text: str) -> str:
@@ -317,10 +368,6 @@ def _speicherort_waehlen(parent, ablageort: _Ablageort, titel: str, vorschlag_da
     pfad, _ = QFileDialog.getSaveFileName(parent, titel, vorschlag_pfad, dateifilter)
     if not pfad:
         return None
-    # Merkt sich den zuletzt gewählten Ordner (siehe _Ablageort oben), damit sowohl der
-    # nächste Speichern-Dialog in DIESEM Tab als auch im jeweils anderen Tab dorthin
-    # zeigen, falls der Nutzer bewusst woanders gespeichert hat.
-    ablageort.pfad = os.path.dirname(pfad)
     return pfad
 
 
@@ -333,6 +380,65 @@ def _export_fehler_anzeigen(parent, exc: Exception, datei_art: str = "PDF") -> N
     else:
         text = f"Die {datei_art}-Datei konnte nicht erstellt werden.\n\n{_fehlertext(exc)}"
     QMessageBox.critical(parent, f"{datei_art}-Datei konnte nicht erstellt werden", text)
+
+
+def _heute() -> datetime.date:
+    """Heutiger Tag - eigene Funktion, damit Tests und Bilder einen festen Tag einsetzen können."""
+    return datetime.date.today()
+
+
+@contextlib.contextmanager
+def _kurz_warten(conn):
+    """Darin wartet die Verbindung auf eine fremde Sperre unter einer Sekunde statt mehrerer (unter Windows trotz
+    der 200 ms unten rund 0,7 s), danach wieder wie vorher. Für Nebensachen, bei denen das Fenster nicht
+    einfrieren darf."""
+    wartezeit = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout = {min(wartezeit, 200)}")
+    try:
+        yield
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {int(wartezeit)}")
+
+
+def _vermerk_versuchen(conn, vermerken) -> None:
+    """Führt `vermerken()` für die Checkliste aus, einschließlich aller Lesezugriffe: Die Datei ist da schon
+    geschrieben, ein Fehler (z. B. Termin gerade gesperrt) geht deshalb nur ins Absturzprotokoll. Auf eine fremde
+    Sperre wird nur kurz gewartet, sonst käme die Meldung „gespeichert“ erst nach Sekunden."""
+    try:
+        with _kurz_warten(conn):
+            vermerken()
+    except Exception as exc:  # noqa: BLE001 - ein fehlender Hinweis darf den Export nicht stören
+        fehler_protokollieren(exc)
+
+
+def _erstellt_merken(conn, kennung: str, stand: str | None = None) -> None:
+    """Vermerkt „heute erstellt“ für die Checkliste; bei „sicherung“ mit dem gesicherten Stand (db.termin_stand)."""
+    def vermerken() -> None:
+        veranstaltung = get_veranstaltung(conn)
+        ausdrucke = {**checkliste.ausdrucke_lesen(veranstaltung), kennung: _heute()}
+        neuer_stand = stand if kennung == "sicherung" else checkliste.sicherung_stand(veranstaltung)
+        speichere_ausdrucke(conn, checkliste.ausdrucke_als_text(ausdrucke, neuer_stand))
+
+    _vermerk_versuchen(conn, vermerken)
+
+
+def _ausdruck_vermerken(conn, vorschlag: str) -> None:
+    """Nach jedem gespeicherten Export (Marco 23.12.2026): Gehört die Datei zu einem Punkt der Checkliste, merkt
+    sich die Termin-Datei den Tag. Erkannt am vorgeschlagenen Dateinamen (checkliste.AUSDRUCK_DATEINAMEN); die
+    Ansichten müssen dafür nichts tun, solange sie ihn mit _export_dateiname bilden."""
+    if conn is None:
+        return
+
+    def vermerken() -> None:
+        if vorschlag.startswith(checkliste.QUITTUNG_DATEINAME):
+            _erstellt_merken(conn, "abrechnung")
+            return
+        als_pdf = os.path.splitext(vorschlag)[0] + ".pdf"
+        for kennung, praefix in checkliste.AUSDRUCK_DATEINAMEN.items():
+            if als_pdf == _export_dateiname(conn, praefix):
+                _erstellt_merken(conn, kennung)
+
+    _vermerk_versuchen(conn, vermerken)
 
 
 def _datei_exportieren(parent, ablageort: "_Ablageort", status_label: QLabel, titel: str,
@@ -353,6 +459,10 @@ def _datei_exportieren(parent, ablageort: "_Ablageort", status_label: QLabel, ti
     except Exception as exc:  # noqa: BLE001 - Unterscheidung in _export_fehler_anzeigen
         _export_fehler_anzeigen(parent, exc, datei_art)
         return
+    # Merkt sich den gewählten Ordner (siehe _Ablageort oben), damit der nächste Speichern-Dialog in jeder
+    # Ansicht dort beginnt - erst jetzt: Ein Ordner, in dem das Speichern scheitert, wird nicht Ablageort.
+    ablageort.pfad = os.path.dirname(pfad)
+    _ausdruck_vermerken(getattr(parent, "conn", None), vorschlag)
     text = status_text(ergebnis) if callable(status_text) else status_text
     status_label.setText(f"{text}: {_pfad_anzeige(pfad)}")
     _datei_gespeichert_melden(parent, pfad, meldung_titel or text, datei_oeffnen_text=datei_oeffnen_text,
@@ -360,20 +470,23 @@ def _datei_exportieren(parent, ablageort: "_Ablageort", status_label: QLabel, ti
 
 
 def _pdf_exportieren(parent, ablageort: "_Ablageort", status_label: QLabel, titel: str,
-                     vorschlag: str, export_fn, status_text) -> None:
+                     vorschlag: str, export_fn, status_text, hinweis: str | None = None) -> None:
     """PDF-Export über den gemeinsamen Ablauf _datei_exportieren."""
-    _datei_exportieren(parent, ablageort, status_label, titel, vorschlag, export_fn, status_text)
+    _datei_exportieren(parent, ablageort, status_label, titel, vorschlag, export_fn, status_text, hinweis=hinweis)
 
 
 def _bewertungsbogen_fuer_teilnehmer(parent, conn, ablageort: "_Ablageort", status_label: QLabel,
                                      teilnehmer_id: int) -> None:
-    """Bewertungsbogen (PDF) für genau einen Teilnehmer - gemeinsam für die Reiter Teilnehmer,
-    Ergebniserfassung und Auswertung (Marco 10.11.2026). Beim Dreikampf wahlweise zwei Seiten
+    """Bewertungsbogen (PDF) für genau einen Teilnehmer - gemeinsam für die Ansichten Teilnehmer,
+    Ergebnisse eintragen und Rangliste (Marco 10.11.2026). Beim Dreikampf wahlweise zwei Seiten
     oder drei Blätter (je Disziplin)."""
     from db import get_teilnehmer
 
+    if not ergebnisse_klaeren(parent, ERSTELLEN, teilnehmer_id):
+        return
     t = get_teilnehmer(conn, teilnehmer_id)
-    if t is None:
+    if t is None:  # in einem zweiten Programmfenster gelöscht
+        status_label.setText("Kein Bewertungsbogen: Der Teilnehmer wurde inzwischen gelöscht.")
         return
     start_teil = str(t["startnummer"]) if t["startnummer"] is not None else "ohne-Nr"
     vorschlag = f"Bewertungsbogen_{start_teil}_{_dateiname_teil(t['nachname'])}.pdf"
@@ -486,7 +599,7 @@ def laufwerksart(pfad: str) -> str | None:
 
 def _ablageort_ordner_oeffnen(parent, ablageort: "_Ablageort") -> None:
     """„Ablageort öffnen“: zeigt den Ordner der PDFs im Dateimanager - gemeinsam für alle
-    Reiter mit diesem Knopf (Marco 10.11.2026, UI-Abgleich: vorher nur in zwei Reitern)."""
+    Ansichten mit diesem Knopf (Marco 10.11.2026, UI-Abgleich: vorher nur in zwei Ansichten)."""
     if os.path.basename(os.path.dirname(ablageort.pfad)) == "Ausdrucke":
         try:
             os.makedirs(ablageort.pfad, exist_ok=True)
@@ -502,8 +615,8 @@ def _ablageort_ordner_oeffnen(parent, ablageort: "_Ablageort") -> None:
 
 
 def _anmeldeformular_pdf_speichern(parent, conn, ablageort: "_Ablageort", status_label: QLabel) -> None:
-    """Leeres, ausfüllbares Anmeldeformular als PDF speichern - gemeinsam für den Reiter
-    „Ausdrucke/Export“ und „Formular-Import“ (Marco 10.11.2026, UI-Abgleich)."""
+    """Leeres, ausfüllbares Anmeldeformular als PDF speichern - gemeinsam für die Ansichten
+    „Ausdrucke“ und „Meldungen einlesen“ (Marco 10.11.2026, UI-Abgleich)."""
     from db import angebotene_pruefungen
 
     # Ohne angebotene Prüfungen gäbe es nichts anzukreuzen (erstelle_anmeldeformular_pdf
@@ -513,7 +626,7 @@ def _anmeldeformular_pdf_speichern(parent, conn, ablageort: "_Ablageort", status
     if not angebotene_pruefungen(veranstaltung):
         QMessageBox.information(
             parent, "Keine Prüfungen ausgewählt",
-            "Bitte zuerst in den Veranstaltungsdaten (Reiter „Verwaltung“, Button "
+            "Bitte zuerst in den Veranstaltungsdaten („Termindaten“ → "
             "„Veranstaltungsdaten bearbeiten…“) die angebotenen Prüfungen auswählen.",
         )
         return
@@ -525,7 +638,7 @@ def _anmeldeformular_pdf_speichern(parent, conn, ablageort: "_Ablageort", status
         fehlende_formularangaben_satz(fehlend) + "."
         + (" Die Teilnehmer wissen so nicht, wohin sie die Meldung schicken sollen."
            if "Meldestelle" in fehlend else "")
-        + "\n\nNachtragen kannst du das im Reiter „Verwaltung“ über „Veranstaltungsdaten "
+        + "\n\nNachtragen kannst du das in den „Termindaten“ über „Veranstaltungsdaten "
         "bearbeiten…“.\n\nTrotzdem jetzt erstellen?",
     ):
         return
@@ -542,17 +655,32 @@ def _zeitplan_pdf_exportieren(parent, conn, ablageort: "_Ablageort", status_labe
     ZeitplanTab._pdf_exportieren und ExportTab._zeitplan_exportieren dupliziert."""
     # UX-Test 02.10.2026, U2: nicht unbemerkt einen Plan mit doppelt eingeplanten Teams
     # verschicken.
+    if zeitplan_schaeden(conn)[0]:
+        QMessageBox.warning(
+            parent, "Zeitplan nicht lesbar",
+            "Der Zeitplan dieses Termins ist beschädigt, deshalb entsteht kein PDF. Was nicht lesbar ist und was "
+            "hilft, steht in der Ansicht „Zeitplan“.")
+        return
+    doppelt = [zeitplan_bezeichnung(g["art"], g["stufe"], g["disziplin"])
+               for g in zeitplan_gruppen_status(conn) if len(g["bloecke"]) > 1]
+    if doppelt and not _ja_nein(  # UX-Test 12/2026
+        parent, "Prüfungen doppelt eingeplant",
+        f"Doppelt eingeplant: {', '.join(doppelt)}. Im PDF hätte dort jedes Team mehr als eine Startzeit.\n\n"
+        "Trotzdem als PDF speichern?",
+    ):
+        return
     konflikte = zeitplan_ueberschneidungen(conn)
     if konflikte:
         if not _ja_nein(
             parent, "Überschneidungen im Zeitplan",
             f"Im Zeitplan gibt es {len(konflikte)} Überschneidung(en): Teams bzw. Hundeführer stehen gleichzeitig "
-            "bzw. ohne Mindestabstand an zwei Stellen (im Reiter „Zeitplan“ rot markiert).\n\n"
+            "bzw. ohne Mindestabstand an zwei Stellen (im „Zeitplan“ rot markiert).\n\n"
             "Trotzdem als PDF speichern?",
         ):
             return
     _pdf_exportieren(parent, ablageort, status_label, "Zeitplan speichern", _export_dateiname(conn, "Zeitplan"),
-                     lambda pfad: pdf_export.erstelle_zeitplan_pdf(conn, pfad), "Zeitplan gespeichert")
+                     lambda pfad: pdf_export.erstelle_zeitplan_pdf(conn, pfad), "Zeitplan gespeichert",
+                     hinweis=zeitplan_start_hinweis(get_veranstaltung(conn)) or None)
 
 
 def _responsive_schriftgroesse(breite: int, schmal: int = 480, breit: int = 900, pt_schmal: float = 8.0, pt_breit: float = 10.0) -> float:
@@ -665,44 +793,6 @@ def _ergebnis_spaltenbreiten_verteilen(
     return ziel
 
 
-class ResponsiveSchriftMixin:
-    """Mixin für Fenster/Dialoge: passt bei jeder Größenänderung die Schriftgröße von
-    Spaltenköpfen und Beschriftungen (QLabel) an die aktuelle Fensterbreite an (siehe
-    _responsive_schriftgroesse) - Tabellen und Formularfelder selbst bleiben in normaler
-    Größe, nur die Beschriftungen schrumpfen bei kleinen Fenstern, statt abgeschnitten
-    zu werden."""
-
-    def resizeEvent(self, event) -> None:  # type: ignore[override]
-        super().resizeEvent(event)
-        self._schriftgroesse_anwenden()
-
-    @staticmethod
-    def alle_neu_anwenden() -> None:
-        """Nach einem Wechsel der Schriftstufe: alle offenen Fenster mit angepasster Schrift
-        neu berechnen, dazu die Ergebnistabelle jedes Hauptfensters (UX-Test 2026-11, T14)."""
-        for fenster in QApplication.topLevelWidgets():
-            if isinstance(fenster, ResponsiveSchriftMixin):
-                fenster._schriftgroesse_anwenden()
-            ergebnis_tab = getattr(fenster, "ergebnis_tab", None)
-            if ergebnis_tab is not None:
-                ergebnis_tab._spaltenbreiten_anpassen()
-
-    def _schriftgroesse_anwenden(self) -> None:
-        pt = round(_responsive_schriftgroesse(self.width()), 1)
-        # Nur bei geänderter Schriftgröße neu setzen - jedes setStyleSheet stößt ein
-        # Neu-Polieren aller Kind-Widgets an (Desktop-Prüfung 14.10.2026, Teil 3 Nr. 6).
-        if getattr(self, "_schrift_pt", None) == pt:
-            return
-        self._schrift_pt = pt
-        # Der Titel im Kopfbalken (KopfBalken) bleibt etwas größer als die übrigen
-        # Beschriftungen - hier statt per setFont, weil die QLabel-Regel dieses Fenster-
-        # Stylesheets sonst jede eigene Schriftgröße überschreibt (Marco 01.11.2026).
-        self.setStyleSheet(
-            f"QHeaderView::section {{ font-size: {pt:.1f}pt; }} QLabel {{ font-size: {pt:.1f}pt; }} "
-            f"QLabel#kopfTitel {{ font-size: {pt * _KOPF_TITEL_FAKTOR:.1f}pt; font-weight: bold; }}"
-        )
-
-
 def _fehler_anzeigen(parent, exc: Exception) -> None:
     """Zeigt einen Datenbankfehler (z.B. verletzte Fachregel) als Dialog statt die App abstürzen zu lassen."""
     QMessageBox.critical(
@@ -729,6 +819,7 @@ _SQLITE_KLARTEXT = (
     # sonst setzt niemand eine Schrittgrenze) bzw. Befund von quick_check ("malformed").
     (("interrupted",), SCHRITTGRENZE_TEXT),
     (("malformed",), "Die Termin-Datei ist beschädigt."),
+    (("not a database",), "Die Datei ist beschädigt oder keine Termin-Datei."),
 )
 
 
@@ -783,8 +874,8 @@ def _fehlertext(exc: BaseException) -> str:
     if isinstance(exc, (OSError, sqlite3.Error)):
         return _klartext_fehler(exc)
     fehler_protokollieren(exc)
-    return (f"Programmfehler ({type(exc).__name__}: {exc}). Bitte über den Knopf „Version“ → "
-            "„Diagnose kopieren“ melden.")
+    return (f"Programmfehler ({type(exc).__name__}: {exc}). Bitte unter „Einstellungen“ → "
+            "„Version, Lizenzen und Diagnose…“ → „Diagnose kopieren“ melden.")
 
 
 def _db_fehler_anzeigen(parent, exc: Exception,
@@ -978,6 +1069,10 @@ def programmsymbol() -> QIcon:
 SYMBOL_NAMEN = (
     "alert-triangle", "check", "chevron-down", "chevron-left", "chevron-right",
     "device-floppy", "folder-open", "help-circle", "info-circle", "plus", "school", "x",
+    # Seitenleiste (desktop_seitenleiste.ANSICHTEN)
+    "menue-abrechnung", "menue-ausdrucke", "menue-behaeltnisse", "menue-checkliste", "menue-einstellungen",
+    "menue-ergebnisse", "menue-handy", "menue-hilfe", "menue-meldungen", "menue-rangliste", "menue-sicherung",
+    "menue-teilnehmer", "menue-termin-oeffnen", "menue-termindaten", "menue-ueberblick", "menue-zeitplan",
 )
 
 # (Name, Farbe, Größe) -> QIcon; je Programmlauf nur einmal aus der SVG-Datei gezeichnet.
@@ -989,8 +1084,6 @@ _symbol_png_geschrieben: set[str] = set()
 _SYMBOL_EIGENSCHAFT = "shsSymbol"
 _SYMBOL_FARBE_EIGENSCHAFT = "shsSymbolFarbe"
 _SYMBOL_GROESSE_EIGENSCHAFT = "shsSymbolGroesse"
-# Titel im Kopfbalken relativ zur Schrift der übrigen Beschriftungen (ResponsiveSchriftMixin).
-_KOPF_TITEL_FAKTOR = 1.3
 
 
 def symbol_pfad(name: str) -> str:
@@ -1125,8 +1218,8 @@ _WOCHENTAGE = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
 
 def kopf_unterzeile(datum: str | None, ort: str | None, anzahl: int | None, demo: bool = False) -> str:
-    """„Sa 14.11.2026 · Musterstadt · 8 Teilnehmer“, in der Demo mit „DEMO“ davor. Fehlende
-    Angaben fallen weg; ein nicht lesbares Datum erscheint so, wie es gespeichert ist."""
+    """„Sa 14.11.2026 · Musterstadt · 8 Teilnehmer“ für Seitenleiste und Überblick, in der Demo mit
+    „DEMO“ davor. Fehlende Angaben fallen weg; ein nicht lesbares Datum erscheint so, wie es gespeichert ist."""
     teile = []
     if demo:
         teile.append("DEMO")
@@ -1146,12 +1239,11 @@ def kopf_unterzeile(datum: str | None, ort: str | None, anzahl: int | None, demo
 
 
 class KopfBalken(QWidget):
-    """Dunkler Balken oben im Hauptfenster und im Startdialog (Marco 01.11.2026,
-    Erscheinungsbild „Beagle“): links der Beagle rund, daneben Titel (fett) und Unterzeile
-    (Termin-Angaben), rechts die Knöpfe. Farben über #kopfBalken im Stylesheet
+    """Dunkler Balken oben im Startdialog (Marco 01.11.2026, Erscheinungsbild „Beagle“; das
+    Hauptfenster hat seit 23.12.2026 stattdessen die Seitenleiste): links der Beagle rund,
+    daneben Titel (fett) und Unterzeile, rechts die Knöpfe. Farben über #kopfBalken im Stylesheet
     (desktop_darstellung, KOPF/KOPF_TEXT …); die Symbole der Knöpfe färbt
-    farben_aktualisieren() nach einem Designwechsel neu ein. Titel und Unterzeile als
-    reiner Text (S-1: Vereinsname und Ort stammen aus der Termin-Datei)."""
+    symbole_auffrischen() nach einem Designwechsel neu ein."""
 
     def __init__(self, titel: str = "", unterzeile: str = "", bildgroesse: int = 40, parent=None):
         super().__init__(parent)
@@ -1168,12 +1260,6 @@ class KopfBalken(QWidget):
         self.titel_label = QLabel(titel)
         self.titel_label.setObjectName("kopfTitel")
         self.titel_label.setTextFormat(Qt.PlainText)
-        # Gilt, solange kein ResponsiveSchriftMixin-Fenster die Größe vorgibt (dort
-        # QLabel#kopfTitel im Fenster-Stylesheet).
-        schrift = self.titel_label.font()
-        schrift.setBold(True)
-        schrift.setPointSizeF(schrift.pointSizeF() * _KOPF_TITEL_FAKTOR)
-        self.titel_label.setFont(schrift)
         self.unterzeile_label = QLabel(unterzeile)
         self.unterzeile_label.setObjectName("kopfUnterzeile")
         self.unterzeile_label.setTextFormat(Qt.PlainText)
@@ -1190,18 +1276,121 @@ class KopfBalken(QWidget):
             symbol_setzen(knopf, symbol_name, "KOPF_TEXT")
         self.layout().addWidget(knopf)
 
-    def text_setzen(self, titel: str, unterzeile: str) -> None:
-        self.titel_label.setText(titel)
-        self.unterzeile_label.setText(unterzeile)
 
-    def termin_setzen(self, verein: str | None, datum: str | None, ort: str | None,
-                      anzahl: int | None, demo: bool = False) -> None:
-        """Titel = Verein, Unterzeile = Wochentag, Datum, Ort und Teilnehmerzahl."""
-        self.text_setzen(verein or "Termin", kopf_unterzeile(datum, ort, anzahl, demo))
+class UmbruchReihe(QWidget):
+    """Zeile von Knöpfen (oder Feldern), die bei wenig Platz in die nächste Zeile umbricht, statt die Ansicht
+    breiter als das Fenster zu machen (Marco 23.12.2026: Grundschrift 11 pt neben der Seitenleiste).
+    Bewusst kein eigenes QLayout: Python-Layouts sind beim Löschen ihrer Einträge heikel."""
 
-    def farben_aktualisieren(self) -> None:
-        """Nach einem Designwechsel: Symbole in der neuen KOPF_TEXT-Farbe."""
-        symbole_auffrischen(self)
+    def __init__(self, *widgets: QWidget, abstand: int = 6):
+        super().__init__()
+        self._abstand = abstand
+        self._eintraege = list(widgets)
+        for widget in widgets:
+            widget.setParent(self)
+        regel = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        regel.setHeightForWidth(True)
+        self.setSizePolicy(regel)
+
+    def hinzufuegen(self, widget: QWidget) -> None:
+        """Hängt einen Eintrag hinten an."""
+        widget.setParent(self)
+        self._eintraege.append(widget)
+        widget.show()
+
+    def _anordnen(self, breite: int, setzen: bool) -> int:
+        """Verteilt die sichtbaren Einträge auf Zeilen; liefert die Höhe."""
+        x = y = zeilenhoehe = 0
+        for widget in self._eintraege:
+            if widget.isHidden():
+                continue
+            groesse = widget.sizeHint()
+            if x and x + groesse.width() > breite:
+                x, y, zeilenhoehe = 0, y + zeilenhoehe + self._abstand, 0
+            if setzen:
+                widget.setGeometry(x, y, min(groesse.width(), max(breite, 1)), groesse.height())
+            x += groesse.width() + self._abstand
+            zeilenhoehe = max(zeilenhoehe, groesse.height())
+        return y + zeilenhoehe
+
+    def _neu_anordnen(self) -> None:
+        # Feste Mindesthöhe statt nur heightForWidth: ein umgebendes Layout fragt sonst zu selten nach.
+        self.setMinimumHeight(self._anordnen(self.width(), True))
+        self.updateGeometry()
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, breite: int) -> int:  # noqa: N802
+        return self._anordnen(breite, False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        sichtbar = [w.sizeHint() for w in self._eintraege if not w.isHidden()]
+        breite = sum(g.width() for g in sichtbar) + self._abstand * max(len(sichtbar) - 1, 0)
+        return QSize(breite, max((g.height() for g in sichtbar), default=0))
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        sichtbar = [w.sizeHint() for w in self._eintraege if not w.isHidden()]
+        return QSize(max((g.width() for g in sichtbar), default=0), max((g.height() for g in sichtbar), default=0))
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._neu_anordnen()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        # Solange die Reihe verdeckt ist, schickt Qt kein LayoutRequest; sonst lägen Knöpfe nach dem Zurückkehren übereinander.
+        super().showEvent(event)
+        self._neu_anordnen()
+
+    def event(self, ereignis) -> bool:  # type: ignore[override]
+        # LayoutRequest: ein Eintrag wurde ein- oder ausgeblendet oder hat eine andere Größe.
+        if ereignis.type() == QEvent.LayoutRequest:
+            self._neu_anordnen()
+        return super().event(ereignis)
+
+
+def mit_beschriftung(text: str, *felder: QWidget) -> QWidget:
+    """Beschriftung und Feld(er) als eine Einheit, die in einer UmbruchReihe zusammenbleibt."""
+    paar = QWidget()
+    zeile = QHBoxLayout(paar)
+    zeile.setContentsMargins(0, 0, 0, 0)
+    zeile.addWidget(QLabel(text))
+    for feld in felder:
+        zeile.addWidget(feld)
+    return paar
+
+
+class _HinweisLabel(QLabel):
+    """Text von kurzer_hinweis(): eine Zeile, solange der Platz reicht, sonst mit Umbruch. Ein schlichtes
+    umbrechendes QLabel macht Qt neben einem Dehnraum unnötig schmal."""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setWordWrap(True)
+        regel = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+        regel.setHeightForWidth(True)
+        self.setSizePolicy(regel)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        masse = self.fontMetrics()
+        return QSize(masse.horizontalAdvance(self.text()) + 4, masse.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(1, self.fontMetrics().height())
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._hoehe_anpassen()
+
+    def changeEvent(self, event) -> None:  # type: ignore[override]
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._hoehe_anpassen()
+
+    def _hoehe_anpassen(self) -> None:
+        # Erst auf 0: heightForWidth zählt die Mindesthöhe mit, die Zeile würde sonst nie wieder niedriger.
+        self.setMinimumHeight(0)
+        self.setMinimumHeight(self.heightForWidth(self.width()))
 
 
 def kurzer_hinweis(kurz: str, lang: str) -> QWidget:
@@ -1215,14 +1404,11 @@ def kurzer_hinweis(kurz: str, lang: str) -> QWidget:
     # Als Rich Text, weil Qt nur den umbricht - ein langer reiner Text stünde in einer
     # einzigen, bildschirmbreiten Zeile. Maskiert (S-1), der Text kann Pfade enthalten.
     tooltip = f"<p>{html.escape(lang, quote=False)}</p>"
-    text = QLabel(kurz)
+    # Direkt gefolgt vom Symbol; bei wenig Platz bricht der Text um, statt dem Fenster eine
+    # Mindestbreite aufzuzwingen (bis zum Umbau mit der Seitenleiste wurde er abgeschnitten).
+    text = _HinweisLabel(kurz)
     text.setObjectName("kurzHinweis")
     text.setTextFormat(Qt.PlainText)
-    # Eine Zeile, direkt gefolgt vom Symbol. Ein umbrechendes Label würde Qt neben dem
-    # Dehnraum unnötig schmal machen; so darf es in einem sehr schmalen Fenster nur
-    # abgeschnitten werden (der volle Text steht ohnehin im Tooltip), statt dem Fenster
-    # eine Mindestbreite aufzuzwingen.
-    text.setMinimumWidth(1)
     text.setToolTip(tooltip)
     hilfe = QLabel()
     hilfe.setObjectName("kurzHinweisSymbol")
@@ -1683,6 +1869,39 @@ def fehlerfenster_einrichten(version: str) -> None:
             _fehlerfenster_offen = False
 
     sys.excepthook = _melden
+
+
+def tab_verlaesst_tabelle(*tabellen) -> None:
+    """Tab und Umschalt+Tab führen aus der Tabelle heraus, statt von Zelle zu Zelle zu springen (sonst kommt man
+    mit der Tastatur nicht zu den Knöpfen darunter); die Pfeiltasten bewegen die Markierung. Damit erreicht auch
+    Strg+Tab den Ansichtswechsel. Nicht für die Punkteeingabe (_ErgebnisTabelle), dort springt Tab zur
+    nächsten Zelle."""
+    for tabelle in tabellen:
+        tabelle.setTabKeyNavigation(False)
+
+
+class LetzteSpalteFuellt(QObject):
+    """Die letzte Spalte füllt den Restplatz der Tabelle, wird aber nie schmaler als ihre Kopfzeile: Mit
+    `setStretchLastSection` allein quetscht Qt sie bei wenig Platz zusammen. Fehlt der Platz, rollt die Tabelle
+    quer. Nach `resizeColumnsToContents` `anpassen()` aufrufen; Größenänderungen bemerkt das Objekt selbst."""
+
+    def __init__(self, tabelle):
+        super().__init__(tabelle)
+        self._tabelle = tabelle
+        tabelle.viewport().installEventFilter(self)
+
+    def anpassen(self) -> None:
+        kopf = self._tabelle.horizontalHeader()
+        letzte = kopf.logicalIndex(kopf.count() - 1)
+        noetig = kopf.sectionSizeHint(letzte)
+        rest = self._tabelle.viewport().width() - (kopf.length() - kopf.sectionSize(letzte))
+        kopf.setStretchLastSection(rest >= noetig)
+        kopf.resizeSection(letzte, max(rest, noetig))
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Resize:
+            self.anpassen()
+        return super().eventFilter(obj, event)
 
 
 def zugaengliche_namen_setzen(objekt, namen: dict[str, str]) -> None:

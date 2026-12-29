@@ -17,11 +17,12 @@ body:
       options:
         - Termine / Startbildschirm
         - Teilnehmer
-        - Formular-Import
+        - Meldungen einlesen
         - Zeitplan
-        - Ergebniserfassung
-        - Auswertung / Übersicht
-        - Export / PDF
+        - Ergebnisse eintragen
+        - Rangliste
+        - Richter & Behältnisse / Abrechnung
+        - Ausdrucke / PDF
         - Datensicherung
         - Web-Version
         - Installation / Update

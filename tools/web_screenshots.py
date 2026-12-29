@@ -1,23 +1,29 @@
 """Nimmt die Bilder der Web-Version fürs Handbuch auf (docs/bilder/handbuch_web_*.png).
 
-Aufruf:  python tools/web_screenshots.py [--ziel ORDNER] [--nur name1,name2]
+    python tools/web_screenshots.py                     # alle Bilder nach docs/bilder
+    python tools/web_screenshots.py --liste             # Namen und Größen, ohne Aufnahme
+    python tools/web_screenshots.py --nur handbuch_web_dq_bestaetigen --ziel C:\\temp\\bilder
+
+Die Schalter sind dieselben wie bei tools/screenshots.py (auch --pruefungstag). Die Fenster der Web-Anbindung am PC
+(handbuch_web_verbindung, handbuch_web_bericht) nimmt tools/screenshots.py auf.
 
 Die Web-Oberfläche läuft dafür im Prozess selbst, mit einer temporären SQLite-Termin-Datei statt PostgreSQL
 (dieselben Ersatzfunktionen wie in test_app_web.py) und Demo-Daten aus tools/screenshots.py. Die Seiten werden
 über den Flask-Testclient abgerufen (angemeldet als Administrator bzw. als Konto „richterin.a“ mit der Rolle
-„eintragen“), als HTML zwischengespeichert und dann von Microsoft Edge (headless) als PNG aufgenommen.
-Es wird nichts im Netz erreicht und kein echter Termin gelesen. Voraussetzungen: Edge (unter Windows
+„eintragen“), als HTML zwischengespeichert und dann von Microsoft Edge (headless) als PNG aufgenommen, mehrere
+gleichzeitig. Es wird nichts im Netz erreicht und kein echter Termin gelesen. Voraussetzungen: Edge (unter Windows
 vorhanden) und die Python-Pakete aus requirements-dev.txt; Qt wird nicht gebraucht, nur die Demo-Daten aus
 tools/screenshots.py (importiert PySide6, läuft offscreen).
 """
 from __future__ import annotations
 
-import argparse
+import datetime
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -29,19 +35,22 @@ EDGE_PFADE = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 )
-PORT = 5099
+#: So viele Edge-Fenster nehmen gleichzeitig auf.
+GLEICHZEITIG = 4
 ADMIN, ADMIN_PW = "admin", "demo-passwort-1"
 RICHTERIN, RICHTERIN_PW = "richterin.a", "demo-passwort-2"
 
-#: Name -> (Seite, Breite, Höhe, Rolle). Seiten mit "@" werden aus einem Formular-Fehler gebaut.
+#: Name -> (Seite, Breite, Höhe, Rolle). „@fehler“ und „@dq“ entstehen aus einem abgeschickten Formular.
+#: Handyansicht mit 520 px (schmaler wird ein Edge-Fenster nicht), ab 1000 px mit Seitenleiste wie am Laptop.
 BILDER = {
-    "handbuch_web_login": ("/", 520, 560, None),
-    "handbuch_web_teilnehmerliste": ("/teilnehmer", 520, 620, "richterin"),
-    "handbuch_web_ergebnis_dk": ("/teilnehmer/@dk", 520, 1100, "richterin"),
-    "handbuch_web_ergebnis_fehler": ("@fehler", 520, 620, "richterin"),
-    "handbuch_web_admin_termine": ("/admin/termine", 1100, 900, "admin"),
-    "handbuch_web_ergebnistabelle": ("/ergebnisse", 1980, 1180, "admin"),
-    "handbuch_web_bewertungsbogen": ("/bewertungsbogen/@bogen/Tr%C3%BCmmerfeld", 900, 1900, "admin"),
+    "handbuch_web_login": ("/", 520, 500, None),
+    "handbuch_web_teilnehmerliste": ("/teilnehmer", 520, 960, "richterin"),
+    "handbuch_web_ergebnis_dk": ("/teilnehmer/@dk", 520, 960, "richterin"),
+    "handbuch_web_ergebnis_fehler": ("@fehler", 520, 860, "richterin"),
+    "handbuch_web_dq_bestaetigen": ("@dq", 520, 580, "richterin"),
+    "handbuch_web_admin_termine": ("/admin/termine", 1200, 720, "admin"),
+    "handbuch_web_ergebnistabelle": ("/ergebnisse", 1500, 840, "admin"),
+    "handbuch_web_bewertungsbogen": ("/bewertungsbogen/@bogen/Tr%C3%BCmmerfeld", 1200, 1250, "admin"),
 }
 
 
@@ -52,8 +61,8 @@ def _edge() -> str:
     sys.exit("Microsoft Edge nicht gefunden (wird für die Aufnahme gebraucht).")
 
 
-def _vorbereiten(tmp: Path):
-    """Baut Demo-Termin und Ersatzfunktionen auf; liefert (conn, ids, Patches, TerminInfo)."""
+def _mit_termin(app, conn, seiten_holen):
+    """Ruft `seiten_holen()` auf, während die Web-Oberfläche den Termin in `conn` zeigt."""
     import db
     import screenshots as s
     from db_testhilfen import patch_db
@@ -61,13 +70,18 @@ def _vorbereiten(tmp: Path):
         _NichtSchliessendeVerbindung, _fake_oeffne_termin, _fake_setze_termin_suchpfad, _termin_info,
     )
 
-    conn, _pfad, ids = s._Termine(tmp).neu(ergebnisse="vorhanden")
     conn.execute(db._WEB_BENUTZER_SCHEMA.replace("public.web_benutzer", "web_benutzer"))
     conn.execute(db._WEB_BENUTZER_INDEX_BENUTZERNAME_LOWER)
     conn.execute(db._WEB_AENDERUNGEN_SCHEMA)  # „wer hat wann eingetragen“ (nur Web, UX-Test Web B6)
     termine = [
-        _termin_info("termin_demo", verein="Musterverein", ort="Musterstadt", datum="2026-11-14", anzahl_teilnehmer=8),
-        _termin_info("termin_demo2", verein="Beispielverein", ort="Beispielstadt", datum="2026-10-10", anzahl_teilnehmer=12),
+        _termin_info("termin_demo", verein="Musterverein", ort="Musterstadt", datum=s.PRUEFUNGSTAG.isoformat(),
+                     anzahl_teilnehmer=8,
+                     erstellt_am=datetime.datetime.combine(s.PRUEFUNGSTAG - datetime.timedelta(days=1),
+                                                           datetime.time(17, 5), datetime.timezone.utc)),
+        _termin_info("termin_demo2", verein="Beispielverein", ort="Beispielstadt",
+                     datum=(s.PRUEFUNGSTAG - datetime.timedelta(weeks=5)).isoformat(), anzahl_teilnehmer=12,
+                     erstellt_am=datetime.datetime.combine(s.PRUEFUNGSTAG - datetime.timedelta(weeks=5, days=1),
+                                                           datetime.time(16, 20), datetime.timezone.utc)),
     ]
     patches = [
         patch_db("verbinde_postgres_server", lambda dsn, password=None: _NichtSchliessendeVerbindung(conn)),
@@ -77,88 +91,136 @@ def _vorbereiten(tmp: Path):
     ]
     for p in patches:
         p.start()
-    db.admin_einrichten(conn, ADMIN, ADMIN_PW)
-    db.benutzer_anlegen(conn, RICHTERIN, RICHTERIN_PW)
-    db.eintragen_ergebnis(conn, ids["Testuser5"], "Trümmerfeld", 58, 39)
-    db.eintragen_ergebnis(conn, ids["Testuser3"], "Trümmerfeld", 50, 32)
-    # Bild des Online-Bogens mit Position (B21) und Notiz
-    db.setze_skizze(conn, ids["Testuser1"], "Trümmerfeld", 4)
-    db.setze_notiz(conn, ids["Testuser1"], "Trümmerfeld", "Gegenstand unter dem Brett, Hund zeigte ruhig an.")
-    return conn, ids, patches, termine
+    try:
+        db.admin_einrichten(conn, ADMIN, ADMIN_PW)
+        db.benutzer_anlegen(conn, RICHTERIN, RICHTERIN_PW)
+        return seiten_holen()
+    finally:
+        for p in patches:
+            p.stop()
 
 
-def _clients(app):
-    """Testclients für anonym, Administrator und Richterin (Rolle „eintragen“), je mit gewähltem Termin."""
+def _client(app, rolle):
+    """Testclient ohne Anmeldung (None), als Administrator oder als Richterin (Rolle „eintragen“) mit gewähltem Termin."""
     import secrets
 
     from flask.testing import FlaskClient
 
-    def angemeldet(name, pw):
-        c = FlaskClient(app, app.response_class)
-        with c.session_transaction() as sitzung:
-            sitzung["csrf_token"] = secrets.token_urlsafe(16)
-            token = sitzung["csrf_token"]
-        antwort = c.post("/", data={"benutzername": name, "passwort": pw, "csrf_token": token}, follow_redirects=True)
-        assert antwort.status_code == 200, antwort.status_code
-        with c.session_transaction() as sitzung:
-            sitzung["schema_name"] = "termin_demo"
+    c = FlaskClient(app, app.response_class)
+    if rolle is None:
         return c
+    name, pw = (ADMIN, ADMIN_PW) if rolle == "admin" else (RICHTERIN, RICHTERIN_PW)
+    with c.session_transaction() as sitzung:
+        token = sitzung["csrf_token"] = secrets.token_urlsafe(16)
+    antwort = c.post("/", data={"benutzername": name, "passwort": pw, "csrf_token": token}, follow_redirects=True)
+    assert antwort.status_code == 200, antwort.status_code
+    with c.session_transaction() as sitzung:
+        sitzung["schema_name"] = "termin_demo"
+    return c
 
-    return {None: FlaskClient(app, app.response_class), "admin": angemeldet(ADMIN, ADMIN_PW),
-            "richterin": angemeldet(RICHTERIN, RICHTERIN_PW)}
+
+def _formular_abschicken(client, pfad: str, **eingaben):
+    """Lädt das Formular unter `pfad` und schickt es mit `eingaben` ab, wie es ein Browser täte."""
+    from test_app_web import _FormularLeser
+
+    leser = _FormularLeser()
+    leser.feed(client.get(pfad).data.decode())
+    return client.post(pfad, data={**leser.daten, **eingaben})
 
 
-def _seiten_holen(app, ids, auswahl):
-    """Ruft alle gewünschten Seiten als HTML ab (Name -> HTML)."""
-    clients = _clients(app)
+def _seiten(app, tmp: Path, auswahl) -> dict[str, bytes]:
+    """Baut die Demo-Termine auf und ruft alle gewünschten Seiten als HTML ab (Name -> HTML)."""
+    import db
+    import screenshots as s
+
     seiten = {}
-    for name in auswahl:
-        pfad, _b, _h, rolle = BILDER[name]
-        client = clients[rolle]
-        if pfad == "@fehler":
-            # Einzelstarter-Formular mit nur einem der beiden Felder (Suche ohne Anzeige) -> Fehlermeldung
-            tid = ids["Testuser7"]
-            with client.session_transaction() as sitzung:
-                token = sitzung["csrf_token"]
-            antwort = client.post(f"/teilnehmer/{tid}", data={
-                "csrf_token": token, "suche_Flächensuche": "45", "anzeige_Flächensuche": "",
-            })
-        else:
-            pfad = pfad.replace("@dk", str(ids["Testuser2"])).replace("@bogen", str(ids["Testuser1"]))
-            antwort = client.get(pfad)
+
+    def merken(name: str, antwort, muss_enthalten: str = "") -> None:
         assert antwort.status_code == 200, f"{name}: HTTP {antwort.status_code}"
+        assert muss_enthalten in antwort.data.decode(), f"{name}: „{muss_enthalten}“ fehlt auf der Seite"
         seiten[name] = antwort.data
+
+    termine = s._Termine(tmp)
+    normal = [name for name in auswahl if BILDER[name][0] != "@dq"]
+    if normal:
+        conn, _pfad, ids = termine.neu(ergebnisse="vorhanden")
+        db.eintragen_ergebnis(conn, ids["Testuser5"], "Trümmerfeld", 58, 39)
+        db.eintragen_ergebnis(conn, ids["Testuser3"], "Trümmerfeld", 50, 32)
+        # Bild des Online-Bogens mit Position (B21) und Notiz
+        db.setze_skizze(conn, ids["Testuser1"], "Trümmerfeld", 4)
+        db.setze_notiz(conn, ids["Testuser1"], "Trümmerfeld", "Gegenstand unter dem Brett, Hund zeigte ruhig an.")
+
+        def holen() -> None:
+            for name in normal:
+                pfad, _b, _h, rolle = BILDER[name]
+                client = _client(app, rolle)
+                if pfad == "@fehler":
+                    # Einzelstarter-Formular mit nur einem der beiden Felder (Suche ohne Anzeige) -> Fehlermeldung
+                    antwort = _formular_abschicken(client, f"/teilnehmer/{ids['Testuser7']}",
+                                                   suche_Flächensuche="45", anzeige_Flächensuche="")
+                    merken(name, antwort, "Bitte Suche UND Anzeige eintragen")
+                else:
+                    pfad = pfad.replace("@dk", str(ids["Testuser2"])).replace("@bogen", str(ids["Testuser1"]))
+                    merken(name, client.get(pfad))
+
+        _mit_termin(app, conn, holen)
+        conn.close()
+    if len(normal) < len(auswahl):
+        # Eigener Termin: Nur ab der neuen PO gilt eine Disqualifikation für weitere Starts.
+        conn, _pfad, start = s.neuer_po_termin(termine, mit_zweitem_hund=False)
+        _mit_termin(app, conn, lambda: merken(
+            "handbuch_web_dq_bestaetigen",
+            _formular_abschicken(_client(app, "richterin"), f"/teilnehmer/{start}",
+                                 dq="1", dq_grund="sozialvertraeglichkeit"),
+            "<h1>Disqualifikation bestätigen</h1>"))
+        conn.close()
     return seiten
 
 
+def _aufnehmen(edge: str, tmp: Path, ziel: Path, name: str, adresse: str) -> Path:
+    _pfad, breite, hoehe, _rolle = BILDER[name]
+    datei = ziel / f"{name}.png"
+    # Build-Vorbereitung 1.0.63: Edge endete gelegentlich ohne Fehler, aber ohne die Datei zu
+    # schreiben (vor allem bei großen Fenstern) - das alte Bild blieb dann unbemerkt liegen.
+    # Deshalb vorher löschen, danach prüfen und bis zu drei Versuche, sonst Abbruch mit Fehler.
+    for versuch in range(1, 4):
+        datei.unlink(missing_ok=True)
+        profil = tmp / f"edge-{name}-{versuch}"
+        subprocess.run(
+            [edge, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--user-data-dir={profil}",
+             f"--screenshot={datei}", f"--window-size={breite},{hoehe}", adresse],
+            check=True, capture_output=True, timeout=120)
+        if datei.is_file() and datei.stat().st_size > 0:
+            print(f"{datei.name}: {breite} x {hoehe}, {datei.stat().st_size // 1024} KB")
+            return datei
+    raise SystemExit(f"{datei.name}: Edge hat nach drei Versuchen kein Bild geschrieben.")
+
+
 def main(argv: list[str] | None = None) -> list[Path]:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--ziel", type=Path, default=REPO / "docs" / "bilder")
-    parser.add_argument("--nur", default="", help="kommagetrennte Namen: " + ", ".join(BILDER))
-    args = parser.parse_args(argv)
-    auswahl = [n.strip() for n in args.nur.split(",") if n.strip()] or list(BILDER)
-    unbekannt = [n for n in auswahl if n not in BILDER]
-    if unbekannt:
-        parser.error(f"unbekannte Bilder: {', '.join(unbekannt)}")
-    args.ziel.mkdir(parents=True, exist_ok=True)
+    import screenshots as s
+
+    args = s.argumente(argv, __doc__.splitlines()[0], {name: (b, h) for name, (_p, b, h, _r) in BILDER.items()})
+    if args.liste:
+        return []
+    ziel = args.ziel.resolve()  # Edge schreibt sonst relativ zum eigenen Ordner
+    ziel.mkdir(parents=True, exist_ok=True)
     edge = _edge()
 
-    import logging
+    with tempfile.TemporaryDirectory(prefix="shs-webbilder-", ignore_cleanup_errors=True) as ordner:
+        tmp = Path(ordner)
+        # Wie in tools/screenshots.py: nichts im Benutzerordner lesen oder schreiben.
+        (tmp / "heim").mkdir()
+        os.environ["USERPROFILE"] = os.environ["HOME"] = str(tmp / "heim")
 
-    import app_web
-    from werkzeug.serving import make_server
+        import logging
 
-    logging.getLogger("werkzeug").setLevel(logging.ERROR)  # keine Zeile je Abruf
+        import app_web
+        from werkzeug.serving import make_server
 
-    with tempfile.TemporaryDirectory(prefix="shs-webbilder-", ignore_cleanup_errors=True) as tmp:
-        conn, ids, patches, _termine = _vorbereiten(Path(tmp))
+        logging.getLogger("werkzeug").setLevel(logging.ERROR)  # keine Zeile je Abruf
         app_web.app.config.update(
             TESTING=True, SHS_POSTGRES_DSN="postgresql://demo", SESSION_COOKIE_SECURE=False)
-        try:
-            seiten = _seiten_holen(app_web.app, ids, auswahl)
-        finally:
-            for p in patches:
-                p.stop()
+        seiten = _seiten(app_web.app, tmp, args.nur)
         # Die zwischengespeicherten Seiten und /static (Logo) über einen kleinen lokalen Server ausliefern.
         statisch = app_web.app.wsgi_app
 
@@ -171,35 +233,15 @@ def main(argv: list[str] | None = None) -> list[Path]:
                 return [koerper]
             return statisch(environ, start_response)
 
-        server = make_server("127.0.0.1", PORT, wsgi, threaded=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        erzeugt: list[Path] = []
+        server = make_server("127.0.0.1", 0, wsgi, threaded=True)  # 0 = freier Port
+        threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for name in auswahl:
-                _pfad, breite, hoehe, _rolle = BILDER[name]
-                ziel = args.ziel / f"{name}.png"
-                # Build-Vorbereitung 1.0.63: Edge endete gelegentlich ohne Fehler, aber ohne die Datei zu
-                # schreiben (vor allem bei großen Fenstern) - das alte Bild blieb dann unbemerkt liegen.
-                # Deshalb vorher löschen, danach prüfen und bis zu drei Versuche, sonst Abbruch mit Fehler.
-                for versuch in range(1, 4):
-                    ziel.unlink(missing_ok=True)
-                    profil = Path(tmp) / f"edge-{name}-{versuch}"
-                    subprocess.run(
-                        [edge, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--user-data-dir={profil}",
-                         f"--screenshot={ziel}", f"--window-size={breite},{hoehe}",
-                         f"http://127.0.0.1:{PORT}/_seite/{name}"],
-                        check=True, capture_output=True, timeout=120)
-                    if ziel.is_file() and ziel.stat().st_size > 0:
-                        break
-                else:
-                    raise SystemExit(f"{ziel.name}: Edge hat nach drei Versuchen kein Bild geschrieben.")
-                erzeugt.append(ziel)
-                print(f"{ziel.name}: {breite} x {hoehe}")
+            with ThreadPoolExecutor(GLEICHZEITIG) as helfer:
+                return list(helfer.map(
+                    lambda name: _aufnehmen(edge, tmp, ziel, name, f"http://127.0.0.1:{server.server_port}/_seite/{name}"),
+                    args.nur))
         finally:
             server.shutdown()
-            conn.close()
-    return erzeugt
 
 
 if __name__ == "__main__":

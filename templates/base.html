@@ -1,16 +1,18 @@
-<!DOCTYPE html>
+{% import "_symbole.html" as s %}<!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
 <title>{% block titel %}SHS Prüfung{% endblock %}</title>
+{# Das ganze Stylesheet steht in der Seite: nichts wird nach einem Update aus dem Browser-Cache veraltet geladen, und
+   eine Datei weniger ist beim schwachen Netz am Prüfungsplatz zu holen. #}
 <style>
-  /* Erscheinungsbild „Schiefer und Signal“ (Marco 21.11.2026, berichte/Design-Richtung-2026-11.md),
-     wie die Desktop-Version: Beton als Grund, Tinte als Schrift, Schiefer für Kopf und den einen
-     Hauptknopf je Ansicht; Signalfarben nur, wo etwas fehlt oder nicht gespeichert ist. Ränder von
-     Bedienelementen (--rand) heben sich mit mindestens 3:1 ab, Trennlinien (--grau-rand) ruhiger.
-     --grau-hell ist der Grund, --grau-rand die Trennlinie (Namen aus der Zeit vor 01.11.2026, weil
-     die übrigen Templates sie nutzen). */
+  /* Erscheinungsbild „Schiefer und Signal“ wie in der Desktop-Version (Marco 21.11.2026; an deren Seitenleiste und
+     Karten angeglichen 25.12.2026). Farben und Radien aus desktop_darstellung.py (_DESIGNS["schiefer"]): Beton als
+     Grund, Tinte als Schrift, Schiefer für Kopf und den einen Hauptknopf je Ansicht. Gelb nur, wo etwas fehlt oder
+     nicht gespeichert ist. Ränder von Bedienelementen (--rand) heben sich mit mindestens 3:1 ab, Trennlinien
+     (--grau-rand) ruhiger. */
   @font-face {
     font-family: "Atkinson Hyperlegible Next";
     src: url("/static/schrift/AtkinsonHyperlegibleNext-Regular.ttf") format("truetype");
@@ -22,230 +24,331 @@
     font-weight: 600 700; font-style: normal; font-display: swap;
   }
   :root {
+    color-scheme: light;
     --akzent: #2A3035;        /* Schiefer */
     --akzent-dunkel: #1B2024;
     --akzent-text: #FFFFFF;
     --rot: #B3261E;
-    --grau-hell: #EEF0EC;     /* Beton */
+    --grau-hell: #EEF0EC;     /* Beton: Grund der Seite */
     --grau-rand: #C9CFCB;     /* Trennlinie */
     --rand: #7A837E;          /* Rand von Feldern und Knöpfen, mindestens 3:1 */
     --text: #1B2220;          /* Tinte */
     --gedaempft: #4F5853;
+    --platzhalter: #69726D;
     --karte: #FFFFFF;
     --kopf: #2A3035;
     --kopf-text: #F1F3F2;
     --kopf-text2: #B9C1BC;
-    --fertig-hg: #E3F1E8;
-    --fertig: #1F5E36;
-    --fehler-hg: #FBECEB;     /* rot hinterlegt: Eingabefehler */
-    --warnung-hg: #FFD43B;    /* Absperrband: „offen“ und Konflikte („inzwischen von jemand anderem geändert“) */
+    --kopf-hover: #3B434A;
+    --kopf-rand: #6E777C;
+    --fertig-hg: #E2F1E7;
+    --fertig: #1F6338;
+    --balken: #2A7A47;
+    --balken-hg: #DFE3DF;
+    --fehler-hg: #FBE9E7;     /* rot hinterlegt: Eingabefehler */
+    --warnung-hg: #FFD43B;    /* Absperrband: Konflikte und nicht Gespeichertes */
     --warnung: #1B2220;       /* Schrift darauf in Tinte */
     --signal: #D9480F;        /* Rand/Balken zum Absperrband */
-    --fokus-dunkel: #FFD43B;  /* Fokusrahmen auf dem Schiefer-Kopf */
-    /* Schätzwert für die feste Kopfleiste ab Tablet-Breite (zweizeilig bei 701-768 px ≈ 66 px). */
-    --kopf-hoehe: 4.5em;
+    --band-hell: #FFF0B3;     /* helles Band: es fehlt noch etwas */
+    --band-text: #5A3A00;
+    --fokus-dunkel: #FFD43B;  /* Fokusrahmen auf Schiefer */
+    --radius: 8px;
+    --abstand: 12px;
+    --tippflaeche: 44px;      /* Mindesthöhe von allem Antippbaren */
+    --kopf-hoehe: 3.8em;      /* Kopfzeile ohne Seitenleiste */
   }
   * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body {
     font-family: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    margin: 0;
-    background: var(--grau-hell);
-    color: var(--text);
-    font-size: 18px;
+    margin: 0; background: var(--grau-hell); color: var(--text); font-size: 17px; line-height: 1.4;
   }
-  header {
-    background: var(--kopf);
-    color: var(--kopf-text);
-    padding: 0.6em 1em;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;  /* am Handy rutscht die Navigation unter den Titel statt ihn zu überlappen */
-    gap: 0.8em;
-  }
-  /* UX-Test Web 19.11.2026 (A4): Ab Tablet-Breite bleibt die Kopfleiste beim Scrollen oben. Am Handy
-     nicht: dort ist sie zweizeilig und würde zu viel vom Bildschirm belegen. scroll-padding-top hält
-     Sprungziele (#zeile-…, #meldung, #tabelle) unter der festen Kopfleiste sichtbar. Die Mindesthöhe
-     schließt Handys im Querformat aus (breit, aber niedrig). */
+  svg { width: 1.3em; height: 1.3em; flex: none; vertical-align: -0.25em; }
+
+  /* --- Kopfzeile (Handy, Tablet) und Seitenleiste (ab 1000 px) --------------------------------------------- */
+  header { background: var(--kopf); color: var(--kopf-text); position: relative; display: flex; align-items: center;
+           justify-content: space-between; gap: 8px; padding: 6px 12px; }
+  /* Am Tablet bleibt die Kopfzeile beim Scrollen oben (UX-Test Web A4); am Handy nicht, dort zählt jede Zeile. Die
+     Mindesthöhe schließt Handys im Querformat aus. scroll-padding hält Sprungziele darunter sichtbar. */
   @media (min-width: 701px) and (min-height: 560px) {
     header { position: sticky; top: 0; z-index: 20; }
     html { scroll-padding-top: var(--kopf-hoehe); }
   }
-  header .marke { display: flex; align-items: center; gap: 0.6em; min-width: 0; }
-  header .marke img { width: 42px; height: 42px; border-radius: 50%; flex: none; }
-  header .titel { font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; }
-  header .unterzeile { display: block; font-weight: 400; font-size: 0.78em; color: var(--kopf-text2);
-                       white-space: nowrap; }
-  header nav { font-size: 0.85em; display: flex; flex: 1 1 14em; flex-wrap: wrap; justify-content: flex-end;
-               align-items: baseline; column-gap: 1em; row-gap: 0.2em; }
-  header a { color: var(--kopf-text); text-decoration: none; }
-  header a:hover, header a:focus { text-decoration: underline; }
-  header form.abmelden { display: inline; margin: 0; }
-  header form.abmelden button {
-    background: none; border: none; padding: 0; margin: 0;
-    color: var(--kopf-text); font: inherit; cursor: pointer;
+  header .marke { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  header .marke img { width: 40px; height: 40px; border-radius: 50%; flex: none; }
+  header .titel { font-weight: 600; line-height: 1.25; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .unterzeile { display: block; font-weight: 400; font-size: 0.85em; color: var(--kopf-text2);
+                       overflow: hidden; text-overflow: ellipsis; }
+  header nav a, header nav button {
+    display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 48px; margin: 0; padding: 6px 10px;
+    background: none; border: 2px solid transparent; border-radius: var(--radius);
+    color: var(--kopf-text); font: inherit; text-align: left; text-decoration: none; cursor: pointer; overflow-wrap: anywhere;
   }
-  header form.abmelden button:hover, header form.abmelden button:focus { text-decoration: underline; }
-  /* Fokus auf dem dunklen Kopf in Absperrband-Gelb (Schiefer wäre dort unsichtbar). */
-  header a:focus-visible, header form.abmelden button:focus-visible { outline: 2px solid var(--fokus-dunkel); outline-offset: 2px; }
-  main {
-    max-width: 640px;
-    margin: 0 auto;
-    padding: 1em;
+  header nav a:hover, header nav button:hover, header nav a[aria-current] { background: var(--kopf-hover); }
+  header nav a[aria-current] { font-weight: 600; }
+  header nav .gruppe { margin: 14px 0 2px; padding: 0 12px; font-weight: 600; }
+  header nav hr { border: 0; border-top: 1px solid var(--kopf-rand); margin: 10px 0; }
+  header form.abmelden { margin: 0; }
+  header nav a:focus-visible, header nav button:focus-visible, header summary:focus-visible {
+    outline: none; border-color: var(--fokus-dunkel); }
+  header > nav { display: none; }
+  header summary { display: flex; align-items: center; gap: 8px; min-height: var(--tippflaeche); padding: 4px 12px;
+                   border: 2px solid var(--kopf-rand); border-radius: var(--radius); cursor: pointer; list-style: none; }
+  header summary::-webkit-details-marker { display: none; }
+  header details[open] summary { background: var(--kopf-hover); }
+  header details nav { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--kopf);
+                       padding: 4px 12px 12px; border-top: 1px solid var(--kopf-rand); box-shadow: 0 8px 16px rgb(0 0 0 / 0.3); }
+  header details nav .gruppe { margin-top: 8px; }
+
+  @media (min-width: 1000px) {
+    body { font-size: 16px; }
+    body.mit-leiste { display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: 1fr auto; min-height: 100vh; }
+    .mit-leiste header { grid-row: 1 / span 2; position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+                         display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 6px; padding: 12px 10px; }
+    .mit-leiste { --kopf-hoehe: 0.5em; }
+    html:has(body.mit-leiste) { scroll-padding-top: 0.5em; }
+    .mit-leiste header .marke { align-items: flex-start; }
+    .mit-leiste header .titel, .mit-leiste header .unterzeile { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+    .mit-leiste header > nav { display: flex; flex-direction: column; flex: 1; }
+    .mit-leiste header > nav .unten { margin-top: auto; }
+    .mit-leiste header nav a, .mit-leiste header nav button { min-height: 38px; }
+    .mit-leiste header > details { display: none; }
   }
+  @media (min-width: 1000px) and (pointer: coarse) {
+    .mit-leiste header nav a, .mit-leiste header nav button { min-height: var(--tippflaeche); }
+  }
+
+  /* --- Seite ------------------------------------------------------------------------------------------------ */
+  main { width: 100%; max-width: 46rem; margin: 0 auto; padding: var(--abstand) 10px; min-width: 0; }
+  @media (min-width: 701px) { main { padding: 14px; } }
+  @media (min-width: 1000px) { .mit-leiste main { margin: 0; } }
+  /* Breite Seiten: Teilnehmerliste (bis zu einer noch lesbaren Zeile) und Ergebnistabelle (ganze Breite). */
+  main.liste, main.bogenseite { max-width: 80rem; }
+  main.breit { max-width: none; }
+  main.schmal { max-width: 30rem; }
   main a:not(.knopf):not(.teilnehmer-zeile) { color: var(--akzent); }
-  h1 { margin: 0.2em 0 0.3em; font-size: 1.5em; }
+  h1 { margin: 0; font-size: 1.5em; line-height: 1.2; overflow-wrap: anywhere; }
+  h2 { margin: 0 0 0.5em; font-size: 1.15em; line-height: 1.25; }
+  p { margin: 0.6em 0; }
+  small { color: var(--gedaempft); font-size: 0.92em; }
+  code { overflow-wrap: anywhere; }
+  /* Kopf einer Ansicht wie am PC: Titel, gedämpfter Untertitel, rechts die Knöpfe. */
+  .seitenkopf { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px var(--abstand);
+                margin-bottom: var(--abstand); }
+  .seitenkopf > div { min-width: 0; }
+  .seitenkopf p { margin: 2px 0 0; color: var(--gedaempft); }
   .karte {
-    background: var(--karte);
-    border: 1px solid var(--grau-rand);
-    border-radius: 6px;
-    padding: 1em;
-    margin-bottom: 1em;
+    background: var(--karte); border: 1px solid var(--grau-rand); border-radius: 12px; padding: 14px 16px; margin-bottom: var(--abstand);
+    overflow-wrap: break-word;
   }
-  /* Erfolgsmeldung (templates/admin_termine.html), grün wie die Status-Pille „bewertet“. */
+  .karte > :first-child, .karte > form:first-child > :first-child { margin-top: 0; }
+  .karte > :last-child { margin-bottom: 0; }
+  .karte.ohne-rand { padding: 0; }
+  /* Zeilen in einer Karte, mit Trennlinie (Termine, Benutzer). */
+  .zeile { padding: 12px 16px; border-top: 1px solid var(--grau-rand); }
+  .zeile:first-child { border-top: 0; }
+  .zeile.nebeneinander { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .zeile.nebeneinander > * { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+
+  /* --- Meldungen --------------------------------------------------------------------------------------------- */
   .karte-erfolg { background: var(--fertig-hg); border-color: var(--fertig); }
   /* UX-Test Web 12/2026 (W5): „Nichts gespeichert.“ gelb wie das Absperrband, nicht grün wie ein Erfolg. */
   .karte-warnung { background: var(--warnung-hg); border-color: var(--signal); color: var(--warnung); }
-  /* Fehlermeldungen mit Warnzeichen und kräftigem Rand (Persona Heinz, 21.11.2026: „bei Sonne
-     blass, ohne Zeichen“). Das Zeichen ist ein Tabler-Symbol (alert-triangle, MIT) als data:-Bild -
-     die CSP erlaubt img-src data:, Skripte braucht es nicht. */
+  /* Fehlermeldungen mit Warnzeichen und kräftigem Rand (Persona Heinz, 21.11.2026: „bei Sonne blass, ohne
+     Zeichen“). Das Zeichen ist ein Tabler-Symbol (alert-triangle, MIT) als data:-Bild. */
   .fehler {
-    position: relative;
-    background: var(--fehler-hg);
-    border: 2px solid var(--rot);
-    border-left-width: 6px;
-    color: var(--rot);
-    font-weight: 600;
-    border-radius: 6px;
-    padding: 0.8em 1em 0.8em 2.6em;
-    margin-bottom: 1em;
+    position: relative; background: var(--fehler-hg); border: 2px solid var(--rot); border-left-width: 6px;
+    color: var(--rot); font-weight: 600; border-radius: var(--radius); padding: 0.7em 1em 0.7em 2.6em; margin-bottom: var(--abstand);
+    overflow-wrap: break-word;
   }
   .fehler::before {
-    content: ""; position: absolute; left: 0.7em; top: 0.8em; width: 1.3em; height: 1.3em;
+    content: ""; position: absolute; left: 0.7em; top: 0.75em; width: 1.3em; height: 1.3em;
     background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23B3261E' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 9v4'/%3E%3Cpath d='M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0'/%3E%3Cpath d='M12 16h.01'/%3E%3C/svg%3E");
   }
   .fehler.warnung::before {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231B2220' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 9v4'/%3E%3Cpath d='M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0'/%3E%3Cpath d='M12 16h.01'/%3E%3C/svg%3E");
   }
-  /* Löschen und andere Aktionen ohne Rückweg: weiß mit rotem Rand und roter Schrift, damit sie sich
-     von harmlosen Nebenknöpfen abheben (Persona Heinz, Wunsch 5). */
-  .knopf-gefahr { background: var(--karte); color: var(--rot); border: 2px solid var(--rot); font-weight: 600; }
-  .knopf-gefahr:active { background: var(--fehler-hg); }
-  /* Konflikt statt Fehler: nichts überschrieben, die Seite zeigt den aktuellen Stand (Absperrband
-     mit Signal-Balken, Schrift in Tinte). */
-  .fehler.warnung { background: var(--warnung-hg); border-color: var(--signal); border-left-width: 6px;
-                    color: var(--warnung); }
-  /* Abschnittsüberschriften in Formularen (Einzelseite) bzw. ohne Abstand oben (Bogen). */
-  h2.abschnitt { margin-top: 1.2em; }
-  h2.ohne-abstand { margin-top: 0; }
-  label {
-    display: block;
-    font-weight: 600;
-    margin: 0.8em 0 0.3em;
+  /* Konflikt statt Fehler: nichts überschrieben, die Meldung nennt den aktuellen Stand. */
+  .fehler.warnung { background: var(--warnung-hg); border-color: var(--signal); border-left-width: 6px; color: var(--warnung); }
+  .fehler a { color: inherit; display: inline-block; padding: 10px 0; }
+  .eingaben { margin: 0.4em 0; }
+  .eingaben dt { color: var(--gedaempft); }
+  .eingaben dd { margin: 0 0 0.5em; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .fehler .weiter { font-weight: 400; margin: 0.4em 0 0; }
+  .karte > h1 + .fehler { margin-top: 12px; }
+
+  /* --- Formulare ---------------------------------------------------------------------------------------------- */
+  label { display: block; font-weight: 600; margin: 0.8em 0 0.25em; }
+  input[type=text], input[type=number], input[type=password], input[type=file], select, textarea {
+    width: 100%; max-width: 100%; min-height: var(--tippflaeche); padding: 8px 10px; font: inherit; font-size: max(1em, 16px);
+    color: var(--text); background: var(--karte); border: 1px solid var(--rand); border-radius: 6px;
   }
-  input[type=text], input[type=number], input[type=password] {
-    width: 100%;
-    padding: 0.6em;
-    font-size: 1.1em;
-    border: 1px solid var(--rand);
-    border-radius: 4px;
-    background: var(--karte);
-    color: var(--text);
-    font-family: inherit;
-  }
-  input[type=number] { font-variant-numeric: tabular-nums; }
-  select { font: inherit; padding: 0.55em; border: 1px solid var(--rand); border-radius: 4px;
-           background: var(--karte); color: var(--text); max-width: 100%; }
-  /* UX-Test Web 19.11.2026 (B4): Ein Wert über dem Höchstwert (z. B. 84 bei höchstens 60) hält der Browser
-     schon vor dem Absenden auf und zeigt nur kurz eine Blase am Feld. Ohne Skript (CSP) deshalb mit
-     CSS: das Feld wird rot, ein Hinweis direkt dahinter (.feld-hinweis) bleibt stehen. */
+  input::placeholder { color: var(--platzhalter); opacity: 1; }
+  input[type=file]::file-selector-button { font: inherit; margin-right: 10px; }
+  /* Pfeile zum Hoch- und Runterzählen weg: zu klein zum Antippen, und das Mausrad verstellt damit keine Punkte. */
+  input[type=number] { font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+  input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=checkbox], input[type=radio] { width: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--akzent); }
+  /* UX-Test Web 19.11.2026 (B4): Ein Wert über dem Höchstwert (z. B. 84 bei höchstens 60) hält der Browser schon vor dem
+     Absenden auf und zeigt nur kurz eine Blase am Feld. Ohne Skript (CSP) deshalb mit CSS: das Feld wird rot, ein
+     Hinweis direkt dahinter (.feld-hinweis) bleibt stehen. */
   input[type=number]:invalid { border-color: var(--rot); background: var(--fehler-hg); }
   .feld-hinweis { display: none; color: var(--rot); font-size: 0.95em; margin: 0.3em 0 0; }
   input:invalid + .feld-hinweis { display: block; }
-  input:focus-visible, button:focus-visible, .knopf:focus-visible, main a:focus-visible {
-    outline: 2px solid var(--akzent); outline-offset: 2px;
+  /* Vom Server beanstandetes Feld. Beim Häkchen als Schatten: Der Umriss gehört dem Fokusrahmen. */
+  input[aria-invalid], select[aria-invalid], textarea[aria-invalid] { border: 2px solid var(--rot) !important; background: var(--fehler-hg); }
+  input[type=checkbox][aria-invalid] { box-shadow: 0 0 0 3px var(--fehler-hg), 0 0 0 5px var(--rot); }
+  fieldset[aria-invalid] legend { color: var(--rot); }
+  /* Nach einem Konflikt stehen gebliebene, nicht gespeicherte Eingabe: gestrichelter Rand, daneben der gespeicherte Stand. */
+  .offen :is(input:not([type=checkbox], [type=radio]), select), textarea.offen, .offen .rasterfeld:has(input:checked) {
+    border: 2px dashed var(--signal) !important; }
+  .offen input[type=checkbox] { outline: 2px dashed var(--signal); outline-offset: 2px; }
+  .offen-hinweis { margin: 8px 0; padding: 8px 12px; border-left: 6px solid var(--signal); border-radius: var(--radius);
+                   background: var(--warnung-hg); color: var(--warnung); font-weight: 600; }
+  a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+    outline: 3px solid var(--akzent); outline-offset: 2px;
   }
   button, .knopf {
-    display: inline-block;
-    background: var(--akzent);
-    color: var(--akzent-text);
-    border: 1px solid var(--akzent);
-    border-radius: 4px;
-    padding: 0.8em 1.2em;
-    font-family: inherit;
-    font-size: 1.1em;
-    cursor: pointer;
-    text-decoration: none;
-    text-align: center;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--tippflaeche); padding: 8px 16px;
+    background: var(--akzent); color: var(--akzent-text); border: 1px solid var(--akzent); border-radius: var(--radius);
+    font: inherit; font-weight: 600; text-align: center; text-decoration: none; cursor: pointer;
   }
   button:active, .knopf:active { background: var(--akzent-dunkel); }
-  .knopf-sekundaer {
-    background: var(--karte);
-    color: var(--text);
-    border: 1px solid var(--rand);
-  }
+  .knopf-sekundaer { background: var(--karte); color: var(--text); border: 1px solid var(--rand); }
   .knopf-sekundaer:active { background: var(--grau-hell); }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 0.6em 0.4em; border-bottom: 1px solid var(--grau-rand); }
-  .teilnehmer-zeile { text-decoration: none; color: var(--text); display: block; }
-  /* Links zum Online-Bewertungsbogen unter jeder Zeile der Teilnehmerliste und Knöpfe auf der
-     Einzelseite (UX-Test Web 19.11.2026, A1): groß genug zum Antippen. */
-  .bogen-links { margin: -0.3em 0.4em 0.5em; }
-  .bogen-links a { display: inline-block; padding: 0.35em 0.2em; }
-  .einzelseite-bogen button { margin: 0 0.4em 0.5em 0; }
-  /* Disqualifiziert/Abbruch auf der Seite je Teilnehmer (UX-Test Web 19.11.2026, D1) und im Bogen. */
-  .status-auswahl { display: flex; flex-wrap: wrap; gap: 0.8em 1.5em; align-items: flex-end; margin: 0.8em 0; }
+  /* Löschen und andere Aktionen ohne Rückweg heben sich von harmlosen Nebenknöpfen ab (Persona Heinz). */
+  .knopf-gefahr { background: var(--karte); color: var(--rot); border: 2px solid var(--rot); font-weight: 600; }
+  .knopf-gefahr:active { background: var(--fehler-hg); }
+  @media (hover: hover) {
+    button:hover, .knopf:hover { background: var(--kopf-hover); }
+    .knopf-sekundaer:hover { background: #E4E8E5; }
+    .knopf-gefahr:hover { background: var(--fehler-hg); }
+  }
+  .knopfreihe { display: flex; flex-wrap: wrap; gap: 8px; margin: 1em 0 0; }
+  .knopfreihe.getrennt { gap: 12px 32px; }  /* Löschen nicht direkt neben „Abbrechen“ */
+  .knopfreihe.ganz > * { width: 100%; }
+  .unsichtbar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* Der Hauptknopf bleibt beim Scrollen am unteren Rand in Reichweite des Daumens. Nicht bei wenig Höhe (Querformat,
+     eingeblendete Bildschirmtastatur, starker Zoom): dort würde er die Felder verdecken. scroll-padding hält Felder,
+     zu denen man mit Tab springt, über der Leiste. */
+  .daumenleiste { background: var(--karte); border-top: 1px solid var(--grau-rand); padding: 10px 0; }
+  .daumenleiste > button, .daumenleiste > .knopf { width: 100%; min-height: 52px; font-size: 1.1em; }
+  @media (min-height: 500px) {
+    .daumenleiste { position: sticky; bottom: 0; z-index: 10; }
+    html:has(.daumenleiste) { scroll-padding-bottom: 7em; }
+    @media (max-width: 350px) { html:has(.daumenleiste) { scroll-padding-bottom: 9.5em; } }  /* Hinweis zweizeilig */
+  }
+  /* Aufklappbare Erklärungen: kurzer Titel, Text erst nach dem Antippen. */
+  details.mehr { margin: 4px 0; }
+  details.mehr.karte { margin: 0 0 var(--abstand); padding: 4px 16px; }
+  details.mehr > summary { display: flex; align-items: center; gap: 6px; min-height: var(--tippflaeche); cursor: pointer; list-style: none;
+                           text-decoration: underline; text-underline-offset: 3px; }
+  details.mehr > summary::-webkit-details-marker { display: none; }
+  details.mehr > summary svg { width: 1.1em; height: 1.1em; }
+  details.mehr[open] > summary svg { transform: rotate(90deg); }
+  details.mehr > :last-child { margin-bottom: 0.4em; }
+
+  /* --- Start: Wer steht gerade an? (Einzelseite, Bogen) ------------------------------------------------------- */
+  .start-kopf { display: flex; gap: 12px; align-items: flex-start; }
+  .start-nr { flex: none; min-width: 2.2em; padding: 6px 8px; border-radius: var(--radius); background: var(--akzent); color: var(--akzent-text);
+              font-size: 1.35em; font-weight: 600; line-height: 1.2; text-align: center; font-variant-numeric: tabular-nums; }
+  .start-kopf > div { min-width: 0; }
+  .start-kopf h1 { font-size: 1.25em; }
+  .karte:is(.start-kopf, :has(> .start-kopf)) { padding: 10px 12px; margin-bottom: 8px; }
+  @media (min-width: 701px) { .karte:is(.start-kopf, :has(> .start-kopf)) { padding: 14px 16px; margin-bottom: var(--abstand); } }
+  .start-kopf p { margin: 2px 0 0; overflow-wrap: anywhere; }
+  .start-aufgabe strong { margin-right: 0.4em; }
+  /* Punktefelder: groß, mit kräftigem Rahmen in Tinte und gleich breiten Ziffern, auch in der Sonne lesbar. Beschriftung,
+     Hinweis und Feld liegen in gemeinsamen Zeilen (subgrid): Bricht eine Beschriftung um, stehen die Felder trotzdem auf
+     gleicher Höhe. Der Hinweis steht über dem Feld, darunter würde ihn die Sprechblase des Browsers verdecken.
+     align-content nur für ältere Browser ohne subgrid. */
+  .bogen-punkte { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; margin: 0.4em 0 0.8em; }
+  .bogen-punkte > div { display: grid; grid-template-columns: minmax(0, 1fr); grid-row: span 3; grid-template-rows: subgrid; align-content: start; }
+  .bogen-punkte label { grid-row: 1; margin: 0 0 4px; align-self: end; }
+  .bogen-punkte .feld-hinweis { grid-row: 2; margin: 0 0 4px; }
+  .bogen-punkte input { grid-row: 3; }
+  .bogen-punkte .bereich { white-space: nowrap; }
+  @media (max-width: 350px) { .bogen-punkte label { font-size: 0.88em; } }  /* „Anzeigeleistung“ ohne Umbruch im Wort */
+  .bogen-punkte input[type=number] { height: 68px; padding: 4px; font-size: 2em; font-weight: 600; text-align: center;
+                                     border: 2px solid var(--text); border-radius: var(--radius); }
+  .bogen-punkte input[type=number]:invalid { border-color: var(--rot); }
+  /* Disqualifiziert/Abbruch auf der Einzelseite und im Bogen; lange Gründe dürfen die Seite nicht verbreitern. */
+  .status-auswahl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 8px 16px; align-items: end; margin: 0.4em 0; }
+  .status-auswahl > div { min-width: 0; }
   .status-auswahl label { margin-top: 0; }
-  .status-auswahl label.dq { display: flex; align-items: center; gap: 0.4em; margin: 0; }
-  .status-auswahl label.dq input { width: 1.5em; height: 1.5em; }
-  /* Erklärtext dazu in normaler Größe (UX-Test Web D3), siehe _bausteine.status_erklaerung. */
-  .status-erklaerung { font-size: 0.95em; color: var(--gedaempft); margin: 0.4em 0 1em; }
-  .status {
-    display: inline-flex; align-items: center; gap: 0.25em;
-    padding: 0.2em 0.6em; border-radius: 12px; font-size: 0.85em; white-space: nowrap;
-  }
-  .status svg { width: 14px; height: 14px; flex: none; }
-  /* Dünner Rand in der Farbe des Zustands (Marco 21.11.2026): die Flächen allein heben sich vom
-     Grund kaum ab (1,0-1,2:1), so bleibt die Pille auch draußen als Form erkennbar. */
-  .status { border: 1px solid currentColor; }
-  .status-offen { background: var(--warnung-hg); color: var(--warnung); border-color: var(--signal); }
-  .status-fertig { background: var(--fertig-hg); color: var(--fertig); }
-  /* Weitere Stufen der Teilnehmerliste (UX-Test Web 19.11.2026, B2), Kontrast mindestens 4,5:1.
-     Disqualifiziert und Abbruch in Tinte auf hellem Grau (Marco 21.11.2026: kein Rot neben dem
-     Signal-Orange; das Wort sagt, was gilt). */
-  .status-teilweise { background: #E6EEF6; color: #1F4A73; }
-  .status-dq { background: #E4E8E5; color: var(--text); }
-  .status-abbruch { background: #E4E8E5; color: var(--text); }
-  .startnummer { font-weight: 700; color: var(--gedaempft); margin-right: 0.4em; }
-  small { color: var(--gedaempft); }
-  footer {
-    text-align: center;
-    color: var(--gedaempft);
-    font-size: 0.8em;
-    padding: 1.5em 1em 2em;
-  }
-  footer a { color: inherit; }
+  .status-auswahl label.dq { display: flex; align-items: center; gap: 10px; min-height: var(--tippflaeche); margin: 0; }
+  .status-erklaerung { color: var(--gedaempft); margin: 0 0 0.6em; }
+
+  /* --- Status ------------------------------------------------------------------------------------------------- */
+  /* Schilder wie am PC: der Text sagt, was gilt, die Farbe ist nur Zusatz (mindestens 4,5:1). Gelb heißt „es fehlt
+     noch etwas“; ein Start, der noch nicht dran war, ist grau. */
+  .status { display: inline-flex; align-items: center; gap: 0.3em; max-width: 100%; overflow-wrap: anywhere; padding: 2px 10px; border: 1px solid var(--rand); border-radius: 14px;
+            font-size: 0.92em; line-height: 1.35; }
+  .status svg { width: 1.1em; height: 1.1em; }
+  .status-offen { background: var(--grau-hell); color: var(--text); }
+  .status-teilweise { background: var(--band-hell); color: var(--band-text); border-color: var(--band-text); }
+  .status-fertig { background: var(--fertig-hg); color: var(--fertig); border-color: var(--fertig); }
+  .status-dq, .status-abbruch { background: #D6DCD8; color: var(--text); border-color: var(--text); }
+  .startnummer { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  footer { text-align: center; color: var(--gedaempft); font-size: 0.85em; padding: 4px 1em 12px; }
+  footer a { color: inherit; display: inline-flex; align-items: center; min-height: var(--tippflaeche); min-width: var(--tippflaeche); }
   /* Lizenztexte (templates/lizenzen.html): Zeilen umbrechen statt seitlich zu scrollen. */
-  pre.lizenztext {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-size: 0.75em;
-    max-height: 60vh;
-    overflow-y: auto;
-    background: var(--grau-hell);
-    border: 1px solid var(--grau-rand);
-    border-radius: 6px;
-    padding: 0.8em;
+  pre.lizenztext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8em; max-height: 60vh; overflow-y: auto;
+                   background: var(--grau-hell); border: 1px solid var(--grau-rand); border-radius: 6px; padding: 0.8em; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   }
-  /* Breite Seiten (Ergebnistabelle): die Spalte der übrigen Seiten wird aufgehoben. */
-  main.breit { max-width: none; }
+  /* Papier: nur der Inhalt, ohne Menü, Knöpfe und Meldung „Gespeichert“; die Start-Nr. schwarz auf weiß, weil der
+     Browser Hintergrundfarben nicht druckt. */
+  @media print {
+    @page { margin: 12mm; }
+    header, footer, button, .knopf, .daumenleiste, .karte-erfolg, .nicht-drucken { display: none !important; }
+    body, body.mit-leiste { display: block; min-height: 0; background: none; font-size: 11pt; line-height: 1.3; }
+    main { max-width: none !important; padding: 0; }
+    .karte { padding: 6px 10px; margin-bottom: 8px; }
+    .start-nr { background: none; color: #000; border: 2px solid #000; font-weight: 700; }
+    .start-nr .unsichtbar { position: static; width: auto; height: auto; clip: auto; }
+    input[type=text], input[type=number], select, textarea { min-height: 0; padding: 3px 6px; }
+  }
 </style>
 {% block stil %}{% endblock %}
 </head>
-<body>
+{% set angemeldet = session.get('benutzername') %}
+<body{% if angemeldet %} class="mit-leiste"{% endif %}>
+{# Ein Menü, zweimal ausgegeben: als Seitenleiste (breiter Bildschirm) und aufklappbar in der Kopfzeile (Handy,
+   Tablet). Sichtbar ist per CSS immer nur eins; ein zugeklapptes <details> lässt sich ohne Skript nicht in allen
+   Browsern per CSS öffnen. Keine id im Menü, sie stünde sonst doppelt auf der Seite. #}
+{% macro eintrag(ziel, symbol, text) %}
+      <a href="{{ url_for(ziel) }}"{% if request.endpoint == ziel %} aria-current="page"
+        {%- elif ziel.startswith("admin_") and (request.endpoint or "").startswith(ziel[:12]) %} aria-current="true"{% endif %}>{{ s.symbol(symbol) }}{{ text }}</a>
+{%- endmacro %}
+{% macro menue() %}
+    <nav>
+      {% if session.get('schema_name') %}
+      <p class="gruppe">Prüfungstag</p>
+      {{ eintrag('teilnehmerliste', 'teilnehmer', 'Teilnehmer') }}
+      {{ eintrag('ergebnistabelle', 'ergebnisse', 'Ergebnistabelle') }}
+      {% endif %}
+      {% if session.get('ist_admin') %}
+      <p class="gruppe">Verwaltung</p>
+      {# UX-Test Web 19.11.2026 (A3): „Termine“ war mit „Termin wechseln“ verwechselbar. #}
+      {{ eintrag('admin_termine', 'termindaten', 'Termine verwalten') }}
+      {{ eintrag('admin_benutzer', 'konto', 'Benutzer') }}
+      {% endif %}
+      <div class="unten">
+        <hr>
+        {% if session.get('schema_name') %}{{ eintrag('termin_waehlen', 'termin-oeffnen', 'Termin wechseln') }}{% endif %}
+        <form class="abmelden" method="post" action="{{ url_for('logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit">{{ s.symbol('abmelden') }}Abmelden ({{ angemeldet }})</button>
+        </form>
+      </div>
+    </nav>
+{% endmacro %}
 <header>
-  {# Kopf mit Beagle und Termin-Angaben wie in der Desktop-Version (Marco 01.11.2026,
-     Erscheinungsbild „Beagle“). Den Termin (veranstaltung) bekommen Teilnehmerliste und Ergebnisseite. #}
+  {# Kopf mit Beagle und Termin-Angaben wie in der Desktop-Version. Den Termin (veranstaltung) bekommen die Seiten zu
+     einem Termin. #}
   <span class="marke">
     <img src="{{ url_for('static', filename='beagle.png') }}" alt="" width="42" height="42">
     {% if veranstaltung and veranstaltung.verein %}
@@ -254,21 +357,12 @@
       <span class="titel">SHS-Prüfungsprogramm<span class="unterzeile">Ergebniserfassung</span></span>
     {% endif %}
   </span>
-  {% if session.get('benutzername') %}
-    <nav>
-      {# Abstand per CSS statt „·“ - beim Umbruch am Tablet blieb sonst ein Punkt allein am
-         Zeilenende stehen (Erscheinungsbild „Beagle“, Marco 01.11.2026). #}
-      {% if session.get('schema_name') %}<a href="{{ url_for('teilnehmerliste') }}">Teilnehmer</a>{% endif %}
-      {% if session.get('schema_name') %}<a href="{{ url_for('ergebnistabelle') }}">Ergebnistabelle</a>{% endif %}
-      {% if session.get('schema_name') %}<a href="{{ url_for('termin_waehlen') }}">Termin wechseln</a>{% endif %}
-      {# UX-Test Web 19.11.2026 (A3): „Termine“ war mit „Termin wechseln“ verwechselbar. #}
-      {% if session.get('ist_admin') %}<a href="{{ url_for('admin_termine') }}">Termine verwalten</a>{% endif %}
-      {% if session.get('ist_admin') %}<a href="{{ url_for('admin_benutzer') }}">Benutzer</a>{% endif %}
-      <form class="abmelden" method="post" action="{{ url_for('logout') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit">Abmelden ({{ session.get('benutzername') }})</button>
-      </form>
-    </nav>
+  {% if angemeldet %}
+  {{ menue() }}
+  <details>
+    <summary>{{ s.symbol('menue') }}Menü</summary>
+    {{ menue() }}
+  </details>
   {% endif %}
 </header>
 <main{% block main_attr %}{% endblock %}>

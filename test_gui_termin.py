@@ -4,11 +4,16 @@ Fixtures und Hilfen stehen in gui_hilfen.py (Aufteilung von test_app_gui.py, 11.
 
 from __future__ import annotations
 
+import datetime
 import os
+import pathlib
+import re
 import sys
+import zipfile
 import pytest
 from contextlib import closing
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QPushButton
 from app import HauptFenster, StartDialog
 from desktop_dialoge import TeilnehmerDialog, TerminImportDialog, VeranstaltungsDialog
@@ -31,7 +36,10 @@ from desktop_dialoge import (
     _wiederherstellungsziele_planen,
 )
 import desktop_programm
-from desktop_verwaltung import DatensicherungTab, VerwaltungTab
+import desktop_sicherungsvermerk
+from desktop_seitenleiste import ANSICHTEN, ANSICHTEN_UNTEN
+from desktop_termindaten import TermindatenAnsicht
+from desktop_verwaltung import DatensicherungTab, Wiederherstellung
 from desktop_zeitplan import ZeitplanTab
 from desktop_gemeinsam import _aktualisiere_veranstaltung_feld
 from gui_hilfen import *  # noqa: F401,F403
@@ -111,8 +119,9 @@ def test_altversion_oeffnet_im_hauptfenster_mit_allen_reitern(qtbot, tmp_path, v
         fenster = HauptFenster(conn, str(kopie))
         qtbot.addWidget(fenster)
         fenster.show()
-        for index in range(fenster._tabs.count()):
-            fenster._tabs.setCurrentIndex(index)
+        assert len(fenster.rahmen.schluessel()) == len(ANSICHTEN) + len(ANSICHTEN_UNTEN)
+        for schluessel in fenster.rahmen.schluessel():
+            assert fenster.rahmen.oeffnen(schluessel)
             qtbot.wait(10)
         assert fenster.teilnehmer_tab.tabelle.rowCount() == 7
     finally:
@@ -128,7 +137,7 @@ def test_selbsttest_erfolg_und_fehlerfall(qtbot, tmp_path, monkeypatch):
     protokoll = tmp_path / "ok.log"
     assert selbsttest.fuehre_selbsttest_aus(str(protokoll)) == 0
     text = protokoll.read_text(encoding="utf-8")
-    assert "ERGEBNIS: alles OK" in text and "Oberfläche mit allen Reitern" in text
+    assert "ERGEBNIS: alles OK" in text and "Oberfläche mit allen Ansichten" in text
 
     def kaputt(*_a, **_k):
         raise ImportError("reportlab fehlt (simuliert)")
@@ -327,6 +336,30 @@ def test_veranstaltungsdialog_anmeldeformular_felder_vorbelegt_und_auslesbar(qtb
     assert dialog.meldestelle_text() is None
 
 
+def test_termindaten_zeigt_die_angaben_des_termins(qtbot, conn):
+    set_veranstaltung(conn, verein="SGV <b>Test</b>", datum="2026-11-14", ort="", pruefungsleiter="Erika Muster",
+                      wertungsrichter_1="Anna Alt", wertungsrichter_3="Carla Claus", pruefungsgebuehr_dk="45,00",
+                      angebotene_pruefungen="DK1,ED1-Flächensuche", startnummer_bereiche="DK1=1-20")
+    tab = TermindatenAnsicht(conn)
+    qtbot.addWidget(tab)
+    links, rechts = tab.veranstaltung_karte, tab.pruefungen_karte
+    assert links.wert("Verein") == "SGV <b>Test</b>"  # wörtlich, kein Markup
+    assert links.wert("Datum") == "Sa 14.11.2026"
+    assert links.wert("Prüfungsordnung") == "bisherige, bis 31.12.2026"
+    assert links.wert("Ort") == "noch nicht eingetragen"
+    assert rechts.wert("Richter") == "Anna Alt\nCarla Claus"
+    assert rechts.wert("Gebühr Einzeldisziplin") == "noch nicht eingetragen"
+    assert rechts.wert("Gebühr Dreikampf") == "45,00 €"
+    assert rechts.wert("Angebotene Prüfungen").replace("\u00a0", " ") == "DK LK 1, Fläche LK 1"
+    assert rechts.wert("Startnummern-Bereiche") == "DK LK 1: 1 bis 20"
+
+    set_veranstaltung(conn, verein="SGV", datum="2027-01-01")
+    tab.aktualisieren()
+    assert links.wert("Prüfungsordnung") == "neue, ab 01.01.2027"
+    assert rechts.wert("Angebotene Prüfungen") == "noch keine angehakt"
+    assert rechts.wert("Startnummern-Bereiche") == "keine festgelegt"
+
+
 def test_veranstaltung_bearbeiten_speichert_anmeldeformular_felder(qtbot, conn, monkeypatch):
     set_veranstaltung(conn, verein="SGV", datum="2026-11-14", zeitplan_start="09:00")
 
@@ -340,7 +373,7 @@ def test_veranstaltung_bearbeiten_speichert_anmeldeformular_felder(qtbot, conn, 
         return dialog.result()
 
     monkeypatch.setattr(VeranstaltungsDialog, "exec", _exec_mit_eingaben)
-    tab = VerwaltungTab(conn)
+    tab = TermindatenAnsicht(conn)
     qtbot.addWidget(tab)
     tab._veranstaltung_bearbeiten()
 
@@ -349,6 +382,10 @@ def test_veranstaltung_bearbeiten_speichert_anmeldeformular_felder(qtbot, conn, 
     assert gespeichert["meldestelle"] == "Erika Muster\nmeldung@example.org"
     assert gespeichert["angebotene_pruefungen"] == "DK2,ED1-Flächensuche"
     assert gespeichert["zeitplan_start"] == "09:00"
+    assert tab.fuss.meldung() == "Veranstaltungsdaten gespeichert."
+    monkeypatch.setattr(VeranstaltungsDialog, "exec", lambda _dialog: QDialog.Rejected)
+    tab._veranstaltung_bearbeiten()
+    assert tab.fuss.meldung() == ""  # nach „Abbrechen“ nicht mehr „gespeichert“
 
     # Eine Änderung aus einem anderen Tab (hier: Zeitplan-Start) darf die neuen Felder
     # nicht wieder leeren.
@@ -569,7 +606,7 @@ def test_sitzungsende_ohne_interaktion_zeigt_keine_eingabewarnung(qtbot, termin,
 def test_neuer_termin_legt_datei_an_und_fragt_bei_vorhandener(qtbot, tmp_path, monkeypatch):
     from contextlib import closing
 
-    monkeypatch.setattr("app.liste_termine", lambda: [])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)
     ziel = tmp_path / "termin.sqlite"
 
@@ -613,7 +650,7 @@ def test_veranstaltung_bearbeiten_bleibt_bei_schreibfehler_offen(qtbot, conn, mo
         return dialog.result()
 
     monkeypatch.setattr(VeranstaltungsDialog, "exec", _exec)
-    tab = VerwaltungTab(conn)
+    tab = TermindatenAnsicht(conn)
     qtbot.addWidget(tab)
     tab._veranstaltung_bearbeiten()
 
@@ -638,6 +675,13 @@ def test_neuer_termin_speicherort_wird_geprueft(qtbot, tmp_path, monkeypatch):
     dialog.pfad_feld.setText(str(tmp_path) + os.sep)
     dialog._pruefen_und_akzeptieren()
     assert "Dateinamen" in warnungen[-1] and dialog.focusWidget() in (None, dialog.pfad_feld)
+
+    # Vorhandener Ordner ohne Trennzeichen am Ende: nicht still „<Ordner>.sqlite“ daneben anlegen.
+    warnungen.clear()
+    dialog.pfad_feld.setText(str(tmp_path))
+    dialog._pruefen_und_akzeptieren()
+    assert "Dateinamen" in warnungen[-1] and dialog.result() == 0
+    assert dialog.pfad_feld.text() == str(tmp_path)
 
     dialog.pfad_feld.setText(str(tmp_path / "2026-11-14_SGV-Koeppern"))
     dialog._pruefen_und_akzeptieren()
@@ -704,8 +748,22 @@ def test_aktualisiere_veranstaltung_feld_behaelt_alle_felder(conn):
             assert gespeichert[name] == werte[name], name
 
 
+def test_aktualisiere_veranstaltung_feld_speichert_fest(tmp_path):
+    """Die Änderung steht sofort in der Datei, nicht erst, wenn später etwas anderes gespeichert wird."""
+    import sqlite3
+
+    import db
+
+    pfad = tmp_path / "termin.sqlite"
+    with closing(db.init_db(str(pfad))) as conn:
+        db.set_veranstaltung(conn, verein="HSV Muster", datum="2027-03-06")
+        _aktualisiere_veranstaltung_feld(conn, zeitplan_start="09:15")
+        with closing(sqlite3.connect(pfad)) as andere:
+            assert andere.execute("SELECT zeitplan_start FROM veranstaltung").fetchone()[0] == "09:15"
+
+
 def test_neuer_termin_in_fehlendem_ordner_meldet_fehler_und_legt_nichts_an(qtbot, tmp_path, monkeypatch):
-    monkeypatch.setattr("app.liste_termine", lambda: [])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)
     # Teil 2 Nr. 2: der fehlende Ordner fällt jetzt schon im Dialog auf.
     meldungen = meldungen_sammeln(monkeypatch, "warning")
@@ -831,8 +889,7 @@ def test_sitzungsende_mit_zusage_fragt_im_folgenden_closeevent_nicht_erneut(qtbo
     qtbot.addWidget(fenster)
     fenster.show()
     monkeypatch.setattr(type(fenster.ergebnis_tab), "hat_ungespeicherte_aenderungen", lambda self: True)
-    # **_k: nach der Freigabe speichert closeEvent mit dq_meldung=False (Marco 16.12.2026).
-    monkeypatch.setattr(type(fenster.ergebnis_tab), "alle_speichern", lambda self, **_k: None)
+    monkeypatch.setattr(type(fenster.ergebnis_tab), "alle_speichern", lambda self, meldungen=True: None)
     antworten = [QMessageBox.Yes]
 
     def _frage(*a, **k):
@@ -969,10 +1026,10 @@ def test_neuer_termin_schlaegt_verein_vereinsnr_ort_des_letzten_termins_vor(qtbo
         vereins_nr="123", ort="Köppern", datum="2026-09-19", anzahl_teilnehmer=5, lesbar=True,
         verband="HSVRM", startnummer_bereichsgroesse="25",
     )
-    monkeypatch.setattr("app.liste_termine", lambda: [letzter])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [letzter])
 
     aufgezeichnete_vorbelegung = {}
-    monkeypatch.setattr("app.VeranstaltungsDialog", _vorbelegung_aufzeichnen(aufgezeichnete_vorbelegung))
+    monkeypatch.setattr("desktop_start.VeranstaltungsDialog", _vorbelegung_aufzeichnen(aufgezeichnete_vorbelegung))
 
     dialog = StartDialog()
     qtbot.addWidget(dialog)
@@ -999,10 +1056,10 @@ def test_neuer_termin_ohne_bestehende_termine_zeigt_leere_vorbelegung(qtbot, mon
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)  # Teil 2 Nr. 15
     # Gegenprobe: ohne bereits vorhandene Termine (z. B. allererster Start) darf nichts
     # vorbelegt werden.
-    monkeypatch.setattr("app.liste_termine", lambda: [])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
 
     aufgezeichnete_vorbelegung = {"noch_nicht_aufgerufen": True}
-    monkeypatch.setattr("app.VeranstaltungsDialog", _vorbelegung_aufzeichnen(aufgezeichnete_vorbelegung))
+    monkeypatch.setattr("desktop_start.VeranstaltungsDialog", _vorbelegung_aufzeichnen(aufgezeichnete_vorbelegung))
 
     dialog = StartDialog()
     qtbot.addWidget(dialog)
@@ -1143,6 +1200,231 @@ def test_a8_richter_und_angebot_aus_anderem_termin(qtbot, tmp_path, monkeypatch)
     bearbeiten = VeranstaltungsDialog(vorbelegung=vorbelegung, bearbeiten=True, vorlagen=[quelle])
     qtbot.addWidget(bearbeiten)
     assert not hasattr(bearbeiten, "vorlage_combo")
+
+
+def _termin_schliessen(dialog, weg: str, qtbot) -> None:
+    if weg == "esc":
+        qtbot.keyClick(dialog, Qt.Key_Escape)
+    elif weg == "abbrechen":
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel).click()
+    else:
+        class VomFenstersystem(QCloseEvent):  # Schließkreuz; `close()` aus dem Programm fragt nicht nach
+            def spontaneous(self):
+                return True
+
+        dialog.closeEvent(VomFenstersystem())
+
+
+@pytest.mark.parametrize("weg", ["esc", "abbrechen", "kreuz"])
+def test_veranstaltungsdaten_fragen_vor_dem_verwerfen(qtbot, monkeypatch, weg):
+    """Marco 24.12.2026 (Frage 39): wie im Teilnehmerfenster, Vorgabe „Nein“; ohne Änderung keine Frage."""
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
+    dialog = VeranstaltungsDialog(bearbeiten=True, vorbelegung={
+        "verein": "SGV", "datum": "2026-11-14", "meldestelle": "Erika Beispiel\nMusterweg 1",
+        "angebotene_pruefungen": "DK1,ED1-Trümmerfeld", "startnummer_bereiche": "DK1=1-20"})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    aenderungen = [
+        (lambda: dialog.ort.setText("Musterstadt"), lambda: dialog.ort.setText("")),
+        (lambda: dialog.meldestelle.setPlainText("x"),
+         lambda: dialog.meldestelle.setPlainText("Erika Beispiel\nMusterweg 1")),
+        (dialog.pruefung_checkboxen["DK1"].toggle, dialog.pruefung_checkboxen["DK1"].toggle),
+        (lambda: dialog.standard_groesse.stepBy(1), lambda: dialog.standard_groesse.stepBy(-1)),
+    ]
+    for nr, (aendern, zurueck) in enumerate(aenderungen, start=1):
+        aendern()
+        _termin_schliessen(dialog, weg, qtbot)
+        assert len(fragen) == nr and dialog.isVisible()
+        zurueck()
+    assert fragen[0][1:3] == ("Eingaben verwerfen?", "Die Eingaben in diesem Fenster sind noch nicht gespeichert. "
+                              "Fenster schließen und die Eingaben verwerfen?")
+    assert fragen[0][4] == QMessageBox.No
+    _termin_schliessen(dialog, weg, qtbot)  # wieder wie beim Öffnen: nichts zu verlieren
+    assert len(fragen) == len(aenderungen) and not dialog.isVisible()
+
+
+def test_veranstaltungsdaten_verwerfen_mit_ja(qtbot, monkeypatch):
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": "2026-11-14"}, bearbeiten=True)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.ort.setText("Musterstadt")
+    qtbot.keyClick(dialog, Qt.Key_Escape)
+    assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
+
+
+@pytest.mark.parametrize("datum, bearbeiten", [("01.01.27", True), ("2026-11-14", True), ("2026-11-14", False)])
+def test_veranstaltungsdaten_ohne_eigene_eingabe_ohne_frage(qtbot, monkeypatch, datum, bearbeiten):
+    """Das Ergänzen eines alten zweistelligen Jahres beim Verlassen des Felds ist keine Eingabe."""
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": datum}, bearbeiten=bearbeiten)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.datum.editingFinished.emit()
+    qtbot.keyClick(dialog, Qt.Key_Escape)
+    assert not fragen and not dialog.isVisible()
+
+
+@pytest.mark.parametrize("weg", ["esc", "abbrechen", "kreuz"])
+def test_neuer_termin_fragt_vor_dem_verwerfen(qtbot, monkeypatch, weg):
+    """Frage 48 (24.12.2026): wie die Veranstaltungsdaten; Vorbelegtes allein ist keine Eingabe."""
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, QMessageBox.Yes, merke="titel")
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV"})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.datum.setText("06.03.2027")
+    _termin_schliessen(dialog, weg, qtbot)
+    assert fragen == ["Eingaben verwerfen?"] and dialog.isVisible() and dialog.datum.text() == "06.03.2027"
+    _termin_schliessen(dialog, weg, qtbot)
+    assert len(fragen) == 2 and not dialog.isVisible()
+
+
+def test_gebuehren_aus_anderem_termin(qtbot, tmp_path, monkeypatch):
+    """Marco 24.12.2026 (Frage 74): Mit Richtern und Angebot kommen auch die Gebühren, mit Herkunft; änderbar."""
+    voll = _vorlage_termin(tmp_path, "SV Voll", pruefungsgebuehr_ed="15,00", pruefungsgebuehr_dk="22,00")
+    halb = _vorlage_termin(tmp_path, "SV Halb", pruefungsgebuehr_dk="30,00")
+    ohne = _vorlage_termin(tmp_path, "SV Ohne")
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV"}, vorlagen=[voll, halb, ohne])
+    qtbot.addWidget(dialog)
+    dialog.show()
+
+    def gebuehren():
+        return dialog.pruefungsgebuehr_ed.text(), dialog.pruefungsgebuehr_dk.text()
+
+    def herkunft():
+        return dialog.gebuehren_herkunft.text() if dialog.gebuehren_herkunft.isVisible() else ""
+
+    vorgabe = gebuehren()
+    assert vorgabe == ("12,00", "12,00") and herkunft() == ""
+    dialog.vorlage_combo.setCurrentIndex(1)
+    assert gebuehren() == ("15,00", "22,00")
+    assert herkunft() == "Prüfungsgebühren übernommen aus: SV Voll – 03.10.2026"
+    dialog.pruefungsgebuehr_ed.setText("16,00")  # von Hand geändert: stammt nicht mehr von dort
+    assert herkunft() == "Prüfungsgebühr DK übernommen aus: SV Voll – 03.10.2026"
+    assert dialog.veranstaltung_werte()["pruefungsgebuehr_ed"] == "16,00"
+    dialog.vorlage_combo.setCurrentIndex(2)
+    assert gebuehren() == ("16,00", "30,00")  # dort steht keine für ED: Der eigene Betrag bleibt
+    assert herkunft() == "Prüfungsgebühr DK übernommen aus: SV Halb – 03.10.2026"
+    dialog.vorlage_combo.setCurrentIndex(3)
+    assert gebuehren() == ("16,00", "12,00") and herkunft().startswith("Keine Gebühren eingetragen in: SV Ohne")
+    dialog.vorlage_combo.setCurrentIndex(0)
+    assert gebuehren() == ("16,00", "12,00") and herkunft() == ""
+
+
+@pytest.mark.parametrize("zurueck", ["nicht übernehmen", "unlesbar"])
+def test_eigene_eingaben_kommen_nach_der_uebernahme_zurueck(qtbot, tmp_path, monkeypatch, zurueck):
+    """Verifikation 24.12.2026: Vor der Übernahme Eingetragenes war nach „nicht übernehmen“ ohne Hinweis weg."""
+    voll = _vorlage_termin(tmp_path, "SV Voll", pruefungsgebuehr_ed="15,00", pruefungsgebuehr_dk="22,00",
+                           wertungsrichter_1="Rita Richter", angebotene_pruefungen="DK1,DK2")
+    weg = _vorlage_termin(tmp_path, "SV Weg")
+    meldungen_stumm(monkeypatch, "warning")
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV"}, vorlagen=[voll, weg])
+    qtbot.addWidget(dialog)
+    os.remove(weg.pfad)
+    haken = dialog.pruefung_checkboxen
+    dialog.pruefungsgebuehr_ed.setText("99")
+    dialog.wertungsrichter_1.setText("Hanna Hand")
+    haken["DK3"].setChecked(True)
+    haken["DK1"].setChecked(False)
+    dialog.vorlage_combo.setCurrentIndex(1)
+    assert (dialog.pruefungsgebuehr_ed.text(), dialog.wertungsrichter_1.text()) == ("15,00", "Rita Richter")
+    assert [haken[k].isChecked() for k in ("DK1", "DK2", "DK3")] == [True, True, False]
+    # Nach der Übernahme von Hand: bleibt.
+    dialog.pruefungsgebuehr_dk.setText("25")
+    dialog.wertungsrichter_2.setText("Nora Neu")
+    haken["DK2"].setChecked(False)
+    haken["ED1-Trümmerfeld"].setChecked(True)
+    dialog.vorlage_combo.setCurrentIndex(0 if zurueck == "nicht übernehmen" else 2)
+    assert dialog.vorlage_combo.currentIndex() == 0
+    assert (dialog.pruefungsgebuehr_ed.text(), dialog.pruefungsgebuehr_dk.text()) == ("99", "25")
+    assert (dialog.wertungsrichter_1.text(), dialog.wertungsrichter_2.text()) == ("Hanna Hand", "Nora Neu")
+    assert [haken[k].isChecked() for k in ("DK1", "DK2", "DK3", "ED1-Trümmerfeld")] == [False, False, True, True]
+    assert dialog.gebuehren_herkunft.text() == ""
+
+
+@pytest.mark.parametrize("wahl", ["Vorhandenen öffnen", "Trotzdem anlegen", "Abbrechen"])
+def test_gleicher_termin_wird_nachgefragt(qtbot, tmp_path, monkeypatch, wahl):
+    """Frage 73 (24.12.2026): gleicher Verein (Schreibweise egal) und gleiches Datum. Rückfrage, keine Sperre."""
+    vorhanden = _vorlage_termin(tmp_path, "SV Muster")
+    gezeigt = []
+
+    def antworten(box):
+        gezeigt.append((box.windowTitle(), box.text(), box.defaultButton().text()))
+        next(k for k in box.buttons() if k.text() == wahl).click()
+
+    monkeypatch.setattr("desktop_dialoge_termin._ausfuehren", antworten)
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": " sv  MUSTER", "verband": "V", "meldestelle": "x"},
+                                  vorlagen=[_vorlage_termin(tmp_path, "SV Andere"), vorhanden])
+    qtbot.addWidget(dialog)
+    dialog.vergangenheit_pruefen = False
+    neu = str(tmp_path / "neu.sqlite")
+    dialog.pfad_feld.setText(neu)
+    dialog._pfad_manuell_geaendert = True
+    dialog.show()
+    dialog.datum.setText("3.10.2026")
+    dialog._pruefen_und_akzeptieren()
+    (titel, text, vorgabe), = gezeigt
+    assert titel == "Diesen Termin gibt es schon" and vorgabe == "Abbrechen"
+    assert "SV Muster.sqlite, Teilnehmer: 1" in text and "03.10.2026" in text and "Andere" not in text
+    assert dialog.isVisible() == (wahl == "Abbrechen")
+    assert dialog.bestehenden_oeffnen == (wahl == "Vorhandenen öffnen")
+    assert dialog.pfad_feld.text() == (vorhanden.pfad if wahl == "Vorhandenen öffnen" else neu)
+
+
+def test_anderes_datum_oder_anderer_verein_ohne_nachfrage(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr("desktop_dialoge_termin._ausfuehren", lambda _box: pytest.fail("nichts zu fragen"))
+    vorlagen = [_vorlage_termin(tmp_path, "SV Muster")]
+    for verein, datum in (("SV Muster", "04.10.2026"), ("SV Neu", "03.10.2026")):
+        dialog = VeranstaltungsDialog(vorbelegung={"verein": verein, "verband": "V", "meldestelle": "x"},
+                                      vorlagen=vorlagen)
+        qtbot.addWidget(dialog)
+        dialog.vergangenheit_pruefen = False
+        dialog.datum.setText(datum)
+        dialog.pfad_feld.setText(str(tmp_path / f"{verein} neu.sqlite"))
+        dialog._pruefen_und_akzeptieren()
+        assert dialog.result() == QDialog.Accepted
+
+
+@pytest.mark.parametrize("tabelle, spalte", [
+    ("veranstaltung", "verein"), ("veranstaltung", "meldestelle"), ("teilnehmer", "nachname")])
+def test_unlesbare_zeichen_mit_verstaendlicher_meldung(qtbot, tmp_path, monkeypatch, tabelle, spalte):
+    """Frage 63 (24.12.2026): Meldung mit Verweis auf die Sicherung, die Datei bleibt unverändert, andere Termine
+    lassen sich öffnen. Vorher scheiterte erst der Aufbau des Hauptfensters, beim Start endete das Programm."""
+    import sqlite3
+
+    import app
+    import db
+
+    ordner = tmp_path / "termine"
+    ordner.mkdir()
+    ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: ordner)
+    for name in ("Gut", "Kaputt"):
+        _vorlage_termin(ordner, name)
+    kaputt = ordner / "Kaputt.sqlite"
+    with closing(sqlite3.connect(kaputt)) as roh:
+        roh.execute(f"UPDATE {tabelle} SET {spalte} = CAST(X'53FF56' AS TEXT)")
+        roh.commit()
+    vorher = kaputt.read_bytes()
+    warnungen = meldungen_sammeln(monkeypatch, "warning", merke="args")
+    assert app._termin_oeffnen_mit_meldung(None, str(kaputt)) is None
+    (_eltern, titel, text), = warnungen
+    assert titel == "Termin lässt sich nicht öffnen" and "Kaputt.sqlite" in text and "unlesbare Zeichen" in text
+    assert "Sicherung wiederherstellen…" in text and "decode" not in text
+    assert kaputt.read_bytes() == vorher
+
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: db.liste_termine(ordner))
+    dialog = app.StartDialog()
+    qtbot.addWidget(dialog)
+    zeilen = {t.dateiname: nr for nr, t in enumerate(dialog._angezeigt)}
+    if tabelle == "veranstaltung":  # die Liste liest nur die Veranstaltungsdaten
+        dialog.tabelle.selectRow(zeilen["Kaputt.sqlite"])
+        assert "unlesbare Zeichen" in dialog.tabelle.item(zeilen["Kaputt.sqlite"], 1).text()
+        dialog._termin_oeffnen()
+        assert dialog.pfad is None and warnungen[-1][1:] == warnungen[0][1:]
+    dialog.tabelle.selectRow(zeilen["Gut.sqlite"])
+    dialog._termin_oeffnen()
+    with closing(app._termin_oeffnen_mit_meldung(None, dialog.pfad)) as conn:
+        assert len(list_teilnehmer(conn)) == 1
 
 
 def test_b9e_knoepfe_im_termin_dialog_werden_mit_fokus_nicht_standardknopf(qtbot):
@@ -1571,7 +1853,7 @@ def test_startdialog_zeigt_grund_und_oeffnet_zu_grosse_datei(qtbot, monkeypatch,
         return TerminInfo(pfad=str(tmp_path / name), dateiname=name, verein=None, vereins_nr=None,
                           ort=None, datum=None, anzahl_teilnehmer=0, lesbar=False, grund=grund)
 
-    monkeypatch.setattr("app.liste_termine", lambda: [info("gross.sqlite", db.GRUND_ZU_GROSS),
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [info("gross.sqlite", db.GRUND_ZU_GROSS),
                                                       info("aufwendig.sqlite", db.GRUND_ZU_AUFWENDIG)])
     warnungen = meldungen_sammeln(monkeypatch, "warning")
     dialog = StartDialog()
@@ -1677,7 +1959,7 @@ def test_terminwechsel_zu_kaputter_datei_behaelt_den_termin(qtbot, termin, monke
 
     assert meldungen == ["Termin lässt sich nicht öffnen"]
     assert fenster.conn is conn and fenster.pfad == pfad
-    assert fenster._tabs.count() == 10
+    assert fenster.rahmen.schluessel() == [a.schluessel for a in (*ANSICHTEN, *ANSICHTEN_UNTEN)]
     assert "Alt" in fenster.windowTitle()
 
 
@@ -1696,12 +1978,12 @@ def test_terminwechsel_bei_fehler_im_reiteraufbau_bleibt_alles_wie_es_war(qtbot,
     def kaputt(*_a, **_k):
         raise KeyError("XX")
 
-    monkeypatch.setattr("app.TeilnehmerUebersichtTab", kaputt)
+    monkeypatch.setattr("app.ErgebnisTab", kaputt)  # entsteht sofort; spät gebaute: test_gui_reiter_nachladen
     fenster._termin_wechseln()
 
     assert fenster.conn is conn
     assert fenster.ergebnis_tab is alter_reiter
-    assert not fenster._tabs.signalsBlocked()
+    assert fenster.rahmen.ansicht("ergebnisse") is alter_reiter and not fenster.rahmen.signalsBlocked()
     conn.execute("SELECT 1")  # alte Verbindung noch offen
 
 
@@ -1738,8 +2020,9 @@ def test_titel_nach_veranstaltung_bearbeiten(qtbot, termin, monkeypatch):
         return dialog.result()
 
     monkeypatch.setattr(VeranstaltungsDialog, "exec", _exec)
-    fenster.verwaltung_tab._veranstaltung_bearbeiten()
+    fenster.termindaten_ansicht._veranstaltung_bearbeiten()
     assert "Neuer Verein" in fenster.windowTitle()
+    assert fenster.rahmen.seitenleiste.verein_label.text() == "Neuer Verein"
 
 
 def test_terminwechsel_abbrechen_bleibt_im_termin(qtbot, termin, monkeypatch):
@@ -1781,12 +2064,13 @@ def test_schliessen_nach_freigabe_speichert_neue_eingaben_still(qtbot, termin, m
                         lambda self: zustand["ungespeichert"])
 
     def _speichern(self, **kwargs):
-        # Still, ohne Fenster zum DQ-Übertrag (Marco 16.12.2026).
-        assert kwargs == {"dq_meldung": False}
+        # Ohne jedes Fenster: Windows beendet gerade (Marco 24.12.2026).
+        assert kwargs == {"meldungen": False}
         zustand["gespeichert"] += 1
         zustand["ungespeichert"] = False
 
     monkeypatch.setattr(type(fenster.ergebnis_tab), "alle_speichern", _speichern)
+    monkeypatch.setattr("app._FREIGABE_BLEIBT", True)
     fenster._beenden_freigegeben = True
     fenster.close()
     assert zustand["gespeichert"] == 1
@@ -1883,7 +2167,7 @@ def test_terminwechsel_abgebrochen_entfernt_eben_angelegten_termin(
 
 def test_startdialog_merkt_neu_angelegten_termin(qtbot, monkeypatch, tmp_path):
     """Nur ein eben angelegter Termin gilt als neu, nicht ein gewählter vorhandener."""
-    monkeypatch.setattr("app.liste_termine", lambda: [])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
     for angelegt, bestehend, erwartet in ((True, False, True), (False, True, False)):
         dialog = StartDialog()
         qtbot.addWidget(dialog)
@@ -1894,7 +2178,7 @@ def test_startdialog_merkt_neu_angelegten_termin(qtbot, monkeypatch, tmp_path):
                 self.bestehenden_oeffnen = bestehend
                 self.pfad_feld = QLineEdit(str(tmp_path / "x.sqlite"))
 
-        monkeypatch.setattr("app.VeranstaltungsDialog", _Veranstaltung)
+        monkeypatch.setattr("desktop_start.VeranstaltungsDialog", _Veranstaltung)
         ueberall_ersetzen(monkeypatch, "_ausfuehren", lambda d: QDialog.Accepted)
         dialog._neuer_termin()
         assert dialog.neu_angelegt is erwartet
@@ -1991,8 +2275,8 @@ def test_wiederherstellen_offener_termin_ausserhalb_des_ordners_ist_kein_konflik
     qtbot.addWidget(tab)
     abgefragt = []
     monkeypatch.setattr(
-        tab, "_konflikt_abfragen",
-        lambda name, ist_offener_termin=False: abgefragt.append((name, ist_offener_termin)) or "ueberspringen",
+        Wiederherstellung, "_konflikt_abfragen",
+        lambda _self, name, ist_offener_termin=False: abgefragt.append((name, ist_offener_termin)) or "ueberspringen",
     )
     tab._sicherung_wiederherstellen()
     assert abgefragt == [("pruefung.sqlite", False)]
@@ -2019,10 +2303,10 @@ def test_wiederherstellen_passwortschleife_prueft_drei_passwoerter(qtbot, tmp_pa
 
     abfragen = list(eingaben)
     monkeypatch.setattr("desktop_verwaltung.sicherung_inhalt", inhalt)
-    monkeypatch.setattr("desktop_verwaltung.QInputDialog.getText", lambda *a, **k: (abfragen.pop(0), True))
+    monkeypatch.setattr("desktop_verwaltung.PasswortAbfrage.fragen", lambda *a: abfragen.pop(0))
     monkeypatch.setattr("desktop_verwaltung.sicherung_wiederherstellen", lambda *a, **k: ["neu.sqlite"])
     meldungen = meldungen_sammeln(monkeypatch, "warning", merke="titel")
-    monkeypatch.setattr("app.QMessageBox.information", lambda *a, **k: meldungen.append(a[1]))
+    berichte = wiederherstellungsberichte(monkeypatch)
     tab = DatensicherungTab()
     qtbot.addWidget(tab)
 
@@ -2030,7 +2314,7 @@ def test_wiederherstellen_passwortschleife_prueft_drei_passwoerter(qtbot, tmp_pa
 
     if gefunden:
         assert geprueft == [None, "falsch1", "falsch2", "richtig"]
-        assert meldungen == ["Wiederherstellen abgeschlossen"]
+        assert meldungen == [] and [b[0] for b in berichte] == ["Wiederherstellen abgeschlossen"]
     else:
         assert geprueft == [None, "falsch1", "falsch2", "falsch3"]
         assert meldungen == ["Passwort falsch"]
@@ -2069,7 +2353,7 @@ def test_sicherung_fragt_bei_termin_ausserhalb_des_ordners(qtbot, conn, tmp_path
                         lambda box: next(b for b in box.buttons() if b.text() == knopf))
 
     class _Dialog:
-        def __init__(self, _parent):
+        def __init__(self, _parent, _hinweis=""):
             pass
 
         def exec(self):
@@ -2104,7 +2388,7 @@ def test_sicherung_nennt_roh_gesicherte_dateien(qtbot, tmp_path, monkeypatch, ge
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)
 
     class _Dialog:
-        def __init__(self, _parent):
+        def __init__(self, _parent, _hinweis=""):
             pass
 
         def exec(self):
@@ -2184,10 +2468,13 @@ def test_termin_loeschen_nein_behaelt_datei(qtbot, tmp_path, monkeypatch):
 
 
 def test_startdialog_markiert_einzigen_termin(qtbot, tmp_path, monkeypatch):
-    """UX-Test 03.11.2026, X15: Bei genau einem lesbaren Termin ist er gleich markiert und
-    „Öffnen“ aktiv; bei zwei Terminen bleibt die Auswahl leer."""
+    """UX-Test 03.11.2026, X15: Bleibt genau ein lesbarer Termin, ist er gleich markiert und „Öffnen“ aktiv; bei
+    zwei Terminen markiert nur der Start den obersten (Marco 24.12.2026), das Neuladen nicht."""
     start = _startdialog_mit_terminen(qtbot, tmp_path, monkeypatch)
-    assert not start.oeffnen_btn.isEnabled()  # zwei Termine: keine Vorauswahl
+    assert start.tabelle.currentRow() == 0 and start.oeffnen_btn.isEnabled()
+    start.tabelle.clearSelection()
+    start._aktualisieren()
+    assert not start.oeffnen_btn.isEnabled()
     (tmp_path / "b.sqlite").unlink()
     start._aktualisieren()
     assert start.tabelle.currentRow() == 0 and start.oeffnen_btn.isEnabled()
@@ -2219,7 +2506,7 @@ def test_wiederherstellen_unvollstaendig_nennt_ersetzte_termine(qtbot, tmp_path,
         raise TeilweiseWiederhergestelltError(["a.sqlite"], PermissionError("Datei gesperrt"))
 
     monkeypatch.setattr("desktop_verwaltung.sicherung_wiederherstellen", wiederherstellen_mit_abbruch)
-    meldungen = meldungen_sammeln(monkeypatch, "critical", merke="titel_text")
+    meldungen = wiederherstellungsberichte(monkeypatch)
     tab = DatensicherungTab()
     qtbot.addWidget(tab)
 
@@ -2229,9 +2516,8 @@ def test_wiederherstellen_unvollstaendig_nennt_ersetzte_termine(qtbot, tmp_path,
     titel, text = meldungen[0]
     assert titel == "Wiederherstellen unvollständig"
     assert "Datei gesperrt" in text
-    assert "a.sqlite" in text
-    assert "b.sqlite" not in text
-    assert "unvollständig: 1 Termin(e)" in tab.status_label.text()
+    assert "Wiederhergestellt:\n  • a.sqlite\n\nNicht wiederhergestellt:\n  • b.sqlite" in text
+    assert "unvollständig: 1 Termin wiederhergestellt" in tab.status_label.text()
 
 
 def test_termin_dialog_zweispaltig_und_so_hoch_wie_sein_inhalt(qtbot):
@@ -2260,9 +2546,18 @@ def test_termin_dialog_zweispaltig_und_so_hoch_wie_sein_inhalt(qtbot):
     dialog = VeranstaltungsDialog(None)
     qtbot.addWidget(dialog)
     inhalt = dialog.findChild(QScrollArea).widget()
+    # Startbreite wie auf einem gewöhnlichen Bildschirm (offscreen meldet nur 800 Pixel)
+    dialog.resize(max(1000, inhalt.sizeHint().width() + 100), 700)
+    dialog.show()
+    qtbot.waitExposed(dialog)
     verein_rechts = dialog.verein.mapTo(inhalt, QPoint(dialog.verein.width(), 0)).x()
     assert dialog.gruppe_pruefungen.mapTo(inhalt, QPoint(0, 0)).x() > verein_rechts
     assert dialog.gruppe_bereiche.mapTo(inhalt, QPoint(0, 0)).x() > verein_rechts
+    # Reicht die Breite nicht, stehen sie darunter statt hinter einem waagerechten Bildlauf.
+    dialog.resize(600, 700)
+    qtbot.waitUntil(lambda: dialog.gruppe_pruefungen.mapTo(inhalt, QPoint(0, 0)).y()
+                    > dialog.pruefungsgebuehr_dk.mapTo(inhalt, QPoint(0, 0)).y())
+    assert dialog.findChild(QScrollArea).horizontalScrollBar().maximum() == 0
 
 
 def test_offene_starts_seitenleiste_passt_fuer_lange_zeilen(qtbot, conn):
@@ -2370,6 +2665,7 @@ def test_veranstaltungsdialog_startnummer_bereiche(qtbot, monkeypatch):
 def test_veranstaltungsdialog_bereiche_automatisch_festlegen(qtbot, monkeypatch):
     """Marco 09.10.2026: Standardgröße, Anzahl je Prüfung, Automatik überschreibt alle
     von/bis-Felder der angebotenen Prüfungen lückenlos ab 1; Standardgröße wird gespeichert."""
+    rollmeldung_beantworten(monkeypatch, "uebernehmen")  # Vorschau, siehe test_gui_teilnehmer_schritte.py
     dialog = VeranstaltungsDialog(
         vorbelegung={"verein": "HSV", "datum": "2026-11-14",
                      "angebotene_pruefungen": "ED1-Trümmerfeld,ED1-Flächensuche,ED2-Flächensuche",
@@ -2477,7 +2773,6 @@ def test_wiederherstellen_konflikt_rueckfrage_entscheidet_ueber_zieldateien(
     zip_pfad = _sicherung_mit_namenskonflikt(tmp_path, termine)
     monkeypatch.setattr("app.QFileDialog.getOpenFileName", lambda *a, **k: (zip_pfad, ""))
     gefragt = _konflikt_box_ersetzen(monkeypatch, knopf)
-    meldungen = meldungen_sammeln(monkeypatch, "information", merke="titel_text")
     monkeypatch.setattr("app.QMessageBox.critical", lambda *a, **k: pytest.fail(f"Fehlermeldung: {a[1:3]}"))
     tab = DatensicherungTab()
     qtbot.addWidget(tab)
@@ -2486,28 +2781,45 @@ def test_wiederherstellen_konflikt_rueckfrage_entscheidet_ueber_zieldateien(
 
     assert len(gefragt) == 1
     titel, text, knoepfe, vorgabe = gefragt[0]
-    assert titel == "Termin bereits vorhanden" and "„Pruefung.sqlite“" in text
+    assert titel == "Termin bereits vorhanden" and text.startswith("„Bestand, 14.11.2026“ gibt es schon.")
     assert knoepfe == sorted(["Überschreiben", "Als Kopie importieren", "Überspringen"])
     assert vorgabe == "Überspringen"
     assert _vereine_im_ordner(termine) == erwartet
-    anzahl = 1 if uebersprungen else 2
-    zusatz = ", 1 übersprungen" if uebersprungen else ""
-    assert meldungen == [("Wiederherstellen abgeschlossen", f"{anzahl} Termin(e) wiederhergestellt{zusatz}. "
-                          "Neue Termine erscheinen in der Terminübersicht beim nächsten „Anderen Termin öffnen…“.")]
-    assert tab.status_label.text() == meldungen[0][1]
+    kurz = ("1 Termin wiederhergestellt, 1 übersprungen" if uebersprungen else "2 Termine wiederhergestellt") + (
+        ". Neue Termine erscheinen in der Terminübersicht unter „Anderer Termin“.")
+    assert tab.status_label.text() == kurz
+    [(titel, bericht)] = gefragt.berichte
+    assert titel == "Wiederherstellen abgeschlossen" and bericht.startswith(f"{kurz}\n\nWiederhergestellt:\n  • ")
+    assert "\n  • Neu, 14.11.2026" in bericht
+    assert ("\n\nÜbersprungen:\n  • Bestand, 14.11.2026 – schon vorhanden, unverändert" in bericht) == uebersprungen
+    assert ("  • Aus Sicherung, 14.11.2026 – als Kopie, erkennbar am Zusatz „Kopie vom …“" in bericht) == (
+        knopf == "Als Kopie importieren")
+    assert ("  • Aus Sicherung, 14.11.2026 – überschrieben" in bericht) == (knopf == "Überschreiben")
+    assert ("als Kopie aufgehoben" in bericht) == (knopf == "Überschreiben")
+    if knopf == "Überschreiben":  # der genannte Ordner und die Datei gibt es, darin steht der alte Stand
+        ordner = pathlib.Path(re.search(r"\nOrdner: (.+)", bericht)[1])
+        datei = re.search(r"• Aus Sicherung, 14\.11\.2026: (\S+_vor-Ueberschreiben\.sqlite)", bericht)[1]
+        assert ordner == termine.parent / "Auto-Sicherung" and _vereine_im_ordner(ordner)[datei] == "Bestand"
+        assert "„Andere Termin-Datei öffnen…“" in bericht
 
 
+@pytest.mark.parametrize("ohne_zeit", [False, True])
 def test_wiederherstellen_konflikt_mit_offenem_termin_bietet_kein_ueberschreiben(
-    qtbot, tmp_path, monkeypatch, _termine_ordner_schuetzen,
+    qtbot, tmp_path, monkeypatch, _termine_ordner_schuetzen, ohne_zeit,
 ):
     """Abdeckung 01.11.2026 (B10): Ist der gleichnamige Termin gerade geöffnet, fehlt
     „Überschreiben“ samt Hinweis; „Als Kopie importieren“ lässt den offenen Termin
     unverändert."""
     termine = _termine_ordner_schuetzen
     zip_pfad = _sicherung_mit_namenskonflikt(tmp_path, termine)
+    if ohne_zeit:  # 1980 heißt: im ZIP steht keine Zeit
+        with zipfile.ZipFile(zip_pfad) as alt:
+            inhalt = {name: alt.read(name) for name in alt.namelist()}
+        with zipfile.ZipFile(zip_pfad, "w") as neu:
+            for name, daten in inhalt.items():
+                neu.writestr(zipfile.ZipInfo(name), daten)
     monkeypatch.setattr("app.QFileDialog.getOpenFileName", lambda *a, **k: (zip_pfad, ""))
     gefragt = _konflikt_box_ersetzen(monkeypatch, "Als Kopie importieren")
-    meldungen_stumm(monkeypatch, "information")
     monkeypatch.setattr("app.QMessageBox.critical", lambda *a, **k: pytest.fail(f"Fehlermeldung: {a[1:3]}"))
     offen_pfad = termine / "Pruefung.sqlite"
     with closing(init_db(str(offen_pfad))) as offen:
@@ -2519,7 +2831,14 @@ def test_wiederherstellen_konflikt_mit_offenem_termin_bietet_kein_ueberschreiben
         assert get_veranstaltung(offen)["verein"] == "Bestand"
     _titel, text, knoepfe, vorgabe = gefragt[0]
     assert knoepfe == sorted(["Als Kopie importieren", "Überspringen"]) and vorgabe == "Überspringen"
-    assert "gerade im Hauptfenster geöffnet" in text
+    # N-6: ein Satz mit dem nächsten Schritt statt einer Anleitung
+    assert text.endswith("\n\nEr ist gerade geöffnet und bleibt, wie er ist; zum Überschreiben erst einen anderen Termin öffnen "
+                         "oder das Programm neu starten, dann noch einmal wiederherstellen.")
+    assert "fällt" not in text and "fallen" not in text
+    # Nie die Zeit des Zurückholens als Stand ausgeben (Nachprüfung 12/2026).
+    zusatz = "Kopie aus einer Sicherung" if ohne_zeit else "Kopie vom "
+    assert zusatz in gefragt.berichte[0][1]
+    assert desktop_sicherungsvermerk.kopie_text(str(termine / "Pruefung (2).sqlite")).startswith(zusatz)
     assert _vereine_im_ordner(termine) == {
         "Pruefung.sqlite": "Bestand", "Pruefung (2).sqlite": "Aus Sicherung", "Neu.sqlite": "Neu",
     }
@@ -2572,9 +2891,69 @@ def test_sicherung_erstellen_dialog_prueft_passwort(qtbot, monkeypatch):
     assert abbrechen.result() == QDialog.Rejected
 
 
+def test_passwoerter_der_sicherung_sind_verdeckt_und_lassen_sich_anzeigen(qtbot, monkeypatch):
+    """UX-Test 12/2026: Haken „Passwort anzeigen“ beim Erstellen und beim Wiederherstellen, anfangs aus."""
+    from PySide6.QtWidgets import QLineEdit
+
+    from desktop_dialoge import SicherungErstellenDialog
+    from desktop_dialoge_termin import PasswortAbfrage
+
+    erstellen = SicherungErstellenDialog(None)
+    qtbot.addWidget(erstellen)
+    erstellen.show()
+    hinweis, = [label for label in erstellen.findChildren(QLabel) if label.text().startswith("Sichert ALLE")]
+    assert hinweis.height() >= hinweis.heightForWidth(hinweis.width())  # die letzte Zeile war abgeschnitten
+    assert not erstellen.anzeigen_haken.isEnabled()
+    erstellen.passwort_checkbox.setChecked(True)
+    assert erstellen.anzeigen_haken.isEnabled()
+    abfrage = PasswortAbfrage(None, "Passwort erforderlich", "Bitte Passwort eingeben:")
+    qtbot.addWidget(abfrage)
+    for dialog, felder in ((erstellen, (erstellen.passwort_feld, erstellen.passwort_wiederholen_feld)),
+                           (abfrage, (abfrage.passwort_feld,))):
+        assert dialog.anzeigen_haken.text() == "Passwort anzeigen" and not dialog.anzeigen_haken.isChecked()
+        assert {f.echoMode() for f in felder} == {QLineEdit.Password}
+        dialog.anzeigen_haken.click()
+        assert {f.echoMode() for f in felder} == {QLineEdit.Normal}
+        dialog.anzeigen_haken.click()
+        assert {f.echoMode() for f in felder} == {QLineEdit.Password}
+
+    def eingeben(dialog):
+        dialog.passwort_feld.setText("geheim")
+        return antwort
+
+    monkeypatch.setattr("desktop_dialoge_termin._ausfuehren", eingeben)
+    antwort = QDialog.Accepted
+    assert PasswortAbfrage.fragen(None, "Titel", "Text") == "geheim"
+    antwort = QDialog.Rejected
+    assert PasswortAbfrage.fragen(None, "Titel", "Text") is None
+
+
+def test_datensicherung_sagt_was_darin_ist(qtbot, tmp_path, monkeypatch, _termine_ordner_schuetzen):
+    """UX-Test 12/2026: ein Satz in der Ansicht und im Dialog; die Sicherung enthält wirklich nur die Termine."""
+    import zipfile
+
+    from db_sicherung import sicherung_erstellen
+    from desktop_dialoge import SicherungErstellenDialog
+
+    satz = ("Darin sind alle Termine mit Teilnehmern, Zeitplan, Ergebnissen und Abrechnung, aber nicht deine Ausdrucke "
+            "(PDF) und die Einstellungen des Programms.")
+    tab, dialog = DatensicherungTab(), SicherungErstellenDialog(None)
+    for fenster in (tab, dialog):
+        qtbot.addWidget(fenster)
+        assert any(satz in label.text() for label in fenster.findChildren(QLabel))
+
+    ordner = _termine_ordner_schuetzen
+    init_db(str(ordner / "P.sqlite")).close()
+    (ordner / "Ausdrucke").mkdir()
+    (ordner / "Ausdrucke" / "liste.pdf").write_bytes(b"x")
+    sicherung_erstellen(str(tmp_path / "s.zip"))
+    with zipfile.ZipFile(tmp_path / "s.zip") as archiv:
+        assert archiv.namelist() == ["P.sqlite"]
+
+
 def test_startdialog_mit_kopfbalken_und_symbolen(qtbot, monkeypatch, tmp_path):
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)
-    monkeypatch.setattr("app.liste_termine", lambda: [])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
     dialog = StartDialog()
     qtbot.addWidget(dialog)
     assert dialog.kopf.titel_label.text() == "SHS-Prüfungsprogramm"
@@ -2583,16 +2962,24 @@ def test_startdialog_mit_kopfbalken_und_symbolen(qtbot, monkeypatch, tmp_path):
     knoepfe = {b.text(): b for b in dialog.findChildren(QPushButton)}
     assert not knoepfe["Neuen Termin anlegen…"].icon().isNull()
     assert not knoepfe["Öffnen"].icon().isNull()
-    assert knoepfe["Demoprüfung"].parent() is dialog.kopf
-    assert any(label.text() == "Termin wählen oder neu anlegen:" for label in dialog.findChildren(QLabel))
+    assert not knoepfe["Demoprüfung"].icon().isNull()
+    texte = {label.text() for label in dialog.findChildren(QLabel)}
+    assert {"Deine Termine", "Zum ersten Mal hier?"} <= texte
+    assert dialog.hinweis_label.toolTip() == str(tmp_path) and "Neue Termine werden" in dialog.hinweis_label.text()  # wo sie landen
 
 
-def test_hauptfenster_hat_abrechnungsreiter_vor_der_verwaltung(qtbot, termin):
+def test_hauptfenster_reihenfolge_der_ansichten(qtbot, termin):
+    """Plan 23.12.2026: 13 Ansichten in fester Reihenfolge, darunter Einstellungen und Hilfe."""
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    titel = [fenster._tabs.tabText(i) for i in range(fenster._tabs.count())]
-    assert titel.index("Abrechnung Leistungsrichter") == titel.index("Verwaltung") - 1
+    assert fenster.rahmen.schluessel() == [
+        "ueberblick", "checkliste", "termindaten", "meldungen", "teilnehmer", "bedarf", "zeitplan", "ergebnisse",
+        "web", "rangliste", "ausdrucke", "abrechnung", "sicherung", "einstellungen", "hilfe"]
+    assert [a.titel for a in ANSICHTEN] == [
+        "Überblick", "Checkliste", "Termindaten", "Meldungen einlesen", "Teilnehmer", "Richter & Behältnisse",
+        "Zeitplan", "Ergebnisse eintragen", "Richter am Handy", "Rangliste", "Ausdrucke", "Richter abrechnen",
+        "Datensicherung"]
 
 
 def test_neuer_termin_dialog_reicht_saetze_durch(qtbot):
@@ -2612,15 +2999,26 @@ def test_neuer_termin_dialog_reicht_eigene_checkliste_durch(qtbot):
     assert "checkliste" not in dialog.veranstaltung_werte()  # Haken werden nie übernommen
 
 
-def test_startdialog_hat_menues_ansicht_und_hilfe(qtbot):
-    from PySide6.QtWidgets import QMenuBar
+def test_startdialog_hat_einstellungen_und_hilfe(qtbot, monkeypatch):
+    """Früher die Menüs „Ansicht“ und „Hilfe“: Design, Schriftgröße, Updates, Version und Hilfe bleiben auch
+    ohne geöffneten Termin erreichbar (Marco 10.11.2026)."""
+    from desktop_darstellung import _DESIGNS, _SCHRIFTSTUFEN
+    from desktop_einstellungen import EinstellungenDialog
+    from desktop_hilfe import HilfeDialog
 
     dialog = StartDialog()
     qtbot.addWidget(dialog)
-    menues = [a.text().replace("&", "") for a in dialog.findChildren(QMenuBar)[0].actions()]
-    assert menues == ["Ansicht", "Hilfe"]
-    assert set(dialog._schrift_actions) and set(dialog._design_actions)
-    assert not hasattr(dialog, "_theme_actions")  # Akzentfarbe entfallen (Marco 21.11.2026)
+    gezeigt = []
+    monkeypatch.setattr("desktop_start._ausfuehren", lambda d: gezeigt.append(d) or 0)
+    dialog.einstellungen_btn.click()
+    dialog.hilfe_btn.click()
+    kuerzel = [k for k in dialog.findChildren(QShortcut) if k.key() == QKeySequence(Qt.Key_F1)]
+    assert len(kuerzel) == 1
+    kuerzel[0].activated.emit()
+    assert [type(d) for d in gezeigt] == [EinstellungenDialog, HilfeDialog, HilfeDialog]
+    inhalt = gezeigt[0].inhalt
+    assert set(inhalt.design_knoepfe) == set(_DESIGNS) and set(inhalt.schrift_knoepfe) == set(_SCHRIFTSTUFEN)
+    assert inhalt.updates_btn.isEnabled() and inhalt.version_btn.isEnabled()
 
 
 def test_hauptfenster_kuerzel_und_startdialog_suche_sortierung(qtbot, termin, monkeypatch):
@@ -2629,9 +3027,10 @@ def test_hauptfenster_kuerzel_und_startdialog_suche_sortierung(qtbot, termin, mo
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._reiter_per_kuerzel(1)
-    assert fenster._tabs.currentIndex() == 1
-    fenster._tabs.setCurrentWidget(fenster.teilnehmer_tab)
+    kuerzel = {k.key().toString(QKeySequence.PortableText): k for k in fenster.findChildren(QShortcut)}
+    kuerzel["Ctrl+2"].activated.emit()
+    assert fenster.rahmen.aktueller_schluessel() == "checkliste"
+    fenster.rahmen.oeffnen("teilnehmer")
     fenster._suche_fokussieren()
     # focusWidget statt hasFocus: das Fenster ist im Testlauf nicht unbedingt das aktive Fenster
     assert fenster.focusWidget() is fenster.teilnehmer_tab.filter_name
@@ -2639,9 +3038,9 @@ def test_hauptfenster_kuerzel_und_startdialog_suche_sortierung(qtbot, termin, mo
     monkeypatch.setattr(fenster.teilnehmer_tab, "_teilnehmer_hinzufuegen", lambda: geoeffnet.append(1))
     fenster.teilnehmer_tab.hinzufuegen_btn.clicked.disconnect()
     fenster.teilnehmer_tab.hinzufuegen_btn.clicked.connect(lambda: geoeffnet.append(1))
-    fenster._tabs.setCurrentIndex(3)
+    fenster.rahmen.oeffnen("bedarf")
     fenster._neuer_teilnehmer_per_kuerzel()
-    assert geoeffnet == [1] and fenster._tabs.currentWidget() is fenster.teilnehmer_tab
+    assert geoeffnet == [1] and fenster.rahmen.aktuelle_ansicht() is fenster.teilnehmer_tab
 
 
 def test_startdialog_suche_und_sortierung(qtbot, monkeypatch):
@@ -2655,7 +3054,7 @@ def test_startdialog_suche_und_sortierung(qtbot, monkeypatch):
 
     termine = [termin("SV Zeta", "Aachen", "2026-11-14", 5), termin("SV Alpha", "Zeven", "2026-10-03", 30),
                termin("SV Mitte", "Bonn", "2025-05-01", 12)]
-    monkeypatch.setattr("app.liste_termine", lambda: list(termine))
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: list(termine))
     dialog = StartDialog()
     qtbot.addWidget(dialog)
     spalte = lambda n: [dialog.tabelle.item(r, n).text() for r in range(dialog.tabelle.rowCount())]  # noqa: E731
@@ -2779,6 +3178,76 @@ def test_beenden_fragt_nach_loeschen_solange_rueckgaengig_offen(qtbot, termin, m
     assert fenster._beenden_vorbereiten() is True and fragen == []
 
 
+def test_beenden_fragt_nach_loeschen_auch_nach_verworfenem_ergebnis(qtbot, termin, monkeypatch):
+    """Wer ein unvollständiges Ergebnis verwarf, erfuhr nichts davon, dass auch das Löschen endgültig wird."""
+    conn, _pfad = termin
+    fenster, tab = _fenster_mit_teilnehmer(qtbot, termin)
+    bleibt = _teilnehmer_anlegen(conn, nachname="Berg", startnummer=2)
+    fragen, antworten = [], {}
+    ueberall_ersetzen(monkeypatch, "_ja_nein",
+                      lambda parent, titel, text, **_k: fragen.append(titel) or antworten.get(titel, True))
+    meldungen_sammeln(monkeypatch, "warning")
+    tab._teilnehmer_loeschen()
+    assert tab.loeschung_noch_rueckgaengig()
+    fenster.rahmen.oeffnen("ergebnisse")
+    ergebnisse = fenster.ergebnis_tab
+    ergebnisse.punkte_eintragen(ergebnisse.zeile_von(bleibt), "Flächensuche", suche=50)
+    fragen.clear()
+
+    rest, loeschen = "Nicht alle Ergebnisse gespeichert", "Beenden nach dem Löschen"
+    antworten[loeschen] = False
+    assert fenster._beenden_vorbereiten() is False and fragen == [rest, loeschen]
+    assert ergebnisse.hat_ungespeicherte_aenderungen()  # nichts verworfen, das Fenster bleibt ja offen
+    fragen.clear()
+    antworten[loeschen] = True
+    assert fenster._beenden_vorbereiten() is True and fragen == [rest, loeschen]
+    fragen.clear()
+    antworten[rest] = False
+    assert fenster._beenden_vorbereiten() is False and fragen == [rest]
+    fragen.clear()
+    assert fenster._beenden_vorbereiten(rueckfrage_moeglich=False) is False and fragen == []
+    antworten[rest] = True  # auch beim Schließen am Testende
+
+    # Dazu eine abgelehnte Eingabe („45,“): Sie steht schon in der ersten Frage und kommt nicht noch einmal.
+    monkeypatch.setattr(ergebnisse, "abgelehnte_eingabe", lambda: "Nr. 2: Eingabe nicht übernommen")
+    monkeypatch.setattr(ergebnisse, "abgelehntes_feld_da", lambda: True)
+    assert fenster._beenden_vorbereiten() is True and fragen == [rest, loeschen]
+
+
+@pytest.mark.parametrize("antwort", [QMessageBox.Yes, QMessageBox.No])
+@pytest.mark.parametrize("neu", [True, False])
+def test_terminwechsel_nach_loeschen_fragt_wie_beim_beenden(qtbot, termin, monkeypatch, neu, antwort):
+    """Marco 24.12.2026: Auch beim Terminwechsel verfällt „Rückgängig“."""
+    fenster, _fragen = _terminwechsel_vorbereiten(qtbot, termin, monkeypatch, [], speichern_gelingt=True)
+    monkeypatch.setattr(type(fenster.ergebnis_tab), "hat_ungespeicherte_aenderungen", lambda self: False)
+    _teilnehmer_anlegen(fenster.conn, nachname="Albers", startnummer=1)
+    tab = fenster.teilnehmer_tab
+    tab.aktualisieren()
+    tab.tabelle.selectRow(0)
+    monkeypatch.setattr(_StartDialogAttrappe, "neu", neu)
+    entfernt = []
+    monkeypatch.setattr(fenster, "_neu_angelegten_termin_entfernen", entfernt.append)
+    with monkeypatch.context() as ja:
+        ueberall_ersetzen(ja, "_ja_nein", lambda *a, **k: True)
+        tab._teilnehmer_loeschen()
+    fragen = rueckfragen_sammeln(monkeypatch, antwort, merke="titel_text")
+
+    fenster._termin_wechseln()
+
+    (titel, text), = fragen
+    assert titel == "Terminwechsel nach dem Löschen"
+    assert "• Start-Nr. 1:" in text and "Albers" in text
+    assert text.endswith("\n\nBis zum Terminwechsel holst du sie unter „Teilnehmer“ mit „Löschen rückgängig“ (Strg+Z) zurück, "
+                         "danach geht das nicht mehr. Das gilt nur für das letzte Löschen und nur, bis du "
+                         "Startnummern vergibst, tauschst oder zurücksetzt.\n\nTrotzdem den Termin wechseln?")
+    gewechselt = antwort == QMessageBox.Yes
+    assert _StartDialogAttrappe.termin_geoeffnet == gewechselt and tab.loeschung_noch_rueckgaengig()
+    assert len(entfernt) == (neu and not gewechselt)
+    tab._rueckgaengig_ausfuehren()
+    fenster._termin_wechseln()  # nichts mehr offen
+    assert len(fragen) == 1
+
+
 def test_andere_aktion_ersetzt_geloeschten_vermerk(qtbot, termin, monkeypatch):
     fenster, tab = _fenster_mit_teilnehmer(qtbot, termin)
     ueberall_ersetzen(monkeypatch, "_ja_nein", lambda *a, **k: True)
@@ -2790,15 +3259,15 @@ def test_andere_aktion_ersetzt_geloeschten_vermerk(qtbot, termin, monkeypatch):
 
 @pytest.mark.werksstandard
 def test_sicherung_vor_loeschen_per_schalter(qtbot, termin, monkeypatch):
-    """Marco 12.11.2026: Schalter im Menü „Einstellungen“, Standard an."""
+    """Marco 12.11.2026: Schalter in den Einstellungen, Standard an."""
     import desktop_gemeinsam
 
     fenster, tab = _fenster_mit_teilnehmer(qtbot, termin)
     aufrufe = []
     monkeypatch.setattr(fenster, "auto_sicherung_anlegen", lambda **kw: aufrufe.append(kw))
     ueberall_ersetzen(monkeypatch, "_ja_nein", lambda *a, **k: True)
-    action = fenster._sicherung_vor_loeschen_action
-    assert action.isCheckable() and action.isChecked()  # Standard an
+    schalter = fenster.einstellungen_ansicht.sicherung_vor_loeschen_check
+    assert schalter.isCheckable() and schalter.isChecked()  # Standard an
     assert desktop_gemeinsam._sicherung_vor_loeschen_lesen()
 
     tab._teilnehmer_loeschen()
@@ -2806,32 +3275,375 @@ def test_sicherung_vor_loeschen_per_schalter(qtbot, termin, monkeypatch):
 
     tab._rueckgaengig_ausfuehren()
     tab.tabelle.selectRow(0)
-    action.setChecked(False)  # speichert die Einstellung
+    schalter.setChecked(False)  # speichert die Einstellung
     assert not desktop_gemeinsam._sicherung_vor_loeschen_lesen()
     tab._teilnehmer_loeschen()
     assert aufrufe == [{"vor_loeschen": True}]  # Schalter aus: keine weitere Sicherung
 
 
 @pytest.mark.werksstandard
-def test_ohne_nachfrage_menue_und_reiter_bleiben_gleich(qtbot, termin):
-    """Marco 12.11.2026: „Dateien ohne Nachfrage speichern“ steht im Menü „Einstellungen“ und im
-    Reiter „Ausdrucke/Export“ - beides ist dieselbe, gespeicherte Einstellung."""
+def test_ohne_nachfrage_einstellungen_und_ausdrucke_bleiben_gleich(qtbot, termin):
+    """Marco 12.11.2026: „Dateien ohne Nachfrage speichern“ steht in den Einstellungen und in
+    „Ausdrucke“ - beides ist dieselbe, gespeicherte Einstellung."""
     from desktop_gemeinsam import _ohne_nachfrage_lesen
 
     conn, pfad = termin
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
-    aktion, kaestchen = fenster._ohne_nachfrage_action, fenster.export_tab.ohne_nachfrage_check
-    assert aktion.isChecked() and kaestchen.isChecked() and _ohne_nachfrage_lesen()  # Standard an
+    fenster.show()
+    schalter, kaestchen = fenster.einstellungen_ansicht.ohne_nachfrage_check, fenster.export_tab.ohne_nachfrage_check
 
-    aktion.setChecked(False)  # Menü -> Reiter und Speicher
+    def in_einstellungen() -> bool:
+        """Was man dort sieht (die Seite liest den Stand beim Anzeigen)."""
+        fenster.rahmen.oeffnen("einstellungen")
+        stand = schalter.isChecked()
+        fenster.rahmen.oeffnen("ausdrucke")
+        return stand
+
+    assert in_einstellungen() and kaestchen.isChecked() and _ohne_nachfrage_lesen()  # Standard an
+
+    fenster.rahmen.oeffnen("einstellungen")
+    schalter.setChecked(False)  # Einstellungen -> Ausdrucke und Speicher
     assert not kaestchen.isChecked() and not _ohne_nachfrage_lesen()
-    kaestchen.setChecked(True)  # Reiter -> Menü und Speicher
-    assert aktion.isChecked() and _ohne_nachfrage_lesen()
+    kaestchen.setChecked(True)  # Ausdrucke -> Einstellungen und Speicher
+    fenster.rahmen.oeffnen("ausdrucke")
+    assert in_einstellungen() and _ohne_nachfrage_lesen()
 
     kaestchen.setChecked(False)
-    fenster._termin_setzen(conn, pfad)  # neue Reiter lesen die Einstellung und bleiben mit dem Menü verbunden
+    fenster._termin_setzen(conn, pfad)  # die neue Ansicht liest die Einstellung und bleibt verbunden
     neu = fenster.export_tab.ohne_nachfrage_check
-    assert neu is not kaestchen and not neu.isChecked() and not aktion.isChecked()
-    aktion.setChecked(True)
+    assert neu is not kaestchen and not neu.isChecked() and not in_einstellungen()
+    fenster.rahmen.oeffnen("einstellungen")
+    schalter.setChecked(True)
     assert neu.isChecked() and _ohne_nachfrage_lesen()
+
+
+@pytest.mark.parametrize("verein, datum, meldung, feld", [
+    ("SGV Musterdorf", "", "Bitte das Datum angeben.", "datum"),
+    ("", "14.11.2026", "Bitte den Verein angeben.", "verein"),
+    (" ", "", "Bitte Verein und Datum angeben.", "verein"),
+])
+def test_veranstaltungsdialog_nennt_nur_was_fehlt(qtbot, tmp_path, monkeypatch, verein, datum, meldung, feld):
+    """UX-Test 24.12.2026: „Bitte Verein und Datum angeben“ kam auch, wenn nur das Datum fehlte."""
+    dialog = _neuer_termin_dialog(qtbot, tmp_path, monkeypatch)
+    dialog.show()
+    dialog.activateWindow()
+    dialog.verein.setText(verein)
+    dialog.datum.setText(datum)
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    dialog._pruefen_und_akzeptieren()
+    assert warnungen == [meldung]
+    assert dialog.focusWidget() is getattr(dialog, feld)
+
+
+@pytest.mark.parametrize("feld", ["verein", "datum", "standard_groesse", "meldestelle"])
+def test_strg_s_speichert_die_veranstaltungsdaten(qtbot, feld):
+    gespeichert = []
+    dialog = VeranstaltungsDialog(
+        vorbelegung={"verein": "SGV Musterdorf", "datum": _tag(30).isoformat(), "verband": "HSVRM", "meldestelle": "x"},
+        bearbeiten=True, speichern=lambda d: gespeichert.append(d.veranstaltung_werte()))
+    qtbot.addWidget(dialog)
+    with qtbot.waitActive(dialog):
+        dialog.show()
+        dialog.activateWindow()
+    assert dialog.buttons.button(QDialogButtonBox.Ok).toolTip() == "Tastenkürzel: Strg+S"
+    widget = getattr(dialog, feld)
+    widget.setFocus()
+    if feld == "verein":
+        widget.selectAll()
+        qtbot.keyClicks(widget, "Neu")
+    qtbot.keyClick(widget, Qt.Key_S, Qt.ControlModifier)
+    assert dialog.result() == QDialog.Accepted and len(gespeichert) == 1
+    assert feld != "verein" or gespeichert[0]["verein"] == "Neu"
+
+
+def test_wiederherstellen_rueckfrage_nennt_beide_fassungen(qtbot, tmp_path, monkeypatch, _termine_ordner_schuetzen):
+    """UX-Test 12/2026, B20: Die Frage nannte nur den Dateinamen, nicht, welche Fassung neuer ist."""
+    termine = _termine_ordner_schuetzen
+    zip_pfad = _sicherung_mit_namenskonflikt(tmp_path, termine)
+    spaeter = datetime.datetime.now().timestamp() + 7200
+    os.utime(termine / "Pruefung.sqlite", (spaeter, spaeter))
+    monkeypatch.setattr("app.QFileDialog.getOpenFileName", lambda *a, **k: (zip_pfad, ""))
+    gefragt = _konflikt_box_ersetzen(monkeypatch, "Überspringen")
+    tab = DatensicherungTab()
+    qtbot.addWidget(tab)
+
+    tab._sicherung_wiederherstellen()
+    text, vorgabe = gefragt[0][1], gefragt[0][3]
+    assert "Vorhandener Termin:\nBestand, 14.11.2026\n0 Teilnehmer, 0 bewertet\n0 Startnummern, 0 Gebühren bezahlt\nZuletzt geöffnet oder geändert" in text
+    assert "In der Sicherung:\nAus Sicherung, 14.11.2026\n0 Teilnehmer, 0 bewertet\n0 Startnummern, 0 Gebühren bezahlt\nGesichert" in text
+    assert "Die Sicherung ist vermutlich älter" in text and vorgabe == "Überspringen"
+    assert (" Beim Überschreiben fallen weg: Termindaten. Was nur in der Sicherung steht, kommt dazu, auch hier "
+            "Gelöschtes und Zurückgenommenes.\n\nVorhandener Termin:") in text
+
+    (termine / "Pruefung.sqlite").write_bytes(b"beschaedigt")
+    tab._sicherung_wiederherstellen()
+    text, vorgabe = gefragt[-1][1], gefragt[-1][3]
+    assert "Inhalt nicht lesbar" in text and "Stand unbekannt" in text and "lässt sich nicht feststellen.\n\nVorhandener" in text and vorgabe == "Überspringen"
+
+
+# --- Restpunkte aus dem UX-Test 24.12.2026 (Fragen 67, 68, 72, 75) ---------------------------------
+
+
+def _hinweise(dialog) -> list[str]:
+    """Texte der eingeblendeten leisen Hinweise im Fenster."""
+    return [label.text() for label in dialog.findChildren(QLabel)
+            if label.objectName() == "leise" and label.text() and not label.isHidden()]
+
+
+@pytest.mark.parametrize("gebuehr", ["", "12", "12,5", "12.50 €", "12,00€", "12,-", "1.200,00", " 15 "])
+def test_uebliche_gebuehr_ohne_hinweis(qtbot, gebuehr):
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "pruefungsgebuehr_ed": "abc"}, bearbeiten=True)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert [h for h in _hinweise(dialog) if "Betrag" in h] == ["Kein üblicher Betrag. Gedruckt wird „abc €“."]
+    dialog.pruefungsgebuehr_ed.setText(gebuehr)
+    assert not [h for h in _hinweise(dialog) if "Betrag" in h]
+    assert dialog.pruefungsgebuehr_ed.accessibleDescription() == ""
+    assert dialog.veranstaltung_werte()["pruefungsgebuehr_ed"] == (gebuehr.strip() or None)  # nichts umgerechnet
+
+
+def test_gebuehr_ohne_betrag_sperrt_nicht(qtbot):
+    gespeichert = []
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV", "datum": _tag(30).isoformat()}, bearbeiten=True,
+                                  speichern=lambda d: gespeichert.append(d.veranstaltung_werte()))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.pruefungsgebuehr_dk.setText("nach Aufwand")
+    assert "Kein üblicher Betrag. Gedruckt wird „nach Aufwand €“." in _hinweise(dialog)
+    dialog._pruefen_und_akzeptieren()
+    assert gespeichert[0]["pruefungsgebuehr_dk"] == "nach Aufwand"
+
+
+def test_termindaten_haengt_kein_zweites_eurozeichen_an(qtbot, conn):
+    set_veranstaltung(conn, verein="SGV", datum="2026-11-14", pruefungsgebuehr_ed="12.50 €")
+    tab = TermindatenAnsicht(conn)
+    qtbot.addWidget(tab)
+    assert tab.pruefungen_karte.wert("Gebühr Einzeldisziplin") == "12.50 €"
+
+
+def test_gekuerzter_text_in_den_termindaten_wird_gemeldet(qtbot):
+    dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV"}, bearbeiten=True)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    feld = dialog.wertungsrichter_1
+    satz = "Der Text darf höchstens 100 Zeichen lang sein."
+    assert satz not in _hinweise(dialog)
+    QApplication.clipboard().setText("x" * 140)
+    feld.paste()
+    assert len(feld.text()) == 100 and satz in _hinweise(dialog)
+    assert feld.accessibleDescription() == satz
+    feld.backspace()
+    assert satz not in _hinweise(dialog) and feld.accessibleDescription() == ""
+
+
+@pytest.mark.parametrize("fenster", ["termin", "teilnehmer"])
+def test_laengenhinweis_erscheint_bei_jedem_begrenzten_feld(qtbot, fenster):
+    from desktop_bausteine import LaengenHinweis
+
+    if fenster == "termin":
+        dialog = VeranstaltungsDialog(vorbelegung={"verein": "SGV"}, bearbeiten=True)
+    else:
+        dialog = TeilnehmerDialog(vergebene_nummern=set())
+        dialog.art.setCurrentText("DK")
+        dialog.stufe.setCurrentText("3")
+    qtbot.addWidget(dialog)
+    dialog.show()
+    hinweise = [h for feld in dialog.findChildren(QLineEdit) for h in feld.children() if isinstance(h, LaengenHinweis)]
+    assert len(hinweise) >= 9
+    for hinweis in hinweise:
+        hinweis.feld.setText("9" * hinweis.feld.maxLength())
+        assert hinweis.label is not None, hinweis.feld.accessibleName()
+        assert hinweis.label.isHidden() == hinweis._zeile.isHidden()
+
+
+def _dialog_mit_starts(qtbot, starts, angeboten="DK1,ED1-Flächensuche", bereiche="DK1=1-20"):
+    gespeichert = []
+    dialog = VeranstaltungsDialog(
+        vorbelegung={"verein": "SGV", "datum": _tag(30).isoformat(), "angebotene_pruefungen": angeboten,
+                     "startnummer_bereiche": bereiche},
+        bearbeiten=True, speichern=lambda d: gespeichert.append(d.veranstaltung_werte()), starts=starts)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    return dialog, gespeichert
+
+
+def test_abwaehlen_mit_starts_fragt_nach(qtbot, monkeypatch):
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, QMessageBox.Yes, merke="text_vorgabe")
+    dialog, gespeichert = _dialog_mit_starts(qtbot, {"DK1": 3})
+    dialog.pruefung_checkboxen["DK1"].setChecked(False)
+    dialog._pruefen_und_akzeptieren()
+    text, vorgabe = fragen[0]
+    assert vorgabe == QMessageBox.No
+    assert "DK LK 1: 3 Starts gemeldet, der Startnummern-Bereich 1 bis 20 wird entfernt" in text
+    assert "bleiben gemeldet und behalten ihre Startnummern" in text
+    assert not gespeichert and dialog.isVisible()
+    dialog._pruefen_und_akzeptieren()
+    assert len(fragen) == 2 and gespeichert[0]["angebotene_pruefungen"] == "ED1-Flächensuche"
+    assert not gespeichert[0]["startnummer_bereiche"]  # die Rückfrage nennt, was wirklich geschieht
+
+
+def test_abwaehlen_ohne_starts_fragt_nicht(qtbot, monkeypatch):
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
+    dialog, gespeichert = _dialog_mit_starts(qtbot, {"ED1-Flächensuche": 2})
+    dialog.pruefung_checkboxen["DK1"].setChecked(False)
+    dialog._pruefen_und_akzeptieren()
+    assert not fragen and len(gespeichert) == 1
+
+
+def test_letzte_pruefung_abwaehlen_behaelt_den_bereich(qtbot, monkeypatch):
+    """Ohne angehakte Prüfung gelten die Bereiche aller weiter; die Rückfrage behauptet nichts anderes."""
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    dialog, gespeichert = _dialog_mit_starts(qtbot, {"DK1": 1}, angeboten="DK1")
+    dialog.pruefung_checkboxen["DK1"].setChecked(False)
+    dialog._pruefen_und_akzeptieren()
+    assert "DK LK 1: 1 Start gemeldet\n" in fragen[0] and "Bereich" not in fragen[0]
+    assert "Ohne angehakte Prüfung lassen sich keine Anmeldeformulare einlesen." in fragen[0]
+    assert gespeichert[0]["startnummer_bereiche"] == "DK1=1-20"
+
+
+def test_erster_haken_der_einen_bereich_entfernt_fragt_nach(qtbot, monkeypatch):
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
+    dialog, gespeichert = _dialog_mit_starts(qtbot, {"DK1": 2, "DK2": 1}, angeboten="")
+    dialog.pruefung_checkboxen["ED1-Flächensuche"].setChecked(True)
+    dialog._pruefen_und_akzeptieren()
+    assert "DK LK 1: 2 Starts gemeldet, der Startnummern-Bereich 1 bis 20 wird entfernt" in fragen[0]
+    assert "DK LK 2" not in fragen[0] and not gespeichert  # war nie angehakt und hat keinen Bereich
+
+
+def test_termindaten_uebergeben_die_gemeldeten_starts(qtbot, conn, monkeypatch):
+    set_veranstaltung(conn, verein="SGV", datum=_tag(30).isoformat(), angebotene_pruefungen="DK1,DK2")
+    for nummer in (1, 2):
+        add_teilnehmer(conn, NeuerTeilnehmer(startnummer=nummer, nachname=f"Muster{nummer}", vorname="Mia",
+                                             rufname_hund=f"Hund{nummer}", art="DK", stufe=1))
+    setze_keine_teilnahme(conn, list_teilnehmer(conn)[0]["id"], True)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
+
+    def _abwaehlen(dialog):
+        dialog.pruefung_checkboxen["DK1"].setChecked(False)
+        dialog._pruefen_und_akzeptieren()
+        return QDialog.Rejected
+
+    monkeypatch.setattr(VeranstaltungsDialog, "exec", _abwaehlen)
+    tab = TermindatenAnsicht(conn)
+    qtbot.addWidget(tab)
+    tab._veranstaltung_bearbeiten()
+    assert "DK LK 1: 1 Start gemeldet" in fragen[0]  # „keine Teilnahme“ zählt nicht
+
+
+def test_termindaten_nennen_richter_aus_nur_einer_liste(qtbot, conn):
+    set_veranstaltung(conn, verein="SGV", datum="2026-11-14", wertungsrichter_1="Anna Alt", wertungsrichter_3="Bert Bau")
+    tab = TermindatenAnsicht(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert tab.nur_im_zeitplan.isHidden() and tab.nur_in_termindaten.isHidden()  # Zeitplan noch ohne Richter
+    for name in ("anna  ALT", "Carla Claus", "carla claus", "Richter 3"):
+        add_zeitplan_richter(conn, name)
+    tab.aktualisieren()
+    assert tab.nur_im_zeitplan.text() == (
+        "Nur im Zeitplan, nicht in den Termindaten und der Abrechnung: Carla Claus.")
+    assert tab.nur_in_termindaten.text() == "Nur in den Termindaten, nicht im Zeitplan: Bert Bau."
+
+    with qtbot.waitSignal(tab.veranstaltung_geaendert):
+        tab.nur_im_zeitplan.uebernehmen_btn.click()
+    v = get_veranstaltung(conn)
+    assert [v[f"wertungsrichter_{n}"] for n in range(1, 6)] == ["Anna Alt", "Carla Claus", "Bert Bau", None, None]
+    assert tab.nur_im_zeitplan.isHidden()
+    assert tab.fuss.meldung() == "In die Termindaten übernommen: Carla Claus."
+    tab.nur_in_termindaten.uebernehmen_btn.click()
+    assert _richter_namen(conn) == ["anna  ALT", "Carla Claus", "carla claus", "Richter 3", "Bert Bau"]
+    assert tab.nur_in_termindaten.isHidden()
+
+
+def _richter_plaetze(conn) -> list:
+    return [get_veranstaltung(conn)[f"wertungsrichter_{n}"] for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("knopf", ["Alte Eingaben leeren und übernehmen", "Abbrechen", None])
+def test_richter_uebernehmen_mit_alten_eingaben_fragt(qtbot, conn, monkeypatch, knopf):
+    """Verifikation 24.12.2026: Kilometer eines entfernten Richters zählten für den neuen. Freie Plätze ohne alte
+    Eingaben kommen zuerst; für den letzten mit alten wird gefragt."""
+    import lr_abrechnung as lr
+
+    set_veranstaltung(conn, verein="SGV", datum="2026-11-14", wertungsrichter_1="Anna Alt", wertungsrichter_3="Bert Bau",
+                      wertungsrichter_5="Cora Clau", lr_abrechnung=lr.richter_eingaben_als_text(
+                          {1: {"km": "10"}, 2: {"km": "250", "km_satz": "0,4", "pauschale": "30"}}))
+    add_zeitplan_richter(conn, "Dora Dorn")
+    gefragt = _konflikt_box_ersetzen(monkeypatch, knopf)
+    tab = TermindatenAnsicht(conn)
+    qtbot.addWidget(tab)
+    tab.nur_im_zeitplan.uebernehmen_btn.click()
+    assert gefragt == [] and _richter_plaetze(conn) == ["Anna Alt", None, "Bert Bau", "Dora Dorn", "Cora Clau"]
+
+    add_zeitplan_richter(conn, "Emil Eck")
+    tab.aktualisieren()
+    tab.nur_im_zeitplan.uebernehmen_btn.click()
+    ((_titel, text, knoepfe, vorgabe),) = gefragt
+    assert "Für „Emil Eck“ ist nur noch Platz 2 frei" in text
+    assert "250 km, 0,40 € je km, Tagespauschale 30,00 €" in text
+    assert knoepfe == ["Abbrechen", "Alte Eingaben leeren und übernehmen"] and vorgabe == "Abbrechen"
+    eingaben = lr.richter_eingaben_lesen(get_veranstaltung(conn))
+    assert eingaben[1]["km"] == "10"
+    if knopf and knopf != "Abbrechen":
+        assert _richter_plaetze(conn)[1] == "Emil Eck" and 2 not in eingaben
+        assert tab.fuss.meldung() == (
+            "In die Termindaten übernommen: Emil Eck. Alte Eingaben der Abrechnung geleert: "
+            "Platz 2 (250 km, 0,40 € je km, Tagespauschale 30,00 €).")
+    else:
+        assert _richter_plaetze(conn)[1] is None and eingaben[2]["km"] == "250"
+        assert tab.fuss.meldung() == "Nicht übernommen: Emil Eck."
+        assert not tab.nur_im_zeitplan.isHidden()
+
+
+def test_richter_uebernehmen_fragt_nach_dem_ersten_abbrechen_nicht_weiter(conn):
+    import lr_abrechnung as lr
+    from desktop_richterabgleich import in_termindaten_uebernehmen
+
+    set_veranstaltung(conn, verein="SGV", datum="2026-11-14", wertungsrichter_1="Anna Alt",
+                      lr_abrechnung=lr.richter_eingaben_als_text({n: {"km": f"{n}0"} for n in (3, 4, 5)}))
+    vorher = get_veranstaltung(conn)["lr_abrechnung"]
+    gefragt = []
+    meldung = in_termindaten_uebernehmen(conn, ["Bert Bau", "Cora Clau", "Dora Dorn", "Emil Eck"],
+                                         lambda platz, _alte, name: gefragt.append((platz, name)))
+    assert gefragt == [(3, "Cora Clau")]
+    assert _richter_plaetze(conn) == ["Anna Alt", "Bert Bau", None, None, None]
+    assert get_veranstaltung(conn)["lr_abrechnung"] == vorher
+    assert meldung == "In die Termindaten übernommen: Bert Bau. Nicht übernommen: Cora Clau, Dora Dorn, Emil Eck."
+
+
+def test_zu_langer_richtername_haelt_die_anderen_nicht_auf(qtbot, conn, monkeypatch):
+    """Verifikation 24.12.2026: Ein Name mit über 100 Zeichen verhinderte „Übernehmen“ für alle."""
+    fehler = meldungen_sammeln(monkeypatch, "critical", merke="titel")
+    set_veranstaltung(conn, verein="SGV", datum="2026-11-14", wertungsrichter_1="Anna Alt")
+    for name in ("Z" * 101, "Bert Bau", "Y" * 100):
+        add_zeitplan_richter(conn, name)
+    tab = TermindatenAnsicht(conn)
+    qtbot.addWidget(tab)
+    tab.nur_im_zeitplan.uebernehmen_btn.click()
+    assert fehler == [] and _richter_plaetze(conn) == ["Anna Alt", "Bert Bau", "Y" * 100, None, None]
+    assert f"Nicht übernommen, Name länger als 100 Zeichen: {'Z' * 39}…. Bitte im Zeitplan kürzen." in tab.fuss.meldung()
+    tab.nur_im_zeitplan.uebernehmen_btn.click()  # nur noch der zu lange
+    assert tab.fuss.meldung().startswith("Nicht übernommen") and _richter_plaetze(conn)[3] is None
+
+
+def test_richter_uebernehmen_ohne_freien_platz_und_mit_alten_eingaben(qtbot, conn, monkeypatch):
+    from lr_abrechnung import richter_eingaben_als_text
+
+    _konflikt_box_ersetzen(monkeypatch, "Alte Eingaben leeren und übernehmen")
+    voll = {f"wertungsrichter_{n}": f"Richterin Probe {n}" for n in range(1, 6)}
+    set_veranstaltung(conn, verein="SGV", datum="2026-11-14", **voll)
+    add_zeitplan_richter(conn, "Carla Claus")
+    tab = TermindatenAnsicht(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert "Alle 5 Plätze für Richter sind schon belegt." in tab.nur_im_zeitplan.text()
+    assert tab.nur_im_zeitplan.uebernehmen_btn.isHidden()
+
+    add_zeitplan_richter(conn, "Dora Dorn")
+    _aktualisiere_veranstaltung_feld(conn, wertungsrichter_2=None,
+                                     lr_abrechnung=richter_eingaben_als_text({2: {"km": "120", "pauschale": ""}}))
+    tab.aktualisieren()
+    tab.nur_im_zeitplan.uebernehmen_btn.click()
+    assert get_veranstaltung(conn)["wertungsrichter_2"] == "Carla Claus"
+    assert "Kein Platz mehr für: Dora Dorn" in tab.fuss.meldung()
+    assert "Alte Eingaben der Abrechnung geleert: Platz 2 (120 km)." in tab.fuss.meldung()

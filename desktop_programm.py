@@ -16,20 +16,25 @@ import sys
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from db import termine_ordner
+from desktop_bausteine import Karte, UmbruchLabel, enter_loest_knopf_aus
+from desktop_darstellung import GRUNDSCHRIFT_PT
+from desktop_dialoge_basis import _groesse_auf_bildschirm_begrenzen, _scrollflaeche
 from desktop_gemeinsam import (
+    UmbruchReihe,
     _ausfuehren,
     _ja_nein,
     _ordner_zeigen,
@@ -150,11 +155,10 @@ class LizenzDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Lizenzen")
 
-        einleitung = QLabel(
+        einleitung = UmbruchLabel(
             "Das SHS Prüfungsprogramm steht unter der MIT-Lizenz. Darunter folgen die "
             "mitgelieferten Fremdkomponenten mit Version und Lizenz sowie deren Lizenztexte."
         )
-        einleitung.setWordWrap(True)
 
         eigene = _text_lesen(
             _lizenz_pfad(),
@@ -171,9 +175,16 @@ class LizenzDialog(QDialog):
         trenner = "\n\n" + "=" * 72 + "\n\n"
 
         self.text_feld = QPlainTextEdit()
+        self.text_feld.setObjectName("leseText")  # Rahmen nur bei Tastaturfokus, die Karte grenzt schon ab
         self.text_feld.setReadOnly(True)
-        self.text_feld.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        schrift = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        schrift.setPointSizeF(QApplication.font().pointSizeF() - 1)  # folgt der eingestellten Schriftgröße
+        self.text_feld.setFont(schrift)
         self.text_feld.setPlainText(eigene.rstrip() + trenner + fremde.rstrip() + "\n")
+        self.text_feld.setAccessibleName("Lizenztexte")
+        karte = Karte()
+        karte.inhalt.setContentsMargins(8, 8, 8, 8)
+        karte.inhalt.addWidget(self.text_feld)
 
         schliessen_btn = QPushButton("Schließen")
         schliessen_btn.clicked.connect(self.accept)
@@ -182,10 +193,15 @@ class LizenzDialog(QDialog):
         schliessen_zeile.addWidget(schliessen_btn)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
         layout.addWidget(einleitung)
-        layout.addWidget(self.text_feld)
+        layout.addWidget(karte, 1)
         layout.addLayout(schliessen_zeile)
-        self.resize(720, 600)
+        schliessen_btn.setDefault(True)  # Enter im Text schließt
+        enter_loest_knopf_aus(self)
+        # Breit genug für die fest umbrochenen Zeilen (höchstens 80 Zeichen) in jeder Schriftgröße.
+        _groesse_auf_bildschirm_begrenzen(self, QFontMetrics(schrift).horizontalAdvance("x" * 80) + 90, 620)
 
 
 class _UpdateBote(QObject):
@@ -198,75 +214,73 @@ class VersionDialog(QDialog):
     von bump_version.py bei jedem Release automatisch erzeugt) sowie einen Button, der
     per GitHub-API prüft, ob eine neuere Version veröffentlicht wurde (siehe
     _neueste_version_pruefen oben; im Hintergrund-Thread mit Gesamtzeitgrenze). Wird über
-    den Version-Button im Hauptfenster geöffnet, in der Kopfzeile oben rechts (siehe
-    HauptFenster._version_anzeigen), oder über „Hilfe → Nach Updates suchen…“, das die Suche
-    gleich startet (updates_sofort_suchen, UX-Test 2026-11 T9). Unter der Versionszeile stehen die Lizenz des Programms
+    die „Einstellungen“ geöffnet (desktop_einstellungen): „Version, Lizenzen und Diagnose…“ oder
+    „Nach Updates suchen…“, das die Suche gleich startet (updates_sofort_suchen, UX-Test 2026-11
+    T9). Unter der Versionszeile stehen die Lizenz des Programms
     und ein Button, der alle Lizenztexte zeigt (LizenzDialog, Marco 01.11.2026, OFFEN B14)."""
 
     def __init__(self, parent=None, updates_sofort_suchen: bool = False):
         super().__init__(parent)
         self.setWindowTitle("Version")
 
-        titel = QLabel("SHS Prüfungsprogramm")
-        schrift = titel.font()
-        schrift.setPointSize(schrift.pointSize() + 2)
-        schrift.setBold(True)
-        titel.setFont(schrift)
-
-        version_zeile = QLabel(f"Version {VERSION}")
-        version_zeile.setTextInteractionFlags(Qt.TextSelectableByMouse)
-
         # OFFEN B14 (Marco 01.11.2026): Lizenz des Programms und Lizenzübersicht samt
         # Fremdkomponenten (LizenzDialog unten).
-        lizenz_zeile = QLabel("Lizenz: MIT (© 2026 Marco)")
         lizenz_btn = QPushButton("Lizenzen anzeigen")
-        lizenz_btn.clicked.connect(lambda: _ausfuehren(LizenzDialog(self)))
-        lizenz_layout = QHBoxLayout()
-        lizenz_layout.addWidget(lizenz_zeile)
-        lizenz_layout.addWidget(lizenz_btn)
-        lizenz_layout.addStretch()
+        lizenz_btn.clicked.connect(self._lizenzen_zeigen)
+        programm = Karte("SHS Prüfungsprogramm")
+        version_zeile = programm.zeile(f"Version {VERSION}", "Lizenz: MIT (© 2026 Marco)", lizenz_btn)
+        version_zeile.titel_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
-        hinweis = QLabel(
+        seite_link_btn = self._update_widgets_aufbauen()
+        updates = Karte("Updates")
+        updates.inhalt.addWidget(UmbruchLabel(
             # UX-Test 03.11.2026, X16: „GitHub-Releases-Seite“ war für Laien ein Fachwort.
             "Der Knopf unten fragt beim Klick die Download-Seite dieses Programms "
             "(bei GitHub) ab und zeigt an, ob eine neuere Version verfügbar ist. Dafür "
             "wird kurz eine Internetverbindung gebraucht - ohne Internet (z. B. am "
             "Prüfungstag im Vereinsnetz) erscheint stattdessen ein entsprechender "
-            "Hinweis."
-        )
-        hinweis.setWordWrap(True)
-
-        seite_link_btn = self._update_widgets_aufbauen()
-        fehler_bereich = self._fehler_bereich_aufbauen()
+            "Hinweis.", name="leise"))
+        updates.inhalt.addWidget(UmbruchReihe(self._updates_btn, seite_link_btn, abstand=8))
+        updates.inhalt.addWidget(self._ergebnis_zeile)
+        updates.inhalt.addWidget(self._download_btn, 0, Qt.AlignLeft)
+        self.fehler_karte = self._fehler_karte_aufbauen()
 
         schliessen_btn = QPushButton("Schließen")
         schliessen_btn.clicked.connect(self.accept)
         # UX-Test 03.11.2026, X15: Enter schließt das Fenster - vorher war „Lizenzen anzeigen“
         # als erster Knopf (AutoDefault) die Vorgabe.
         schliessen_btn.setDefault(True)
-        # Abschluss-QS A11: Anfangsfokus statt abgeschaltetem AutoDefault - so löst Enter auf
-        # einem anderen Knopf (z. B. „Nach Updates suchen“) weiter diesen Knopf aus. Gesetzt in
+        # Abschluss-QS A11: Enter auf einem anderen Knopf (z. B. „Nach Updates suchen“) löst diesen
+        # aus, siehe enter_loest_knopf_aus. Der Anfangsfokus liegt auf „Schließen“, gesetzt in
         # showEvent: vor dem Zeigen griff setFocus() nicht, der Fokus landete auf dem ersten
         # Knopf (UX-Test 2026-11, T9 - im Nachtest öffnete Enter deshalb „Lizenzen anzeigen“).
         self._schliessen_btn = schliessen_btn
         schliessen_zeile = QHBoxLayout()
-        schliessen_zeile.addWidget(seite_link_btn)
         schliessen_zeile.addStretch()
         schliessen_zeile.addWidget(schliessen_btn)
 
+        inhalt = QWidget()
+        karten = QVBoxLayout(inhalt)
+        karten.setContentsMargins(0, 0, 8, 0)  # Abstand zur Bildlaufleiste
+        karten.setSpacing(10)
+        karten.addWidget(programm)
+        karten.addWidget(updates)
+        karten.addWidget(self.fehler_karte)
+        karten.addStretch(1)  # die Karten bleiben so hoch wie ihr Inhalt
         layout = QVBoxLayout(self)
-        layout.addWidget(titel)
-        layout.addWidget(version_zeile)
-        layout.addLayout(lizenz_layout)
-        layout.addSpacing(8)
-        layout.addWidget(hinweis)
-        layout.addWidget(self._updates_btn)
-        layout.addWidget(self._ergebnis_zeile)
-        layout.addWidget(self._download_btn)
-        layout.addSpacing(8)
-        layout.addWidget(fehler_bereich)
-        layout.addSpacing(8)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+        # Rollbereich: Mit Schrift „Sehr groß“ und gefundenem Update reicht die Höhe kleiner Bildschirme nicht,
+        # „Schließen“ bleibt trotzdem sichtbar.
+        bereich = _scrollflaeche(inhalt)
+        bereich.setObjectName("ansichtBereich")
+        bereich.setFrameShape(QFrame.NoFrame)
+        layout.addWidget(bereich, 1)
         layout.addLayout(schliessen_zeile)
+        enter_loest_knopf_aus(self)
+        # Bei großer Schrift größer; die Höhe hat Platz für das Ergebnis der Suche.
+        faktor = max(QApplication.font().pointSizeF() / GRUNDSCHRIFT_PT, 1)
+        _groesse_auf_bildschirm_begrenzen(self, int(660 * faktor), int(640 * faktor))
 
         # UX-Test 2026-11, T9: „Hilfe → Nach Updates suchen…“ öffnet das Fenster und sucht gleich.
         if updates_sofort_suchen:
@@ -278,15 +292,17 @@ class VersionDialog(QDialog):
         self._fokus_zurueck = False
         self._update_bote = _UpdateBote(self)
         self._update_bote.ergebnis.connect(self._update_ergebnis)
+        # Kind des Fensters: schließt es vorher, verfällt der Zeitgeber.
+        self._zeitgrenze = QTimer(self)
+        self._zeitgrenze.setSingleShot(True)
+        self._zeitgrenze.timeout.connect(self._zeitgrenze_erreicht)
         self._updates_btn = QPushButton("Nach Updates suchen")
         self._updates_btn.clicked.connect(self._updates_pruefen)
 
-        self._ergebnis_zeile = QLabel("")
-        self._ergebnis_zeile.setWordWrap(True)
-        # Reiner Text statt Qts automatischer Rich-Text-Erkennung - der angezeigte Text
-        # stammt aus der GitHub-API (tag_name), ein dort manipulierter Rich-Text-artiger
+        # Reiner Text (UmbruchLabel) statt Qts automatischer Rich-Text-Erkennung - der angezeigte
+        # Text stammt aus der GitHub-API (tag_name), ein dort manipulierter Rich-Text-artiger
         # Inhalt soll im Label keinesfalls als HTML interpretiert werden.
-        self._ergebnis_zeile.setTextFormat(Qt.PlainText)
+        self._ergebnis_zeile = UmbruchLabel(name="zeilenTitel")
         self._ergebnis_zeile.hide()
 
         self._download_btn = QPushButton("Neue Version herunterladen (GitHub öffnen)")
@@ -297,35 +313,33 @@ class VersionDialog(QDialog):
         seite_link_btn.clicked.connect(self._releases_seite_oeffnen)
         return seite_link_btn
 
-    def _fehler_bereich_aufbauen(self) -> QGroupBox:
-        """Bereich „Für Fehlermeldungen“ (Diagnose kopieren, Protokoll-Ordner)."""
+    def _fehler_karte_aufbauen(self) -> Karte:
+        """Karte „Für Fehlermeldungen“ (Diagnose kopieren, Protokoll-Ordner)."""
         # Rückmeldung Marco 13.10.2026: Diagnose für Fehlermeldungen zum Kopieren statt eines
         # Dumps mit Termindaten (siehe desktop_gemeinsam.diagnose_text). UX-Test 2026-11, T9:
         # in einem eigenen Bereich „Für Fehlermeldungen“ - ein Teilnehmer hielt „Diagnose“ und
         # „Absturzprotokoll“ für etwas, das er bedienen müsse.
-        fehler_hinweis = QLabel(
+        fehler_hinweis = UmbruchLabel(
             "Nur nötig, wenn du einen Fehler melden möchtest: „Diagnose kopieren“ und in die "
             "Nachricht einfügen. Sie enthält Version, System und die letzten Fehlermeldungen des "
             "Programms, aber keine Termin-Datei. Vor dem Einfügen kurz prüfen, ob Teilnehmerdaten "
-            "darin stehen (z. B. in Fehlertexten)."
-        )
-        fehler_hinweis.setWordWrap(True)
+            "darin stehen (z. B. in Fehlertexten).", name="leise")
         diagnose_btn = QPushButton("Diagnose kopieren")
         diagnose_btn.clicked.connect(self._diagnose_kopieren)
         protokoll_btn = QPushButton("Protokoll-Ordner öffnen")
-        protokoll_btn.clicked.connect(lambda: _ordner_zeigen(str(absturzprotokoll_pfad()), self))
+        protokoll_btn.clicked.connect(self._protokoll_ordner_zeigen)
         protokoll_btn.setEnabled(absturzprotokoll_pfad() is not None)
         self._diagnose_status = QLabel("")
-        diagnose_zeile = QHBoxLayout()
-        diagnose_zeile.addWidget(diagnose_btn)
-        diagnose_zeile.addWidget(protokoll_btn)
-        diagnose_zeile.addWidget(self._diagnose_status)
-        diagnose_zeile.addStretch()
-        fehler_bereich = QGroupBox("Für Fehlermeldungen")
-        fehler_layout = QVBoxLayout(fehler_bereich)
-        fehler_layout.addWidget(fehler_hinweis)
-        fehler_layout.addLayout(diagnose_zeile)
-        return fehler_bereich
+        karte = Karte("Für Fehlermeldungen")
+        karte.inhalt.addWidget(fehler_hinweis)
+        karte.inhalt.addWidget(UmbruchReihe(diagnose_btn, protokoll_btn, self._diagnose_status, abstand=8))
+        return karte
+
+    def _lizenzen_zeigen(self) -> None:
+        _ausfuehren(LizenzDialog(self))
+
+    def _protokoll_ordner_zeigen(self) -> None:
+        _ordner_zeigen(str(absturzprotokoll_pfad()), self)
 
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
@@ -371,9 +385,11 @@ class VersionDialog(QDialog):
                 pass
 
         threading.Thread(target=abfragen, daemon=True).start()
-        # Mit dem Fenster als Kontext: schließt es vorher, verfällt der Timer.
-        QTimer.singleShot(self.UPDATE_ZEITGRENZE_MS, self, lambda: self._update_ergebnis(
-            lauf, (None, "GitHub hat nicht rechtzeitig geantwortet. Bitte später erneut versuchen.")))
+        self._zeitgrenze.start(self.UPDATE_ZEITGRENZE_MS)  # läuft er noch vom letzten Mal, beginnt er neu
+
+    def _zeitgrenze_erreicht(self) -> None:
+        self._update_ergebnis(
+            self._update_lauf, (None, "GitHub hat nicht rechtzeitig geantwortet. Bitte später erneut versuchen."))
 
     def _update_ergebnis(self, lauf: int, ergebnis) -> None:
         if lauf != self._update_lauf or self._updates_btn.isEnabled():

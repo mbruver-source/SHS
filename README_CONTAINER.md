@@ -11,6 +11,12 @@ sowie `sync_termin.py`.
 "Benutzerkonten" unten. Termin anlegen, Teilnehmerverwaltung, Zeitplan und PDF-Export
 bleiben Desktop-Aufgaben vor/nach dem Prüfungstag.
 
+> **Windows: einfacher im Programm.** Das Desktop-Programm richtet den Container selbst ein, startet, stoppt, aktualisiert und
+> entfernt ihn: Ansicht „Richter am Handy“, Weg „Web-Version auf diesem Rechner“ (Handbuch, Kapitel 12). Diese Anleitung
+> bleibt für Linux, für einen eigenen Server und für alle, die lieber von Hand arbeiten. Beide Wege benutzen getrennte
+> Container und Datenbanken; einen von Hand eingerichteten zeigt das Programm dort unter „Früher von Hand
+> eingerichtete Web-Versionen“ an.
+
 ## Voraussetzungen
 
 1. [Podman](https://podman.io/) – unter Windows am einfachsten über
@@ -103,8 +109,9 @@ podman-compose up -d
 
 Baut das Web-Image beim allerersten Start automatisch aus dem lokalen Quellcode
 (`Containerfile`) und startet zusätzlich einen PostgreSQL-Container und den HTTPS-Proxy.
-Danach ist die Web-Oberfläche im lokalen Netzwerk unter `https://<IP-des-Rechners>:5443`
-erreichbar, auf dem Rechner selbst unter `https://localhost:5443`. Der Port 5000 des
+Danach ist die Web-Oberfläche auf dem Rechner selbst unter `https://localhost:5443` erreichbar, unter
+**Linux** auch im lokalen Netzwerk unter `https://<IP-des-Rechners>:5443`. Unter **Windows** kommen Handys
+und Tablets so noch nicht heran, siehe „Zugriff aus dem Netz unter Windows“. Der Port 5000 des
 Web-Dienstes ist von außen **nicht** mehr erreichbar (nur im internen Compose-Netz). Die
 Web-Version läuft weiterhin nur im lokalen Vereins-Netzwerk am Prüfungstag, nicht öffentlich
 aus dem Internet.
@@ -127,12 +134,30 @@ aus dem Internet.
   statt `localhost:5432` verwenden. Wer die Dateien einer neuen Version übernimmt, muss eine
   solche Änderung in `compose.yaml` danach erneut eintragen.
 
+### Zugriff aus dem Netz unter Windows
+
+Unter Windows laufen die Container im Windows-Subsystem für Linux (WSL). Dessen übliche Netzwerkart reicht die Ports nur an
+diesen Rechner selbst weiter, nicht ins Netz (gemessen am 25.12.2026 mit Podman 6.0.2, auch bei `0.0.0.0:5443:8443`). Eine
+Firewall-Regel allein genügt deshalb nicht, es braucht zusätzlich eine Portweiterleitung. Der Container des Programms
+bringt beides mit („Handys freigeben“ in der Ansicht „Richter am Handy“). Von Hand geht es mit einem zweiten Port:
+in `compose.yaml` beim Dienst `proxy` statt `"5443:8443"` die zwei Zeilen `"127.0.0.1:6443:8443"` (für das Programm:
+`https://localhost:6443`) und `"127.0.0.1:6444:8444"` (Eingang für die Handys) eintragen, `podman-compose up -d`, dann in
+einer PowerShell **als Administrator**:
+
+```
+netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=5443 connectaddress=127.0.0.1 connectport=6444
+netsh advfirewall firewall add rule name="SHS Web von Hand" dir=in action=allow protocol=TCP localport=5443 profile=private remoteip=localsubnet
+```
+
+Entfernen mit `netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=5443` und
+`netsh advfirewall firewall delete rule name="SHS Web von Hand"`. Das Netz muss in Windows als „Privat“ eingestellt sein.
+
 ## HTTPS und Zertifikat
 
 Seit der Desktop-Anbindung (das Desktop-Programm veröffentlicht Termine und holt Ergebnisse
 über die Schnittstelle unter `/api/`, Anmeldung mit dem Web-Administrator-Konto) ist HTTPS
 Pflicht. Davor steht der Proxy Caddy (Dienst `proxy` in `compose.yaml`, Einstellungen in der
-`Caddyfile`). Er nutzt ein **langlebiges, selbst signiertes Zertifikat**, das einmal erzeugt
+`Caddyfile`; der zweite Eingang 8444 darin ist für Weiterleitungen unter Windows). Er nutzt ein **langlebiges, selbst signiertes Zertifikat**, das einmal erzeugt
 wird. Bewusst kein „tls internal“ von Caddy: das stellt kurzlebige Zertifikate aus und
 erneuert sie laufend, der vom Desktop festgehaltene Fingerabdruck (Zertifikats-Pinning)
 würde dann ständig ungültig.
@@ -168,7 +193,7 @@ würde dann ständig ungültig.
    **„Nicht sicher“** links in der Adressleiste → Zertifikat → **SHA-256-Fingerabdruck**; er muss
    mit dem notierten übereinstimmen (der Browser trennt die Zweierblöcke mit Leerzeichen statt
    Doppelpunkten). Auf jedem Gerät (Tablets der Richter) erscheint die Warnung
-   einmal; „http://“ statt „https://“ funktioniert nicht (der Server antwortet dann mit einem Fehler).
+   einmal. Fehlt beim Eintippen das „https://“, leitet der Server von selbst darauf um.
 4. Im Desktop-Programm beim ersten Verbinden den angezeigten Fingerabdruck mit dem notierten
    vergleichen und bestätigen. Er ändert sich nur, wenn ein neues Zertifikat erzeugt wird.
 
@@ -226,7 +251,14 @@ nichts unbemerkt ändert:
 
 Der web-Dienst und der Proxy laufen zusätzlich gehärtet: Dateisystem nur lesbar (beim web
 bis auf `/tmp`, beim Proxy bis auf `/data` und `/config`), keine Linux-Capabilities, keine
-Rechteausweitung.
+Rechteausweitung. Für die Datenbank gilt nur das Letzte (`no-new-privileges`): Ihr Image richtet beim ersten Start als root
+den Datenträger ein.
+
+Die Digests stehen auch in `container_verwaltung.py` (Container-Verwaltung des Programms); `test_container_verwaltung`
+schlägt fehl, wenn beide Stellen auseinanderlaufen. Das Programm lädt immer genau `shs-web:<eigene Version>` (aus `version.py`),
+nie eine andere, und prüft die Version im Image, vor jedem Start und am laufenden Dienst. Für einen Entwicklungsstand ohne
+veröffentlichtes Image gibt es nur zum Testen die Umgebungsvariable `SHS_CONTAINER_TESTIMAGE` (Name eines lokal gebauten
+Images); die Version darin muss trotzdem passen, und das Programm zeigt „Teststand“ an.
 
 ## Stoppen
 
@@ -257,7 +289,7 @@ db.py, Abschnitt "Benutzerkonten der Web-Version", und app_web.py):
   Einrichtungs-Code aus `secrets/admin_setup_code.txt` abgefragt, damit nicht jeder im
   Vereinsnetz, der die Seite zuerst aufruft, den Administrator anlegen kann; ist kein
   Code gesetzt (z. B. beim lokalen Start von `app_web.py` ohne diese Umgebungsvariable),
-  bleibt die Ersteinrichtung gesperrt. Kann danach unter „Benutzer“ in der Kopfzeile
+  bleibt die Ersteinrichtung gesperrt. Kann danach unter „Benutzer“ in der Seitenleiste bzw. im Menü
   weitere Konten anlegen/löschen.
 - **Nur Eintragen**: für Helfer/Richter, dürfen ausschließlich Ergebnisse eintragen,
   keine Benutzerverwaltung.
@@ -306,7 +338,7 @@ Einrichtung, danach genügt Schritt 3 pro Termin:
    ```
    python sync_termin.py import <Schema-Name> <Termin-Datei>
    ```
-   – danach laufen PDF-Export/Auswertung/Zeitplan wie gewohnt in der Desktop-Version
+   – danach geht es mit Rangliste und Ausdrucken wie gewohnt in der Desktop-Version
    weiter.
 
 Der Container muss für alle Schritte bereits laufen (`podman-compose up -d`).
@@ -319,7 +351,7 @@ direkt über die Web-Oberfläche veröffentlichen und zurückholen – bequemer,
 rufen intern dieselben Funktionen auf und können gemischt genutzt werden (z. B. per
 Kommandozeile veröffentlichen, über die Web-Oberfläche zurückholen).
 
-1. Als Administrator anmelden, oben in der Kopfzeile auf „Termine verwalten“ klicken.
+1. Als Administrator anmelden, in der Seitenleiste (am Handy im Menü) auf „Termine verwalten“ klicken.
 2. **Veröffentlichen:** unter „Termin veröffentlichen“ die Termin-Datei (`.sqlite`) aus
    der Desktop-Version hochladen. Der Termin erscheint danach sofort in der
    Termin-Auswahl – kein Schema-Name/DSN nötig.
@@ -330,12 +362,14 @@ Kommandozeile veröffentlichen, über die Web-Oberfläche zurückholen).
    Seite zeigt eine Zusammenfassung (Teilnehmer geändert/unverändert, übersprungene/nicht
    zugeordnete Startnummern) und bietet die aktualisierte Termin-Datei zum Download an –
    dieser Link funktioniert nur einmal, danach die heruntergeladene Datei die
-   ursprüngliche Termin-Datei in der Desktop-Version ersetzen. Danach laufen
-   PDF-Export/Auswertung/Zeitplan dort wie gewohnt weiter.
+   ursprüngliche Termin-Datei in der Desktop-Version ersetzen. Danach geht es
+   dort mit Rangliste und Ausdrucken wie gewohnt weiter.
 5. **Löschen:** ein veröffentlichter Termin kann auf derselben Seite über „Termin löschen“ (rot umrandet)
-   entfernt werden (z. B. nach einem Versehen beim Veröffentlichen) – endgültig, die
-   Web-Daten dieses Termins sind danach weg (die lokale Termin-Datei ist davon nicht
-   betroffen).
+   entfernt werden (z. B. nach einem Versehen beim Veröffentlichen). Eine Rückfrage nennt Verein, Datum,
+   Starts, bewertete und angefangene Starts; erst „Endgültig löschen“ löscht. Sind inzwischen Ergebnisse
+   dazugekommen, fragt sie noch einmal. Die Web-Daten dieses Termins sind danach
+   weg, auch Ergebnisse, die noch nicht zurückgeholt sind (die lokale Termin-Datei ist davon nicht
+   betroffen). Beim Löschen eines Benutzers fragt die Seite genauso nach.
 
 ## Versionsnummer & Releases
 
@@ -361,9 +395,9 @@ Der Tag-Push löst automatisch **beide** Workflows aus:
 - `build-container.yml` → baut dieses Image und veröffentlicht es nach
   `ghcr.io/<Repo-Besitzer>/shs-web`, getaggt sowohl mit `X.Y.Z` als auch mit `latest`.
 
-Die aktuell laufende Version steht in der Fußzeile jeder Web-Seite (`{{ version }}` in
+Die aktuell laufende Version liefert `https://<Rechner>:5443/api/version`. Sie steht auch in der Fußzeile jeder Web-Seite (`{{ version }}` in
 `templates/base.html`, aus `version.py`) – lässt sich damit am Prüfungstag leicht mit
-der in der Desktop-.exe angezeigten Version vergleichen (Version-Button neben „Hilfe“).
+der in der Desktop-.exe angezeigten Version vergleichen (unter „Einstellungen“).
 
 Bei jedem normalen Push/Pull Request (nicht nur bei einem Tag) baut
 `build-container.yml` das Image zusätzlich **lokal** und prüft per Smoke-Test, ob der

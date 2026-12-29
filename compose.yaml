@@ -30,6 +30,10 @@ services:
       - shs_db_passwort
     volumes:
       - shs_postgres_daten:/var/lib/postgresql/data
+    # Keine Rechteausweitung wie bei den anderen Diensten. Ohne cap_drop: Das Image legt beim ersten Start als root die Rechte
+    # am Datenträger fest und wechselt dann zum Benutzer postgres.
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${SHS_DB_USER:-shs}"]
       interval: 10s
@@ -49,7 +53,7 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-    image: ${SHS_WEB_IMAGE:-ghcr.io/mbruver-source/shs-web:1.0.66}
+    image: ${SHS_WEB_IMAGE:-ghcr.io/mbruver-source/shs-web:1.0.67}
     restart: unless-stopped
     # Härtung (H-2): Dateisystem nur lesbar (Uploads/Downloads nutzen /tmp), keine
     # Linux-Capabilities (Port 5000 braucht keine), keine Rechteausweitung.

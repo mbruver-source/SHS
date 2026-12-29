@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "_bausteine.html" as b %}
+{% block titel %}Eingaben zurückholen – SHS Prüfung{% endblock %}
+{# Nach der Anmeldung, wenn eine abgelaufene Sitzung das Speichern verhindert hat (app_web._eingaben_zurueck). #}
+{% block inhalt %}
+<div class="karte">
+  <h1>Eingaben von vor der Anmeldung</h1>
+  {# Neutral: Auf einer offen gebliebenen Seite kann sich auch jemand anderes anmelden. #}
+  <p>Davon ist noch nichts gespeichert. Nicht deine? Dann tippe auf „Ohne diese Eingaben weiter“.</p>
+  {% if termin %}
+  <p>Termin: <strong>{{ termin.verein or "(ohne Vereinsnamen)" }}{% if termin.ort %}, {{ termin.ort }}{% endif %}, {{ termin.datum | datum or "ohne Datum" }}</strong></p>
+  <form method="post" action="{{ ziel_url }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for feld, wert in felder %}<input type="hidden" name="{{ feld }}" value="{{ wert }}">
+    {% endfor %}
+    <p class="knopfreihe"><button type="submit" name="termin_wechseln" value="anmeldung">Zurück zu den Eingaben</button>
+      <a class="knopf knopf-sekundaer" href="{{ url_for('termin_waehlen') }}">Ohne diese Eingaben weiter</a></p>
+    <p><small>Dort stehen sie wieder im Formular; gespeichert wird erst, wenn du dort speicherst.</small></p>
+  </form>
+  {% else %}
+  <div class="fehler warnung" role="alert">Der Termin dieser Eingaben ist nicht mehr veröffentlicht. Bitte notiere dir die Eingaben.</div>
+  <p class="knopfreihe"><a class="knopf knopf-sekundaer" href="{{ url_for('termin_waehlen') }}">Ohne diese Eingaben weiter</a></p>
+  {% endif %}
+  {{ b.eingaben_liste(werte, weitere) }}
+</div>
+{% endblock %}

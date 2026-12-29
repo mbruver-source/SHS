@@ -2,6 +2,7 @@
    bewertungsbogen.html, Ergebnistabelle ergebnis_tabelle.html), UX-Test Web U17 (20.11.2026): vorher
    standen Abbruch-Auswahl, Erklärtext und Zahlenfeld mit Hinweis in mehreren Kopien. Einbinden mit
    {% import "_bausteine.html" as b %}. #}
+{% import "_symbole.html" as s %}
 
 {# Optionen der Abbruch-Auswahl: „kein Abbruch“, die Gründe und „ohne Grund“ nur als Altdatum. #}
 {% macro abbruch_optionen(gruende, gewaehlt, ohne_grund_anbieten) -%}
@@ -23,30 +24,75 @@
 {# Erklärung zu Disqualifiziert/Abbruch in einem Wortlaut (UX-Test Web D3: normale Größe, „HF“ erklärt).
    je_disziplin: auf einer Seite nur einer Disziplin (Bogen) den Zusatz nennen. neue_po: Prüfung ab
    01.01.2027 (PO_01012027.md, PO3-PO5): Teilbewertung bei jedem Abbruch, eine Disqualifikation gilt für
-   alle Starts des Hundes. UX-Test Web 12/2026: die Gründe selbst nennt der Text nicht mehr (W6/W15: sie
-   kommen nach PO-Wortlaut aus shs_core), dafür den Hinweis auf die 0 bei fehlender Anzeige (W7). #}
-{% macro status_erklaerung(je_disziplin=false, neue_po=false) -%}
+   alle Starts des Hundes, bei unsportlichem Verhalten für alle Starts des Hundeführers. UX-Test Web 12/2026: die Gründe selbst nennt der Text nicht mehr (W6/W15: sie
+   kommen nach PO-Wortlaut aus shs_core), dafür den Hinweis auf die 0 bei fehlender Anzeige (W7).
+   Seit 25.12.2026 aufklappbar. Offen bleibt, was man bei der Auswahl wissen muss: wofür sie gilt (dreikampf: Bogen
+   eines Dreikampfs, ab der neuen PO auch die übrigen Starts des Hundes) und die 0 bei fehlender Anzeige. #}
+{% macro status_erklaerung(je_disziplin=false, neue_po=false, dreikampf=false) -%}
+  <p class="status-kurz"><small>{% if dreikampf %}Disqualifiziert und Abbruch gelten für die ganze Prüfung{% if je_disziplin %}, nicht nur für diese Disziplin{% endif %}.
+    {% endif %}Ein Abbruch braucht einen Grund.
+    {% if neue_po %}Eine Disqualifikation gilt für alle Starts des Hundes, bei unsportlichem Verhalten für alle Starts des Hundeführers.
+    {% endif %}Abbruch ohne Anzeige: bei der Anzeige 0 eintragen.</small></p>
+  <details class="mehr">
+  <summary>{{ s.symbol('chevron-right') }}Was gilt bei Disqualifikation und Abbruch?</summary>
   {% if neue_po %}
   <p class="status-erklaerung">Ein Abbruch braucht einen Grund aus der Liste („HF“ = Hundeführer bzw.
     Hundeführerin); die bis zum Abbruch erreichten Punkte bleiben stehen (Teilbewertung). Keine Anzeige mehr?
     Dann 0 eintragen. Bei „Disqualifiziert“ werden eingetragene Punkte
-    nicht gewertet und nicht verändert; der Grund der Disqualifikation ist freiwillig. Eine Disqualifikation
-    gilt für alle Starts desselben Hundes bei dieser Veranstaltung. Disqualifiziert und Abbruch gelten für die
+    gespeichert, aber nicht gewertet; der Grund der Disqualifikation ist freiwillig. Eine Disqualifikation
+    gilt für alle Starts desselben Hundes bei dieser Veranstaltung, wegen unsportlichen Verhaltens für alle
+    Starts des Hundeführers, auch mit einem zweiten Hund. Disqualifiziert und Abbruch gelten für die
     ganze Prüfung des
     Teilnehmers{% if je_disziplin %}, nicht nur für diese Disziplin{% endif %}.</p>
   {% else %}
   <p class="status-erklaerung">Ein Abbruch braucht einen Grund aus der Liste („HF“ = Hundeführer bzw.
     Hundeführerin); mit Grund ist eine Teilbewertung möglich. Keine Anzeige mehr? Dann 0 eintragen. Bei
-    „Disqualifiziert“ werden eingetragene Punkte nicht gewertet und nicht verändert; der Grund der
+    „Disqualifiziert“ werden eingetragene Punkte gespeichert, aber nicht gewertet; der Grund der
     Disqualifikation ist freiwillig. Disqualifiziert und Abbruch gelten für die ganze Prüfung des
     Teilnehmers{% if je_disziplin %}, nicht nur für diese Disziplin{% endif %}.</p>
   {% endif %}
+  </details>
 {%- endmacro %}
+
+{# Schild zum gespeicherten Stand (app_web._tabellen_stand, im Bogen _bogen_zusammenfassung.schild). Farben wie am PC
+   (desktop_ergebnis_zellen._status_malen): „n Felder fehlen“ ist so neutral wie „offen“. #}
+{% macro tabellen_status(text) -%}
+  {% set art = 'dq' if text.startswith('disqualifiziert') else 'abbruch' if text.startswith('Abbruch') else 'fertig' if text == 'gespeichert' or text.endswith(' gespeichert') else 'offen' -%}
+  <span class="status status-{{ art }}">{% if art == 'fertig' %}{{ s.symbol('check') }}{% endif %}{{ text }}</span>
+{%- endmacro %}
+
+{# Fehlermeldung über einem Formular mit Sprung zum betroffenen Feld (Markierung: ungueltig). #}
+{% macro fehlermeldung(text, feld_id) -%}
+  <div class="fehler" role="alert">Es wurde nichts gespeichert: {{ text }}{% if feld_id %} <a href="#{{ feld_id }}">Zum Feld</a>{% endif %}</div>
+{%- endmacro %}
+{% macro ungueltig(ja) %}{% if ja %} aria-invalid="true"{% endif %}{% endmacro %}
+
+{# Nicht gespeicherte Eingaben aus der eigenen Anfrage (app_web._eingaben_werte), zum Ablesen und Kopieren. #}
+{% macro eingaben_liste(werte, weitere=0) -%}
+  {% if werte %}
+  <h2 class="abschnitt" id="eingaben-liste">Nicht gespeichert</h2>
+  <dl class="eingaben">{% for feld, wert in werte %}<dt>{{ feld }}</dt><dd>{{ wert }}</dd>{% endfor %}</dl>
+  {% if weitere %}<p>… und {{ weitere }} weitere {{ "Angabe" if weitere == 1 else "Angaben" }}.</p>{% endif %}
+  {% endif %}
+{%- endmacro %}
+
+{# Konflikt: zuerst fett, was nicht gespeichert wurde, darunter in normaler Schrift Weiteres (je ein Absatz) und wie es
+   weitergeht. #}
+{% macro konfliktmeldung(texte, erlaeuterungen=(), gespeichert=none) -%}
+  <div class="fehler warnung" role="alert">{{ texte[0] }}
+    {%- for text in texte[1:] %}<p class="weiter">{{ text }}</p>{% endfor %}{{ caller() if caller }}
+    {%- if erlaeuterungen %}<p class="weiter">{{ erlaeuterungen | join(' ') }}</p>{% endif %}
+    {%- if gespeichert %}<p class="weiter">{{ gespeichert }}</p>{% endif %}</div>
+{%- endmacro %}
+
+{# Nach einem Konflikt bei der eigenen, stehen gebliebenen Eingabe (app_web._Konflikt): was gespeichert ist. #}
+{% macro offen_hinweis(stand) %}<p class="offen-hinweis">Deine Eingabe ist nicht gespeichert. Gespeichert: {{ stand }}.</p>{% endmacro %}
+{% macro punkte_text(paar) %}{% if paar[0] or paar[1] %}Suche {{ paar[0] or "–" }}, Anzeige {{ paar[1] or "–" }}{% else %}keine Punkte{% endif %}{% endmacro %}
 
 {# Zahlenfeld mit Hinweis direkt dahinter (sichtbar per CSS bei :invalid, UX-Test Web B4) und
    aria-describedby auf den Hinweis. #}
-{% macro zahlenfeld(id, name, hoechstwert, wert, hinweis_id, gesperrt=false) -%}
+{% macro zahlenfeld(id, name, hoechstwert, wert, hinweis_id, gesperrt=false, falsch=false) -%}
   <input type="number" class="punktefeld" id="{{ id }}" name="{{ name }}" inputmode="numeric" min="0" max="{{ hoechstwert }}"
-         aria-describedby="{{ hinweis_id }}" value="{{ wert }}"{% if gesperrt %} readonly{% endif %}>
+         aria-describedby="{{ hinweis_id }}" value="{{ wert }}"{% if gesperrt %} readonly{% endif %}{{ ungueltig(falsch) }}>
   <p class="feld-hinweis" id="{{ hinweis_id }}">Bitte eine ganze Zahl von 0 bis {{ hoechstwert }} eintragen.</p>
 {%- endmacro %}

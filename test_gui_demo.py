@@ -9,9 +9,10 @@ import os
 import pytest
 from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QMessageBox, QPushButton
 from app import HauptFenster, StartDialog
-from desktop_gemeinsam import _ERGEBNIS_SPALTEN_JE_DISZIPLIN
+from desktop_gemeinsam import _ERGEBNIS_SPALTEN_JE_DISZIPLIN, _STATUS_SPALTE
 from db import (
     NeuerTeilnehmer,
     add_teilnehmer,
@@ -92,7 +93,7 @@ def test_demo_markiert_die_ergebniszelle(qtbot, termin):
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.ergebnis_tab)
+    fenster.rahmen.oeffnen("ergebnisse")
     from desktop_demo import DemoTour
 
     tour = DemoTour(fenster)
@@ -106,6 +107,27 @@ def test_demo_markiert_die_ergebniszelle(qtbot, termin):
     oben_links = fenster.ergebnis_tab.tabelle.viewport().mapTo(fenster, zelle.topLeft())
     assert markierung.pos() == oben_links - QPoint(rand, rand)
     markierung.entfernen()
+
+
+def test_demo_rollt_zur_markierten_ergebniszelle(qtbot, termin):
+    """Passt die Tabelle nicht ganz ins Fenster, rollt die Demo auch zur Seite. Seit 23.12.2026 steht
+    „Disqualifiziert“ (Schritt 9) bei 1000 px schon im Ausschnitt, deshalb hier die Spalte „Status“."""
+    conn, pfad = termin
+    tid = _teilnehmer_anlegen(conn, art="DK", disziplin=None)
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.resize(1000, 700)
+    fenster.show()
+    fenster.rahmen.oeffnen("ergebnisse")
+    from desktop_demo import DemoTour
+
+    tab = fenster.ergebnis_tab
+    ausschnitt = tab.tabelle.viewport().rect()
+    assert not ausschnitt.contains(tab.zellrechteck(0, _STATUS_SPALTE))  # sonst prüft der Test nichts
+    tour = DemoTour(fenster)
+    tour._ergebniszelle_markieren(tid, _STATUS_SPALTE)
+    assert ausschnitt.contains(tab.zellrechteck(0, _STATUS_SPALTE))
+    tour._markierung.entfernen()
 
 
 def test_demo_button_im_hauptfenster_startet_demo(qtbot, termin, monkeypatch):
@@ -124,7 +146,7 @@ def test_demo_button_im_hauptfenster_startet_demo(qtbot, termin, monkeypatch):
 
     monkeypatch.setattr("app.DemoTour", _TourAttrappe)
     knoepfe = [b for b in fenster.findChildren(QPushButton) if b.text() == "Demoprüfung"]
-    assert len(knoepfe) == 1 and knoepfe[0].isVisible()
+    assert len(knoepfe) == 1 and fenster.rahmen.oeffnen("hilfe") and knoepfe[0].isVisible()
 
     qtbot.mouseClick(knoepfe[0], Qt.MouseButton.LeftButton)
 
@@ -133,7 +155,7 @@ def test_demo_button_im_hauptfenster_startet_demo(qtbot, termin, monkeypatch):
 
 def test_demo_button_im_startdialog(qtbot, monkeypatch, tmp_path):
     ueberall_ersetzen(monkeypatch, "termine_ordner", lambda: tmp_path)  # Teil 2 Nr. 15
-    monkeypatch.setattr("app.liste_termine", lambda: [])
+    monkeypatch.setattr("desktop_start.liste_termine", lambda: [])
     dialog = StartDialog()
     qtbot.addWidget(dialog)
     dialog.show()
@@ -184,8 +206,7 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
     fenster = HauptFenster(conn, pfad)
     qtbot.addWidget(fenster)
     fenster.show()
-    fenster._tabs.setCurrentWidget(fenster.zeitplan_tab)
-    alter_index = fenster._tabs.currentIndex()
+    fenster.rahmen.oeffnen("zeitplan")
 
     fenster._demo_starten()
     tour = fenster._demo_tour
@@ -204,12 +225,13 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
     demo_ordner = os.path.dirname(tour.pfad)
     assert os.path.dirname(demo_ordner) == str(temp)
     # Teil 10 Nr. 9: Der Demo-Knopf holt während der Demo das Erklärfenster zurück.
-    assert not fenster.wechseln_btn.isEnabled()
+    assert not fenster.rahmen.seitenleiste.knopf("anderer_termin").isEnabled()
     assert "Erklärfenster" in fenster.demo_btn.text()
+    assert fenster.rahmen.seitenleiste.demo_knopf.isVisible()  # oben in der Seitenleiste, aus jeder Ansicht
     gesehen = []
-    reiter = []  # B8: welche Reiter die Demo zeigt
-    reiter_zeigen = tour._reiter_zeigen
-    monkeypatch.setattr(tour, "_reiter_zeigen", lambda widget: (reiter.append(widget), reiter_zeigen(widget))[1])
+    ansichten = []  # B8: welche Ansichten die Demo zeigt
+    ansicht_zeigen = tour._ansicht_zeigen
+    monkeypatch.setattr(tour, "_ansicht_zeigen", lambda s: (ansichten.append(s), ansicht_zeigen(s))[1])
 
     def pruefen(titel):
         gesehen.append(titel.split(".")[0] if titel[0].isdigit() else "")
@@ -217,9 +239,11 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
         if titel.startswith("2."):
             assert fenster.conn is demo_conn
             assert fenster.windowTitle().startswith("DEMO – ")
-            assert not fenster._tabs.isTabEnabled(fenster._tabs.indexOf(fenster.datensicherung_tab))
+            for gesperrt in ("sicherung", "web"):
+                assert fenster.rahmen.ist_gesperrt(gesperrt) and not fenster.rahmen.oeffnen(gesperrt)
+                assert not fenster.rahmen.seitenleiste.knopf(gesperrt).isEnabled()
         elif titel.startswith("4."):
-            assert len(list_teilnehmer(demo_conn)) == (13 if neue_po else 8)
+            assert len(list_teilnehmer(demo_conn)) == (14 if neue_po else 8)
         elif titel.startswith("5."):
             bereiche = startnummer_bereiche(get_veranstaltung(demo_conn))
             for t in list_teilnehmer(demo_conn):
@@ -244,10 +268,14 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
         elif titel.startswith("9."):
             # B8 (UX-Test 12/2026): Frieda ist mit Grund disqualifiziert, und der Text nennt ihn.
             assert "Felix Fischer mit Frieda (Behältnisstrecke LK 2) disqualifiziert" in tour._schritte[tour._index].text
+            if neue_po:  # Marco 23.12.2026: Hundeführer mit zwei Hunden, der Text erklärt die Rückfrage.
+                text = tour._schritte[tour._index].text
+                assert "auch mit Fiete" in text and "„Nur Starts von Frieda“" in text
         elif titel.startswith("10."):
             assert not fenster.ergebnis_tab.hat_ungespeicherte_aenderungen()
-            (fischer,) = [t for t in list_teilnehmer(demo_conn) if t["nachname"] == "Fischer"]
-            assert get_ergebnis(demo_conn, fischer["id"])["dq_grund"] == "fehlverhalten_hf"
+            fischer = {t["rufname_hund"]: get_ergebnis(demo_conn, t["id"])["dq_grund"]
+                       for t in list_teilnehmer(demo_conn) if t["nachname"] == "Fischer"}
+            assert fischer == dict.fromkeys(["Frieda", "Fiete"] if neue_po else ["Frieda"], "fehlverhalten_hf")
         elif titel.startswith("12."):
             fertig, ausstehend = berechne_auswertung(demo_conn)
             assert ausstehend == []
@@ -256,10 +284,10 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
                     "DISQ", "G", "G", "SG", "SG", "V", "V", "nB"]
                 assert [t.name for t in fertig if t.stechen == "gewonnen"] == ["Albers, Anna"]
             else:
-                # Neue PO: Ida in zwei ED, im Trümmerfeld disqualifiziert -> beim Speichern auch in der
-                # Flächensuche (PO3); Lorenz bricht ab (PO4); Jansen teilt sich Platz 1 mit Dietrich (PO1).
+                # Neue PO: Ida in zwei ED, im Trümmerfeld disqualifiziert -> auch in der Flächensuche (PO3);
+                # Felix Fischer mit Frieda und Fiete wegen unsportlichen Verhaltens; Lorenz bricht ab (PO4); Jansen teilt sich Platz 1 mit Dietrich (PO1).
                 assert sorted(t.wertnote.abkuerzung for t in fertig) == [
-                    "ABBR", "DISQ", "DISQ", "DISQ", "G", "G", "SG", "SG", "SG", "SG", "V", "V", "nB"]
+                    "ABBR", "DISQ", "DISQ", "DISQ", "DISQ", "G", "G", "SG", "SG", "SG", "SG", "V", "V", "nB"]
                 assert all(t.stechen is None for t in fertig)
                 # PO1 (neue PO 15.3): bei 96 Punkten entscheidet Annas höhere Suchleistung (58 zu 57).
                 assert {t.name: t.platzierung for t in fertig if t.wertnote.abkuerzung == "V"} == {
@@ -267,9 +295,9 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
                 assert {t.name: t.platzierung for t in fertig if t.name.split(",")[0] in ("Dietrich", "Jansen")} == {
                     "Dietrich, Daniel": 1, "Jansen, Jonas": 1}
             assert get_veranstaltung(demo_conn)["datum"] == datum.isoformat()
-            assert fenster.teilnehmer_uebersicht_tab not in reiter
+            assert "bedarf" not in ansichten
         elif titel.startswith("13."):
-            assert fenster.teilnehmer_uebersicht_tab in reiter  # B8: Übersicht kurz gezeigt
+            assert "bedarf" in ansichten  # B8: „Richter & Behältnisse“ kurz gezeigt
             assert tour.pdf_pfad and os.path.isfile(tour.pdf_pfad)
             assert tour.pdf_pfad.startswith(demo_ordner)
             # B8: Übersicht gezeigt (vorher), Bewertungsbogen erzeugt; B1: Text zur Voreinstellung.
@@ -277,17 +305,18 @@ def test_demopruefung_kompletter_durchlauf_aus_hauptfenster(qtbot, termin, demo_
             assert ("Lorenz" if neue_po else "Gerdes") in os.path.basename(tour.bogen_pfad)
             text = tour._schritte[tour._index].text
             assert "Ab Werk speichert das Programm jede Datei ohne Nachfrage im Ablageort" in text
-            assert "Menü „Einstellungen“" in text and "fragt das Programm, wo" not in text
+            assert "in den „Einstellungen“" in text and "fragt das Programm, wo" not in text
 
     _demo_bis(tour, None, pruefen)
 
     assert gesehen == [""] + [str(n) for n in range(1, 18)]
     assert fenster._demo_tour is None
     assert fenster.conn is conn and fenster.pfad == pfad
-    assert fenster._tabs.currentIndex() == alter_index
+    assert fenster.rahmen.aktueller_schluessel() == "zeitplan"
     assert not fenster.windowTitle().startswith("DEMO")
-    assert fenster._tabs.isTabEnabled(fenster._tabs.indexOf(fenster.datensicherung_tab))
-    assert fenster.demo_btn.isEnabled() and fenster.wechseln_btn.isEnabled()
+    assert not fenster.rahmen.ist_gesperrt("sicherung") and not fenster.rahmen.ist_gesperrt("web")
+    assert not fenster.rahmen.seitenleiste.demo_knopf.isVisible()
+    assert fenster.demo_btn.isEnabled() and fenster.rahmen.seitenleiste.knopf("anderer_termin").isEnabled()
     assert not os.path.exists(demo_ordner)
     assert list(termine.iterdir()) == []
     conn.execute("SELECT 1")  # echter Termin weiterhin offen
@@ -516,7 +545,7 @@ def test_demopruefung_aus_startdialog_mit_eigenem_fenster(qtbot, demo_umgebung):
     tour.beendet.connect(lambda: beendet.append(True))
     tour.starten()
     fenster = tour._fenster
-    assert fenster.isVisible() and fenster._demo_tour is tour
+    assert fenster.isVisible() and fenster.isMaximized() and fenster._demo_tour is tour
     assert fenster.windowTitle().startswith("DEMO – ")
     demo_ordner = os.path.dirname(tour.pfad)
 
@@ -654,7 +683,57 @@ def test_demo_haelt_in_schritt_2_an_wenn_ergebnisse_im_eigenen_termin_nicht_spei
 
     assert fenster.conn is conn
     assert fenster.ergebnis_tab.hat_ungespeicherte_aenderungen()  # Eingabe nicht verloren
-    assert fenster.demo_btn.isEnabled() and fenster.wechseln_btn.isEnabled()
+    assert fenster.demo_btn.isEnabled() and fenster.rahmen.seitenleiste.knopf("anderer_termin").isEnabled()
+
+
+def test_demo_haelt_bei_abgelehnter_eingabe_mit_passendem_hinweis_an(qtbot, termin, demo_umgebung, monkeypatch):
+    """„45,“ ist nichts Ungespeichertes: Der Hinweis nennt auch die nicht übernommene Eingabe."""
+    conn, pfad = termin
+    add_teilnehmer(conn, NeuerTeilnehmer(
+        nachname="Echt", vorname="Erika", rufname_hund="Bello", art="ED", stufe=1, disziplin="Trümmerfeld"))
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.show()
+    fenster.rahmen.oeffnen("ergebnisse")
+    QTest.keyClicks(fenster.ergebnis_tab.zelle_bearbeiten(0, "Trümmerfeld", "suche"), "45,")
+    fragen = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: fragen.append(a[1]) or QMessageBox.No)
+    fenster._demo_starten()
+    tour = fenster._demo_tour
+    _demo_bis(tour, "1.")
+
+    tour.weiter()
+
+    assert fragen == ["Eingabe nicht übernommen"] and fenster.conn is conn
+    assert ("noch nicht gespeicherte Ergebnisse oder eine nicht übernommene Eingabe. Nach „Beenden“ bist du wieder in "
+            "deinem Termin und kannst sie speichern oder korrigieren.") in tour._panel.hinweis_label.text()
+    tour.beenden()
+    assert fenster.conn is conn
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+
+
+def test_demo_fragt_vor_dem_umschalten_nach_einem_loeschen(qtbot, termin, demo_umgebung, monkeypatch):
+    """Wie beim Terminwechsel (Marco 24.12.2026): Danach nimmt „Rückgängig“ das Löschen nicht mehr zurück."""
+    conn, pfad = termin
+    add_teilnehmer(conn, NeuerTeilnehmer(
+        nachname="Echt", vorname="Erika", rufname_hund="Bello", art="ED", stufe=1, disziplin="Trümmerfeld"))
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fragen, antwort = [], [QMessageBox.Yes]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: fragen.append(a[1]) or antwort[0])
+    fenster.teilnehmer_tab.tabelle.selectRow(0)
+    fenster.teilnehmer_tab._teilnehmer_loeschen()
+    fragen.clear()
+    antwort[0] = QMessageBox.No
+    fenster._demo_starten()
+    tour = fenster._demo_tour
+    _demo_bis(tour, "1.")
+    tour.weiter()
+    assert fragen == ["Demoprüfung nach dem Löschen"] and fenster.conn is conn
+    assert "holst die Meldungen unter „Teilnehmer“ mit „Rückgängig“ zurück" in tour._panel.hinweis_label.text()
+    tour.beenden()
+    assert fenster.teilnehmer_tab.loeschung_noch_rueckgaengig()
+    antwort[0] = QMessageBox.Yes
 
 
 @pytest.mark.parametrize("antwort, angehalten", [(QMessageBox.Cancel, True), (QMessageBox.Discard, False)])
@@ -775,8 +854,7 @@ def test_demo_erklaerfenster_waechst_mit_dem_hinweis(qtbot):
 def test_demo_weiter_knopf_bleibt_an_derselben_stelle(qtbot, termin, demo_umgebung):
     """Marco 01.11.2026 (in 1.0.52 beobachtet): Erklärfenster änderten je Schritt Größe und
     Lage, man musste „Weiter“ jedes Mal mit der Maus suchen. Jetzt bleiben Unterkante und
-    rechte Kante fest, das Fenster wächst nach oben (und bei Bedarf nach links) - solange es
-    nicht ausweichen muss."""
+    rechte Kante fest, das Fenster wächst nach oben."""
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QApplication
 
@@ -804,7 +882,6 @@ def _weiter_knopf_lagen_pruefen(qtbot, termin):
     fenster._demo_starten()
     tour = fenster._demo_tour
     panel = tour._panel
-    panel.ausweichen = lambda ziel: None  # nur die Größenänderung prüfen, nicht das Ausweichen
     lagen, hoehen = set(), set()
     while not tour.ist_beendet and tour._index + 1 < len(tour._schritte) - 1:
         tour.weiter()
@@ -878,9 +955,10 @@ def test_demo_holt_den_reiter_nach_vorn(qtbot, termin, demo_umgebung):
     tour = fenster._demo_tour
     _demo_bis(tour, "3.")
     tour._alles_sofort()
-    fenster._tabs.setCurrentWidget(fenster.zeitplan_tab)
+    fenster.rahmen.oeffnen("zeitplan")
     tour.weiter()  # Schritt 4 "Weitere Meldungen"
-    assert fenster._tabs.currentWidget() is fenster.teilnehmer_tab
+    assert fenster.rahmen.aktuelle_ansicht() is fenster.teilnehmer_tab
+    assert fenster.rahmen.seitenleiste.knopf("teilnehmer").isChecked()
     tour.beenden()
 
 
@@ -945,7 +1023,7 @@ def test_demo_startfehler_meldet_und_behaelt_den_termin(qtbot, termin, demo_umge
     assert meldungen == ["Demoprüfung nicht möglich"]
     assert fenster.conn is conn
     assert "Demoprüfung beendet" not in fenster.statusBar().currentMessage()
-    assert fenster.wechseln_btn.isEnabled()
+    assert fenster.rahmen.seitenleiste.knopf("anderer_termin").isEnabled()
 
 
 def test_demo_beenden_gibt_knoepfe_auch_nach_fehler_frei(qtbot, termin, demo_umgebung, monkeypatch):
@@ -966,7 +1044,7 @@ def test_demo_beenden_gibt_knoepfe_auch_nach_fehler_frei(qtbot, termin, demo_umg
     with pytest.raises(RuntimeError):
         tour.beenden()
 
-    assert fenster.demo_btn.isEnabled() and fenster.wechseln_btn.isEnabled()
+    assert fenster.demo_btn.isEnabled() and fenster.rahmen.seitenleiste.knopf("anderer_termin").isEnabled()
     assert not os.path.exists(demo_ordner)
     assert not tour._panel.isVisible()
 
@@ -1285,3 +1363,259 @@ def test_demo_weiter_knopf_symbol_rechts(qtbot):
     panel.countdown_anzeigen(None)
     assert panel.weiter_btn.text() == "Fertig"
     assert panel.weiter_btn.icon().cacheKey() == symbol("check", "#FFFFFF").cacheKey()
+
+
+@pytest.mark.parametrize("ausgang", ["weiter", "zurueck", "beenden", "automatisch"])
+def test_demo_zeigt_die_dq_rueckfrage_ohne_zu_warten(qtbot, termin, demo_umgebung, monkeypatch, ausgang):
+    """Marco 23.12.2026: Das Fenster der DQ-Rückfrage erscheint sichtbar und schließt sich beim nächsten Schritt von
+    selbst - auch bei Zurück, Beenden und „Automatisch weiter“. Nichts wartet auf eine Antwort."""
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda _box: pytest.fail("Die Demo wartet auf eine Antwort"))
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
+    _demo_bis(tour, "9.")
+    fenster = tour._dialog
+    assert isinstance(fenster, QMessageBox) and fenster.isVisible() and not fenster.isModal()
+    assert QApplication.activeModalWidget() is None
+    assert "Fiete" in fenster.text()
+    assert {"Alle disqualifizieren", "Nur Starts von Frieda", "Abbrechen"} == {
+        b.text().replace("&", "") for b in fenster.buttons()}
+    tab = tour._fenster.ergebnis_tab
+    assert tab.hat_ungespeicherte_aenderungen()  # die Auswahl ist schon gesetzt, das Fenster bewirkt nichts
+    if ausgang == "weiter":
+        tour.weiter()
+    elif ausgang == "zurueck":
+        tour._panel.zurueck_btn.click()
+    elif ausgang == "beenden":
+        tour.beenden()
+    else:
+        assert tour._countdown.isActive()
+        for _ in range(3):
+            tour._countdown_tick()
+            assert not tour._modal_wartet
+        assert tour._schritte[tour._index].titel.startswith("10.")
+    assert tour._dialog is None
+    assert not [w for w in QApplication.topLevelWidgets() if isinstance(w, QMessageBox) and w.isVisible()]
+    if not tour.ist_beendet:
+        tour.beenden()
+
+
+def test_demo_dq_fenster_geschlossen_aendert_nichts(qtbot, termin, demo_umgebung, monkeypatch):
+    """Schließt jemand das gezeigte Fenster selbst, läuft die Demo unverändert weiter (seine Knöpfe sind wie bei
+    allen Fenstern der Demo gesperrt)."""
+    tour = _countdown_demo(qtbot, termin, monkeypatch)
+    _demo_bis(tour, "9.")
+    assert not any(b.isEnabled() for b in tour._dialog.buttons())
+    tour._dialog.close()
+    _demo_bis(tour, "10.")
+    assert not tour._fenster.ergebnis_tab.hat_ungespeicherte_aenderungen()
+    tour.beenden()
+
+
+def test_demo_aus_dem_startfenster_nennt_von_anfang_an_datum_und_po(qtbot, demo_umgebung, monkeypatch):
+    """UX-Test 12/2026, B15: Die Seitenleiste zeigte „PO 2022“ und der Überblick „Das Prüfungsdatum fehlt“,
+    während die Einführung schon von der neuen PO sprach."""
+    from desktop_demo import DemoTour
+
+    def stand(tour):
+        fenster = tour._fenster
+        leiste = " ".join(label.text() for label in fenster.rahmen.seitenleiste.findChildren(QLabel))
+        return leiste, fenster.ueberblick_ansicht.kopf.unterzeile_label.text()
+
+    for heute, datum, po in ((datetime.date(2027, 2, 20), "20.02.2027", "PO 2027"),
+                             (datetime.date(2026, 12, 16), "16.12.2026", "PO 2022")):
+        _demo_datum(monkeypatch, heute)
+        ueberall_ersetzen(monkeypatch, "_heute", lambda tag=heute: tag)
+        tour = DemoTour(fenster_fabrik=HauptFenster)
+        tour.starten()
+        leiste, unterzeile = stand(tour)
+        assert datum in leiste and po in leiste and "DEMO Hundefreunde Musterstadt" in leiste
+        assert unterzeile == "Heute ist Prüfungstag"
+        if tour.po_wahl_offen:
+            tour._panel.extra_btn.click()  # „Neue PO vorführen“
+            leiste, unterzeile = stand(tour)
+            assert "02.01.2027" in leiste and "PO 2027" in leiste and "PO 2022" not in leiste
+            assert unterzeile == "Noch 17 Tage bis zur Prüfung"
+            assert "02.01.2027" in tour._fenster.windowTitle()
+            assert tour._panel.isVisible() and tour._panel.focusWidget() is tour._panel.weiter_btn
+        _demo_bis(tour, "2. Termin gespeichert")
+        assert get_veranstaltung(tour.conn)["ort"]
+        tour.beenden()
+
+
+def _gedachter_bildschirm(monkeypatch, darstellung_speicher, schrift):
+    """Notebook 1366x768 mit Taskleiste (offscreen ist nur 800 px breit) und die Schriftgröße `schrift`."""
+    import desktop_darstellung
+    import desktop_demo
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QApplication
+
+    class Bildschirm:
+        def availableGeometry(self):  # noqa: N802
+            return QRect(0, 0, 1366, 728)
+
+    darstellung_speicher.update(schrift=schrift)
+    desktop_darstellung._darstellung_anwenden(QApplication.instance())
+    monkeypatch.setattr(desktop_demo.DemoPanel, "screen", lambda _self: Bildschirm(), raising=False)
+    monkeypatch.setattr(desktop_demo.DemoPanel, "parentWidget", lambda _self: None, raising=False)
+
+
+@pytest.mark.parametrize("neue_po", [False, True])
+@pytest.mark.parametrize("schrift", ["normal", "gross", "sehr_gross"])
+def test_demo_weiter_steht_in_allen_schritten_gleich(
+        qtbot, termin, demo_umgebung, monkeypatch, darstellung_speicher, schrift, neue_po):
+    """Marco 01.11.2026 und 24.12.2026: Lage und Größe von „Weiter“ ändern sich beim Durchklicken nicht, auch nicht
+    mit Countdown, „Automatisch weiter angehalten“ und als „Fertig“. Vorher wurde das Fenster bei „Sehr groß“ in
+    Schritt 9 breiter und wich in den Schritten 1 bis 3 in die andere Ecke aus."""
+    from PySide6.QtCore import QPoint, QRect
+
+    _gedachter_bildschirm(monkeypatch, darstellung_speicher, schrift)
+    _demo_datum(monkeypatch, datetime.date(2027, 1, 2) if neue_po else datetime.date(2026, 12, 16))
+    monkeypatch.setattr(  # üblicher Pfad statt des langen aus tmp_path
+        "desktop_demo.DemoTour._pdf_hinweis", lambda _self: "Gespeichert unter: C:\\Users\\Name\\AppData\\Local\\Temp\\"
+        "shs_demo_abcdefgh\\Ausdrucke (Ergebnisliste, Bewertungsbogen Anna Albers)")
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.show()
+    fenster._demo_starten()
+    tour = fenster._demo_tour
+    panel = tour._panel
+    lagen, breiten = {}, set()
+
+    def merken(was):
+        qtbot.wait(1)
+        knopf = panel.weiter_btn
+        lagen.setdefault(QRect(knopf.mapToGlobal(QPoint(0, 0)), knopf.size()).getRect(), []).append((tour._index, was))
+        breiten.add(panel.width())
+        rahmen = panel.frameGeometry()
+        assert rahmen.top() >= 0 and rahmen.left() >= 0 and rahmen.bottom() < 728, (tour._index, was)
+        assert panel.text_label.height() >= panel.text_label.heightForWidth(panel.text_label.width()), tour._index
+
+    merken("Beginn")
+    while tour._index + 1 < len(tour._schritte):
+        tour.weiter()
+        merken("Schritt")
+        if tour._index + 1 < len(tour._schritte):
+            panel.countdown_anzeigen(25)
+            panel.angehalten_anzeigen(True)
+            merken("angehalten")
+            panel.angehalten_anzeigen(False)
+            panel.countdown_anzeigen(None)
+            merken("danach")
+    assert panel.weiter_btn.text() == "Fertig"
+    tour.beenden()
+    assert len(lagen) == 1 and len(breiten) == 1, (lagen, breiten)
+    # B14: schmal bleiben (vor dem Stichtag ist die Einführung mit der Wahl der PO länger)
+    assert breiten.pop() <= {"normal": 560, "gross": 600, "sehr_gross": 700 if neue_po else 760}[schrift]
+
+
+def test_demo_dialog_steht_neben_dem_erklaerfenster(qtbot, termin, demo_umgebung, monkeypatch, darstellung_speicher):
+    """Schritt 9: Die gezeigte Rückfrage stand unter dem Erklärfenster. Passt ein Fenster nicht daneben, bleibt es links."""
+    from PySide6.QtWidgets import QDialog
+
+    _gedachter_bildschirm(monkeypatch, darstellung_speicher, "sehr_gross")
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.show()
+    fenster._demo_starten()
+    tour = fenster._demo_tour
+    monkeypatch.setattr(fenster, "screen", tour._panel.screen, raising=False)
+    for breite, daneben in ((500, True), (1100, False)):
+        dialog = QDialog(fenster)
+        dialog.resize(breite, 200)
+        tour._dialog_zeigen(dialog)
+        assert (dialog.frameGeometry().left() > tour._panel.frameGeometry().right()) == daneben
+        assert dialog.frameGeometry().right() <= 1366
+    tour.beenden()
+
+
+@pytest.mark.parametrize("neue_po", [False, True])
+@pytest.mark.parametrize("schrift", ["normal", "gross", "sehr_gross"])
+def test_demo_eingabefenster_und_erklaerung_ueberdecken_sich_nicht(
+        qtbot, termin, demo_umgebung, monkeypatch, darstellung_speicher, schrift, neue_po):
+    """UX-Test 12/2026, G2: Bei „Sehr groß“ lagen Eingabe- und Erklärfenster übereinander. In jedem Schritt mit einem
+    Fenster sind nach jeder Aktion das umrahmte Feld und „Weiter“ ganz zu sehen, und „Weiter“ steht an seiner Stelle."""
+    from PySide6.QtCore import QEvent, QPoint, QRect
+    from PySide6.QtWidgets import QApplication
+
+    import desktop_demo_schritte
+
+    _gedachter_bildschirm(monkeypatch, darstellung_speicher, schrift)
+    _demo_datum(monkeypatch, datetime.date(2027, 1, 2) if neue_po else datetime.date(2026, 12, 16))
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.show()
+    fenster._demo_starten()
+    tour = fenster._demo_tour
+    panel = tour._panel
+    for klasse in (type(fenster), desktop_demo_schritte.VeranstaltungsDialog, desktop_demo_schritte.TeilnehmerDialog):
+        monkeypatch.setattr(klasse, "screen", lambda _self: panel.screen(), raising=False)
+
+    def ort(widget):
+        return QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size())
+
+    # Aktion für Aktion statt alles auf einmal: Mit einer Pause hält jede an, den Zeitgeber stoppt die Schleife.
+    monkeypatch.setattr(type(tour), "TEMPO", 1000)
+    weiter = ort(panel.weiter_btn)
+    geprueft = {}
+    while tour._index + 1 < len(tour._schritte):
+        tour.weiter()
+        while True:
+            tour._timer.stop()
+            qtbot.wait(1)
+            wo = (tour._index, len(tour._offen))
+            assert ort(panel.weiter_btn) == weiter and panel.weiter_btn.isEnabled(), wo
+            dialog = tour._dialog
+            if dialog is not None and dialog.isVisible():
+                erklaerung, rahmen = panel.frameGeometry(), dialog.frameGeometry()
+                assert not rahmen.intersects(erklaerung), (wo, rahmen, erklaerung)
+                assert QRect(0, 0, 1366, 728).contains(rahmen), (wo, rahmen)
+                if tour._ziel is not None and tour._ziel.window() is dialog:
+                    feld = tour._ziel
+                    assert feld.visibleRegion().boundingRect() == feld.rect(), (wo, feld.objectName())
+                    geprueft[tour._index] = geprueft.get(tour._index, 0) + 1
+                else:
+                    geprueft.setdefault(tour._index, 0)
+                # Der ganze Text ist lesbar: entweder ganz zu sehen oder zu rollen, mindestens vier Zeilen auf einmal.
+                balken = panel.text_bereich.verticalScrollBar()
+                sichtbar = panel.text_bereich.viewport().height()
+                assert balken.maximum() + sichtbar >= panel.text_label.heightForWidth(panel.text_label.width()), wo
+                assert sichtbar >= min(4 * panel.text_label.fontMetrics().height(), panel.text_label.height()), wo
+            else:
+                assert panel.text_bereich.verticalScrollBar().maximum() == 0, wo  # sonst wieder ganz
+            if not tour._offen:
+                break
+            tour._naechste_aktion()
+    assert set(geprueft) == ({1, 3, 9} if neue_po else {1, 3})
+    assert geprueft[1] > 10 and geprueft[3] > 5
+    # Feste Reihenfolge: Holt ein Klick das Eingabefenster nach vorn, kommt das Erklärfenster gleich wieder darüber.
+    geholt = []
+    monkeypatch.setattr(panel, "raise_", lambda: geholt.append(1))
+    tour._dialog_zeigen(desktop_demo_schritte.VeranstaltungsDialog(fenster))
+    geholt.clear()
+    QApplication.sendEvent(tour._dialog, QEvent(QEvent.WindowActivate))
+    qtbot.waitUntil(lambda: bool(geholt))
+    tour.beenden()
+
+
+def test_demo_neue_po_waehlen_legt_die_breite_neu_fest(qtbot, termin, demo_umgebung, monkeypatch, darstellung_speicher):
+    from PySide6.QtCore import QPoint
+
+    _gedachter_bildschirm(monkeypatch, darstellung_speicher, "sehr_gross")
+    _demo_datum(monkeypatch, datetime.date(2026, 12, 16))
+    conn, pfad = termin
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.show()
+    fenster._demo_starten()
+    tour = fenster._demo_tour
+    tour._panel.extra_btn.click()
+    lagen = set()
+    while tour._index + 1 < len(tour._schritte):
+        lagen.add(tour._panel.weiter_btn.mapToGlobal(QPoint(0, 0)).toTuple())
+        tour.weiter()
+    tour.beenden()
+    assert len(lagen) == 1, lagen

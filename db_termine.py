@@ -51,7 +51,7 @@ class TerminInfo:
     den in der Tabelle angezeigten Spalten bereit, damit sich beim Anlegen eines neuen
     Termins Verein/Vereins-Nr./Ort des zuletzt angelegten Termins vorschlagen lassen
     (Nutzerwunsch 20.09., siehe VeranstaltungsDialog in desktop_dialoge_termin.py und
-    StartDialog._neuer_termin in app.py) - erspart die erneute Eingabe, wenn ohnehin derselbe Verein gemeint ist."""
+    StartDialog._neuer_termin in desktop_start.py) - erspart die erneute Eingabe, wenn ohnehin derselbe Verein gemeint ist."""
     pfad: str
     dateiname: str
     verein: str | None
@@ -111,6 +111,17 @@ GRUND_ZU_AUFWENDIG = "zu aufwendig zu prüfen"
 # Sicherheitskorrektur D-2: neben der Datei liegt ein Journal, das das Programm nicht verarbeitet.
 GRUND_JOURNAL = "mit einer unbekannten Journal-Datei verbunden"
 
+# UX-Test 12/2026 (Frage 63): Bytes, die sich nicht als Text lesen lassen; das Programm kann den Termin nicht zeigen.
+GRUND_ZEICHEN = "beschädigt: unlesbare Zeichen"
+
+ZEICHEN_TEXT = (
+    "Die Termin-Datei ist beschädigt. In den Veranstaltungsdaten, bei den Teilnehmern oder in den Ergebnissen stehen "
+    "unlesbare Zeichen.\n\n"
+    "Stelle den Termin aus deiner letzten Datensicherung wieder her: Wähle im Startfenster "
+    "„Sicherung wiederherstellen…“ und dann „Überschreiben“. "
+    "An der Datei wurde nichts geändert, deine anderen Termine sind nicht betroffen."
+)
+
 SCHRITTGRENZE_TEXT = (
     "Die Datei ist zu groß bzw. zu aufwendig zu prüfen. Sie stammt vermutlich nicht aus "
     "diesem Programm und wird deshalb nicht gelesen."
@@ -129,6 +140,19 @@ def ist_schrittgrenze(exc: BaseException) -> bool:
     """True, wenn die Abfrage an der Begrenzung aus lesen_begrenzen scheiterte (und nicht an
     einer beschädigten Datei)."""
     return isinstance(exc, sqlite3.OperationalError) and "interrupted" in str(exc).lower()
+
+def _unlesbare_zeichen(exc: BaseException) -> bool:
+    """True, wenn ein Text der Datei kein gültiges UTF-8 ist (Meldung des Python-Moduls sqlite3)."""
+    return isinstance(exc, sqlite3.OperationalError) and "could not decode to utf-8" in str(exc).lower()
+
+def _zeichen_pruefen(conn: sqlite3.Connection) -> None:
+    """Liest alle Texte, ohne die das Programm den Termin nicht zeigen kann. Der Zeitplan fehlt hier bewusst: Seine
+    beschädigten Werte stören nur ihn selbst (zeitplan_schaeden)."""
+    vorhanden = {zeile[0] for zeile in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for tabelle in ("veranstaltung", "teilnehmer", "ergebnisse"):
+        if tabelle in vorhanden:
+            for _zeile in conn.execute(f"SELECT * FROM {tabelle}"):
+                pass
 
 def _groesse_pruefen(pfad: str | Path) -> None:
     groesse = os.path.getsize(pfad)
@@ -327,7 +351,7 @@ _UNBEKANNTE_WERTE_TEXT = (
 def _termin_werte_pruefen(conn: sqlite3.Connection) -> None:
     """Plausibilitätsprüfung beim Öffnen (Desktop-Prüfung 14.10.2026, Teil 7 Nr. 4 und
     Einordnung): fehlende Spalten oder Werte außerhalb der erlaubten Bereiche ließen sonst
-    den Aufbau der Reiter oder einzelne Ausgaben mitten drin scheitern. Vergleiche immer
+    den Aufbau der Ansichten oder einzelne Ausgaben mitten drin scheitern. Vergleiche immer
     binär und mit Typprüfung, damit fremde Spaltendefinitionen (Sortierregel, Datentyp)
     nichts durchlassen."""
     for tabelle, soll in _soll_spalten().items():
@@ -381,7 +405,10 @@ def termin_oeffnen(pfad: str, groesse_bestaetigt: bool = False) -> sqlite3.Conne
                     pruefe_termin_aufbau(pruef)
                 if pruef.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise sqlite3.DatabaseError("quick_check")
+                _zeichen_pruefen(pruef)
         except sqlite3.DatabaseError as exc:
+            if _unlesbare_zeichen(exc):
+                raise TerminNichtOeffenbar(ZEICHEN_TEXT) from exc
             if ist_schrittgrenze(exc):
                 raise TerminNichtOeffenbar(SCHRITTGRENZE_TEXT) from exc
             raise TerminNichtOeffenbar(
@@ -433,6 +460,8 @@ def liste_termine(ordner: Path | None = None) -> list[TerminInfo]:
                 grund = GRUND_ZU_AUFWENDIG
             elif isinstance(exc, JournalMitVerweis):
                 grund = GRUND_JOURNAL
+            elif _unlesbare_zeichen(exc):
+                grund = GRUND_ZEICHEN
             else:
                 grund = None
             ergebnisse.append(TerminInfo(

@@ -189,6 +189,26 @@ class TestAltversionen(unittest.TestCase):
                 finally:
                     conn.close()
 
+    def test_pausen_in_alten_dateien_unterbrechen_nichts(self):
+        """Marco 25.12.2026: Ein schon verteilter Plan ändert sich beim Öffnen nicht. Dazu trägt keine Pause aus einer
+        alten Datei das neue Kennzeichen, auch keine mit fester Uhrzeit."""
+        for ordner in VERSIONEN:
+            with self.subTest(version=ordner.name):
+                conn, _ = self._oeffnen(ordner)
+                try:
+                    eintraege = [e for r in db.list_zeitplan_richter(conn)
+                                 for e in db.list_zeitplan_eintraege(conn, r["id"])]
+                    self.assertTrue(any(e["typ"] == "pause" for e in eintraege))
+                    self.assertEqual({e["teilt_block"] for e in eintraege}, {None})
+                    self.assertFalse(db.zeitplan_disziplin_einzeln(db.get_veranstaltung(conn)))
+                    conn.execute("UPDATE zeitplan_eintrag SET fest_um = '08:46' WHERE typ = 'pause'")
+                    conn.execute("UPDATE zeitplan_eintrag SET dauer_minuten = 30 WHERE typ = 'pruefung'")
+                    for spur in db.berechne_zeitplan_bloecke(conn):
+                        for davor, block in zip(spur["bloecke"], spur["bloecke"][1:]):
+                            self.assertGreaterEqual(block["start"], davor["ende"])
+                finally:
+                    conn.close()
+
     @unittest.skipIf(pdf_export is None, "reportlab nicht installiert")
     def test_pdf_ausgaben_funktionieren(self):
         for ordner in VERSIONEN:
@@ -240,6 +260,39 @@ class TestAltversionen(unittest.TestCase):
                     db.setze_notiz(conn, ids[0], "Trümmerfeld", "  Hund sehr aufmerksam  ")
                     self.assertEqual(db.get_ergebnis(conn, ids[0])["notiz_truemmerfeld"], "Hund sehr aufmerksam")
                     self.assertFalse(db.termin_werte_verletzt(conn))
+                finally:
+                    conn.close()
+
+    def test_vermerk_erstellter_ausdrucke_in_alten_dateien(self):
+        """Die Spalte `ausdrucke` kommt leer dazu, lässt sich beschreiben und übersteht erneutes Öffnen."""
+        for ordner in VERSIONEN:
+            with self.subTest(version=ordner.name):
+                conn, kopie = self._oeffnen(ordner)
+                self.assertIsNone(db.get_veranstaltung(conn)["ausdrucke"])
+                db.speichere_ausdrucke(conn, '{"statistik": "2027-03-06"}')
+                conn.close()
+                conn = db.termin_oeffnen(str(kopie))
+                try:
+                    self.assertEqual(db.get_veranstaltung(conn)["ausdrucke"], '{"statistik": "2027-03-06"}')
+                finally:
+                    conn.close()
+
+    def test_standard_pruefungsdauer_in_alten_dateien(self):
+        """Marco 24.12.2026: Alte Dateien behalten die bisherigen 10 Minuten; der Wert bleibt mit dem Termin
+        gespeichert, auch wenn andere (auch ältere Versionen) die Veranstaltungsdaten schreiben."""
+        for ordner in VERSIONEN:
+            with self.subTest(version=ordner.name):
+                conn, kopie = self._oeffnen(ordner)
+                v = db.get_veranstaltung(conn)
+                self.assertIsNone(v["zeitplan_standard_dauer"])
+                self.assertEqual(db.zeitplan_standard_dauer(v), 10)
+                self.assertFalse(db.standard_dauer_unlesbar(v))
+                db.speichere_standard_dauer(conn, "20")
+                db.set_veranstaltung(conn, verein="Neuer Verein", datum=v["datum"])
+                conn.close()
+                conn = db.termin_oeffnen(str(kopie))
+                try:
+                    self.assertEqual(db.zeitplan_standard_dauer(db.get_veranstaltung(conn)), 20)
                 finally:
                     conn.close()
 

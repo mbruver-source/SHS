@@ -7,20 +7,40 @@ Namen weiter. Code unverändert. Siehe Architektur.md.
 
 from __future__ import annotations
 import datetime
+import hashlib
+import json
 import re
 import sqlite3
 import unicodedata
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from db_verbindung import (
+    angebotene_pruefungen,
     ALLE_PRUEFUNGEN,
     KopieWerteUnzulaessig,
     pruefung_nach_kuerzel,
     pruefe_werte_der_kopie,
+    SCHEMA,
+    schreibsperre,
     UNZULAESSIGE_KOPIE_WERTE_TEXT,
     _mit_rollback,
     _PostgresConnection,
     _soll_spalten,
+)
+from web_beleg import (
+    TABELLE,
+    TABELLE_STARTER,
+    abweichungen_lesen,
+    belege_behalten,
+    belege_zum_sichern,
+    geloescht_merken,
+    geloeschter_zurueck,
+    starter_vergessen,
+    starter_von,
+    starter_zurueck,
+    tabelle_heil,
 )
 
 
@@ -161,6 +181,34 @@ def set_veranstaltung(
 def get_veranstaltung(conn: sqlite3.Connection) -> dict | None:
     row = conn.execute("SELECT * FROM veranstaltung WHERE id = 1").fetchone()
     return dict(row) if row else None
+
+@_mit_rollback
+def speichere_ausdrucke(conn: sqlite3.Connection, text: str) -> None:
+    """Schreibt, wann welcher Ausdruck zuletzt erstellt wurde (JSON aus checkliste.ausdrucke_als_text). Eigene
+    Anweisung statt eines Felds in set_veranstaltung: So lässt jeder andere Schreiber der Veranstaltungsdaten
+    die Spalte stehen, auch ältere Programmversionen, die sie nicht kennen, und sie wandert weder in den
+    Web-Stand noch in einen neuen Termin. Ohne Veranstaltung (leere Datei) passiert nichts."""
+    conn.execute("UPDATE veranstaltung SET ausdrucke = ? WHERE id = 1", (text,))
+    conn.commit()
+
+#: Spalten, die nicht zu den Daten des Termins zählen: Nach der Sicherung wird sie vermerkt und abgehakt.
+_NICHT_IM_TERMIN_STAND = {"checkliste", "ausdrucke"}
+
+def termin_stand(conn: sqlite3.Connection) -> str:
+    """Prüfsumme über alle Daten des Termins außer Haken und Vermerken der Checkliste. Sie zeigt, ob sich seit der
+    letzten Datensicherung etwas geändert hat; Änderungszeit der Datei und Änderungszähler taugen dafür nicht,
+    denn auch das Vermerken der Sicherung schreibt in die Datei. Leere Felder (NULL) zählen nicht mit: Eine später
+    dazukommende leere Spalte ändert die Summe nicht. Eine neue Spalte mit Vorgabewert (`NOT NULL DEFAULT 0`)
+    ändert sie, der Überblick erinnert dann einmal zu viel; 0 muss zählen, sonst fiele „leer“ gegen „0 Punkte“
+    nicht auf."""
+    summe = hashlib.sha256()
+    for tabelle in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA):
+        zeilen = [
+            {k: v for k, v in dict(zeile).items() if v is not None and k not in _NICHT_IM_TERMIN_STAND}
+            for zeile in conn.execute(f"SELECT * FROM {tabelle}").fetchall()
+        ]
+        summe.update(json.dumps([tabelle, sorted(json.dumps(z, sort_keys=True, default=str) for z in zeilen)]).encode())
+    return summe.hexdigest()
 
 def pruefungsgebuehr_fuer_art(veranstaltung: dict | None, art: str) -> str | None:
     """Liefert die für Art (ED/DK) in den Veranstaltungsdaten hinterlegte Prüfungsgebühr,
@@ -446,6 +494,30 @@ def bereiche_automatisch_berechnen(
         naechste = bis + 1
     return bereiche
 
+def bereiche_ergaenzt(conn: sqlite3.Connection) -> dict[str, tuple[int, int]] | None:
+    """Die gespeicherten Startnummern-Bereiche, ergänzt um einen Bereich für jede Prüfung, die noch keinen hat und Starter ohne
+    Nummer; ist noch gar keiner festgelegt, für jede angebotene, wie „Bereiche automatisch festlegen“. None, wenn das nicht geht
+    oder danach trotzdem jemand ohne Nummer bliebe. Schreibt nichts."""
+    veranstaltung = get_veranstaltung(conn)
+    if veranstaltung is None:
+        return None
+    da = startnummer_bereiche(veranstaltung)
+    offen = Counter(_teilnehmer_kuerzel(t) for t in teilnehmer_ohne_startnummer(conn))
+    alle = Counter(_teilnehmer_kuerzel(t) for t in list_teilnehmer(conn, nur_teilnehmende=True))
+    neue = set(offen) if da else set(alle) | {p.kuerzel for p in angebotene_pruefungen(veranstaltung)}
+    groesse = startnummer_bereichsgroesse(veranstaltung)
+    try:
+        bereiche = {**da, **bereiche_automatisch_berechnen(
+            {k: max(groesse, alle[k]) for k in neue - set(da)}, max((bis for _von, bis in da.values()), default=0) + 1)}
+    except ValueError:
+        return None
+    vergeben = vergebene_startnummern(conn)
+    for kuerzel, zahl in offen.items():
+        von, bis = bereiche.get(kuerzel, (1, 0))
+        if sum(n not in vergeben for n in range(von, bis + 1)) < zahl:
+            return None
+    return None if pruefe_startnummer_bereiche(bereiche) else bereiche
+
 def naechste_freie_startnummer_im_bereich(
     conn: sqlite3.Connection, bereich: tuple[int, int], ausser_teilnehmer_id: int | None = None
 ) -> int | None:
@@ -463,17 +535,16 @@ class StartnummernVergabe:
 def _teilnehmer_kuerzel(t: dict) -> str:
     return pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"])
 
-def fehlende_startnummern_vergeben(
-    conn: sqlite3.Connection, pruefung: str | None = None
+class StartnummernGeaendert(Exception):
+    """Vergeben würde inzwischen etwas anderes als gezeigt. Geschrieben ist nichts."""
+
+
+def startnummern_planen(
+    conn: sqlite3.Connection, pruefung: str | None = None, bereiche: dict[str, tuple[int, int]] | None = None
 ) -> StartnummernVergabe:
-    """Vergibt allen Teilnehmern OHNE Startnummer (außer "keine Teilnahme") die jeweils
-    kleinste freie Nummer im Bereich ihrer Prüfung - Reihenfolge nach Prüfung (wie
-    ALLE_PRUEFUNGEN), darin nach Name. Bereits vergebene Nummern bleiben unangetastet.
-    Teilnehmer ohne hinterlegten Bereich bzw. bei vollem Bereich bleiben ohne Nummer und
-    werden im Ergebnis aufgeführt. Alles in einer Transaktion. Mit `pruefung` (Kürzel wie
-    in ALLE_PRUEFUNGEN) nur für die Teilnehmer dieser Prüfung (Marco 09.10.2026: der
-    Filter Art/LK im Reiter "Teilnehmer" schränkt die Vergabe ein)."""
-    bereiche = startnummer_bereiche(get_veranstaltung(conn))
+    """Was fehlende_startnummern_vergeben tun würde. Schreibt nichts."""
+    if bereiche is None:
+        bereiche = startnummer_bereiche(get_veranstaltung(conn))
     reihenfolge = {p.kuerzel: i for i, p in enumerate(ALLE_PRUEFUNGEN)}
     offen = teilnehmer_ohne_startnummer(conn, pruefung)
     offen.sort(key=lambda t: (
@@ -482,21 +553,59 @@ def fehlende_startnummern_vergeben(
     ))
     vergeben_nummern = vergebene_startnummern(conn)
     ergebnis = StartnummernVergabe()
+    for t in offen:
+        bereich = bereiche.get(pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"]))
+        if bereich is None:
+            ergebnis.ohne_bereich.append(t)
+            continue
+        nummer = next(
+            (n for n in range(bereich[0], bereich[1] + 1) if n not in vergeben_nummern), None
+        )
+        if nummer is None:
+            ergebnis.bereich_voll.append(t)
+            continue
+        vergeben_nummern.add(nummer)
+        ergebnis.vergeben.append((t, nummer))
+    return ergebnis
+
+
+def _bereiche_dazu(conn, bereiche: dict[str, tuple[int, int]]) -> None:
+    """Ohne Commit: legt fest, was in `bereiche` noch fehlt. Die gespeicherten bleiben, wie sie sind."""
+    text = (get_veranstaltung(conn) or {}).get("startnummer_bereiche") or ""
+    da = startnummer_bereiche({"startnummer_bereiche": text})
+    if not set(bereiche) - set(da):
+        return
+    if text == (startnummer_bereiche_als_text(da) or ""):
+        neu = startnummer_bereiche_als_text({**bereiche, **da})
+    else:  # darin steht etwas, das dieses Programm nicht versteht
+        neu = f"{text},{startnummer_bereiche_als_text({k: b for k, b in bereiche.items() if k not in da})}"
+    conn.execute("UPDATE veranstaltung SET startnummer_bereiche = ? WHERE id = 1", (neu,))
+
+
+def fehlende_startnummern_vergeben(
+    conn: sqlite3.Connection, pruefung: str | None = None, bereiche: dict[str, tuple[int, int]] | None = None,
+    gezeigt: StartnummernVergabe | None = None,
+) -> StartnummernVergabe:
+    """Vergibt allen Teilnehmern OHNE Startnummer (außer "keine Teilnahme") die jeweils
+    kleinste freie Nummer im Bereich ihrer Prüfung - Reihenfolge nach Prüfung (wie
+    ALLE_PRUEFUNGEN), darin nach Name. Bereits vergebene Nummern bleiben unangetastet.
+    Teilnehmer ohne hinterlegten Bereich bzw. bei vollem Bereich bleiben ohne Nummer und
+    werden im Ergebnis aufgeführt. Alles in einer Transaktion. Mit `pruefung` (Kürzel wie
+    in ALLE_PRUEFUNGEN) nur für die Teilnehmer dieser Prüfung (Marco 09.10.2026: der
+    Filter Art/LK unter „Teilnehmer“ schränkt die Vergabe ein). `bereiche` (bereiche_ergaenzt): Die davon noch fehlenden legt
+    es in derselben Transaktion fest. `gezeigt` (startnummern_planen): Hat sich seither etwas geändert, auch an den
+    Bereichen, schreibt es nichts (StartnummernGeaendert)."""
     try:
-        for t in offen:
-            bereich = bereiche.get(pruefungs_kuerzel(t["art"], t["stufe"], t["disziplin"]))
-            if bereich is None:
-                ergebnis.ohne_bereich.append(t)
-                continue
-            nummer = next(
-                (n for n in range(bereich[0], bereich[1] + 1) if n not in vergeben_nummern), None
-            )
-            if nummer is None:
-                ergebnis.bereich_voll.append(t)
-                continue
+        schreibsperre(conn)  # vor dem Lesen: Vergeben wird genau das, was danach geprüft ist
+        if gezeigt is not None and bereiche is not None and bereiche_ergaenzt(conn) != bereiche:
+            raise StartnummernGeaendert
+        ergebnis = startnummern_planen(conn, pruefung, bereiche)
+        if gezeigt is not None and ergebnis != gezeigt:
+            raise StartnummernGeaendert
+        if bereiche is not None:
+            _bereiche_dazu(conn, bereiche)
+        for t, nummer in ergebnis.vergeben:
             conn.execute("UPDATE teilnehmer SET startnummer = ? WHERE id = ?", (nummer, t["id"]))
-            vergeben_nummern.add(nummer)
-            ergebnis.vergeben.append((t, nummer))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -507,9 +616,24 @@ def get_teilnehmer(conn: sqlite3.Connection, teilnehmer_id: int) -> dict | None:
     row = conn.execute("SELECT * FROM teilnehmer WHERE id = ?", (teilnehmer_id,)).fetchone()
     return dict(row) if row else None
 
+class TeilnehmerGeloescht(ValueError):
+    """Der Teilnehmer, der geändert werden soll, ist inzwischen gelöscht (z. B. in einem zweiten Programmfenster).
+    Ohne diese Prüfung träfe das UPDATE keine Zeile, und die Eingabe ginge still verloren."""
+
+
+def _vorhandener_teilnehmer(conn: sqlite3.Connection, teilnehmer_id: int) -> dict:
+    """Der gespeicherte Teilnehmer, sonst TeilnehmerGeloescht. Vorher SELECT statt
+    cursor.rowcount, wie db_ergebnisse.setze_notiz."""
+    vorhanden = get_teilnehmer(conn, teilnehmer_id)
+    if vorhanden is None:
+        raise TeilnehmerGeloescht("Teilnehmer nicht gefunden")
+    return vorhanden
+
+
 @_mit_rollback
 def update_teilnehmer(conn: sqlite3.Connection, teilnehmer_id: int, t: NeuerTeilnehmer) -> None:
-    pruefe_teilnehmer_werte(t, get_teilnehmer(conn, teilnehmer_id))  # nur geänderte Felder
+    """Speichert die Stammdaten; TeilnehmerGeloescht, wenn es den Teilnehmer nicht mehr gibt."""
+    pruefe_teilnehmer_werte(t, _vorhandener_teilnehmer(conn, teilnehmer_id))  # nur geänderte Felder
     conn.execute(
         """
         UPDATE teilnehmer SET
@@ -545,33 +669,127 @@ def teilnehmer_sichern(conn: sqlite3.Connection, teilnehmer_id: int) -> dict | N
     if row is None:
         return None
     ergebnis = conn.execute("SELECT * FROM ergebnisse WHERE teilnehmer_id = ?", (teilnehmer_id,)).fetchone()
-    return {"teilnehmer": dict(row), "ergebnis": dict(ergebnis) if ergebnis else None}
+    sicherung = {"teilnehmer": dict(row), "ergebnis": dict(ergebnis) if ergebnis else None}
+    if belege := belege_zum_sichern(conn):
+        sicherung["web_belege"] = belege
+        sicherung["web_abweichend"] = abweichungen_lesen(conn)
+    if berichte := _web_berichte(conn, teilnehmer_id):
+        sicherung["web_berichte"] = berichte
+    if starter := starter_von(conn, teilnehmer_id):
+        sicherung["web_starter"] = starter
+    return sicherung
+
+
+@dataclass(frozen=True)
+class _Startmerkmale:
+    """Woran ein Start in einer anderen Fassung desselben Termins wiederzuerkennen ist."""
+    id: object
+    #: Art, LK und Disziplin; None, wenn die Datei sie nicht nennt
+    pruefung: tuple | None
+    chip: str | None
+    #: Nachname, Vorname, Rufname
+    name: tuple[str, str, str]
+
+    @classmethod
+    def aus(cls, t: dict) -> _Startmerkmale:
+        def norm(wert) -> str:
+            return " ".join(unicodedata.normalize("NFC", str(wert if wert is not None else "")).split()).casefold()
+
+        bekannt = all(t.get(s) is not None for s in ("art", "stufe")) and "disziplin" in t
+        return cls(t.get("id"), tuple(norm(t[s]) for s in ("art", "stufe", "disziplin")) if bekannt else None,
+                   chip_schluessel(t), tuple(norm(t.get(s)) for s in ("nachname", "vorname", "rufname_hund")))
+
+    def gleicher_start(self, andere: _Startmerkmale) -> bool:
+        """Dieselbe Prüfung und dasselbe Team. Verschiedene Kennzeichnungen sind nie derselbe Hund (Marco 16.12.2026). Bei
+        gleicher Kennzeichnung und gleicher Kennnummer darf der Name berichtigt sein, solange der Vorname bleibt: Denselben
+        Hund kann auch jemand anderes führen."""
+        if self.pruefung is None or self.pruefung != andere.pruefung or (self.chip and andere.chip and self.chip != andere.chip):
+            return False
+        if self.id == andere.id:
+            return self.name == andere.name or bool(self.chip and andere.chip and self.name[1] == andere.name[1])
+        return self.name == andere.name and bool(self.name[0] and self.name[2])
+
+
+def starts_zuordnen(eigene: Sequence[dict], kopie: Sequence[dict]) -> dict[int, int]:
+    """Kennnummer eines Starts -> Kennnummer desselben Starts in der Kopie (28.12.2026). Nur was eindeutig derselbe Start ist
+    (_Startmerkmale.gleicher_start), im Zweifel fehlt er. Die Kennnummer allein sagt nichts: Zwei Rechner vergeben nach einer
+    gemeinsamen Sicherung dieselbe für verschiedene Starts. Sie entscheidet nur zwischen mehreren gleichen, und das auch nur, wenn
+    es in beiden dieselben sind."""
+    hier, dort = ([_Startmerkmale.aus(t) for t in teil] for teil in (eigene, kopie))
+    je_pruefung: dict[tuple | None, list[_Startmerkmale]] = {}
+    for m in dort:
+        je_pruefung.setdefault(m.pruefung, []).append(m)
+    passend = {m.id: {k.id for k in je_pruefung.get(m.pruefung, ()) if m.gleicher_start(k)} for m in hier}
+    umgekehrt: dict[object, set] = {}
+    for eigen, ziele in passend.items():
+        for ziel in ziele:
+            umgekehrt.setdefault(ziel, set()).add(eigen)
+    zuordnung = {}
+    for eigen, ziele in passend.items():
+        if len(ziele) == 1 and len(umgekehrt[ziel := next(iter(ziele))]) == 1:
+            zuordnung[eigen] = ziel
+        elif eigen in ziele and umgekehrt[eigen] == ziele:
+            zuordnung[eigen] = eigen
+    return zuordnung
+
+
+def _starts_beider(quelle: sqlite3.Connection, conn: sqlite3.Connection) -> tuple[list[dict], list[dict]]:
+    # SELECT *: Kopien älterer Versionen haben nicht jede Spalte (chip_nr).
+    eigene, kopie = ([dict(z) for z in v.execute("SELECT * FROM teilnehmer ORDER BY nachname, vorname, id").fetchall()]
+                     for v in (conn, quelle))
+    return eigene, kopie
 
 
 def fehlende_teilnehmer(quelle: sqlite3.Connection, conn: sqlite3.Connection) -> list[dict]:
     """Teilnehmer der Kopie `quelle` (z. B. aus „Auto-Sicherung“), die im Termin `conn` fehlen
     (Marco 12.11.2026: gelöschten Teilnehmer aus der Sicherung zurückholen). Verglichen wird die
     ID: sie wird nie neu vergeben (AUTOINCREMENT), eine fehlende ID ist also ein gelöschter
-    Teilnehmer. Sortiert nach Nachname, Vorname."""
-    vorhandene = {row["id"] for row in conn.execute("SELECT id FROM teilnehmer")}
-    zeilen = quelle.execute("SELECT * FROM teilnehmer ORDER BY nachname, vorname, id").fetchall()
-    return [dict(z) for z in zeilen if z["id"] not in vorhandene]
+    Teilnehmer, außer derselbe Start steht unter einer anderen im Termin. Sortiert nach Nachname, Vorname."""
+    eigene, kopie = _starts_beider(quelle, conn)
+    da = {t["id"] for t in eigene} | set(starts_zuordnen(eigene, kopie).values())
+    return [t for t in kopie if t["id"] not in da]
+
+
+def verdraengte_teilnehmer(quelle: sqlite3.Connection, conn: sqlite3.Connection) -> list[tuple[dict, dict]]:
+    """Für eine Kopie vor dem Überschreiben: Starts, unter deren Kennnummer im Termin etwas anderes steht, je mit diesem. Der
+    überschreibende Stand kam vielleicht von einem anderen Rechner, der die Nummer selbst vergeben hat."""
+    eigene, kopie = _starts_beider(quelle, conn)
+    zuordnung = starts_zuordnen(eigene, kopie)
+    je_id = {t["id"]: t for t in eigene}
+    merkmale = [_Startmerkmale.aus(t) for t in eigene]
+    return [(t, je_id[t["id"]]) for t in kopie if t["id"] in je_id and t["id"] not in zuordnung.values()
+            and not any(m.gleicher_start(_Startmerkmale.aus(t)) for m in merkmale)]
 
 @_mit_rollback
-def teilnehmer_wiederherstellen(conn: sqlite3.Connection, sicherung: dict) -> bool:
+def teilnehmer_wiederherstellen(conn: sqlite3.Connection, sicherung: dict, neue_id: bool = False) -> int | None:
     """Legt einen mit teilnehmer_sichern() gesicherten Teilnehmer wieder an (gleiche ID, mit
-    Ergebnis). Ist seine Startnummer inzwischen vergeben, bleibt er ohne Nummer. Liefert
-    False, wenn es die ID schon gibt (nichts wird geändert). Stünden danach Werte in der Datei,
+    Ergebnis). Ist seine Startnummer inzwischen vergeben, bleibt er ohne Nummer. Liefert die ID, oder
+    None, wenn es sie schon gibt (nichts wird geändert); mit `neue_id` bekommt er dann eine neue (verdraengte_teilnehmer,
+    nur SQLite). Stünden danach Werte in der Datei,
     die das Programm beim Öffnen ablehnt, wirft sie KopieWerteUnzulaessig und nichts wird
     geändert (Sicherheitskorrektur D-6)."""
     daten = dict(sicherung["teilnehmer"])
     if conn.execute("SELECT 1 FROM teilnehmer WHERE id = ?", (daten["id"],)).fetchone():
-        return False
+        if not neue_id:
+            return None
+        # Was zum Web gehört, hängt an der alten Nummer und damit jetzt an einem anderen Start.
+        sicherung = {k: w for k, w in sicherung.items() if k not in ("web_berichte", "web_starter")}
+        # Höher als jede je vergebene: Zu einer gelöschten kann noch etwas aus dem Web gemerkt sein.
+        daten["id"] = 1 + max(
+            conn.execute("SELECT COALESCE(MAX(id), 0) FROM teilnehmer").fetchone()[0],
+            conn.execute("SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'teilnehmer'").fetchone()[0])
     nummer = daten.get("startnummer")
     if nummer is not None and conn.execute(
             "SELECT 1 FROM teilnehmer WHERE startnummer = ?", (nummer,)).fetchone():
         daten["startnummer"] = None
     postgres = isinstance(conn, _PostgresConnection)
+    heil = _web_tabellen_heil(conn)
+    belege_behalten(conn, sicherung.get("web_belege") or {}, sicherung.get("web_abweichend", {}))  # vor allem Schreiben, siehe dort
+    # Die Vergleichsbasis zum Web (db_web_basis) kann neuer sein als dieser Stand. Ohne sie holt das Programm beim nächsten
+    # Mal alles, was im Web für ihn eingetragen ist.
+    _web_abgleich_vergessen(conn, daten["id"], heil)
+    if heil.get(TABELLE_STARTER):
+        starter_zurueck(conn, daten["id"], sicherung.get("web_starter"))
     for feld, wert in daten.items():  # Längengrenzen wie beim Anlegen (Sicherheitskorrektur I-5)
         hoechstens = FELD_LAENGEN.get(feld)
         if hoechstens and isinstance(wert, str) and len(wert) > hoechstens:
@@ -586,16 +804,20 @@ def teilnehmer_wiederherstellen(conn: sqlite3.Connection, sicherung: dict) -> bo
         [daten[s] for s in spalten],
     )
     if sicherung.get("ergebnis"):
-        ergebnis = dict(sicherung["ergebnis"])
+        ergebnis = {**sicherung["ergebnis"], "teilnehmer_id": daten["id"]}
         spalten = _spalten_fuer_einfuegen(postgres, "ergebnisse", ergebnis)
         conn.execute(
             f"INSERT INTO ergebnisse ({_spaltenliste(postgres, spalten)}) "
             f"VALUES ({', '.join('?' for _ in spalten)})",
             [ergebnis[s] for s in spalten],
         )
+    geloeschter_zurueck(conn, daten["id"], heil.get(TABELLE))
+    if heil.get("web_bericht") and _web_bericht_brauchbar(conn):  # Was das Holen an ihm ersetzt hat, war vielleicht noch nicht zu sehen
+        for zeilen in sicherung.get("web_berichte") or ():
+            conn.execute("INSERT INTO web_bericht (teilnehmer_id, zeilen) VALUES (?, ?)", (daten["id"], zeilen))
     pruefe_werte_der_kopie(conn)  # D-6: keine Werte speichern, die beim Öffnen abgelehnt würden
     conn.commit()
-    return True
+    return daten["id"]
 
 def _spalten_fuer_einfuegen(postgres: bool, tabelle: str, werte: dict) -> list[str]:
     """Spaltennamen für das INSERT in teilnehmer_wiederherstellen (Sicherheitskorrektur D-1).
@@ -631,6 +853,23 @@ def startnummern_wiederherstellen(conn: sqlite3.Connection, nummern: dict[int, i
         raise
     return zahl
 
+def startnummern_entfernen(conn: sqlite3.Connection, nummern: dict[int, int]) -> int:
+    """Nimmt eben vergebene Startnummern (Teilnehmer-ID -> Nummer) wieder weg - „Rückgängig“ nach „Fehlende
+    Startnummern vergeben“. Alle oder keine: Hat einer davon inzwischen eine andere Nummer oder fehlt er, bleibt
+    alles, wie es ist. Liefert die Zahl der entfernten Nummern."""
+    try:
+        for teilnehmer_id, nummer in nummern.items():
+            cursor = conn.execute(
+                "UPDATE teilnehmer SET startnummer = NULL WHERE id = ? AND startnummer = ?", (teilnehmer_id, nummer))
+            if cursor.rowcount != 1:
+                conn.rollback()
+                return 0
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return len(nummern)
+
 def startnummern_zuruecksetzen(conn: sqlite3.Connection, pruefung: str | None = None) -> int:
     """Entfernt die Startnummern ALLER Teilnehmer des Termins (Marco 09.10.2026), z. B.
     um sie danach mit fehlende_startnummern_vergeben() neu zu vergeben - mit `pruefung`
@@ -651,7 +890,7 @@ def startnummern_zuruecksetzen(conn: sqlite3.Connection, pruefung: str | None = 
 
 def teilnehmer_ohne_startnummer(conn: sqlite3.Connection, pruefung: str | None = None) -> list[dict]:
     """Teilnehmende (ohne „keine Teilnahme“) ohne Startnummer, mit `pruefung` (Kürzel) nur
-    die dieser Prüfung - gemeinsame Auswahl für die Vergabe, den Hinweis im Reiter
+    die dieser Prüfung - gemeinsame Auswahl für die Vergabe, den Hinweis unter
     „Teilnehmer“ und die Rückfrage nach einem Import (UX-Test 2026-11, T14)."""
     return [
         t for t in list_teilnehmer(conn, nur_teilnehmende=True)
@@ -661,7 +900,7 @@ def teilnehmer_ohne_startnummer(conn: sqlite3.Connection, pruefung: str | None =
 def fehlende_startnummern_je_pruefung(conn: sqlite3.Connection) -> list[tuple[str, int]]:
     """(Kürzel, Anzahl) der Prüfungen, in denen teilnehmende Teilnehmer noch keine
     Startnummer haben, in der Reihenfolge von ALLE_PRUEFUNGEN - für den Hinweis unter den
-    Startnummern-Knöpfen im Reiter "Teilnehmer" (Marco 09.10.2026)."""
+    Startnummern-Knöpfen der Ansicht „Teilnehmer“ (Marco 09.10.2026)."""
     anzahl: dict[str, int] = {}
     for t in teilnehmer_ohne_startnummer(conn):
         kuerzel = _teilnehmer_kuerzel(t)
@@ -679,10 +918,8 @@ def tausche_startnummern(conn: sqlite3.Connection, teilnehmer_id_a: int, teilneh
     Programm: 'ich muss die Nummern die ich jetzt eigentlich bräuchte erst „frei
     machen“, weil ich nicht doppelt vergeben kann'). Funktioniert unabhängig davon, ob
     einer der beiden (oder beide) noch gar keine Startnummer haben (None)."""
-    a = get_teilnehmer(conn, teilnehmer_id_a)
-    b = get_teilnehmer(conn, teilnehmer_id_b)
-    if a is None or b is None:
-        raise ValueError("Teilnehmer nicht gefunden")
+    a = _vorhandener_teilnehmer(conn, teilnehmer_id_a)
+    b = _vorhandener_teilnehmer(conn, teilnehmer_id_b)
     nummer_a, nummer_b = a["startnummer"], b["startnummer"]
     conn.execute("UPDATE teilnehmer SET startnummer = NULL WHERE id = ?", (teilnehmer_id_a,))
     conn.execute("UPDATE teilnehmer SET startnummer = ? WHERE id = ?", (nummer_a, teilnehmer_id_b))
@@ -706,6 +943,7 @@ def setze_bezahlt(conn: sqlite3.Connection, teilnehmer_id: int, bezahlt: bool) -
     """Setzt/entfernt die Bezahlt-Markierung eines Teilnehmers, ohne die übrigen
     Stammdaten anzufassen - für den schnellen Umschalten-Button in der Teilnehmerliste
     (z.B. am Anmeldetisch), ohne dafür den kompletten Bearbeiten-Dialog öffnen zu müssen."""
+    _vorhandener_teilnehmer(conn, teilnehmer_id)
     conn.execute("UPDATE teilnehmer SET bezahlt = ? WHERE id = ?", (int(bezahlt), teilnehmer_id))
     conn.commit()
 
@@ -794,8 +1032,62 @@ def chip_ist_platzhalter(chip_nr: str | None) -> bool:
         return False
     return len({z for z in text if z.isdigit()}) <= 1
 
+def chip_ziffern_falsch(chip_nr: str | None) -> int:
+    """Zahl der Ziffern, wenn die Kennzeichnung nur aus Ziffern besteht, aber nicht aus 15 (Marco 24.12.2026, Frage
+    71: Hinweis auf einen Tippfehler, keine Sperre), sonst 0. Leer- und Trennzeichen zählen nicht mit. Buchstaben
+    (Tätowiernummer) und Platzhalter wie "0" lösen nichts aus."""
+    zeichen = [z for z in _kennzeichnung_text(chip_nr) if z.isalnum()]
+    if len(zeichen) in (0, 15) or not all(z.isdigit() for z in zeichen) or chip_ist_platzhalter(chip_nr):
+        return 0
+    return len(zeichen)
+
+def chip_fehlt(t: dict) -> bool:
+    """Keine Chip-Nr. eingetragen oder nur ein Platzhalter. Eine Regel für die Zahl im Überblick und den Filter
+    „Chip-Nr. fehlt“ der Teilnehmerliste."""
+    return not str(t.get("chip_nr") or "").strip() or chip_ist_platzhalter(t["chip_nr"])
+
 def _hund_merkmale(t: dict) -> tuple[str | None, tuple[str, str, str] | None]:
     return chip_schluessel(t), hund_schluessel(t)
+
+def _hundefuehrer_schluessel(t: dict) -> tuple[str, str] | None:
+    """Hundeführer (Nachname, Vorname) zum Vergleichen, ohne Groß-/Kleinschreibung, Leerraum und
+    Unicode-Schreibweise wie hund_schluessel; None ohne Nachname (nie gleich)."""
+    def norm(text) -> str:
+        return " ".join(unicodedata.normalize("NFC", text or "").split()).casefold()
+
+    nachname = norm(t.get("nachname"))
+    return (nachname, norm(t.get("vorname"))) if nachname else None
+
+def anders_gefuehrt(t: dict, meldungen: list[dict]) -> list[dict]:
+    """Die Meldungen aus `meldungen` mit derselben Kennzeichnung wie `t` (chip_schluessel, keine Platzhalter), aber
+    einem anderen Hundeführer - ohne „keine Teilnahme“. Fehlt auf einer Seite der Nachname, ist die Person nicht
+    erkennbar: dann kein Treffer."""
+    chip, person = chip_schluessel(t), _hundefuehrer_schluessel(t)
+    if chip is None or person is None:
+        return []
+    return [m for m in meldungen if not m.get("keine_teilnahme") and chip_schluessel(m) == chip
+            and _hundefuehrer_schluessel(m) not in (None, person)]
+
+def hunde_mit_mehreren_hundefuehrern(teilnehmer: list[dict]) -> list[list[dict]]:
+    """Neue PO 6.1 (Marco 23.12.2026): „Ein Hund darf an einem Prüfungstag nur von einem Hundeführer vorgeführt
+    werden.“ Liefert je Hund (gleiche Kennzeichnung wie in anders_gefuehrt), der bei mehreren Hundeführern gemeldet
+    ist, alle seine Meldungen. Übergeben werden die teilnehmenden Teilnehmer; nur ein Hinweis, keine Sperre."""
+    je_chip: dict[str, list[dict]] = {}
+    for t in teilnehmer:
+        chip = chip_schluessel(t)
+        if chip is not None and _hundefuehrer_schluessel(t) is not None:
+            je_chip.setdefault(chip, []).append(t)
+    return [gruppe for gruppe in je_chip.values() if len({_hundefuehrer_schluessel(t) for t in gruppe}) > 1]
+
+def hund_und_hundefuehrer_text(meldungen: list[dict]) -> str:
+    """„Rex (Anna Muster, Ben Beispiel)“ zu den Meldungen eines Hundes; ohne Rufname „Hund ohne Rufname (…)“."""
+    rufname = next((" ".join(t["rufname_hund"].split()) for t in meldungen if (t.get("rufname_hund") or "").strip()),
+                   "Hund ohne Rufname")
+    namen: dict = {}
+    for t in meldungen:
+        namen.setdefault(_hundefuehrer_schluessel(t),
+                         f"{(t.get('vorname') or '').strip()} {(t.get('nachname') or '').strip()}".strip())
+    return f"{rufname} ({', '.join(namen.values())})"
 
 def _gleiche_merkmale(a: tuple, b: tuple) -> bool:
     (chip_a, name_a), (chip_b, name_b) = a, b
@@ -846,6 +1138,18 @@ def hunde_gruppieren(teilnehmer: list[dict]) -> list[list[dict]]:
         gruppe.sort(key=lambda t: reihenfolge[id(t)])
     return sorted(gruppen, key=lambda g: reihenfolge[id(g[0])])
 
+def hunde_anzahl(meldungen: list[dict], gruppen: list[list[dict]]) -> int:
+    """Wie viele Hunde in `meldungen` vorkommen. `gruppen` ist hunde_gruppieren über alle Meldungen, aus denen
+    `meldungen` (dieselben Datensätze) stammt: Erst die übrigen Starts zeigen, wer derselbe Hund ist. Eine
+    Meldung, die sich keinem Hund zuordnen lässt, zählt als eigener."""
+    offen = {id(t) for t in meldungen}
+    hunde = 0
+    for gruppe in gruppen:
+        dabei = offen & {id(t) for t in gruppe}
+        hunde += bool(dabei)
+        offen -= dabei
+    return hunde + len(offen)
+
 #: PO2 (neue PO 6.1, Marco 15.12.2026): je Hund höchstens zwei Meldungen in Einzeldisziplinen.
 MAX_ED_JE_HUND_2027 = 2
 
@@ -879,8 +1183,9 @@ def hunde_in_mehreren_pruefungen(teilnehmer: list[dict], neue_po: bool = False) 
     return sorted(ergebnis, key=lambda eintrag: (eintrag[1].casefold(), eintrag[0].casefold()))
 
 def hunde_hinweis(teilnehmer: list[dict], neue_po: bool = False) -> str | None:
-    """Hinweistext zu hundefuehrer_mit_zu_vielen_hunden und hunde_in_mehreren_pruefungen für die Teilnehmerliste
-    (R14, Marco 28.11.2026; PO2 ab neuer PO), sonst None. Nur ein Hinweis, nichts wird gesperrt."""
+    """Hinweistext zu hundefuehrer_mit_zu_vielen_hunden, hunde_in_mehreren_pruefungen und (nur ab der neuen PO)
+    hunde_mit_mehreren_hundefuehrern für die Teilnehmerliste (R14, Marco 28.11.2026; PO2 ab neuer PO), sonst None.
+    Nur ein Hinweis, nichts wird gesperrt."""
     sätze = []
     zu_viele = hundefuehrer_mit_zu_vielen_hunden(teilnehmer)
     if zu_viele:
@@ -895,6 +1200,9 @@ def hunde_hinweis(teilnehmer: list[dict], neue_po: bool = False) -> str | None:
         # „Meldungen“ statt „Prüfungen“: auch zweimal dieselbe Prüfung zählt hier (Funktionstest 16.12.2026).
         sätze.append("Jeder Hund startet nur in einer Prüfung. In mehreren gemeldet: "
                      + ", ".join(f"{hund} ({fuehrer}, {n} Meldungen)" for hund, fuehrer, n in mehrfach) + ".")
+    if neue_po and (mehrere := hunde_mit_mehreren_hundefuehrern(teilnehmer)):
+        sätze.append("Ein Hund darf an einem Prüfungstag nur von einem Hundeführer vorgeführt werden. Mit mehreren "
+                     "gemeldet: " + ", ".join(hund_und_hundefuehrer_text(gruppe) for gruppe in mehrere) + ".")
     return "Hinweis: " + " ".join(sätze) if sätze else None
 
 @_mit_rollback
@@ -902,6 +1210,7 @@ def setze_keine_teilnahme(conn: sqlite3.Connection, teilnehmer_id: int, keine_te
     """Markiert einen Teilnehmer als nicht erschienen bzw. nimmt die Markierung zurück
     (Nutzerwunsch 02.10.2026). Bereits erfasste Ergebnisse bleiben bewusst unangetastet:
     sie werden nur nicht mehr gewertet und sind nach dem Zurücknehmen wieder wirksam."""
+    _vorhandener_teilnehmer(conn, teilnehmer_id)
     conn.execute(
         "UPDATE teilnehmer SET keine_teilnahme = ? WHERE id = ?", (int(keine_teilnahme), teilnehmer_id)
     )
@@ -909,8 +1218,71 @@ def setze_keine_teilnahme(conn: sqlite3.Connection, teilnehmer_id: int, keine_te
 
 @_mit_rollback
 def delete_teilnehmer(conn: sqlite3.Connection, teilnehmer_id: int) -> None:
+    heil = _web_tabellen_heil(conn)  # vor dem ersten Schreiben, siehe web_beleg.tabelle_heil
+    geloescht_merken(conn, teilnehmer_id, heil.get(TABELLE))
     conn.execute("DELETE FROM teilnehmer WHERE id = ?", (teilnehmer_id,))
+    _web_abgleich_vergessen(conn, teilnehmer_id, heil)
     conn.commit()
+
+def _web_bericht_brauchbar(conn) -> bool:
+    return not isinstance(conn, _PostgresConnection) and {"id", "teilnehmer_id", "zeilen"} == {
+        z[1] for z in conn.execute("PRAGMA table_info(web_bericht)").fetchall()}
+
+
+def _web_berichte(conn, teilnehmer_id: int) -> list[str]:
+    """Noch nicht gezeigte Berichte über diesen Teilnehmer (db_web_basis.bericht_merken), unverändert; ohne, wenn die Tabelle beschädigt ist."""
+    try:
+        return [z[0] for z in conn.execute("SELECT zeilen FROM web_bericht WHERE teilnehmer_id = ? ORDER BY id", (teilnehmer_id,)).fetchall()
+                ] if _web_bericht_brauchbar(conn) else []
+    except sqlite3.Error:
+        return []
+
+
+def _web_tabellen_heil(conn) -> dict[str, bool | None]:
+    """web_beleg.tabelle_heil für alles, was beim Löschen und Zurückholen eines Teilnehmers angefasst wird."""
+    return {} if isinstance(conn, _PostgresConnection) else {t: tabelle_heil(conn, t) for t in (
+        TABELLE, TABELLE_STARTER, "web_basis", "web_bericht", "web_bericht_letzter", "web_upload")}
+
+
+def _web_abgleich_vergessen(conn, teilnehmer_id: int, heil: dict[str, bool | None]) -> None:
+    """Entfernt den Teilnehmer aus den Tabellen für den Abgleich mit dem Web (db_web_basis), ohne Commit. `heil`: _web_tabellen_heil, vor dem
+    ersten Schreiben gefragt. Eine Tabelle, die niemand mehr lesen kann, bleibt in Ruhe: Das Löschen und „Rückgängig“ gehen trotzdem."""
+    if isinstance(conn, _PostgresConnection):
+        return
+
+    def _spalten(tabelle: str) -> set[str]:
+        return {z[1] for z in conn.execute(f"PRAGMA table_info({tabelle})").fetchall()} if heil[tabelle] is not False else set()
+
+    starter_vergessen(conn, teilnehmer_id, heil[TABELLE_STARTER])
+    # Was nicht so aussieht wie vom Programm angelegt, liest es auch nicht.
+    if {"teilnehmer_id", "paar", "werte"} <= _spalten("web_basis") and heil["web_basis"] is None:
+        # Der Index ist beschädigt: am Index vorbei leeren. Bliebe die Zeile, gälte nach „Rückgängig“ als bekannt, was in der Datei fehlt.
+        conn.execute("UPDATE web_basis SET teilnehmer_id = 0, paar = NULL, werte = '{}' WHERE +teilnehmer_id = ?", (teilnehmer_id,))
+    elif {"teilnehmer_id"} <= _spalten("web_basis"):
+        conn.execute("DELETE FROM web_basis WHERE teilnehmer_id = ?", (teilnehmer_id,))
+    if {"teilnehmer_id"} <= _spalten("web_bericht"):
+        conn.execute("DELETE FROM web_bericht WHERE teilnehmer_id = ?", (teilnehmer_id,))
+    if {"id", "teilnehmer_id", "zeilen"} <= _spalten("web_bericht_letzter"):
+        conn.execute("DELETE FROM web_bericht_letzter WHERE teilnehmer_id = ?", (teilnehmer_id,))
+        # Unter 0 kann sein Name auch stehen: Es bleibt nur, wann der Bericht zu sehen war, und auch das nur zu einem Bericht.
+        rest = conn.execute("SELECT 1 FROM web_bericht_letzter WHERE teilnehmer_id <> 0 LIMIT 1").fetchone()
+        for nummer, zeilen in conn.execute("SELECT id, zeilen FROM web_bericht_letzter WHERE teilnehmer_id = 0").fetchall():
+            try:
+                zeit = json.loads(zeilen).get("zeit")
+            except (AttributeError, TypeError, ValueError, RecursionError):
+                zeit = None
+            if rest and zeit:
+                conn.execute("UPDATE web_bericht_letzter SET zeilen = ? WHERE id = ?", (json.dumps({"zeit": zeit}), nummer))
+            else:
+                conn.execute("DELETE FROM web_bericht_letzter WHERE id = ?", (nummer,))
+    if {"id", "stand"} <= _spalten("web_upload"):
+        for nummer, stand in conn.execute("SELECT id, stand FROM web_upload").fetchall():
+            try:
+                bleibt = [eintrag for eintrag in json.loads(stand) if eintrag[0] != teilnehmer_id]
+            except (IndexError, KeyError, TypeError, ValueError, RecursionError):  # beschädigt, niemand kann sie noch lesen
+                conn.execute("DELETE FROM web_upload WHERE id = ?", (nummer,))
+                continue
+            conn.execute("UPDATE web_upload SET stand = ? WHERE id = ?", (json.dumps(bleibt), nummer))
 
 # --- CSV-Import (Meldeformular) ---------------------------------------------
 #
@@ -1018,13 +1390,64 @@ def lies_pruefungsdatum(text: str | None) -> datetime.date | None:
 # Marco: ein Team darf nie gleichzeitig an zwei Stellen eingeplant sein; zwischen zwei
 # Starts desselben Teams (z. B. DK-Disziplinen) gilt ein einstellbarer Mindestabstand.
 STANDARD_MINDESTABSTAND = 10
+#: Mehr lässt das Feld im Zeitplan nicht zu; andere Werte stammen aus einer beschädigten Datei.
+GROESSTER_MINDESTABSTAND = 240
 
 def dk_mindestabstand(veranstaltung: dict | None) -> int:
     """Mindestabstand in Minuten zwischen zwei Starts desselben Teams (Standard 10)."""
-    roh = (veranstaltung or {}).get("dk_mindestabstand")
-    if roh is None or str(roh).strip() == "":
-        return STANDARD_MINDESTABSTAND
+    abstand = _gespeicherter_mindestabstand(veranstaltung)
+    return STANDARD_MINDESTABSTAND if abstand is None else abstand
+
+def _gespeicherter_mindestabstand(veranstaltung: dict | None) -> int | None:
+    """Der gespeicherte Mindestabstand; None ohne Angabe und bei einem unlesbaren oder unmöglichen Wert."""
     try:
-        return max(0, int(roh))
-    except (TypeError, ValueError):
-        return STANDARD_MINDESTABSTAND
+        abstand = int((veranstaltung or {}).get("dk_mindestabstand"))
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return abstand if 0 <= abstand <= GROESSTER_MINDESTABSTAND else None
+
+def mindestabstand_unlesbar(veranstaltung: dict | None) -> bool:
+    """Steht etwas in der Datei, mit dem sich nicht rechnen lässt? Dann gilt der Standard."""
+    roh = (veranstaltung or {}).get("dk_mindestabstand")
+    return roh is not None and str(roh).strip() != "" and _gespeicherter_mindestabstand(veranstaltung) is None
+
+#: Standard-Prüfungsdauer je Teilnehmer, solange der Termin keine eigene hat; mehr als GROESSTE lässt das Feld im
+#: Zeitplan nicht zu.
+STANDARD_PRUEFUNGSDAUER = 10
+GROESSTE_PRUEFUNGSDAUER = 240
+
+def _gespeicherte_standard_dauer(veranstaltung: dict | None) -> int | None:
+    try:
+        dauer = int((veranstaltung or {}).get("zeitplan_standard_dauer"))
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return dauer if 1 <= dauer <= GROESSTE_PRUEFUNGSDAUER else None
+
+def zeitplan_standard_dauer(veranstaltung: dict | None) -> int:
+    """Standard-Prüfungsdauer des Termins in Minuten (Marco 24.12.2026); 10 ohne Angabe (alte Dateien) und bei einem
+    unlesbaren oder unmöglichen Wert."""
+    dauer = _gespeicherte_standard_dauer(veranstaltung)
+    return STANDARD_PRUEFUNGSDAUER if dauer is None else dauer
+
+def speichere_standard_dauer(conn: sqlite3.Connection, dauer: str | None, commit: bool = True) -> None:
+    """Eigene Anweisung statt eines Felds in set_veranstaltung (wie speichere_ausdrucke): So lässt jeder
+    andere Schreiber der Veranstaltungsdaten den Wert stehen, auch ältere Programmversionen."""
+    conn.execute("UPDATE veranstaltung SET zeitplan_standard_dauer = ? WHERE id = 1", (dauer,))
+    if commit:
+        conn.commit()
+
+def zeitplan_disziplin_einzeln(veranstaltung: dict | None) -> bool:
+    """Soll „Automatisch verteilen“ dieselbe Disziplin nie gleichzeitig zu zwei Richtern legen (Marco 25.12.2026)?
+    Nein ohne Angabe (alte Dateien) und bei einem unlesbaren Wert."""
+    return str((veranstaltung or {}).get("zeitplan_disziplin_einzeln") or "").strip() == "1"
+
+def speichere_disziplin_einzeln(conn: sqlite3.Connection, an: bool, commit: bool = True) -> None:
+    """Eigene Anweisung wie speichere_standard_dauer."""
+    conn.execute("UPDATE veranstaltung SET zeitplan_disziplin_einzeln = ? WHERE id = 1", ("1" if an else None,))
+    if commit:
+        conn.commit()
+
+def standard_dauer_unlesbar(veranstaltung: dict | None) -> bool:
+    """Wie mindestabstand_unlesbar."""
+    roh = (veranstaltung or {}).get("zeitplan_standard_dauer")
+    return roh is not None and str(roh).strip() != "" and _gespeicherte_standard_dauer(veranstaltung) is None

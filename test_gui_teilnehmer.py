@@ -5,9 +5,10 @@ Fixtures und Hilfen stehen in gui_hilfen.py (Aufteilung von test_app_gui.py, 11.
 from __future__ import annotations
 
 import os
+import zipfile
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QCloseEvent, QHelpEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QMessageBox, QPushButton
 import db as _db_modul
 from app import HauptFenster, StartDialog
@@ -25,6 +26,7 @@ from db import (
     init_db,
     leistungsklasse_label,
     list_teilnehmer,
+    pruefungen_als_text,
     set_veranstaltung,
     setze_bezahlt,
     setze_keine_teilnahme,
@@ -39,7 +41,8 @@ from desktop_dialoge import (
     DIALOG_MAX_BREITE_ANTEIL,
     DIALOG_MAX_HOEHE_ANTEIL,
 )
-from desktop_auswertung import AuswertungTab, ExportTab
+from desktop_auswertung import ExportTab
+from desktop_rangliste import AuswertungTab
 from desktop_gemeinsam import _klartext_tooltip, symbol
 from gui_hilfen import *  # noqa: F401,F403
 
@@ -90,12 +93,72 @@ def test_bezahlt_umschalten_per_klick_aendert_datenbank_und_tabelle(qtbot, conn)
     tab.tabelle.selectRow(0)
 
     assert list_teilnehmer(conn)[0]["bezahlt"] == 0
-    assert tab.tabelle.item(0, 6).text() == ""
+    assert tab.tabelle.item(0, 6).text() == "offen"  # seit dem Umbau 23.12.2026 als Schild statt leerer Zelle
+    assert tab.bezahlt_btn.text() == "Als bezahlt markieren"
 
     qtbot.mouseClick(tab.bezahlt_btn, Qt.MouseButton.LeftButton)
 
     assert list_teilnehmer(conn)[0]["bezahlt"] == 1
     assert "bezahlt" in tab.tabelle.item(0, 6).text()
+    assert tab.bezahlt_btn.text() == "Doch nicht bezahlt"
+    assert tab.status_label.text().endswith("als bezahlt markiert.")
+
+
+def test_gebuehr_bei_keiner_teilnahme_leer(qtbot, conn):
+    """Marco 24.12.2026 (20): kein graues „offen“; eine bezahlte Gebühr bleibt sichtbar."""
+    for nummer, bezahlt in ((1, False), (2, True)):
+        weg = _teilnehmer_anlegen(conn, nachname=f"Weg{nummer}", startnummer=nummer, bezahlt=bezahlt)
+        setze_keine_teilnahme(conn, weg, True)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    assert [tab.tabelle.item(zeile, 6).text() for zeile in (0, 1)] == ["", "bezahlt"]
+
+
+def _teilnehmer_mit_tastatur(qtbot, conn):
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    qtbot.waitExposed(tab)
+    tab.activateWindow()
+    tab.tabelle.selectRow(0)
+    return tab
+
+
+def test_tastatur_bleibt_nach_bezahlt_auf_dem_knopf(qtbot, conn):
+    """Leertaste auf „Als bezahlt markieren“: Die Tabelle lädt neu, der Fokus sprang dabei ins Suchfeld."""
+    for nummer in (1, 2):
+        _teilnehmer_anlegen(conn, nachname=f"Muster{nummer}", startnummer=nummer)
+    tab = _teilnehmer_mit_tastatur(qtbot, conn)
+    tab.bezahlt_btn.setFocus()
+    qtbot.waitUntil(tab.bezahlt_btn.hasFocus)
+    for bezahlt in (1, 0):
+        qtbot.keyClick(tab.bezahlt_btn, Qt.Key_Space)
+        qtbot.wait(20)
+        assert list_teilnehmer(conn)[0]["bezahlt"] == bezahlt
+        assert tab.focusWidget() is tab.bezahlt_btn
+
+
+def test_tastatur_geht_in_die_tabelle_wenn_die_zeile_wegfaellt(qtbot, conn):
+    for nummer in (1, 2):  # die zweite bleibt offen, sonst hebt sich der leere Filter auf
+        _teilnehmer_anlegen(conn, nachname=f"Muster{nummer}", startnummer=nummer)
+    tab = _teilnehmer_mit_tastatur(qtbot, conn)
+    tab.filter_bezahlt.setCurrentText("Nicht bezahlt")
+    tab.bezahlt_btn.setFocus()
+    qtbot.waitUntil(tab.bezahlt_btn.hasFocus)
+    qtbot.keyClick(tab.bezahlt_btn, Qt.Key_Space)
+    qtbot.waitUntil(lambda: tab.focusWidget() is tab.tabelle)
+    assert not tab.fuss.aktionen.isVisible()
+
+
+def test_meldung_verschwindet_bei_gleichlautender_anderer_zeile(qtbot, conn):
+    for bezahlt in (False, True):  # nur einer offen, sonst fragt „Als bezahlt markieren“ nach dem zweiten
+        _teilnehmer_anlegen(conn, nachname="Muster", startnummer=None, bezahlt=bezahlt)
+    tab = _teilnehmer_mit_tastatur(qtbot, conn)
+    tab.bezahlt_btn.click()
+    qtbot.wait(20)
+    assert tab.fuss.meldung()
+    tab.tabelle.selectRow(1)
+    assert tab.fuss.meldung() == ""
 
 
 # --- Keine Teilnahme (Nutzerwunsch 02.10.2026) -----------------------------------
@@ -276,17 +339,54 @@ def test_markierung_bleibt_nach_aenderung_beim_selben_teilnehmer(qtbot, conn):
 
 
 def test_teilnehmer_knopfleiste_zweizeilig(qtbot, conn):
-    """Vor-Build-Klärung 03.10.2026 (U12): Startnummern- und Import-Knöpfe in einer zweiten
-    Zeile, damit der Reiter auch auf kleinen Bildschirmen passt."""
+    """Vor-Build-Klärung 03.10.2026 (U12): Die Knöpfe passen auch auf kleine Bildschirme. Seit dem Umbau 23.12.2026
+    steht oben, was die ganze Liste betrifft, und in der Fußleiste, was zu den markierten Zeilen gehört; Seltenes
+    liegt hinter „Weitere Aktionen“ bzw. „Mehr“."""
+    _teilnehmer_anlegen(conn, startnummer=None)
     tab = TeilnehmerTab(conn)
     qtbot.addWidget(tab)
+    tab.resize(1130, 640)  # Platz neben der Seitenleiste bei 1366 px; schmaler brechen die Zeilen um (Test unten)
     tab.show()
-    oben = tab.bearbeiten_btn.geometry().y()
-    # A4 (UX-Test 12/2026): „Bewertungsbogen (PDF)…“ unten neben „Ablageort öffnen“, Platz für „Weitere Disziplin“.
-    assert tab.bewertungsbogen_btn.geometry().y() == tab.ablageort_btn.geometry().y() > oben
-    # Nach 1.0.56: „Startnummer tauschen…“ oben, damit die untere Zeile auf 1366 px passt.
-    assert tab.tauschen_btn.geometry().y() == oben
-    assert tab.vergeben_btn.geometry().y() > oben
+    qtbot.waitExposed(tab)
+    assert not tab.bearbeiten_btn.isVisible() and "Zeile anklicken" in tab.fuss.text_label.text()
+    tab.tabelle.selectRow(0)
+
+    def hoehe(knopf):
+        return knopf.mapTo(tab, QPoint(0, 0)).y()
+
+    tabelle = hoehe(tab.tabelle)
+    assert hoehe(tab.hinzufuegen_btn) == hoehe(tab.kopf.mehr) == hoehe(tab.rueckgaengig_btn) < tabelle
+    assert tab.vergeben_btn.isVisible() and hoehe(tab.vergeben_btn) < tabelle  # am Hinweis „Ohne Startnummer“
+    unten = hoehe(tab.bearbeiten_btn)
+    assert unten == hoehe(tab.bezahlt_btn) == hoehe(tab.teilnahme_btn) == hoehe(tab.zeile_mehr) > tabelle
+    assert {tab.zuruecksetzen_btn, tab.ablageort_btn, tab._liste_btn, tab._import_btn,
+            tab.sicherung_holen_btn, tab.kompakt_btn} == set(tab.kopf.mehr.knoepfe())
+    # „Löschen“ passt hier offen daneben, „Startnummer tauschen…“ erst bei mehr Breite (test_gui_offene_knoepfe).
+    assert {tab.tauschen_btn, tab.bewertungsbogen_btn} == set(tab.zeile_mehr.knoepfe())
+    assert hoehe(tab.loeschen_btn) == unten
+
+
+def test_teilnehmer_knopfzeilen_brechen_um_statt_abzuschneiden(qtbot, conn):
+    """Umbau 23.12.2026: Neben der Seitenleiste reicht der Platz nicht immer für eine Zeile. Die Knöpfe
+    behalten dann ihre volle Breite und rutschen in die nächste Zeile; nichts überdeckt sich."""
+    _teilnehmer_anlegen(conn, startnummer=None)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    # 620 px: schmaler als neben der Seitenleiste auf 1093 px (1366x768 mit 125 %).
+    tab.resize(620, 700)
+    tab.show()
+    qtbot.waitExposed(tab)
+    tab.tabelle.selectRow(0)
+    QApplication.processEvents()
+    assert tab.width() == 620
+    knoepfe = [tab.hinzufuegen_btn, tab.kopf.mehr, tab.rueckgaengig_btn, tab.vergeben_btn, tab.bearbeiten_btn,
+               tab.bezahlt_btn, tab.teilnahme_btn, tab.zeile_mehr, tab.alle_zeigen_btn, *tab.chips.findChildren(QPushButton)]
+    flaechen = [QRect(k.mapTo(tab, QPoint(0, 0)), k.size()) for k in knoepfe]
+    assert all(k.width() >= k.sizeHint().width() for k in knoepfe)
+    assert all(tab.rect().contains(f) for f in flaechen)
+    assert not any(a.intersects(b) for i, a in enumerate(flaechen) for b in flaechen[i + 1:])
+    chips = tab.chips.mapTo(tab, QPoint(0, 0)).y()
+    assert chips > tab.filter_name.mapTo(tab, QPoint(0, 0)).y()  # wirklich umgebrochen
 
 
 def test_a4_teilnehmer_reiter_passt_bei_sehr_grosser_schrift_auf_1366_px(qtbot, termin, darstellung_speicher):
@@ -301,7 +401,7 @@ def test_a4_teilnehmer_reiter_passt_bei_sehr_grosser_schrift_auf_1366_px(qtbot, 
     tab = TeilnehmerTab(conn, pfad=pfad)
     qtbot.addWidget(tab)
     tab.show()
-    assert tab.weitere_disziplin_btn.isVisible()
+    assert tab.weitere_disziplin_btn in tab.zeile_mehr.knoepfe()  # seit dem Umbau im Menü „Mehr“ der Fußleiste
     assert tab.minimumSizeHint().width() <= 1300
 
 
@@ -801,7 +901,7 @@ def test_formular_import_tab_csv_import_legt_teilnehmer_an_und_zeigt_zusammenfas
     tab.show()
 
     qtbot.mouseClick(
-        next(b for b in tab.findChildren(QPushButton) if b.text() == "Teilnehmerliste einlesen (Excel/CSV)…"),
+        next(b for b in tab.findChildren(QPushButton) if b.text() == "CSV-Datei einlesen…"),
         Qt.MouseButton.LeftButton,
     )
 
@@ -874,7 +974,7 @@ def test_formular_import_tab_anmeldeformulare_importieren_zeigt_zusammenfassung(
 
     # UX-Test 2026-11, T2: nach „OK“ weiter nachlesbar und kopierbar.
     assert tab.letzter_import.isVisible()
-    assert tab.letzter_import.title().startswith("Letzter Import (")
+    assert tab.letzter_import.titel_label.text().startswith("Letzter Import (")
     text = tab.letzter_import_text.toPlainText()
     assert "c.pdf: kein Anmeldeformular" in text and "b.pdf: Muster" in text and "Was tun?" in text
     qtbot.mouseClick(next(b for b in tab.findChildren(QPushButton) if b.text() == "Kopieren"),
@@ -1099,7 +1199,7 @@ def test_hunde_hinweis_in_warnfarbe_und_betroffene_zeilen_markiert(qtbot, termin
     assert tab.hunde_zeile.isVisible() and not tab.hunde_symbol.pixmap().isNull()
     assert _farbe("warnung").name() in tab.hunde_label.styleSheet()
     assert tab.hunde_label.text().endswith("Die betroffenen Zeilen sind mit einem Warndreieck markiert (Hund bzw. "
-                                           "Nachname).")
+                                           "Name).")
     for tid in ina:
         nachname, hund = (tab.tabelle.item(_zeile_von(tab, tid), spalte) for spalte in (1, 3))
         assert not nachname.icon().isNull() and nachname.foreground().color() == _farbe("warnung")
@@ -1145,7 +1245,7 @@ def test_hunde_markierung_nennt_dieselbe_pruefung_mehrfach(qtbot, termin):
 
 @pytest.mark.parametrize("chip, warnung", [
     ("", True), ("0", True), ("folgt", True), ("unbekannt", True), ("000000000000000", True),
-    ("276098100000010", False), ("Täto AB 123", False), ("998877", False),
+    ("276098100000010", False), ("Täto AB 123", False),
 ])
 def test_chip_platzhalter_warnt_wie_fehlende_chip_nr(qtbot, termin, chip, warnung):
     """Funktionstest 16.12.2026 (F6): Platzhalter in der Chip-Nr. ergeben dieselbe Warnung wie ein leeres Feld
@@ -1323,7 +1423,7 @@ def test_import_meldung_nennt_ummeldung_und_verstoesse(qtbot, conn, tmp_path, mo
     tab = FormularImportTab(conn)
     qtbot.addWidget(tab)
     qtbot.mouseClick(
-        next(b for b in tab.findChildren(QPushButton) if b.text() == "Teilnehmerliste einlesen (Excel/CSV)…"),
+        next(b for b in tab.findChildren(QPushButton) if b.text() == "CSV-Datei einlesen…"),
         Qt.MouseButton.LeftButton,
     )
     text = gesammelt[0]
@@ -1333,7 +1433,7 @@ def test_import_meldung_nennt_ummeldung_und_verstoesse(qtbot, conn, tmp_path, mo
                            "Luna (Klara Klein): Fläche LK 1\n\n")
     text = text.split("\n\n", 2)[2]  # ab hier ohne die Liste „Angelegt“
     assert ("Derselbe Hund war schon gemeldet – mögliche Ummeldung oder doppelte Meldung. Bei einer Ummeldung "
-            "im Reiter „Teilnehmer“ erst die neu eingelesene Meldung löschen, dann die alte auf die neue Prüfung ändern:\nPolly (Nina Noll): neu Trümmer LK 2, schon gemeldet in "
+            "unter „Teilnehmer“ erst die neu eingelesene Meldung löschen, dann die alte auf die neue Prüfung ändern:\nPolly (Nina Noll): neu Trümmer LK 2, schon gemeldet in "
             "Trümmer LK 1") in text
     assert ("Öfter gemeldet als erlaubt (je Hund ein Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen, "
             "keine Mischung):\nKira (Sina Sommer): DK LK 2, Trümmer LK 2") in text
@@ -1358,7 +1458,7 @@ def test_import_meldung_nennt_gleichen_namen_mit_anderem_chip(qtbot, conn, tmp_p
     tab = FormularImportTab(conn)
     qtbot.addWidget(tab)
     qtbot.mouseClick(
-        next(b for b in tab.findChildren(QPushButton) if b.text() == "Teilnehmerliste einlesen (Excel/CSV)…"),
+        next(b for b in tab.findChildren(QPushButton) if b.text() == "CSV-Datei einlesen…"),
         Qt.MouseButton.LeftButton,
     )
     text = gesammelt[0]
@@ -2018,7 +2118,7 @@ def test_ordner_zeigen_markiert_datei_mit_komma(tmp_path, monkeypatch):
 def test_teilnehmerliste_zeigt_warnung_bei_fehlender_chipnr_und_gegenstaenden(qtbot, conn):
     _teilnehmer_anlegen(conn, nachname="Unvollstaendig", startnummer=1, chip_nr=None)
     _teilnehmer_anlegen(
-        conn, nachname="Vollstaendig", startnummer=2, chip_nr="998877",
+        conn, nachname="Vollstaendig", startnummer=2, chip_nr="276098100000098",
         art="ED", stufe=1, disziplin="Flächensuche",
         gegenstand_1="Schlüsselbund", gegenstand_1_disziplin="Flächensuche",
     )
@@ -2051,7 +2151,7 @@ def test_teilnehmerliste_zeigt_nur_info_statt_fehler_wenn_gegenstand_auf_frei_st
     fehlenden Gegenstand-Text erscheinen - steht "gesucht in" auf "frei" (Text aber
     vorhanden), gibt es stattdessen nur eine mildere Info, nicht die Fehlermeldung."""
     _teilnehmer_anlegen(
-        conn, nachname="OhneZuordnung", startnummer=1, chip_nr="112233",
+        conn, nachname="OhneZuordnung", startnummer=1, chip_nr="276098100000011",
         art="ED", stufe=1, disziplin="Flächensuche",
         gegenstand_1="Schlüsselbund", gegenstand_1_disziplin=None,
     )
@@ -2140,21 +2240,22 @@ def test_importmeldung_mit_ablehnungen_warnt_rat_und_liste_kopieren(qtbot, monke
     tun ist, und „Liste kopieren“ (die Liste war nach „OK“ sonst weg)."""
     from db_import import CsvImportErgebnis
 
+    from desktop_dialoge_basis import RollMeldung
+
     boxen = []
 
     def _zeigen(box):
         boxen.append(box)
-        assert box.escapeButton() is box.button(QMessageBox.Ok)  # Esc schließt (Befund 1)
-        knopf = next(b for b in box.buttons() if b.text() == "Meldung kopieren und schließen")
-        knopf.click()
+        assert box.beschriftungen() == ["Meldung kopieren und schließen", "OK"]
+        box.knopf("kopieren").click()
         return 0
 
-    monkeypatch.setattr(QMessageBox, "exec", _zeigen)
+    monkeypatch.setattr(RollMeldung, "exec", _zeigen)
     QApplication.clipboard().clear()
     ergebnis = CsvImportErgebnis(importiert=1, fehler=["Pfeiffer.pdf: mehrere Prüfungen angekreuzt"])
     desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, "Datei(en) nicht importiert:")
     (box,) = boxen
-    assert box.icon() == QMessageBox.Warning
+    assert box.warnung
     assert "Was tun?" in box.text() and "von Hand erfassen" in box.text()
     assert "Pfeiffer.pdf" in QApplication.clipboard().text()
     # Nachtest 2 (N12): ein Rat zum Grund in eigener Zeile darunter
@@ -2165,41 +2266,36 @@ def test_importmeldung_mit_ablehnungen_warnt_rat_und_liste_kopieren(qtbot, monke
     boxen.clear()
     desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=0, fehler=[], uebersprungen=["Müller"]))
     (box,) = boxen
-    assert box.icon() == QMessageBox.Information and "Was tun?" not in box.text()
+    assert not box.warnung and "Was tun?" not in box.text()
 
 
 def test_startnummern_rueckfrage_nur_bei_neuen_ohne_nummer_und_einzahl(qtbot, conn, monkeypatch):
     """UX-Test 03.11.2026 (L-B): keine erneute Rückfrage, wenn der Import keine neuen
-    Teilnehmer ohne Nummer gebracht hat; „1 Teilnehmer hat“ in der Einzahl."""
+    Starts ohne Nummer gebracht hat; „1 Start hat“ in der Einzahl."""
 
     monkeypatch.undo()  # echte Funktion statt der Aufzeichnung aus der autouse-Fixture
     tid = _teilnehmer_anlegen(conn, nachname="Alt", startnummer=None)
-    meldungen = meldungen_sammeln(monkeypatch, "information")
-    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
-    desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn, {tid})
-    assert meldungen == [] and fragen == []
-    desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn, set())
-    text = (meldungen + fragen)[0]
-    assert text.startswith("1 Teilnehmer hat noch keine Startnummer")
+    assert desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn, {tid}) == ""
+    text = desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn, set())
+    assert text.startswith("1 Start hat noch keine Startnummer. Jetzt vergeben?")
 
 
-def test_lange_namenslisten_werden_gekuerzt_mit_details(qtbot, monkeypatch):
-    """Teil 1 Nr. 4, Teil 5 Nr. 5: höchstens 15 Namen je Liste, alles unter „Details“."""
+def test_lange_namenslisten_stehen_ganz_in_der_meldung(qtbot, monkeypatch):
+    """Seit 24.12.2026 rollt der Text, vorher höchstens 15 Namen je Liste und der Rest unter „Details“."""
     from db_import import CsvImportErgebnis
 
-    gezeigt = []
-    monkeypatch.setattr(QMessageBox, "exec", lambda box: gezeigt.append((box.text(), box.detailedText())) or 0)
+    gezeigt = import_meldungen_sammeln(monkeypatch)
     ergebnis = CsvImportErgebnis(importiert=0, fehler=["Zeile 2: kaputt"],
                                  uebersprungen=[f"Name {n}" for n in range(1, 61)], hinweise=["Achtung"])
     desktop_import_meldungen._import_ergebnis_melden(None, ergebnis)
 
-    kurz, voll = gezeigt[0]
-    assert "Name 15" in kurz and "Name 16" not in kurz and "… und 45 weitere" in kurz
-    assert "Zeile 2: kaputt" in kurz and "Hinweis:\nAchtung" in kurz
-    assert "Name 60" in voll
-    assert kurz.count("\n") < 30
+    (text,) = gezeigt
+    assert "Name 1\n" in text and "Name 60" in text and "Details" not in text
+    assert "Zeile 2: kaputt" in text and "Hinweis:\nAchtung" in text
 
-    # Kurze Listen: wie bisher eine einfache Meldung ohne Details.
+    # Ohne Warnung und Kopierknopf bleibt es bei einer einfachen Meldung, solange sie auf den Bildschirm passt.
+    desktop_import_meldungen._meldung_mit_listen(None, "Titel", "Lang", [("Liste", [f"Name {n}" for n in range(99)])])
+    assert "Name 98" in gezeigt[1]
     einfach = meldungen_sammeln(monkeypatch, "information")
     desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=2, fehler=[]))
     assert einfach == ["2 Meldungen angelegt."]
@@ -2627,9 +2723,9 @@ def test_vergabe_nach_import_ignoriert_filter(qtbot, termin, monkeypatch):
     _teilnehmer_anlegen(conn, nachname="Neu-T", disziplin="Trümmerfeld", startnummer=None)
     _teilnehmer_anlegen(conn, nachname="Neu-F", disziplin="Flächensuche", startnummer=None)
 
-    rueckfragen_beantworten(monkeypatch, QMessageBox.Yes)
     meldungen_stumm(monkeypatch, "information")
-    desktop_import_meldungen._startnummern_nach_import_anbieten(tab, conn)
+    rollmeldung_beantworten(monkeypatch, "vergeben")
+    desktop_import_meldungen._import_ergebnis_melden(tab, CsvImportErgebnis(importiert=2, fehler=[]), conn=conn)
 
     nummern = {t["nachname"]: t["startnummer"] for t in list_teilnehmer(conn)}
     assert nummern == {"Trümmer": 1, "Neu-T": 2, "Neu-F": 11}
@@ -2661,24 +2757,22 @@ def test_gefilterte_pruefung_ohne_passende_pruefung_bricht_ab(qtbot, termin, mon
     assert [t["startnummer"] for t in list_teilnehmer(conn)] == [5]
 
 
-def test_import_hinweis_ohne_bereiche_fragt_nicht(qtbot, conn, monkeypatch):
-    """UX-Test 02.10.2026, U1: Ohne Startnummern-Bereiche nach einem Import keine Rückfrage
-    (die ins Leere liefe), sondern ein Hinweis, wie es weitergeht."""
+@pytest.mark.parametrize("bereiche", [None, "ED1-Flächensuche=1-5"])
+def test_import_ohne_bereiche_sagt_wie_es_weitergeht(qtbot, conn, monkeypatch, bereiche):
+    """UX-Test 02.10.2026, U1: Ohne Startnummern-Bereiche nach dem Import ein Hinweis, wie es weitergeht (seit
+    25.12.2026 erst, wenn man die Nummern vergeben will)."""
 
     monkeypatch.undo()  # echte Funktion statt der Aufzeichnung aus der autouse-Fixture
+    set_veranstaltung(conn, verein="HSV", datum="2026-11-14", startnummer_bereiche=bereiche)
     _teilnehmer_anlegen(conn, startnummer=None)
-    infos = []
-    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
-    monkeypatch.setattr("app.QMessageBox.information", lambda parent, titel, text: infos.append(text))
-
-    desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn)
-    assert fragen == []
-    assert "Startnummern-Bereich" in infos[0]
-
-    set_veranstaltung(conn, verein="HSV", datum="2026-11-14", startnummer_bereiche="ED1-Flächensuche=1-5")
-    desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn)
-    assert len(fragen) == 1
-    assert fragen[0][4] == QMessageBox.Yes  # Vergeben ändert keine vorhandene Nummer (Marco 15.10.2026)
+    infos = meldungen_sammeln(monkeypatch, "information")
+    fragen = rollmeldung_beantworten(monkeypatch, "vergeben")
+    desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=1, fehler=[]), conn=conn)
+    ((_titel, _text, knoepfe, vorgabe),) = fragen
+    assert knoepfe == ["ok", "vergeben"]
+    assert vorgabe == "vergeben"  # Vergeben ändert keine vorhandene Nummer (Marco 15.10.2026)
+    assert ("Startnummern-Bereich" in infos[0]) == (bereiche is None)
+    assert [t["startnummer"] for t in list_teilnehmer(conn)] == [1 if bereiche else None]
 
 
 def test_formular_import_ki_weg_eingeklappt_und_vorlage(qtbot, conn, monkeypatch, tmp_path, gespeichert_meldungen):
@@ -2695,7 +2789,7 @@ def test_formular_import_ki_weg_eingeklappt_und_vorlage(qtbot, conn, monkeypatch
 
     ziel = tmp_path / "vorlage.csv"
     monkeypatch.setattr("app.QFileDialog.getSaveFileName", lambda *a, **k: (str(ziel), ""))
-    next(b for b in tab.findChildren(QPushButton) if b.text() == "Leere Vorlage (CSV) speichern…").click()
+    next(b for b in tab.findChildren(QPushButton) if b.text() == "Leere CSV-Vorlage speichern…").click()
     assert ziel.read_text(encoding="utf-8-sig").strip() == ";".join(CSV_IMPORT_SPALTEN)
     assert gespeichert_meldungen[-1][1] == "Vorlage gespeichert"
 
@@ -2705,8 +2799,101 @@ def test_formular_import_ki_weg_eingeklappt_und_vorlage(qtbot, conn, monkeypatch
 
     monkeypatch.setattr("desktop_formular.schreibe_csv_vorlage", gesperrt)
     warnungen = meldungen_sammeln(monkeypatch, "warning")
-    next(b for b in tab.findChildren(QPushButton) if b.text() == "Leere Vorlage (CSV) speichern…").click()
+    next(b for b in tab.findChildren(QPushButton) if b.text() == "Leere CSV-Vorlage speichern…").click()
     assert "in einem anderen Programm geöffnet" in warnungen[0] and "\\\\" not in warnungen[0]
+
+
+def test_csv_aufbau_fenster(qtbot, conn, tmp_path, monkeypatch, gespeichert_meldungen):
+    """Marco 23.12.2026: nicht sperrendes Fenster mit allen Spalten, Pflichtangaben, Kopieren und Vorlage."""
+    from db_import import CSV_PFLICHTSPALTEN, importiere_teilnehmer_aus_csv
+    from desktop_csv_aufbau import CSV_BEISPIEL
+    tab = FormularImportTab(conn)
+    qtbot.addWidget(tab)
+    tab.csv_aufbau_btn.click()
+    fenster = tab._csv_aufbau
+    assert fenster.isVisible() and not fenster.isModal()
+    tab.csv_aufbau_btn.click()
+    assert tab._csv_aufbau is fenster  # kein zweites Fenster
+
+    tabelle = fenster.tabelle
+    zeilen = [[tabelle.item(z, s).text() if tabelle.item(z, s) else "" for s in range(4)]
+              for z in range(tabelle.rowCount())]
+    trenner = [z[0] for z in zeilen].index("Ab hier freiwillig")
+    assert [z[1] for z in zeilen if z[1]] == CSV_IMPORT_SPALTEN
+    assert [z[1] for z in zeilen[:trenner]] == [*CSV_PFLICHTSPALTEN, "disziplin"]
+    assert zeilen[trenner - 1][3].startswith("Pflicht bei ED: ")
+    assert not any("Pflicht" in z[3] for z in zeilen[trenner:])
+
+    # Tab kommt aus der Tabelle heraus: jedes bedienbare Element genau einmal, dann von vorn (M1).
+    fenster.activateWindow()
+    tabelle.setFocus()
+    folge = []
+    for _ in range(4):
+        qtbot.waitUntil(lambda: QApplication.focusWidget() is not None, timeout=WARTEZEIT_MS)
+        folge.append(QApplication.focusWidget())
+        qtbot.keyClick(folge[-1], Qt.Key_Tab)
+    schliessen = next(k for k in fenster.findChildren(QPushButton) if k.text() == "Schließen")
+    assert folge == [tabelle, fenster.kopieren_btn, fenster.vorlage_btn, schliessen]
+    assert QApplication.focusWidget() is tabelle
+
+    fenster.kopieren_btn.click()
+    assert QApplication.clipboard().text() == ";".join(CSV_IMPORT_SPALTEN)
+
+    ziel = tmp_path / "vorlage.csv"
+    eltern = []
+    monkeypatch.setattr("app.QFileDialog.getSaveFileName", lambda parent, *a, **k: eltern.append(parent) or (str(ziel), ""))
+    fenster.vorlage_btn.click()
+    assert eltern == [fenster]
+    assert ziel.read_text(encoding="utf-8-sig").strip() == ";".join(CSV_IMPORT_SPALTEN)
+
+    # Das gezeigte Beispiel lässt sich wirklich einlesen.
+    beispiel = tmp_path / "beispiel.csv"
+    beispiel.write_text(CSV_BEISPIEL, encoding="utf-8")
+    ergebnis = importiere_teilnehmer_aus_csv(conn, str(beispiel))
+    assert (ergebnis.importiert, ergebnis.fehler) == (2, [])
+
+
+def test_csv_beschriftungen_wie_im_teilnehmerfenster(qtbot):
+    """N1 (Verifikation 23.12.2026): „Feld im Programm“ nennt die Felder so, wie sie im Teilnehmerfenster heißen."""
+    from PySide6.QtWidgets import QFormLayout, QGroupBox
+    from db_import import CSV_SPALTEN_ERKLAERUNG
+    dialog = TeilnehmerDialog()
+    qtbot.addWidget(dialog)
+    felder = set()
+    for gruppe in dialog.findChildren(QGroupBox):
+        formular = gruppe.layout()
+        if not isinstance(formular, QFormLayout):
+            continue
+        for zeile in range(formular.rowCount()):
+            label = formular.itemAt(zeile, QFormLayout.LabelRole)
+            if label is None or not label.widget().text():
+                continue
+            text = label.widget().text().rstrip("*").removesuffix(" (TT.MM.JJJJ)").removesuffix(" (nur bei ED)")
+            felder.add(text + (" (Halter)" if gruppe is dialog.gruppe_halter else ""))
+    for spalte, (beschriftung, _erklaerung) in CSV_SPALTEN_ERKLAERUNG.items():
+        assert beschriftung in felder, spalte
+        assert beschriftung.endswith(" (Halter)") == spalte.startswith("halter_")
+
+
+@pytest.mark.parametrize("knopf", ["CSV-Datei einlesen…", "OMA-Export importieren…"])
+def test_excel_datei_ist_waehlbar_und_wird_mit_meldung_abgelehnt(qtbot, conn, tmp_path, monkeypatch, knopf):
+    """Marco 23.12.2026: Excel-Dateien erscheinen im Dateidialog, werden erkannt und nicht importiert."""
+    datei = tmp_path / "liste.xlsx"
+    with zipfile.ZipFile(datei, "w") as archiv:
+        archiv.writestr("xl/workbook.xml", "<x/>")
+    filter_texte = []
+    monkeypatch.setattr("app.QFileDialog.getOpenFileName",
+                        lambda _p, _t, _o, dateifilter: filter_texte.append(dateifilter) or (str(datei), ""))
+    ueberall_ersetzen(monkeypatch, "_startnummern_nach_import_anbieten",
+                      lambda *a, **k: pytest.fail("keine Startnummern-Frage ohne Import"))
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    tab = FormularImportTab(conn)
+    qtbot.addWidget(tab)
+    next(b for b in tab.findChildren(QPushButton) if b.text() == knopf).click()
+    assert len(warnungen) == 1 and warnungen[0].startswith("Das ist eine Excel-Datei. Bitte ")
+    erster_filter = filter_texte[0].split(";;")[0]
+    assert all(endung in erster_filter for endung in ("*.csv", "*.xlsx", "*.xls", "*.xlsm", "*.ods"))
+    assert list_teilnehmer(conn) == []
 
 
 def test_teilnehmerliste_als_csv_exportieren_und_im_teilnehmer_reiter_einlesen(qtbot, termin, monkeypatch, tmp_path, gespeichert_meldungen):
@@ -2720,7 +2907,7 @@ def test_teilnehmerliste_als_csv_exportieren_und_im_teilnehmer_reiter_einlesen(q
 
     ziel = tmp_path / "liste.csv"
     monkeypatch.setattr("app.QFileDialog.getSaveFileName", lambda *a, **k: (str(ziel), ""))
-    next(b for b in fenster.export_tab.findChildren(QPushButton) if b.text() == "Teilnehmerliste speichern (CSV, für Excel)…").click()
+    fenster.export_tab.teilnehmerliste_btn.click()
     assert ziel.read_bytes().startswith(b"\xef\xbb\xbf")
     assert "Müller" in ziel.read_text(encoding="utf-8-sig")
     assert gespeichert_meldungen[-1][1] == "Teilnehmerliste gespeichert"
@@ -2730,14 +2917,14 @@ def test_teilnehmerliste_als_csv_exportieren_und_im_teilnehmer_reiter_einlesen(q
 
     monkeypatch.setattr("desktop_auswertung.exportiere_teilnehmer_csv", gesperrt)
     fehler = meldungen_sammeln(monkeypatch, "critical")
-    next(b for b in fenster.export_tab.findChildren(QPushButton) if b.text() == "Teilnehmerliste speichern (CSV, für Excel)…").click()
+    fenster.export_tab.teilnehmerliste_btn.click()
     assert "in einem anderen Programm geöffnet" in fehler[0]
 
     # Dieselbe Datei im Reiter "Teilnehmer" wieder einlesen -> wird erkannt, kein zweiter
     # Müller (UX-Nachtest N1), und die Meldung nennt ihn als bereits vorhanden.
     monkeypatch.setattr("app.QFileDialog.getOpenFileName", lambda *a, **k: (str(ziel), ""))
     meldungen = import_meldungen_sammeln(monkeypatch)
-    next(b for b in fenster.teilnehmer_tab.findChildren(QPushButton) if b.text() == "Teilnehmerliste einlesen (Excel/CSV)…").click()
+    next(b for b in fenster.teilnehmer_tab.findChildren(QPushButton) if b.text() == "CSV-Datei einlesen…").click()
     assert [t["nachname"] for t in list_teilnehmer(conn)].count("Müller") == 1
     assert "bereits vorhanden" in meldungen[0]
 
@@ -2747,8 +2934,8 @@ def test_gegenstand_offen_ist_dezent_und_entfaellt_bei_keine_teilnahme(qtbot, co
     dezent grau (kein ⚠, nicht fett, Tooltip); bei "keine Teilnahme" entfällt er."""
     from db import setze_keine_teilnahme
 
-    _teilnehmer_anlegen(conn, nachname="Offen", startnummer=1, chip_nr="123")
-    tid = _teilnehmer_anlegen(conn, nachname="Abgesagt", startnummer=2, chip_nr="456")
+    _teilnehmer_anlegen(conn, nachname="Offen", startnummer=1, chip_nr="276098100000001")
+    tid = _teilnehmer_anlegen(conn, nachname="Abgesagt", startnummer=2, chip_nr="276098100000002")
     setze_keine_teilnahme(conn, tid, True)
     tab = TeilnehmerTab(conn)
     qtbot.addWidget(tab)
@@ -2853,11 +3040,12 @@ def test_suchfeld_filtert_teilnehmer_ergebnisse_und_auswertung(qtbot, conn):
     _db_modul.eintragen_ergebnis(conn, _db_modul.list_teilnehmer(conn)[0]["id"], "Flächensuche", 50, 30)
     _db_modul.eintragen_ergebnis(conn, _db_modul.list_teilnehmer(conn)[1]["id"], "Flächensuche", 40, 30)
     auswertung_tab.aktualisieren()
-    assert auswertung_tab.tabelle.rowCount() == 2
+    rangliste = auswertung_tab.karten["Fläche LK 1"].tabelle
+    assert rangliste.rowCount() == 2
     auswertung_tab.filter_name.setText("Brandt")
-    assert auswertung_tab.tabelle.rowCount() == 1
+    assert rangliste.rowCount() == 1
     auswertung_tab.filter_name.setText("")
-    assert auswertung_tab.tabelle.rowCount() == 2
+    assert rangliste.rowCount() == 2
 
 
 def test_leeres_anmeldeformular_auch_im_formular_import(qtbot, conn, tmp_path, monkeypatch):
@@ -2916,8 +3104,7 @@ def test_loeschen_und_startnummern_zuruecksetzen_lassen_sich_rueckgaengig_machen
     tab.tabelle.selectRow(next(r for r, t in enumerate(tab._teilnehmer_je_zeile) if t["id"] == erste))
     tab._teilnehmer_loeschen()
     conn.execute("UPDATE teilnehmer SET startnummer = 1 WHERE nachname = 'Brandt'")
-    conn.commit()
-    tab.aktualisieren()
+    conn.commit()  # aus einem zweiten Programmfenster, die Liste hier ist noch alt
     tab._rueckgaengig_ausfuehren()
     assert _db_modul.get_teilnehmer(conn, erste)["startnummer"] is None
 
@@ -2967,10 +3154,11 @@ def test_rechtsklickmenue_auch_auf_leerer_flaeche(qtbot, conn):
         menue = _kontextmenue_bauen(tab.tabelle, eintraege, allgemein, auf_zeile)
         return {a.text(): a.isEnabled() for a in menue.actions() if a.text()}
 
-    assert zustand(True)["Bewertungsbogen (PDF)…"] is True
+    assert zustand(True)["Bewertungsbogen Nr. 1 (PDF)…"] is True
     leer = zustand(False)
-    assert leer["Bewertungsbogen (PDF)…"] is False
-    assert leer["Alle Ergebnisse speichern"] is True and leer["Liste aktualisieren"] is True
+    assert leer["Bewertungsbogen Nr. 1 (PDF)…"] is False
+    # Der Speicherknopf nennt seit 23.12.2026 den Stand („n Änderungen speichern“, „Alles gespeichert“).
+    assert leer[tab.speichern_btn.text()] is True and leer["Liste neu laden"] is True
     # Das Menü selbst wird auf einer leeren Fläche geöffnet (kein stilles Verschlucken des Rechtsklicks)
     assert tab.tabelle.contextMenuPolicy() == Qt.CustomContextMenu
 
@@ -3020,7 +3208,7 @@ def test_geloeschten_teilnehmer_aus_sicherung_holen(qtbot, termin, tmp_path, mon
     neu = _teilnehmer_anlegen(conn, nachname="Neu", rufname_hund="Nero", startnummer=1)  # Nummer 1 vergeben
 
     monkeypatch.setattr(desktop_teilnehmer, "auto_sicherungen_zu_termin",
-                        lambda p: auto_sicherungen_zu_termin(p, ordner=ordner))
+                        lambda p, **k: auto_sicherungen_zu_termin(p, ordner=ordner, **k))
     gewaehlt = {}
 
     def ausfuehren(dialog):
@@ -3088,7 +3276,7 @@ def test_aus_sicherung_holen_zeigt_je_nach_schalter_nur_eine_kopienart(qtbot, te
     auto_sicherung_erstellen(conn, pfad, ordner=ordner, vor_loeschen=True,
                              jetzt=datetime.datetime(2026, 11, 12, 10, 0, 0))
     monkeypatch.setattr(desktop_teilnehmer, "auto_sicherungen_zu_termin",
-                        lambda p: auto_sicherungen_zu_termin(p, ordner=ordner))
+                        lambda p, **k: auto_sicherungen_zu_termin(p, ordner=ordner, **k))
     gesehen = []
 
     def ausfuehren(dialog):
@@ -3159,7 +3347,7 @@ def test_datensicherung_ergebnisse_aus_kopie_per_haken(qtbot, termin, tmp_path, 
     conn, pfad = termin
     albers, brandt, ordner = _ergebnis_kopie_vorbereiten(conn, pfad, tmp_path)
     monkeypatch.setattr(desktop_verwaltung, "auto_sicherungen_zu_termin",
-                        lambda p: auto_sicherungen_zu_termin(p, ordner=ordner))
+                        lambda p, **k: auto_sicherungen_zu_termin(p, ordner=ordner, **k))
     gesehen = {}
 
     def ausfuehren(dialog):
@@ -3228,6 +3416,44 @@ def test_sicherung_dialog_waehlt_juengste_kopie_mit_fehlenden_vor(qtbot, termin,
         assert "niemand fehlt" in dialog.kopie_combo.itemText(0)
         assert "1 Teilnehmer fehlt" in dialog.kopie_combo.itemText(1)
         assert dialog.teilnehmer_liste.item(0).text().startswith("Brandt")
+    finally:
+        dialog.schliesse_quelle()
+
+
+@pytest.mark.parametrize("schrift", ["normal", "gross", "sehr_gross"])
+def test_sicherung_dialog_passt_auf_kleinen_bildschirm(qtbot, termin, tmp_path, darstellung_speicher, schrift):
+    """Bilder zum Handbuch 25.12.2026: Zwei Hinweise ohne Umbruch machten das Fenster über 1000 px breit (bei
+    „Sehr groß“ 1278). Jetzt brechen sie um; auf 1366x728 sind alle Texte ganz zu sehen und die Knöpfe im Bild."""
+    import datetime
+
+    import desktop_darstellung
+    from db_sicherung import auto_sicherungen_zu_termin
+    from desktop_dialoge import SicherungTeilnehmerDialog
+
+    darstellung_speicher["schrift"] = schrift
+    desktop_darstellung._darstellung_anwenden(QApplication.instance())
+    conn, pfad = termin
+    ordner = tmp_path / "Auto-Sicherung"
+    brandt = _kopien_mit_fremdem_verein(conn, pfad, ordner)
+    _db_modul.delete_teilnehmer(conn, brandt)
+    dialog = SicherungTeilnehmerDialog(None, conn, auto_sicherungen_zu_termin(pfad, ordner=ordner), loeschkopien=False)
+    qtbot.addWidget(dialog)
+    try:
+        # Kopie eines anderen Vereins: längster Eintrag der Liste und ein Hinweis mehr
+        dialog.kopie_combo.setCurrentIndex(next(
+            i for i in range(dialog.kopie_combo.count()) if "weichen ab" in dialog.kopie_combo.itemText(i)))
+        assert dialog.minimumSizeHint().width() <= 700
+        dialog.resize(700, 600)
+        dialog.show()
+        qtbot.waitExposed(dialog)
+        assert (dialog.width(), dialog.height()) == (700, 600)
+        texte = [label for label in dialog.findChildren(QLabel) if label.isVisible() and label.text()]
+        assert len(texte) >= 4
+        for label in texte:
+            assert label.height() >= label.heightForWidth(label.width()), label.text()
+        for knopf in dialog.buttons.buttons():
+            assert dialog.rect().contains(QRect(knopf.mapTo(dialog, QPoint(0, 0)), knopf.size()))
+        assert dialog.teilnehmer_liste.viewport().height() >= 2 * dialog.teilnehmer_liste.sizeHintForRow(0)
     finally:
         dialog.schliesse_quelle()
 
@@ -3963,28 +4189,29 @@ def test_a2_formular_dreikampf_und_einzeldisziplin_stellt_die_frage_auf_nein(con
     ergebnis = importiere_anmeldeformular_pdf(conn, [pfad])
     import_meldungen_sammeln(monkeypatch)
     monkeypatch.setattr(desktop_import_meldungen, "_hunde_hinweise_nach_import", lambda _conn, _n: [])
-    assert desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, conn=conn) is True
+    gefragt = []
+    ueberall_ersetzen(monkeypatch, "_startnummern_nach_import_anbieten", lambda *a: gefragt.append(a[3]))
+    desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, conn=conn)
     ergebnis.hinweise[:] = ["a.pdf: kein Gegenstand für Trümmer LK 1 angegeben – bitte nachtragen"]
-    assert desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, conn=conn) is False
+    desktop_import_meldungen._import_ergebnis_melden(None, ergebnis, conn=conn)
+    assert gefragt == [True, False]
 
 
-@pytest.mark.parametrize("doppelmeldung_offen, vorgabe, satz", [
-    (True, QMessageBox.No, True),
-    (False, QMessageBox.Yes, False),
-])
+@pytest.mark.parametrize("doppelmeldung_offen, vorgabe, satz", [(True, "ok", True), (False, "vergeben", False)])
 def test_a2_startnummern_frage_nach_doppelmeldung_auf_nein(qtbot, conn, monkeypatch, doppelmeldung_offen, vorgabe,
                                                            satz):
-    """A2: mit gemeldeter Doppel- oder Mehrfachmeldung Vorgabe „Nein“ und der Satz „erst diese klären“, sonst wie
-    bisher „Ja“."""
+    """A2: mit gemeldeter Doppel- oder Mehrfachmeldung Vorgabe „Später“ und der Satz „Kläre zuerst“, sonst wie
+    bisher „Startnummern vergeben…“."""
     monkeypatch.undo()  # echte Funktion statt der Aufzeichnung aus der autouse-Fixture
     set_veranstaltung(conn, verein="HSV", datum="2027-01-08", startnummer_bereiche="ED1-Flächensuche=1-5")
+    if doppelmeldung_offen:
+        _teilnehmer_anlegen(conn, startnummer=3)
     _teilnehmer_anlegen(conn, startnummer=None)
-    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
-    desktop_import_meldungen._startnummern_nach_import_anbieten(None, conn, set(), doppelmeldung_offen)
-    (frage,) = fragen
-    assert frage[4] == vorgabe
-    assert ("Der Import hat Doppel- oder Mehrfachmeldungen desselben Hundes gemeldet (z. B. eine mögliche "
-            "Ummeldung) – erst diese klären, dann die Startnummern vergeben" in frage[2]) == satz
+    fragen = rollmeldung_beantworten(monkeypatch, "ok")
+    desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=1, fehler=[]), conn=conn)
+    ((_titel, text, _knoepfe, vorher),) = fragen
+    assert vorher == vorgabe
+    assert ("Kläre zuerst, was oben zu doppelt gemeldeten Hunden steht" in text) == satz
 
 
 def test_a5_formular_dreikampf_und_einzeldisziplin_mit_hinweis(qtbot, conn, tmp_path, monkeypatch):
@@ -4002,7 +4229,7 @@ def test_a5_formular_dreikampf_und_einzeldisziplin_mit_hinweis(qtbot, conn, tmp_
     assert ergebnis.hinweise == [
         "a.pdf: DK LK 1 und Trümmer LK 1 angekreuzt – laut Prüfungsordnung nicht zulässig (je Hund sind ein "
         "Dreikampf oder bis zu zwei verschiedene Einzeldisziplinen möglich). Übernommen wie angekreuzt: bitte "
-        "mit dem Teilnehmer klären und eine überzählige Meldung im Reiter „Teilnehmer“ löschen",
+        "mit dem Teilnehmer klären und eine überzählige Meldung unter „Teilnehmer“ löschen",
         "a.pdf: Gegenstände nicht zugeordnet – nach der Klärung nachtragen: „Socke“, „Mütze“"]
     assert all(rat_bei_ablehnung(h) is None or "Mit dem Teilnehmer klären" in rat_bei_ablehnung(h)
                for h in ergebnis.hinweise)
@@ -4155,7 +4382,7 @@ def test_a4_weitere_disziplin_uebernimmt_person_und_hund(qtbot, termin, monkeypa
     tab = TeilnehmerTab(conn, pfad=pfad)
     qtbot.addWidget(tab)
     tab.show()
-    assert tab.weitere_disziplin_btn.isVisible() and not tab.weitere_disziplin_btn.isEnabled()
+    assert tab.weitere_disziplin_btn in tab.zeile_mehr.knoepfe() and not tab.weitere_disziplin_btn.isEnabled()
     _zeilen_markieren(tab, _zeile_von(tab, tid))
     assert tab.weitere_disziplin_btn.isEnabled()
     assert [text for text, _aktion in tab._kontextmenue_zusatz(None)] == ["Weitere Disziplin für diesen Hund…"]
@@ -4206,7 +4433,7 @@ def test_a4_weitere_disziplin_nur_nach_der_neuen_po(qtbot, termin):
     qtbot.addWidget(tab)
     tab.show()
     _zeilen_markieren(tab, _zeile_von(tab, tid))
-    assert not tab.weitere_disziplin_btn.isVisible() and tab._kontextmenue_zusatz(None) == []
+    assert tab.weitere_disziplin_btn not in tab.zeile_mehr.knoepfe() and tab._kontextmenue_zusatz(None) == []
 
 
 @pytest.mark.parametrize("neue_po, andere, art, gefragt", [
@@ -4257,9 +4484,9 @@ def test_a5_beim_bearbeiten_nur_mit_einer_weiteren_meldung(qtbot, monkeypatch, c
 
 def test_b3_loeschrueckfrage_nennt_nummer_name_hund_und_pruefung(qtbot, conn, monkeypatch):
     """B3 (Marco 16.12.2026): Startnummer, Name, Hund und Prüfung; statt „unwiderruflich“ der Satz zu „Rückgängig“
-    (Strg+Z) bis zum Beenden. Vorgabe bleibt „Nein“."""
-    rueckgaengig = ("Die zuletzt gelöschten Meldungen lassen sich bis zum Beenden mit ‚Rückgängig‘ (Strg+Z) "
-                    "zurückholen.")
+    (Strg+Z) bis zum Beenden oder Terminwechsel. Vorgabe bleibt „Nein“."""
+    rueckgaengig = ("„Rückgängig“ (Strg+Z) holt nur das letzte Löschen zurück, und nur bis du Startnummern "
+                    "vergibst, tauschst oder zurücksetzt, das Programm beendest oder den Termin wechselst.")
     eins = _teilnehmer_anlegen(conn, nachname="Albers", vorname="Ada", rufname_hund="Aika", startnummer=5)
     zwei = _teilnehmer_anlegen(conn, nachname="Brandt", vorname="Bo", rufname_hund="Bruno", art="DK", disziplin=None,
                                startnummer=None)
@@ -4294,3 +4521,1762 @@ def test_b9d_geloeschte_meldungen_fuer_die_rueckfrage_beim_beenden(qtbot, conn, 
         (5, "Albers", "Aika")]
     tab._rueckgaengig_ausfuehren()
     assert tab.geloeschte_meldungen() == []
+
+
+# --- Start eines schon Disqualifizierten (Marco 23.12.2026: Hinweis, keine Sperre, keine Übertragung) ----------
+
+
+def _dq_hinweis_termin(conn, qtbot, monkeypatch, datum="2027-03-06"):
+    """Max Muster mit Alma ist wegen unsportlichen Verhaltens disqualifiziert, Ina Probe mit Kira ohne Grund."""
+    set_veranstaltung(conn, verein="SGV", datum=datum)
+    max_ = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=81, rufname_hund="Alma")
+    ina = _teilnehmer_anlegen(conn, nachname="Probe", vorname="Ina", rufname_hund="Kira", startnummer=82)
+    _db_modul.setze_ergebnis_status(conn, max_, True, False, dq_grund="fehlverhalten_hf")
+    _db_modul.setze_ergebnis_status(conn, ina, True, False)
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    return tab, warnungen
+
+
+def _dialog_speichert(monkeypatch, werte):
+    """Ersetzt den Teilnehmer-Dialog: speichert sofort `werte` über den übergebenen Speicherweg."""
+    class Dialog:
+        def __init__(self, *_a, speichern, **_k):
+            self._speichern, self.naechster = speichern, False
+
+        def ergebnis(self):
+            return _db_modul.NeuerTeilnehmer(**werte)
+
+    monkeypatch.setattr("desktop_teilnehmer.TeilnehmerDialog", Dialog)
+    monkeypatch.setattr("desktop_teilnehmer._ausfuehren", lambda d: (d._speichern(d), QDialog.Accepted)[1])
+
+
+@pytest.mark.parametrize("datum, zweiter, erwartet", [
+    ("2027-03-06", dict(nachname="Muster", vorname="Max", rufname_hund="Rex"), "Nr. 81 Max Muster mit Alma"),
+    ("2027-03-06", dict(nachname="Probe", vorname="Ina", rufname_hund="Kira"), "Nr. 82 Ina Probe mit Kira"),
+    ("2027-03-06", dict(nachname="Probe", vorname="Ina", rufname_hund="Zora"), None),  # ohne Grund: nur der Hund
+    ("2026-12-31", dict(nachname="Muster", vorname="Max", rufname_hund="Rex"), None),  # bisherige PO
+])
+def test_dq_hinweis_bei_neuem_teilnehmer(qtbot, conn, monkeypatch, datum, zweiter, erwartet):
+    tab, warnungen = _dq_hinweis_termin(conn, qtbot, monkeypatch, datum)
+    _dialog_speichert(monkeypatch, dict(art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=5, **zweiter))
+    tab._teilnehmer_hinzufuegen()
+    neu = max(t["id"] for t in list_teilnehmer(conn))
+    assert not (_db_modul.get_ergebnis(conn, neu) or {}).get("disqualifiziert")  # nichts übertragen
+    if erwartet is None:
+        assert warnungen == []
+        return
+    (text,) = warnungen
+    assert erwartet in text and "Grund: " in text and "nicht automatisch disqualifiziert" in text
+
+
+def test_dq_hinweis_beim_bearbeiten_nur_wenn_es_neu_passt(qtbot, conn, monkeypatch):
+    tab, warnungen = _dq_hinweis_termin(conn, qtbot, monkeypatch)
+    werte = dict(nachname="Muster", vorname="Maxi", rufname_hund="Rex", art="ED", stufe=1, disziplin="Trümmerfeld",
+                 startnummer=5)
+    tid = _teilnehmer_anlegen(conn, **werte)
+    tab.aktualisieren()
+    tab._auswahl_wiederherstellen({tid})
+    werte["vorname"] = "Max"  # Tippfehler berichtigt: jetzt derselbe Hundeführer
+    _dialog_speichert(monkeypatch, werte)
+    tab._teilnehmer_bearbeiten()
+    assert len(warnungen) == 1 and "Nr. 5 Max Muster mit Rex" in warnungen[0]
+    werte["verein"] = "SV Musterstadt"  # passte schon vorher
+    tab._teilnehmer_bearbeiten()
+    assert len(warnungen) == 1
+
+
+def test_dq_hinweis_beim_bearbeiten_des_disqualifizierten_starts(qtbot, conn, monkeypatch):
+    """Andersherum: Der disqualifizierte Start wird umbenannt, ein freier Start gehört dadurch neu dazu."""
+    tab, warnungen = _dq_hinweis_termin(conn, qtbot, monkeypatch)
+    _teilnehmer_anlegen(conn, vorname="Maxi", disziplin="Trümmerfeld", startnummer=5, rufname_hund="Rex")
+    (dq,) = [t["id"] for t in list_teilnehmer(conn) if t["rufname_hund"] == "Alma"]
+    tab.aktualisieren()
+    tab._auswahl_wiederherstellen({dq})
+    _dialog_speichert(monkeypatch, dict(nachname="Muster", vorname="Maxi", rufname_hund="Alma", art="ED", stufe=1,
+                                        disziplin="Flächensuche", startnummer=81))
+    tab._teilnehmer_bearbeiten()
+    assert len(warnungen) == 1 and warnungen[0].index("Nr. 5 Maxi Muster") < warnungen[0].index("Nr. 81 Maxi Muster")
+
+
+def test_dq_hinweis_teilnahme_wiederherstellen_und_loeschen_rueckgaengig(qtbot, conn, monkeypatch):
+    tab, warnungen = _dq_hinweis_termin(conn, qtbot, monkeypatch)
+    tid = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=5, rufname_hund="Rex")
+    setze_keine_teilnahme(conn, tid, True)
+    tab.aktualisieren()
+    tab._auswahl_wiederherstellen({tid})
+    tab._teilnahme_umschalten()
+    assert len(warnungen) == 1 and "Nr. 5 Max Muster mit Rex" in warnungen[0]
+    tab._auswahl_wiederherstellen({tid})
+    tab._teilnahme_umschalten()  # auf „keine Teilnahme“: kein Hinweis
+    assert len(warnungen) == 1
+    # „Rückgängig“ stellt nur den alten Stand her: kein Fenster.
+    setze_keine_teilnahme(conn, tid, False)
+    tab.aktualisieren()
+    tab._auswahl_wiederherstellen({tid})
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    tab._teilnehmer_loeschen()
+    assert tid not in {t["id"] for t in list_teilnehmer(conn)}
+    tab._rueckgaengig_ausfuehren()
+    assert tid in {t["id"] for t in list_teilnehmer(conn)} and len(warnungen) == 1
+
+
+def test_dq_hinweis_beim_holen_aus_der_sicherung(qtbot, conn, monkeypatch):
+    tab, warnungen = _dq_hinweis_termin(conn, qtbot, monkeypatch)
+    tid = _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=5, rufname_hund="Rex")
+    sicherung = _db_modul.teilnehmer_sichern(conn, tid)
+    _db_modul.delete_teilnehmer(conn, tid)
+
+    class Dialog:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def quelle_conn(self):
+            return object()
+
+        def ausgewaehlte_ids(self):
+            return [tid]
+
+        def schliesse_quelle(self):
+            pass
+
+    monkeypatch.setattr("desktop_teilnehmer.SicherungTeilnehmerDialog", Dialog)
+    monkeypatch.setattr("desktop_teilnehmer._ausfuehren", lambda _d: QDialog.Accepted)
+    monkeypatch.setattr("desktop_teilnehmer.teilnehmer_sichern", lambda _conn, _tid: sicherung)
+    tab._aus_sicherung_holen()
+    assert tid in {t["id"] for t in list_teilnehmer(conn)}
+    assert len(warnungen) == 1 and "Nr. 5 Max Muster mit Rex" in warnungen[0]
+
+
+def test_dq_hinweis_nach_import_gesammelt_in_der_meldung(qtbot, conn, monkeypatch):
+    _tab, warnungen = _dq_hinweis_termin(conn, qtbot, monkeypatch)
+    for nr, hund in ((5, "Rex"), (6, "Rita")):
+        _teilnehmer_anlegen(conn, disziplin="Trümmerfeld", startnummer=nr, rufname_hund=hund)
+    gesammelt = import_meldungen_sammeln(monkeypatch)
+    desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=2, fehler=[]), conn=conn)
+    (text,) = gesammelt
+    assert "Hund oder Hundeführer ist schon disqualifiziert" in text
+    assert "Nr. 5 Max Muster mit Rex" in text and "Nr. 6 Max Muster mit Rita" in text
+    assert text.count("Schon disqualifiziert: Nr. 81 Max Muster mit Alma") == 2 and warnungen == []
+
+
+_CHIP = "276000000000001"
+
+
+@pytest.mark.parametrize("neue_po, andere, gefragt", [
+    (True, {}, True),
+    (False, {}, False),  # alte PO: unverändert
+    (True, dict(chip_nr="276000000000002"), False),
+    (True, dict(keine_teilnahme=1), False),
+    (True, dict(nachname="muster", vorname="MAX", disziplin="Trümmerfeld"), False),  # dieselbe Person
+])
+def test_hund_mit_anderem_hundefuehrer_fragt_vor_dem_speichern(qtbot, monkeypatch, neue_po, andere, gefragt):
+    """Neue PO 6.1 (Marco 23.12.2026): Die Rückfrage nennt beide Meldungen, Vorgabe „Nein“, keine Sperre."""
+    meldung = _andere_meldung(**{**dict(nachname="Probe", vorname="Olaf", chip_nr=_CHIP, startnummer=7,
+                                        disziplin="Trümmerfeld"), **andere})
+    dialog = _dialog_flaeche_lk1(qtbot, andere_meldungen=[meldung], neue_po=neue_po)
+    dialog.chip_nr.setText(_CHIP)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="args")
+    dialog._pruefen_und_akzeptieren()
+    passend = [a for a in fragen if a[1] == "Hund mit anderem Hundeführer gemeldet"]
+    assert bool(passend) == gefragt
+    if not gefragt:
+        return
+    (frage,) = fragen
+    assert "Diese Meldung: Bello mit Max Muster (Fläche LK 1" in frage[2]
+    assert "Schon gemeldet: Bello mit Olaf Probe (Trümmer LK 1, Start-Nr. 7)" in frage[2]
+    assert frage[2].endswith("Trotzdem speichern?") and frage[4] == QMessageBox.No
+    assert dialog.result() != QDialog.Accepted
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    dialog._pruefen_und_akzeptieren()
+    assert dialog.result() == QDialog.Accepted
+
+
+@pytest.mark.parametrize("andere, zweite_frage", [
+    (dict(art="DK", disziplin=None), "Laut PO nicht zulässig"),
+    (dict(disziplin="Flächensuche"), "Schon gemeldet"),
+    (dict(disziplin="Flächensuche", stufe=2), "Ummeldung?"),
+])
+def test_hund_mit_anderem_hundefuehrer_ersetzt_die_uebrigen_rueckfragen_nicht(qtbot, monkeypatch, andere,
+                                                                               zweite_frage):
+    meldung = _andere_meldung(**{**dict(nachname="Probe", vorname="Olaf", chip_nr=_CHIP), **andere})
+    dialog = _dialog_flaeche_lk1(qtbot, andere_meldungen=[meldung], neue_po=True)
+    dialog.chip_nr.setText(_CHIP)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, merke="titel_text")
+    dialog._pruefen_und_akzeptieren()
+    assert [titel for titel, _text in fragen] == ["Hund mit anderem Hundeführer gemeldet", zweite_frage]
+    # Die Folgefrage nennt den Hundeführer der bestehenden Meldung, nicht den gerade eingegebenen.
+    assert fragen[1][1].startswith("Bello (Olaf Probe) ist ") and "Max Muster" not in fragen[1][1]
+    assert dialog.result() == QDialog.Accepted
+
+
+@pytest.mark.parametrize("andere, anfang", [
+    (dict(nachname="", vorname="Olaf"), "Bello (Olaf) ist in "),
+    (dict(nachname="Probe", vorname="Olaf", rufname_hund=None), "Der Hund (Olaf Probe) ist in "),
+    (dict(nachname="", vorname=None), "Bello ist in "),
+])
+def test_schon_gemeldet_mit_unvollstaendiger_meldung(qtbot, monkeypatch, andere, anfang):
+    dialog = _dialog_flaeche_lk1(qtbot, andere_meldungen=[_andere_meldung(chip_nr=_CHIP, **andere)])
+    dialog.chip_nr.setText(_CHIP)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel_text")
+    dialog._pruefen_und_akzeptieren()
+    assert [titel for titel, _text in fragen] == ["Schon gemeldet"] and fragen[0][1].startswith(anfang)
+
+
+@pytest.mark.parametrize("keine_teilnahme, chip_vorher, gefragt", [
+    (True, "", False),  # die bearbeitete Meldung nimmt nicht teil
+    (False, "", True),
+    (False, _CHIP, True),  # ein Konflikt bestand schon, durch die Änderung kommt einer dazu
+])
+def test_hund_mit_anderem_hundefuehrer_beim_bearbeiten_keine_teilnahme_und_weiterer_konflikt(
+        qtbot, monkeypatch, conn, keine_teilnahme, chip_vorher, gefragt):
+    tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=5, chip_nr=chip_vorher or None)
+    _db_modul.setze_keine_teilnahme(conn, tid, keine_teilnahme)
+    vorhandener = _db_modul.get_teilnehmer(conn, tid)
+    andere = [_andere_meldung(nachname="Probe", vorname="Olaf", chip_nr=_CHIP, disziplin="Trümmerfeld"),
+              _andere_meldung(id=98, nachname="Beispiel", vorname="Ida", chip_nr=_CHIP, disziplin="Behältnisstrecke")]
+    if chip_vorher:
+        # Dieselbe Person wie die gespeicherte Meldung: erst mit dem neuen Namen ein weiterer Konflikt.
+        andere[1].update(nachname=vorhandener["nachname"], vorname=vorhandener["vorname"])
+    dialog = TeilnehmerDialog(vorhandener=vorhandener, vergebene_nummern=set(), andere_meldungen=andere, neue_po=True)
+    qtbot.addWidget(dialog)
+    dialog.chip_nr.setText(_CHIP)
+    if chip_vorher:
+        dialog.nachname.setText("Neumann")
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel")
+    dialog._pruefen_und_akzeptieren()
+    assert ("Hund mit anderem Hundeführer gemeldet" in fragen) == gefragt
+
+
+@pytest.mark.parametrize("datum, erwartet", [("2027-03-06", True), ("2026-12-31", False)])
+def test_hund_mit_anderem_hundefuehrer_beim_import_aus_anderem_termin(qtbot, conn, tmp_path, monkeypatch, datum,
+                                                                       erwartet):
+    set_veranstaltung(conn, verein="SGV", datum=datum)
+    _teilnehmer_anlegen(conn, nachname="Muster", vorname="Max", rufname_hund="Rex", chip_nr=_CHIP,
+                        disziplin="Flächensuche", startnummer=81)
+    quelle = init_db(str(tmp_path / "quelle.sqlite"))
+    qid = _teilnehmer_anlegen(quelle, nachname="Probe", vorname="Olaf", rufname_hund="Rex", chip_nr=_CHIP,
+                              disziplin="Trümmerfeld", startnummer=5)
+    monkeypatch.setattr("desktop_teilnehmer.TerminImportDialog", _import_dialog_attrappe(quelle, [qid]))
+    ueberall_ersetzen(monkeypatch, "_startnummern_nach_import_anbieten", lambda *a: None)
+    gesammelt = import_meldungen_sammeln(monkeypatch)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab._aus_anderem_termin_importieren()
+    (text,) = gesammelt
+    assert text.startswith("1 Meldung gewählt, 1 Meldung angelegt.")
+    assert ("bei mehreren Hundeführern gemeldet" in text) == erwartet
+    assert ("Rex (Olaf Probe, Max Muster): " in text) == erwartet
+
+
+@pytest.mark.parametrize("aenderung, gefragt", [("anmerkung", False), ("nachname", True)])
+def test_hund_mit_anderem_hundefuehrer_beim_bearbeiten_nur_nach_aenderung(qtbot, monkeypatch, conn, aenderung,
+                                                                           gefragt):
+    """Besteht der Fall schon, fragt eine andere Änderung nicht erneut; entsteht er erst durch sie, schon."""
+    tid = _teilnehmer_anlegen(conn, disziplin="Flächensuche", startnummer=5, chip_nr=_CHIP)
+    vorhandener = _db_modul.get_teilnehmer(conn, tid)
+    person = ("Probe", "Olaf") if aenderung == "anmerkung" else (vorhandener["nachname"], vorhandener["vorname"])
+    andere = _andere_meldung(nachname=person[0], vorname=person[1], chip_nr=_CHIP, disziplin="Trümmerfeld")
+    dialog = TeilnehmerDialog(vorhandener=vorhandener, vergebene_nummern=set(), andere_meldungen=[andere],
+                              neue_po=True)
+    qtbot.addWidget(dialog)
+    if aenderung == "nachname":
+        dialog.nachname.setText("Neumann")
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel")
+    dialog._pruefen_und_akzeptieren()
+    assert ("Hund mit anderem Hundeführer gemeldet" in fragen) == gefragt
+
+
+@pytest.mark.parametrize("datum, erwartet", [("2027-03-06", True), ("2026-12-31", False)])
+def test_hund_mit_anderem_hundefuehrer_in_liste_und_importmeldung(qtbot, conn, monkeypatch, datum, erwartet):
+    set_veranstaltung(conn, verein="SGV", datum=datum)
+    ids = [
+        _teilnehmer_anlegen(conn, nachname="Muster", vorname="Max", rufname_hund="Rex", chip_nr=_CHIP,
+                            disziplin="Flächensuche", startnummer=81),
+        _teilnehmer_anlegen(conn, nachname="Probe", vorname="Olaf", rufname_hund="Rex", chip_nr=_CHIP,
+                            disziplin="Trümmerfeld", startnummer=5)]
+    satz = "nur von einem Hundeführer vorgeführt werden"
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    assert (satz in tab.hunde_label.text()) == erwartet
+    markiert = tab._hunde_markierung[0]
+    assert all((satz in markiert.get(tid, "")) == erwartet for tid in ids)
+
+    gesammelt = import_meldungen_sammeln(monkeypatch)
+    desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=1, fehler=[]), conn=conn)
+    text = "\n".join(gesammelt)
+    assert ("bei mehreren Hundeführern gemeldet" in text) == erwartet
+    assert ("Rex (Olaf Probe, Max Muster): " in text) == erwartet
+    # Betrifft die neu eingelesene Meldung den Fall nicht, steht er nicht noch einmal da.
+    _teilnehmer_anlegen(conn, nachname="Neu", vorname="Nina", rufname_hund="Kira", disziplin="Trümmerfeld",
+                        startnummer=6)
+    gesammelt.clear()
+    desktop_import_meldungen._import_ergebnis_melden(None, CsvImportErgebnis(importiert=1, fehler=[]), conn=conn)
+    assert "bei mehreren Hundeführern gemeldet" not in "\n".join(gesammelt)
+
+
+# --- Umbau der Oberfläche, Paket (c) (Marco 23.12.2026) --------------------------------------
+
+
+def _gezeigte(tab) -> list[str]:
+    return sorted(tab.tabelle.item(r, 1).text() for r in range(tab.tabelle.rowCount()) if not tab.tabelle.isRowHidden(r))
+
+
+def _liste_mit_luecken(conn) -> None:
+    _teilnehmer_anlegen(conn, nachname="Ahorn", vorname="Mia", startnummer=1, chip_nr="276098100000001", bezahlt=True)
+    _teilnehmer_anlegen(conn, nachname="Birke", vorname="Tom", startnummer=11, chip_nr=None, verein="SV Eiche")
+    _teilnehmer_anlegen(conn, nachname="Ceder", vorname="Ute", startnummer=None, chip_nr="276098100000003")
+    weg = _teilnehmer_anlegen(conn, nachname="Distel", vorname="Leo", startnummer=None, chip_nr=None)
+    setze_keine_teilnahme(conn, weg, True)
+
+
+def test_teilnehmer_filterchips_und_trefferzahl(qtbot, conn):
+    """Chips zeigen Lücken mit Zahl; wer nicht teilnimmt, zählt nicht als Lücke. „Alle zeigen“ setzt alles zurück."""
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    assert [k.text() for k in tab.chips.findChildren(QPushButton)] == [
+        "Alle 4", "Ohne Startnummer 1", "Angaben prüfen 1", "Chip-Nr. fehlt 1", "Nur Teilnehmende 3"]
+    assert tab.treffer_label.text() == "4 von 4 gezeigt" and not tab.alle_zeigen_btn.isEnabled()
+    tab.chips.chip("ohne_nummer").click()
+    assert _gezeigte(tab) == ["Ceder"] and tab.treffer_label.text() == "1 von 4 gezeigt"
+    tab.chips.chip("pruefen").click()
+    assert _gezeigte(tab) == ["Birke"]
+    tab.filter_bezahlt.setCurrentText("Bezahlt")  # wirkt zusätzlich
+    assert _gezeigte(tab) == [] and tab.treffer_label.text() == "Kein Treffer. Suche oder Filter ändern."
+    tab.alle_zeigen_btn.click()
+    assert len(_gezeigte(tab)) == 4 and tab.chips.wahl() == "alle" and tab.filter_bezahlt.currentText() == "Alle"
+    assert not tab.alle_zeigen_btn.isEnabled()
+
+
+def test_teilnehmer_filter_chip_fehlt_und_nur_teilnehmende(qtbot, conn):
+    """Marco 24.12.2026 (35, 36): Der Filter bleibt nach der letzten ergänzten Chip-Nr. stehen; ohne „keine
+    Teilnahme“ entfällt „Nur Teilnehmende“, die Liste ist dann ohnehin vollständig."""
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.filter_setzen("chip")
+    assert _gezeigte(tab) == ["Birke"] and tab.treffer_label.text() == "1 von 4 gezeigt"
+    conn.execute("UPDATE teilnehmer SET chip_nr = '276098100000009' WHERE nachname = 'Birke'")
+    tab.aktualisieren()
+    assert tab.chips.wahl() == "chip_fehlt" and _gezeigte(tab) == []
+    assert tab.chips.chip("chip_fehlt").text() == "Chip-Nr. fehlt 0"
+    assert tab.treffer_label.text() == "Alle Chip-Nummern sind eingetragen."  # die leere Liste ist erklärt
+    tab.filter_setzen("starts")
+    assert _gezeigte(tab) == ["Ahorn", "Birke", "Ceder"] and not tab.chips.chip("chip_fehlt").isVisible()
+    assert tab.chips.chip("teilnehmende").isChecked() and tab.alle_zeigen_btn.isEnabled()
+    weg = next(t["id"] for t in list_teilnehmer(conn) if t["nachname"] == "Distel")
+    setze_keine_teilnahme(conn, weg, False)
+    tab.aktualisieren()
+    assert tab.chips.wahl() == "alle" and len(_gezeigte(tab)) == 4 and not tab.alle_zeigen_btn.isEnabled()
+
+
+@pytest.mark.parametrize("suche, erwartet", [
+    ("1", ["Ahorn"]), ("11", ["Birke"]), ("tom", ["Birke"]), ("eiche", ["Birke"]), ("99", [])])
+def test_teilnehmer_suche_nach_name_verein_und_genauer_startnummer(qtbot, conn, suche, erwartet):
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.filter_name.setText(suche)
+    assert _gezeigte(tab) == erwartet
+
+
+def test_teilnehmer_leere_liste_sagt_wie_es_weitergeht(qtbot, conn):
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    assert "Teilnehmer hinzufügen…" in tab.treffer_label.text()
+
+
+def test_teilnehmer_name_zweizeilig_und_vorgelesen(qtbot, conn):
+    from desktop_bausteine import UNTERZEILE_ROLLE
+    _teilnehmer_anlegen(conn, nachname="Ahorn", vorname="Mia")
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    zelle = tab.tabelle.item(0, 1)
+    assert (zelle.text(), zelle.data(UNTERZEILE_ROLLE)) == ("Ahorn", "Mia")
+    assert zelle.data(Qt.AccessibleTextRole) == "Ahorn, Mia"
+    assert tab.tabelle.isColumnHidden(2) and tab.tabelle.item(0, 2).text() == "Mia"
+
+
+def test_teilnehmer_mehrere_auf_einmal_bezahlt(qtbot, conn):
+    """Mehrfachauswahl: Die Fußleiste nennt alle, der Knopf wirkt auf alle, die Markierung bleibt."""
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    _zeilen_markieren(tab, *[r for r in range(4) if tab.tabelle.item(r, 1).text() in ("Ahorn", "Birke")])
+    assert tab.fuss.text_label.text() == "2 Teilnehmer: Mia Ahorn, Tom Birke"
+    assert tab.bezahlt_btn.text() == "Als bezahlt markieren" and not tab.bearbeiten_btn.isEnabled()
+    tab.bezahlt_btn.click()
+    assert {t["nachname"]: bool(t["bezahlt"]) for t in list_teilnehmer(conn)} == {
+        "Ahorn": True, "Birke": True, "Ceder": False, "Distel": False}
+    assert tab.status_label.text() == "2 Teilnehmer: Mia Ahorn, Tom Birke: als bezahlt markiert."
+    assert len(tab._ausgewaehlte_ids()) == 2 and tab.bezahlt_btn.text() == "Doch nicht bezahlt"
+
+
+def test_teilnehmer_bezahlt_laesst_rueckgaengig_des_loeschens_stehen(qtbot, conn, monkeypatch):
+    """Eine Ebene Rückgängig: Nach „Als bezahlt markieren“ holt sie weiter den Gelöschten zurück."""
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    _zeilen_markieren(tab, next(r for r in range(4) if tab.tabelle.item(r, 1).text() == "Birke"))
+    tab.loeschen_btn.click()
+    assert "Birke" not in _gezeigte(tab) and tab.status_label.text().endswith("gelöscht.")
+    _zeilen_markieren(tab, 0)
+    tab.bezahlt_btn.click()
+    tab.fuss.rueckgaengig.emit()
+    assert "Birke" in _gezeigte(tab) and not tab.rueckgaengig_btn.isEnabled()
+
+
+def test_strg_z_im_suchfeld_holt_den_geloeschten_teilnehmer_zurueck(qtbot, conn, monkeypatch):
+    """Nach dem Löschen eines Treffers steht der Cursor wieder in der Suche: Strg+Z gilt dann der Löschung, ohne
+    offene Löschung wie gewohnt dem Suchtext."""
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.activateWindow()
+    qtbot.waitUntil(tab.isActiveWindow, timeout=2000)
+    if QApplication.platformName() == "windows" and QApplication.activeWindow() is None:
+        pytest.skip("Windows gibt dem Test den Vordergrund nicht, Tastenkürzel wirken dann nicht")
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    tab.filter_name.setFocus()
+    qtbot.keyClicks(tab.filter_name, "Birke")
+    _zeilen_markieren(tab, next(r for r in range(4) if tab.tabelle.item(r, 1).text() == "Birke"))
+    tab.loeschen_btn.click()
+    assert len(list_teilnehmer(conn)) == 3
+    tab.filter_name.setFocus()
+    qtbot.keyClick(tab.filter_name, Qt.Key_Z, Qt.ControlModifier)
+    assert len(list_teilnehmer(conn)) == 4 and tab.filter_name.text() == "Birke"
+    qtbot.keyClick(tab.filter_name, Qt.Key_Z, Qt.ControlModifier)
+    assert len(list_teilnehmer(conn)) == 4 and tab.filter_name.text() != "Birke"
+
+
+def test_teilnehmer_vereinsspalte_macht_platz_fuer_anmerkungen(qtbot, conn, monkeypatch):
+    """Bei 1280 px schob ein langer Vereinsname „Chip-Nr. fehlt“ aus dem Bild."""
+    _teilnehmer_anlegen(conn, nachname="Ahorn", chip_nr=None, verein="Hundesportverein Musterstadt-Beispielhausen 1920")
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.resize(1030, 640)
+    tab.show()
+    QApplication.processEvents()
+    schmal = tab.tabelle.columnWidth(5)
+    assert tab.tabelle.horizontalScrollBar().maximum() == 0
+    assert tab.tabelle.columnWidth(7) >= tab.tabelle.sizeHintForColumn(7)
+    hinweise = []  # Der gekürzte Name steht ganz im Hinweis unter dem Mauszeiger.
+    monkeypatch.setattr("desktop_bausteine.QToolTip.showText", lambda _ort, text, *_a: hinweise.append(text))
+    stelle = tab.tabelle.visualItemRect(tab.tabelle.item(0, 5)).center()
+    QApplication.sendEvent(tab.tabelle.viewport(),
+                           QHelpEvent(QEvent.ToolTip, stelle, tab.tabelle.viewport().mapToGlobal(stelle)))
+    assert len(hinweise) == 1 and "Musterstadt-Beispielhausen 1920" in hinweise[0]
+    tab.resize(1700, 640)
+    QApplication.processEvents()
+    assert tab.tabelle.columnWidth(5) > schmal and tab.tabelle.columnWidth(5) >= tab.tabelle.sizeHintForColumn(5)
+
+
+def test_teilnehmer_speichern_und_naechster(qtbot, conn, monkeypatch):
+    """„Speichern und nächster“ öffnet ein frisches Fenster, das sagt, wer gerade gespeichert wurde."""
+    import desktop_teilnehmer
+    dialoge = []
+
+    def ausfuehren(dialog):
+        qtbot.addWidget(dialog)
+        dialoge.append(dialog)
+        if len(dialoge) == 3:
+            return QDialog.Rejected
+        for feld, wert in ((dialog.nachname, f"Person{len(dialoge)}"), (dialog.vorname, "Mia"),
+                           (dialog.rufname_hund, f"Hund{len(dialoge)}")):
+            assert feld.text() == ""
+            feld.setText(wert)
+        dialog.naechster_btn.click()
+        return dialog.result()
+
+    monkeypatch.setattr(desktop_teilnehmer, "_ausfuehren", ausfuehren)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.hinzufuegen_btn.click()
+    assert [t["nachname"] for t in list_teilnehmer(conn)] == ["Person1", "Person2"]
+    assert "Gespeichert: Ohne Nr. · Mia Person2 mit Hund2" in dialoge[2].fuss_label.text()
+    assert [t["nachname"] for t in map(tab._teilnehmer_je_id.get, tab._ausgewaehlte_ids())] == ["Person2"]
+
+
+def test_teilnehmerfenster_bearbeiten_ohne_naechster(qtbot, conn):
+    dialog = TeilnehmerDialog(vorhandener=_db_modul.get_teilnehmer(conn, _teilnehmer_anlegen(conn)))
+    qtbot.addWidget(dialog)
+    texte = [k.text() for k in dialog.findChildren(QPushButton)]
+    assert "Speichern" in texte and "Speichern und nächster" not in texte
+    assert dialog.fuss_label.text() == "* Pflichtangabe"
+
+
+def _schliessen(dialog, weg: str, qtbot) -> None:
+    if weg == "esc":
+        qtbot.keyClick(dialog, Qt.Key_Escape)
+    elif weg == "abbrechen":
+        dialog.buttons.button(QDialogButtonBox.Cancel).click()
+    else:
+        class VomFenstersystem(QCloseEvent):  # Schließkreuz; `close()` aus dem Programm fragt nicht nach
+            def spontaneous(self):
+                return True
+
+        dialog.closeEvent(VomFenstersystem())
+
+
+@pytest.mark.parametrize("weg", ["esc", "abbrechen", "kreuz"])
+def test_teilnehmerfenster_fragt_vor_dem_verwerfen(qtbot, conn, monkeypatch, weg):
+    vorhandener = _db_modul.get_teilnehmer(conn, _teilnehmer_anlegen(conn))
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No, merke="titel")
+    dialog = TeilnehmerDialog(vorhandener=vorhandener)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.telefon.setText("0123")
+    _schliessen(dialog, weg, qtbot)
+    assert fragen == ["Eingaben verwerfen?"] and dialog.isVisible() and dialog.telefon.text() == "0123"
+    dialog.telefon.setText("")  # wieder wie beim Öffnen: nichts zu verlieren
+    _schliessen(dialog, weg, qtbot)
+    assert len(fragen) == 1 and not dialog.isVisible()
+
+
+def test_teilnehmerfenster_verwerfen_mit_ja(qtbot, monkeypatch):
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    dialog = TeilnehmerDialog()
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.nachname.setText("Muster")
+    qtbot.keyClick(dialog, Qt.Key_Escape)
+    assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
+
+
+def test_teilnehmerfenster_klappbereiche(qtbot, conn, monkeypatch):
+    """Seltene Angaben sind zu; ausgefüllte öffnen sich, und ein beanstandetes Feld wird aufgeklappt."""
+    anschrift, hund = "Anschrift, Geburtsdatum, Mitgliedsnummer", "Rasse, Zwingername, Geschlecht, Wurftag, Größe"
+    neu = TeilnehmerDialog()
+    qtbot.addWidget(neu)
+    neu.show()
+    assert not neu.strasse.isVisible() and not neu.wurftag.isVisible() and not neu.geaendert()
+    neu.klapp[anschrift].click()
+    neu.strasse.setText("Musterweg")
+    neu.klapp[anschrift].click()
+    assert neu.klapp[anschrift].text() == f"{anschrift} (1 ausgefüllt)" and not neu.strasse.isVisible()
+    for feld in (neu.nachname, neu.vorname, neu.rufname_hund):
+        feld.setText("X")
+    neu.wurftag.setText("irgendwann")
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    neu._pruefen_und_akzeptieren()
+    assert neu.klapp[hund].isChecked() and neu.wurftag.isVisible()
+
+    alt = TeilnehmerDialog(vorhandener=_db_modul.get_teilnehmer(conn, _teilnehmer_anlegen(conn, ort="Musterdorf")))
+    qtbot.addWidget(alt)
+    alt.show()
+    assert alt.ort.isVisible() and not alt.rasse.isVisible() and not alt.geaendert()
+
+
+def test_teilnehmerfenster_enter_auf_klappzeile_klappt_nur_um(qtbot, conn):
+    gespeichert = []
+    dialog = TeilnehmerDialog(speichern=gespeichert.append)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    for feld in (dialog.nachname, dialog.vorname, dialog.rufname_hund):
+        feld.setText("X")
+    knopf = next(iter(dialog.klapp.values()))
+    knopf.setFocus()
+    qtbot.keyClick(knopf, Qt.Key_Return)
+    assert knopf.isChecked() and dialog.isVisible() and gespeichert == []
+    dialog.nachname.setFocus()  # aus einem Eingabefeld speichert Enter wie bisher
+    qtbot.keyClick(dialog.nachname, Qt.Key_Return)
+    assert len(gespeichert) == 1
+
+
+def test_teilnehmerfenster_bleibt_nach_dem_schliessen_nicht_im_speicher(qtbot):
+    """Ein Lambda mit `self` hielt jedes Fenster (180 Bedienelemente) bis zur Speicherbereinigung fest."""
+    import gc
+    import weakref
+    gc.disable()
+    try:
+        dialog = TeilnehmerDialog(mit_naechstem=True)
+        verweis = weakref.ref(dialog)
+        next(iter(dialog.klapp.values())).click()
+        QApplication.processEvents()  # das Anordnen nach dem Umklappen ist noch vorgemerkt
+        del dialog
+        assert verweis() is None
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize("breite", [1040, 1216])
+def test_teilnehmerfenster_rollt_zum_beanstandeten_feld(qtbot, monkeypatch, breite):
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    dialog = TeilnehmerDialog()
+    qtbot.addWidget(dialog)
+    dialog.resize(breite, 648)
+    dialog.show()
+    for feld in (dialog.nachname, dialog.vorname, dialog.rufname_hund):
+        feld.setText("X")
+    dialog.wurftag.setText("irgendwann")
+    dialog._pruefen_und_akzeptieren()
+    flaeche = dialog._inhalt_scroll.viewport()
+
+    def ganz_sichtbar():
+        feld = QRect(dialog.wurftag.mapTo(flaeche, QPoint(0, 0)), dialog.wurftag.size())
+        assert flaeche.rect().contains(feld)
+
+    qtbot.waitUntil(ganz_sichtbar, timeout=2000)
+
+
+def test_teilnehmer_meldung_sagt_dass_der_filter_die_zeile_ausblendet(qtbot, conn):
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.filter_bezahlt.setCurrentText("Nicht bezahlt")
+    _zeilen_markieren(tab, next(r for r in range(4) if tab.tabelle.item(r, 1).text() == "Birke"))
+    tab.bezahlt_btn.click()
+    assert tab.status_label.text().endswith(
+        "als bezahlt markiert. Suche oder Filter blenden die Zeile gerade aus.")
+
+
+@pytest.mark.parametrize("stufe", ["normal", "sehr_gross"])
+def test_teilnehmer_spaltenbreiten_wie_von_qt_gemessen(qtbot, conn, darstellung_speicher, stufe):
+    darstellung_speicher["schrift"] = stufe
+    _darstellung_anwenden(QApplication.instance())
+    for nachname, vorname in (("Wimmer", "Ilse"), ("Illinger-Tilli", "Bo"), ("Mommsen", "Maximiliane-Wilma"), ("Ott", "")):
+        _teilnehmer_anlegen(conn, nachname=nachname, vorname=vorname, startnummer=None)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.resize(1900, 700)
+    tab.show()
+    QApplication.processEvents()
+    for spalte in (0, 1, 3, 4, 5, 6):
+        assert tab.tabelle.columnWidth(spalte) >= tab.tabelle.sizeHintForColumn(spalte)
+
+
+@pytest.mark.parametrize("stufe", ["normal", "gross", "sehr_gross"])
+def test_teilnehmerfenster_passt_auf_1280x720(qtbot, darstellung_speicher, stufe):
+    """Knöpfe immer sichtbar, kein waagerechtes Rollen; zu schmal stehen die Spalten untereinander."""
+    darstellung_speicher["schrift"] = stufe
+    _darstellung_anwenden(QApplication.instance())
+    dialog = TeilnehmerDialog(mit_naechstem=True, neue_po=True)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    for breite in (int(1280 * DIALOG_MAX_BREITE_ANTEIL), 900):
+        dialog.resize(breite, int(720 * DIALOG_MAX_HOEHE_ANTEIL))
+        for knopf in dialog.klapp.values():
+            knopf.setChecked(True)
+        QApplication.processEvents()
+        assert dialog.width() == breite
+        assert dialog._inhalt_scroll.horizontalScrollBar().maximum() == 0
+        for knopf in dialog.buttons.buttons():
+            assert dialog.rect().contains(QRect(knopf.mapTo(dialog, QPoint(0, 0)), knopf.size()))
+            assert knopf.width() >= knopf.sizeHint().width()
+    links, rechts = dialog._gruppen
+    assert rechts.y() > links.y() or stufe == "normal"
+
+
+def test_meldungen_einlesen_karten(qtbot, termin):
+    """Marco 23.12.2026: Der CSV-Weg bleibt sichtbar und offen, mit dem Satz zu Excel; ein Hauptknopf."""
+    conn, _pfad = termin
+    tab = FormularImportTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    texte = [label.text() for label in tab.findChildren(QLabel) if label.isVisible()]
+    assert "Teilnehmerliste (CSV-Datei)" in texte and "empfohlen" in texte
+    assert "Excel-Dateien (.xlsx) gehen hier nicht. Speichere sie vorher als CSV." in texte
+    knoepfe = {k.text(): k for k in tab.findChildren(QPushButton)}
+    assert knoepfe["CSV-Datei einlesen…"].isVisible() and knoepfe["OMA-Export importieren…"].isVisible()
+    assert [t for t, k in knoepfe.items() if k.objectName() == "primaerButton"] == ["Anmeldeformulare (PDF) importieren…"]
+
+
+# --- Funktionstest 24.12.2026 ---------------------------------------------------------------------
+
+
+def _dialog_mit_eingriff(monkeypatch, eingriff):
+    """Ersetzt das modale Teilnehmerfenster: `eingriff(dialog)` statt Bedienung, danach dessen Ergebnis."""
+    import desktop_teilnehmer
+
+    def ausfuehren(dialog):
+        eingriff(dialog)
+        return dialog.result()
+    monkeypatch.setattr(desktop_teilnehmer, "_ausfuehren", ausfuehren)
+
+
+def test_bearbeiten_eines_geloeschten_teilnehmers_behaelt_die_eingaben(qtbot, conn, monkeypatch):
+    weg = _teilnehmer_anlegen(conn, nachname="Weg", startnummer=1)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.tabelle.selectRow(0)
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    stand = []
+
+    def eingriff(dialog):
+        qtbot.addWidget(dialog)
+        dialog.show()
+        _db_modul.delete_teilnehmer(conn, weg)
+        dialog.verein.setText("HSV Neu")
+        dialog.buttons.button(QDialogButtonBox.Ok).click()
+        stand.append((dialog.isVisible(), dialog.verein.text(), dialog.result()))
+    _dialog_mit_eingriff(monkeypatch, eingriff)
+    tab._teilnehmer_bearbeiten()
+    assert stand == [(True, "HSV Neu", QDialog.Rejected)]
+    assert len(warnungen) == 1 and "bleiben im Fenster stehen" in warnungen[0]
+    assert tab.tabelle.rowCount() == 0 and "inzwischen gelöscht" in tab.fuss.meldung()
+
+
+@pytest.mark.parametrize("aktion", ["_teilnehmer_bearbeiten", "_bezahlt_umschalten", "_teilnahme_umschalten",
+                                    "_teilnehmer_loeschen", "_startnummer_tauschen"])
+def test_aktionen_auf_geloeschten_teilnehmer_melden_es(qtbot, conn, monkeypatch, aktion):
+    weg = _teilnehmer_anlegen(conn, nachname="Aal", startnummer=1)
+    _teilnehmer_anlegen(conn, nachname="Bleibt", startnummer=2)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.tabelle.selectRow(0)
+    _db_modul.delete_teilnehmer(conn, weg)
+    rueckfragen_beantworten(monkeypatch, QMessageBox.Yes)
+    getattr(tab, aktion)()
+    assert tab.fuss.meldung() == "Der Teilnehmer wurde inzwischen gelöscht, die Liste ist aktualisiert."
+    assert tab.tabelle.rowCount() == 1
+
+
+def test_loeschen_waehrend_der_rueckfrage(qtbot, conn, monkeypatch):
+    """Der eine von zwei Gewählten verschwindet, während die Rückfrage offen ist: Die Meldung zählt ihn nicht mit."""
+    import desktop_teilnehmer
+
+    weg = _teilnehmer_anlegen(conn, nachname="Aal", startnummer=1, art="DK", disziplin=None)
+    bleibt = _teilnehmer_anlegen(conn, nachname="Bleibt", vorname="Bo", startnummer=2, art="DK", disziplin=None)
+    eintragen_ergebnis(conn, weg, "Flächensuche", 50, 30)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.tabelle.selectAll()
+    monkeypatch.setattr(desktop_teilnehmer, "_ja_nein",
+                        lambda *_a, **_k: _db_modul.delete_teilnehmer(conn, weg) or True)
+    tab._teilnahme_umschalten()
+    assert tab.fuss.meldung().startswith("Nr. 2 · Bo Bleibt")
+    assert tab.fuss.meldung().endswith("als „keine Teilnahme“ markiert. 1 inzwischen gelöscht.")
+    assert get_teilnehmer(conn, bleibt)["keine_teilnahme"]
+    # Beim Tauschen ebenso, vorher ein Programmfehler.
+    weg = _teilnehmer_anlegen(conn, nachname="Aal", startnummer=1)
+    tab.aktualisieren()
+    tab._zwei_markierte_tauschen(weg, bleibt)
+    assert tab.fuss.meldung() == "Nicht getauscht: Einer der beiden Teilnehmer wurde inzwischen gelöscht."
+
+
+@pytest.mark.parametrize("feld", ["nachname", "stufe", "geburtsdatum", "schulterhoehe", "startnummer"])
+def test_strg_s_speichert_das_teilnehmerfenster(qtbot, conn, feld):
+    gespeichert = []
+    dialog = TeilnehmerDialog(vorhandener=_vorhandener_ed_teilnehmer(conn, 5), vergebene_nummern=set(),
+                              speichern=lambda d: gespeichert.append(d.ergebnis()))
+    qtbot.addWidget(dialog)
+    with qtbot.waitActive(dialog):
+        dialog.show()
+        dialog.activateWindow()
+    assert dialog.buttons.button(QDialogButtonBox.Ok).toolTip() == "Tastenkürzel: Strg+S"
+    feld_widget = getattr(dialog, feld)
+    if not feld_widget.isVisible():
+        for knopf in dialog.klapp.values():
+            knopf.click()
+    feld_widget.setFocus()
+    if feld in ("nachname", "startnummer"):
+        feld_widget.selectAll()
+        qtbot.keyClicks(feld_widget, "Neuhaus" if feld == "nachname" else "17")
+    qtbot.keyClick(dialog.focusWidget(), Qt.Key_S, Qt.ControlModifier)
+    assert dialog.result() == QDialog.Accepted and len(gespeichert) == 1
+    if feld in ("nachname", "startnummer"):
+        assert getattr(gespeichert[0], feld) == ("Neuhaus" if feld == "nachname" else 17)
+
+
+def test_strg_s_prueft_wie_der_knopf(qtbot, conn, monkeypatch):
+    gespeichert = []
+    dialog = TeilnehmerDialog(vorhandener=_vorhandener_ed_teilnehmer(conn, 5), vergebene_nummern=set(),
+                              speichern=gespeichert.append)
+    qtbot.addWidget(dialog)
+    with qtbot.waitActive(dialog):
+        dialog.show()
+        dialog.activateWindow()
+    warnungen = meldungen_sammeln(monkeypatch, "warning")
+    dialog.nachname.clear()
+    dialog.nachname.setFocus()
+    qtbot.keyClick(dialog.nachname, Qt.Key_S, Qt.ControlModifier)
+    assert len(warnungen) == 1 and not gespeichert and dialog.isVisible()
+    dialog.nachname.setText("Muster")
+    dialog.buttons.setEnabled(False)  # Demoprüfung
+    qtbot.keyClick(dialog.vorname, Qt.Key_S, Qt.ControlModifier)
+    assert not gespeichert and dialog.isVisible()
+
+
+def test_sehr_grosse_schrift_auf_kleinem_bildschirm_rollt_die_ansicht_nicht(qtbot, termin, darstellung_speicher):
+    """1366x768 abzüglich Taskleiste und Titel, beide Hinweiszeilen über der Liste."""
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="HSV Musterstadt", datum="2027-02-06")
+    for art, stufe, disziplin in (("DK", 1, None), ("ED", 1, "Trümmerfeld"), ("ED", 2, "Behältnisstrecke"),
+                                  ("ED", 3, "Behältnisstrecke"), ("ED", 1, "Flächensuche")):
+        _teilnehmer_anlegen(conn, nachname=f"Muster{art}{stufe}{(disziplin or '')[:1]}", art=art, stufe=stufe,
+                            disziplin=disziplin, startnummer=None)
+    for hund in ("Aika", "Bello", "Cleo"):
+        _teilnehmer_anlegen(conn, nachname="Muster", vorname="Mia", rufname_hund=hund, startnummer=None)
+    darstellung_speicher["schrift"] = "sehr_gross"
+    _darstellung_anwenden(QApplication.instance())
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.resize(1366, 689)
+    fenster.show()
+    fenster.rahmen.oeffnen("teilnehmer")
+    tab = fenster.teilnehmer_tab
+    tab.tabelle.selectRow(0)
+    qtbot.wait(50)
+    assert fenster.width() == 1366 and tab.hunde_zeile.isVisible() and tab.startnummern_hinweis.isVisible()
+    knopf = tab.bearbeiten_btn
+    assert knopf.visibleRegion().boundingRect() == knopf.rect()  # ganz zu sehen
+    assert tab.tabelle.viewport().height() >= 2 * tab.tabelle.rowHeight(0)
+
+
+def _drei_hakenfenster(conn, pfad, ordner, monkeypatch):
+    import datetime
+
+    import desktop_dialoge_termin as termine
+    from db_sicherung import auto_sicherungen_zu_termin
+
+    set_veranstaltung(conn, verein="HSV", datum="2027-02-06")
+    a = _teilnehmer_anlegen(conn, nachname="Albers", startnummer=1)
+    b = _teilnehmer_anlegen(conn, nachname="Brandt", startnummer=2)
+    eintragen_ergebnis(conn, a, "Flächensuche", 50, 30)
+    _kopie_ablegen(conn, pfad, ordner, datetime.datetime(2026, 11, 12, 9, 0, 0))
+    eintragen_ergebnis(conn, a, "Flächensuche", 10, 5)
+    _db_modul.delete_teilnehmer(conn, b)
+    kopien = auto_sicherungen_zu_termin(pfad, ordner=ordner)
+    info = _db_modul.TerminInfo(str(kopien[0][0]), "x", "HSV", None, None, "2027-02-06", 2, True)
+    monkeypatch.setattr(termine, "liste_termine", lambda: [info])
+    return (termine.TerminImportDialog(None, None), termine.SicherungTeilnehmerDialog(None, conn, kopien),
+            termine.ErgebnisseSicherungDialog(None, conn, kopien))
+
+
+def test_ok_ohne_haken_ist_gesperrt_und_erklaert(qtbot, termin, tmp_path, monkeypatch):
+    conn, pfad = termin
+    for dialog, was in zip(_drei_hakenfenster(conn, pfad, tmp_path / "Auto-Sicherung", monkeypatch),
+                           ("einen Teilnehmer", "einen Teilnehmer", "einen Wert")):
+        qtbot.addWidget(dialog)
+        try:
+            dialog.show()
+            ok = dialog.buttons.button(QDialogButtonBox.Ok)
+            _dialog_knopf_text = {b.text(): b for b in dialog.findChildren(QPushButton)}
+            _dialog_knopf_text["Keine auswählen"].click()
+            assert not ok.isEnabled() and dialog.haken_hinweis.isVisible(), dialog
+            assert dialog.haken_hinweis.text() == f"Bitte mindestens {was} anhaken, dann geht „OK“." == ok.toolTip()
+            _dialog_knopf_text["Alle auswählen"].click()
+            assert ok.isEnabled() and not dialog.haken_hinweis.isVisible() and ok.toolTip() == ""
+            _dialog_knopf_text["Keine auswählen"].click()
+            if hasattr(dialog, "baum"):  # Haken am Teilnehmer wählt alle seine Werte
+                dialog.baum.topLevelItem(0).setCheckState(0, Qt.Checked)
+            else:
+                dialog.teilnehmer_liste.item(0).setCheckState(Qt.Checked)
+            assert ok.isEnabled()
+        finally:
+            dialog.schliesse_quelle()
+
+
+def test_rueckgaengig_nach_neuvergabe_derselben_nummern(qtbot, conn, monkeypatch):
+    set_veranstaltung(conn, verein="HSV", datum="2027-02-06", startnummer_bereiche="ED1-F=1-20")
+    ids = [_teilnehmer_anlegen(conn, nachname=n, startnummer=i) for i, n in enumerate(("Aal", "Barsch", "Dorsch"), 1)]
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    rueckfragen_beantworten(monkeypatch, QMessageBox.Yes)
+
+    def nach(nummern):
+        tab._alle_startnummern_zuruecksetzen()
+        for teilnehmer_id, nummer in nummern.items():
+            conn.execute("UPDATE teilnehmer SET startnummer = ? WHERE id = ?", (nummer, teilnehmer_id))
+        conn.commit()
+        tab._rueckgaengig_ausfuehren()
+        return tab.fuss.meldung().split("(n). ", 1)[1]
+
+    assert nach({ids[0]: 1, ids[1]: 2, ids[2]: 3}) == (
+        "Es gab nichts zu ändern: Alle 3 Startnummern waren schon wieder dieselben wie vorher.")
+    assert nach({}) == "3 Startnummer(n) wiederhergestellt."
+    assert nach({ids[0]: 1, ids[1]: 9}) == (
+        "1 Startnummer(n) wiederhergestellt. 1 war schon wieder wie vorher. 1 Start behält den jetzigen Stand, "
+        "weil inzwischen neue Nummern vergeben sind.")
+
+
+def test_oma_import_mit_falscher_datei_meldet_nicht_moeglich(qtbot, conn, tmp_path, monkeypatch):
+    import desktop_formular
+
+    falsch = tmp_path / "brief.txt"
+    falsch.write_text("Grüße vom Verein", encoding="utf-8")
+    monkeypatch.setattr(desktop_formular.QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(falsch), ""))
+    tab = FormularImportTab(conn)
+    qtbot.addWidget(tab)
+    titel = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, t, text, *_a: titel.append((t, text)))
+    abgeschlossen = import_meldungen_sammeln(monkeypatch)
+    tab._oma_importieren()
+    assert [t for t, _ in titel] == ["Import nicht möglich"] and "kein OMA-Export" in titel[0][1]
+    assert not abgeschlossen
+
+
+# --- UX-Test 24.12.2026: Teilnehmer und Meldungen einlesen -----------------------------------------------------
+
+
+class _LaptopBildschirm:
+    """1366x768 mit Taskleiste; der Offscreen-Bildschirm der Tests hat nur 800x800."""
+
+    def availableGeometry(self):
+        return QRect(0, 0, 1366, 728)
+
+
+@pytest.mark.parametrize("schrift", ["normal", "gross", "sehr_gross"])
+def test_lange_importmeldung_rollt_und_die_knoepfe_bleiben_im_bild(qtbot, darstellung_speicher, monkeypatch, schrift):
+    """Eine fehlerhafte CSV mit 12 Zeilen ergab ein Fenster mit 1490 px Höhe, „OK“ lag unter dem Bildschirmrand."""
+    from desktop_dialoge_basis import RollMeldung
+
+    darstellung_speicher["schrift"] = schrift
+    _darstellung_anwenden(QApplication.instance())
+    monkeypatch.setattr(RollMeldung, "screen", lambda _m: _LaptopBildschirm(), raising=False)
+    gezeigt = []
+
+    def _zeigen(meldung):
+        meldung.show()
+        qtbot.waitExposed(meldung)
+        gezeigt.append(meldung)
+        hoehe = meldung.height() + 31  # Titelleiste
+        assert meldung.width() <= 1366 and hoehe <= 728, (meldung.width(), hoehe)
+        assert meldung.minimumSizeHint().height() <= meldung.height()
+        for kennung in ("kopieren", "ok"):
+            knopf = meldung.knopf(kennung)
+            assert meldung.rect().contains(QRect(knopf.mapTo(meldung, QPoint(0, 0)), knopf.size())), kennung
+            assert knopf.width() >= knopf.sizeHint().width()
+        leiste = meldung.textfeld.verticalScrollBar()
+        assert leiste.maximum() > 0 and meldung.textfeld.horizontalScrollBar().maximum() == 0
+        assert meldung.focusWidget() is meldung.knopf("ok")
+        qtbot.keyClick(meldung.textfeld, Qt.Key_PageDown)  # auch ohne Maus zu lesen
+        assert leiste.value() > 0
+        qtbot.keyClick(meldung, Qt.Key_Escape)
+        assert not meldung.isVisible() and meldung.gewaehlt == "ok"
+        return 0
+
+    monkeypatch.setattr(RollMeldung, "exec", _zeigen)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
+    ergebnis = CsvImportErgebnis(importiert=0, fehler=[f"Zeile {n}: Die Leistungsklasse „{n}“ gibt es nicht." for n in range(2, 14)],
+                                 uebersprungen=[f"Name {n}" for n in range(1, 31)], hinweise=["Achtung"])
+    desktop_import_meldungen._import_ergebnis_melden(None, ergebnis)
+    (meldung,) = gezeigt
+    assert "Zeile 13:" in meldung.text() and "Name 30" in meldung.text() and "Achtung" in meldung.text()  # nichts gekürzt
+
+
+def test_import_nicht_moeglich_passt_auf_den_bildschirm(qtbot, darstellung_speicher):
+    """Die Meldung zu einer Datei mit falschen Spalten ist in der Länge begrenzt und braucht kein Rollen."""
+    darstellung_speicher["schrift"] = "sehr_gross"
+    _darstellung_anwenden(QApplication.instance())
+    box = QMessageBox(QMessageBox.Warning, "Import nicht möglich", "Die Datei hat nicht die erwarteten Spalten. " * 12,
+                      QMessageBox.Ok)
+    qtbot.addWidget(box)
+    assert box.sizeHint().height() < 650
+
+
+#: Vor den Attrappen aus gui_hilfen.py gemerkt, die diese Rückfrage durch eine Aufzeichnung ersetzen.
+_ECHTE_RUECKFRAGE_NACH_IMPORT = desktop_import_meldungen._startnummern_nach_import_anbieten
+
+
+def _nummern(conn) -> dict:
+    return {t["nachname"]: t["startnummer"] for t in list_teilnehmer(conn)}
+
+
+def _vergabe_tab(qtbot, conn, monkeypatch):
+    """Zwei Starts ohne Nummer, die Vergabe trägt 10 und 11 ein (die 99 passt nicht zum Bereich, deshalb fragt sie)."""
+    rollmeldung_beantworten(monkeypatch, "ja")
+    _teilnehmer_anlegen(conn, nachname="Ahorn", vorname="Mia", startnummer=None)
+    _teilnehmer_anlegen(conn, nachname="Birke", vorname="Tom", startnummer=None)
+    _teilnehmer_anlegen(conn, nachname="Ceder", vorname="Ute", startnummer=99)
+    meldungen_stumm(monkeypatch, "information")
+    set_veranstaltung(conn, verein="HSV", datum="2026-11-14", startnummer_bereiche="ED1-Flächensuche=10-20")
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    return tab
+
+
+def test_vergeben_laesst_sich_rueckgaengig_machen(qtbot, conn, monkeypatch):
+    tab = _vergabe_tab(qtbot, conn, monkeypatch)
+    # Grau sagt der Knopf, wofür er gilt.
+    assert not tab.rueckgaengig_btn.isEnabled()
+    for wort in ("Nichts zum Rückgängigmachen", "Löschen", "Vergeben", "Zurücksetzen"):
+        assert wort in tab.rueckgaengig_btn.toolTip()
+    tab._fehlende_startnummern_vergeben()
+    assert _nummern(conn) == {"Ahorn": 10, "Birke": 11, "Ceder": 99}
+    assert tab.rueckgaengig_btn.isEnabled() and "Vergeben von 2 Startnummern" in tab.rueckgaengig_btn.toolTip()
+    assert tab.status_label.text() == "2 Startnummern vergeben." and tab.fuss.rueckgaengig_knopf.isVisible()
+    tab.fuss.rueckgaengig_knopf.click()
+    assert _nummern(conn) == {"Ahorn": None, "Birke": None, "Ceder": 99}
+    assert not tab.rueckgaengig_btn.isEnabled()
+    assert tab.status_label.text() == "Rückgängig: Vergeben von 2 Startnummern. 2 Startnummern entfernt."
+
+
+@pytest.mark.parametrize("aenderung, sichtbar", [("nummer", True), ("nummer", False), ("ergebnis", True), ("ergebnis", False)])
+def test_vergeben_rueckgaengig_verfaellt(qtbot, conn, monkeypatch, aenderung, sichtbar):
+    """Geänderte Nummern oder schon eingetragene Ergebnisse: Der Knopf wird grau und nennt den Grund. Kam die
+    Änderung von woanders und die Liste ist noch alt, ändert auch der Klick nichts."""
+    tab = _vergabe_tab(qtbot, conn, monkeypatch)
+    tab._fehlende_startnummern_vergeben()
+    ahorn = next(t["id"] for t in list_teilnehmer(conn) if t["nachname"] == "Ahorn")
+    if aenderung == "nummer":
+        conn.execute("UPDATE teilnehmer SET startnummer = 15 WHERE id = ?", (ahorn,))
+        conn.commit()
+    else:
+        eintragen_ergebnis(conn, ahorn, "Flächensuche", 50, 30)
+    stand = _nummern(conn)
+    if sichtbar:
+        tab.aktualisieren()
+        assert not tab.rueckgaengig_btn.isEnabled() and not tab.fuss.rueckgaengig_knopf.isVisible()
+        grund = "geändert" if aenderung == "nummer" else "Ergebnisse"
+        assert grund in tab.rueckgaengig_btn.toolTip()
+    else:
+        tab._rueckgaengig_ausfuehren()
+        assert "Keine Startnummer entfernt" in tab.status_label.text()
+    assert _nummern(conn) == stand
+
+
+def test_vergabe_nach_dem_einlesen_ist_auch_rueckgaengig(qtbot, conn, monkeypatch):
+    from db import fehlende_startnummern_vergeben
+
+    tab = _vergabe_tab(qtbot, conn, monkeypatch)
+    ueberall_ersetzen(monkeypatch, "_teilnehmerliste_importieren",
+                      lambda _parent, c: fehlende_startnummern_vergeben(c))
+    tab._teilnehmerliste_importieren()
+    assert "Vergeben von 2 Startnummern" in tab.rueckgaengig_btn.toolTip()
+
+
+def test_vergeben_ohne_ergebnis_ersetzt_das_offene_loeschen_nicht(qtbot, conn, monkeypatch):
+    tab = _vergabe_tab(qtbot, conn, monkeypatch)
+    set_veranstaltung(conn, verein="HSV", datum="2026-11-14", startnummer_bereiche="DK1=1-5")
+    tab._rueckgaengig_merken("Löschen", lambda: "", loeschung=True)
+    tab._fehlende_startnummern_vergeben()
+    assert tab.loeschung_noch_rueckgaengig()
+
+
+def test_aufgaben_filter_loest_sich_wenn_alles_erledigt_ist(qtbot, conn, monkeypatch):
+    """Über den Überblick auf „Ohne Startnummer“, vergeben: Die Liste war danach leer („Kein Treffer“)."""
+    tab = _vergabe_tab(qtbot, conn, monkeypatch)
+    tab.filter_setzen("nr")
+    assert _gezeigte(tab) == ["Ahorn", "Birke"]
+    tab._fehlende_startnummern_vergeben()
+    assert tab.chips.wahl() == "alle" and _gezeigte(tab) == ["Ahorn", "Birke", "Ceder"]
+    assert tab.treffer_label.text() == "3 von 3 gezeigt, Filter „Ohne Startnummer“ aufgehoben"
+    # Fehlt noch eine Nummer, bleibt der Filter.
+    _teilnehmer_anlegen(conn, nachname="Distel", startnummer=None)
+    _teilnehmer_anlegen(conn, nachname="Eibe", startnummer=None)
+    tab.filter_setzen("nr")
+    conn.execute("UPDATE teilnehmer SET startnummer = 60 WHERE nachname = 'Distel'")
+    tab.aktualisieren()
+    assert tab.chips.wahl() == "ohne_nummer" and _gezeigte(tab) == ["Eibe"]
+
+
+def test_vergeben_nur_fuer_eine_pruefung_behaelt_deren_filter(qtbot, conn, monkeypatch):
+    tab = _vergabe_tab(qtbot, conn, monkeypatch)
+    _teilnehmer_anlegen(conn, nachname="Distel", startnummer=None, disziplin="Trümmerfeld")
+    tab.aktualisieren()
+    tab.filter_combo.setCurrentText("Fläche LK 1")
+    tab.chips.chip("ohne_nummer").click()
+    tab._fehlende_startnummern_vergeben()
+    assert tab.filter_combo.currentText() == "Fläche LK 1" and tab.chips.wahl() == "alle"
+    assert _gezeigte(tab) == ["Ahorn", "Birke", "Ceder"]
+
+
+def test_filter_nicht_bezahlt_loest_sich_und_bleibt_beim_suchen(qtbot, conn):
+    _liste_mit_luecken(conn)  # offen: Birke, Ceder, Distel (keine Teilnahme)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.filter_setzen("geld")
+    assert _gezeigte(tab) == ["Birke", "Ceder"]
+    # Mit Suche (Anmeldetisch): Der Filter gilt für den Nächsten weiter, die leere Liste ist erklärt.
+    tab.filter_name.setText("Birke")
+    tab.tabelle.selectRow(next(r for r in range(4) if tab.tabelle.item(r, 1).text() == "Birke"))
+    tab.bezahlt_btn.click()
+    assert tab.filter_bezahlt.currentText() == "Nicht bezahlt" and _gezeigte(tab) == []
+    assert tab.treffer_label.text() == "Kein Treffer mehr mit „Nicht bezahlt“. Suche oder Filter ändern."
+    tab.filter_name.clear()
+    tab.tabelle.selectRow(next(r for r in range(4) if tab.tabelle.item(r, 1).text() == "Ceder"))
+    tab.bezahlt_btn.click()
+    assert tab.filter_bezahlt.currentText() == "Alle" and _gezeigte(tab) == ["Ahorn", "Birke", "Ceder"]
+    assert "Filter „Nicht bezahlt“ aufgehoben" in tab.treffer_label.text()
+
+
+@pytest.mark.parametrize("ziel, text", [
+    ("nr", "Alle Starts haben eine Startnummer."), ("chip", "Alle Chip-Nummern sind eingetragen."),
+    ("geld", "Alle Gebühren sind bezahlt.")])
+def test_leerer_aufgaben_filter_sagt_warum(qtbot, conn, ziel, text):
+    """Sprung aus dem Überblick, obwohl nichts (mehr) fehlt: die leere Liste ist gewählt, aber erklärt."""
+    _teilnehmer_anlegen(conn, nachname="Ahorn", startnummer=1, chip_nr="276098100000001", bezahlt=True)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab.filter_setzen(ziel)
+    assert _gezeigte(tab) == []
+    assert tab.treffer_label.text() == text and tab.alle_zeigen_btn.isEnabled()
+
+
+def _greta(conn, bezahlt=(False, False), dritter=False):
+    _teilnehmer_anlegen(conn, nachname="Gerdes", vorname="Greta", rufname_hund="Gipsy", startnummer=5, bezahlt=bezahlt[0])
+    _teilnehmer_anlegen(conn, nachname="Gerdes ", vorname="greta", rufname_hund="Gin & Tonic", startnummer=None,
+                        disziplin="Trümmerfeld", bezahlt=bezahlt[1])
+    if dritter:
+        _teilnehmer_anlegen(conn, nachname="Gerdes", vorname="Greta", rufname_hund="Gipsy", startnummer=7,
+                            disziplin="Behältnisstrecke")
+    _teilnehmer_anlegen(conn, nachname="Ahorn", vorname="Mia", startnummer=8)
+
+
+def _bezahlt_fragen(monkeypatch, antwort: str) -> list:
+    """Fängt die Rückfrage ab und klickt den Knopf mit dem Text `antwort`: (Titel, Text, Knöpfe, Vorgabe)."""
+    fragen = []
+
+    def _exec(box):
+        fragen.append((box.windowTitle(), box.text(), [k.text() for k in box.buttons()], box.defaultButton().text()))
+        next(k for k in box.buttons() if k.text() == antwort).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", _exec)
+    return fragen
+
+
+@pytest.mark.parametrize("antwort, bezahlt", [
+    ("Beide bezahlt", {5, None}), ("Nur Fläche LK 1", {5}), ("Abbrechen", set())])
+def test_bezahlt_fragt_nach_den_uebrigen_starts_derselben_person(qtbot, conn, monkeypatch, antwort, bezahlt):
+    _greta(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    fragen = _bezahlt_fragen(monkeypatch, antwort)
+    _zeilen_markieren(tab, next(r for r in range(3) if tab.tabelle.item(r, 0).text() == "5"))
+    tab.bezahlt_btn.click()
+    ((titel, text, knoepfe, vorgabe),) = fragen
+    assert titel == "Beide Starts bezahlt?"
+    assert text == ("Greta Gerdes hat 2 Starts. Alle Gebühren sind offen:\n\n"
+                    "Nr. 5 · Gipsy · Fläche LK 1\nohne Nr. · Gin & Tonic · Trümmer LK 1")
+    assert set(knoepfe) == {"Abbrechen", "Nur Fläche LK 1", "Beide bezahlt"} and vorgabe == "Beide bezahlt"
+    assert {t["startnummer"] for t in list_teilnehmer(conn) if t["bezahlt"]} == bezahlt
+    if antwort == "Beide bezahlt":
+        assert tab.status_label.text() == "2 Starts von Greta Gerdes: als bezahlt markiert."
+
+
+def test_bezahlt_frage_bei_drei_starts_und_wann_keine_kommt(qtbot, conn, monkeypatch):
+    _greta(conn, bezahlt=(False, True), dritter=True)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+
+    def zeile(nummer):
+        return next(r for r in range(tab.tabelle.rowCount()) if tab.tabelle.item(r, 0).text() == nummer)
+
+    fragen = _bezahlt_fragen(monkeypatch, "Abbrechen")
+    _zeilen_markieren(tab, zeile("5"))
+    tab.bezahlt_btn.click()
+    assert fragen[0][0] == "Beide Starts bezahlt?" and "hat 3 Starts. 2 von 3 sind noch offen:" in fragen[0][1]
+    conn.execute("UPDATE teilnehmer SET bezahlt = 0")
+    conn.commit()
+    tab.aktualisieren()
+    tab.bezahlt_btn.click()
+    assert fragen[1][0] == "Alle 3 Starts bezahlt?" and fragen[1][3] == "Alle 3 bezahlt"
+    # Keine Frage: mehrere markiert, nur ein Start, übriger Start ohne Teilnahme, Zurücknehmen.
+    fragen.clear()
+    _zeilen_markieren(tab, zeile("5"), zeile("8"))
+    tab.bezahlt_btn.click()
+    _zeilen_markieren(tab, zeile("8"))
+    tab.bezahlt_btn.click()
+    tab.bezahlt_btn.click()
+    _zeilen_markieren(tab, zeile("5"))
+    tab.bezahlt_btn.click()  # doch nicht bezahlt
+    assert not next(t for t in list_teilnehmer(conn) if t["startnummer"] == 5)["bezahlt"]
+    for t in list_teilnehmer(conn):
+        if t["startnummer"] in (None, 7):
+            setze_keine_teilnahme(conn, t["id"], True)
+    tab.aktualisieren()
+    tab.bezahlt_btn.click()
+    assert fragen == [] and next(t for t in list_teilnehmer(conn) if t["startnummer"] == 5)["bezahlt"]
+
+
+def test_mehrere_starts_nennen_jeden_namen_einmal():
+    def start(nachname, vorname="Greta"):
+        return {"nachname": nachname, "vorname": vorname}
+
+    assert TeilnehmerTab._wer([start("Gerdes"), start("Gerdes")]) == "2 Starts von Greta Gerdes"
+    assert TeilnehmerTab._wer([start("Gerdes"), start("Ahorn", "Mia"), start("Gerdes")]) == (
+        "3 Starts: Greta Gerdes (2), Mia Ahorn")
+    assert TeilnehmerTab._wer([start("Gerdes"), start("Ahorn", "Mia")]) == "2 Teilnehmer: Greta Gerdes, Mia Ahorn"
+
+
+@pytest.mark.parametrize("ja", [True, False])
+@pytest.mark.parametrize("weg", ["knopf", "einlesen"])
+def test_fehlende_bereiche_meldung_fuehrt_zur_einstellung(qtbot, termin, monkeypatch, weg, ja):
+    """Die Meldung hatte nur „OK“. Der neue Knopf öffnet die Veranstaltungsdaten bei den Bereichen; danach geht die
+    Vergabe mit einer Rückfrage weiter (UX-Test 25.12.2026, vorher war ein zweiter Klick nötig)."""
+    from desktop_dialoge import VeranstaltungsDialog
+
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="HSV", datum="2026-11-14")
+    _teilnehmer_anlegen(conn, startnummer=None)
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.resize(1100, 640)
+    fenster.show()
+    tab = fenster.teilnehmer_tab
+    geoeffnet = []
+
+    def _dialog(dialog):
+        dialog.show()
+        qtbot.waitExposed(dialog)
+        feld = dialog.focusWidget()
+        geoeffnet.append((dialog.gruppe_bereiche.isAncestorOf(feld), not feld.visibleRegion().isEmpty()))
+        dialog.bereich_felder["ED1-Flächensuche"][1].setText("11")
+        dialog.bereich_felder["ED1-Flächensuche"][2].setText("20")
+        dialog._pruefen_und_akzeptieren()
+        return dialog.result()
+
+    fragen = _bezahlt_fragen(monkeypatch, "Startnummern-Bereiche festlegen…")
+    monkeypatch.setattr(VeranstaltungsDialog, "exec", _dialog)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    antwort = "ja" if ja else "nein"
+    if weg == "knopf":
+        gerollt = rollmeldung_beantworten(monkeypatch, antwort)
+        tab._fehlende_startnummern_vergeben()
+    else:
+        ueberall_ersetzen(monkeypatch, "_startnummern_nach_import_anbieten", _ECHTE_RUECKFRAGE_NACH_IMPORT)
+        gerollt = rollmeldung_beantworten(monkeypatch, "vergeben", antwort)
+        desktop_import_meldungen._import_ergebnis_melden(tab, CsvImportErgebnis(importiert=1, fehler=[]))
+    assert gerollt[-1] == ("Startnummern vergeben", "Diese Startnummern werden vergeben:\nFläche LK 1: 11\n\nJetzt vergeben?",
+                           ["nein", "ja"], "ja")
+    ((_titel, _text, knoepfe, vorgabe),) = fragen
+    assert "OK" in knoepfe and vorgabe == "Startnummern-Bereiche festlegen…"
+    assert geoeffnet == [(True, True)]
+    assert (_db_modul.get_veranstaltung(conn) or {})["startnummer_bereiche"]
+    assert [t["startnummer"] for t in list_teilnehmer(conn)] == [11 if ja else None]
+    if weg == "knopf":
+        assert tab.status_label.text() == ("1 Startnummer vergeben." if ja else
+                                           "Startnummern-Bereiche gespeichert, noch keine Nummern vergeben.")
+
+
+@pytest.mark.parametrize("zurueck", ["alle", "einer"])
+def test_aus_sicherung_geholte_zaehlen_nicht_mehr_als_geloescht(qtbot, conn, monkeypatch, zurueck):
+    """Löschen, über „Aus Sicherung holen…“ zurückholen: Beim Beenden stand die Meldung weiter als gelöscht da, und
+    „Rückgängig“ sagte „0 Teilnehmer“."""
+    from db import teilnehmer_sichern, teilnehmer_wiederherstellen
+
+    ids = [_teilnehmer_anlegen(conn, nachname="Albers", startnummer=5), _teilnehmer_anlegen(conn, nachname="Brandt", startnummer=6)]
+    kopien = [teilnehmer_sichern(conn, i) for i in ids]
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    _zeilen_markieren(tab, 0, 1)
+    tab._teilnehmer_loeschen()
+    assert len(tab.geloeschte_meldungen()) == 2
+    for kopie in kopien if zurueck == "alle" else kopien[:1]:
+        teilnehmer_wiederherstellen(conn, kopie)
+    tab.aktualisieren()
+    if zurueck == "alle":
+        assert not tab.loeschung_noch_rueckgaengig() and tab.geloeschte_meldungen() == []
+        assert not tab.rueckgaengig_btn.isEnabled() and not tab.fuss.rueckgaengig_knopf.isVisible()
+        assert "schon wieder da" in tab.rueckgaengig_btn.toolTip()
+        return
+    # Der andere ist weiter nur gelöscht und kommt über „Rückgängig“ (Prüfung 25.12.2026).
+    assert [t["nachname"] for t in tab.geloeschte_meldungen()] == ["Brandt"]
+    assert "Löschen von „Brandt“" in tab.rueckgaengig_btn.toolTip()
+    assert "danach geändert" in tab.rueckgaengig_btn.toolTip()  # das Zurückholen des ersten zählt als Änderung
+    tab.rueckgaengig_btn.click()
+    assert _nummern(conn) == {"Albers": 5, "Brandt": 6} and not tab.rueckgaengig_btn.isEnabled()
+
+
+def test_zweites_loeschen_sagt_dass_das_erste_endgueltig_wird(qtbot, termin, tmp_path, monkeypatch):
+    """„Rückgängig“ hat eine Stufe, die Löschfrage versprach mehr. Auf „Aus Sicherung holen…“ verweist sie nur, wenn
+    der zuerst Gelöschte dort wirklich zu finden ist."""
+    import datetime
+
+    import desktop_teilnehmer
+    from db import teilnehmer_sichern, teilnehmer_wiederherstellen
+    from db_sicherung import auto_sicherung_erstellen, auto_sicherungen_zu_termin
+
+    conn, pfad = termin
+    stand = [teilnehmer_sichern(conn, _teilnehmer_anlegen(conn, nachname=name, vorname="Eva", rufname_hund="Rex",
+                                                          startnummer=nr))
+             for nr, name in enumerate(("Albers", "Brandt", "Cramer"), start=1)]
+    ordner = tmp_path / "Auto-Sicherung"
+    monkeypatch.setattr(desktop_teilnehmer, "auto_sicherungen_zu_termin",
+                        lambda p, **k: auto_sicherungen_zu_termin(p, ordner=ordner, **k))
+    schalter = {"vor_loeschen": True}
+    ueberall_ersetzen(monkeypatch, "_sicherung_vor_loeschen_lesen", lambda: schalter["vor_loeschen"])
+    tab = TeilnehmerTab(conn, pfad=pfad)
+    qtbot.addWidget(tab)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, QMessageBox.No)
+
+    def loeschen():
+        tab.tabelle.selectRow(0)
+        tab._teilnehmer_loeschen()
+        return fragen[-1]
+
+    assert "Davor" not in loeschen()
+    erste = ("\n\nDavor hast du schon gelöscht: Nr. 1: Albers, Eva mit Rex (Fläche LK 1). „Rückgängig“ holt diese "
+             "Meldung danach nicht mehr zurück")
+    assert loeschen().endswith(erste + ", sie bleibt dann gelöscht.")
+
+    def kopie(jetzt, mit_albers):
+        quelle = init_db(str(tmp_path / f"q{jetzt.second}.sqlite"))
+        for nr, sicherung in enumerate(stand, start=1):
+            if not mit_albers and nr == 1:
+                _teilnehmer_anlegen(quelle, nachname="Zorn", startnummer=1)
+            else:
+                teilnehmer_wiederherstellen(quelle, sicherung)
+        if mit_albers == "aelter":
+            quelle.execute("UPDATE teilnehmer SET bezahlt = 1")
+            quelle.commit()
+        auto_sicherung_erstellen(quelle, pfad, ordner=ordner, mindestabstand_sekunden=0, jetzt=jetzt, vor_loeschen=True)
+        quelle.close()
+
+    kopie(datetime.datetime(2026, 12, 24, 10, 0, 0), mit_albers=False)  # ohne den Gelöschten
+    assert loeschen().endswith("sie bleibt dann gelöscht.")
+    kopie(datetime.datetime(2026, 12, 24, 10, 0, 1), mit_albers="aelter")  # vor der letzten Änderung
+    assert loeschen().endswith(erste + ". „Aus Sicherung holen…“ (unter „Weitere Aktionen“) kennt nur einen älteren "
+                               "Stand, spätere Änderungen fehlen dort.")
+    kopie(datetime.datetime(2026, 12, 24, 10, 0, 2), mit_albers=True)
+    assert loeschen().endswith(erste + ", nur noch „Aus Sicherung holen…“ (unter „Weitere Aktionen“).")
+    schalter["vor_loeschen"] = False  # der Knopf bietet dann nur die normalen Kopien an
+    assert loeschen().endswith("sie bleibt dann gelöscht.")
+    schalter["vor_loeschen"] = True
+    for sekunde in range(3, 6):
+        kopie(datetime.datetime(2026, 12, 24, 10, 0, sekunde), mit_albers=False)
+    assert "Aus Sicherung holen" in loeschen()
+    kopie(datetime.datetime(2026, 12, 24, 10, 0, 6), mit_albers=False)  # die passende ist die älteste von fünf
+    assert "Aus Sicherung holen" not in loeschen()
+
+
+def _liste_mit_fokus(qtbot, conn):
+    _liste_mit_luecken(conn)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    with qtbot.waitActive(tab):
+        tab.show()
+        tab.activateWindow()
+    return tab
+
+
+@pytest.mark.parametrize("taste", [Qt.Key_Return, Qt.Key_Enter, Qt.Key_F2])
+def test_enter_und_f2_oeffnen_den_markierten_teilnehmer(qtbot, conn, monkeypatch, taste):
+    geoeffnet = []
+
+    def _dialog(dialog):
+        geoeffnet.append(dialog.nachname.text())
+        return QDialog.Rejected
+
+    monkeypatch.setattr(TeilnehmerDialog, "exec", _dialog)
+    tab = _liste_mit_fokus(qtbot, conn)
+    tab.tabelle.setFocus()
+    _zeilen_markieren(tab, next(r for r in range(4) if tab.tabelle.item(r, 1).text() == "Birke"))
+    qtbot.keyPress(tab.tabelle, taste)
+    assert geoeffnet == []  # erst beim Loslassen, sonst bestätigte ein festgehaltenes Enter gleich das Fenster
+    qtbot.keyRelease(tab.tabelle, taste)
+    assert geoeffnet == ["Birke"]
+    qtbot.keyRelease(tab.tabelle, taste)  # Loslassen nach dem Schließen eines Fensters mit Enter
+    qtbot.keyClick(tab.tabelle, taste, Qt.ControlModifier)
+    _zeilen_markieren(tab, 0, 1)
+    qtbot.keyClick(tab.tabelle, taste)
+    assert geoeffnet == ["Birke"]
+
+
+def test_suche_fuehrt_mit_enter_und_pfeil_in_die_liste_und_esc_leert_sie(qtbot, conn, monkeypatch):
+    monkeypatch.setattr(TeilnehmerDialog, "exec", lambda _d: pytest.fail("Enter in der Suche öffnet kein Fenster"))
+    tab = _liste_mit_fokus(qtbot, conn)
+    for taste, suche in ((Qt.Key_Return, "Birke"), (Qt.Key_Down, "Ceder")):
+        tab.filter_name.setFocus()
+        tab.filter_name.setText(suche)
+        qtbot.keyClick(tab.filter_name, taste)
+        assert tab.tabelle.hasFocus()
+        assert [tab._teilnehmer_je_id[i]["nachname"] for i in tab._ausgewaehlte_ids()] == [suche]
+    qtbot.keyRelease(tab.tabelle, Qt.Key_Return)
+    tab.filter_name.setFocus()
+    tab.filter_name.setText("gibt es nicht")
+    qtbot.keyClick(tab.filter_name, Qt.Key_Return)
+    assert tab.filter_name.hasFocus()
+    qtbot.keyClick(tab.filter_name, Qt.Key_Escape)
+    assert tab.filter_name.text() == "" and tab.filter_name.hasFocus() and len(_gezeigte(tab)) == 4
+
+
+@pytest.mark.parametrize("eingabe", ["55", "45,"])
+def test_loeschfrage_nennt_ungespeicherte_ergebnisse(qtbot, termin, monkeypatch, eingabe):
+    """Prüfung 25.12.2026: Eingaben unter „Ergebnisse eintragen“ holt „Löschen rückgängig“ nicht sicher zurück."""
+    conn, pfad = termin
+    _liste_mit_luecken(conn)
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    tab, ergebnisse = fenster.teilnehmer_tab, fenster.ergebnis_tab
+    ergebnisse.aktualisieren()
+    birke = next(t["id"] for t in list_teilnehmer(conn) if t["nachname"] == "Birke")
+    zeile = ergebnisse.zeile_von(birke)
+    ergebnisse.punkte_eintragen(zeile, next(iter(ergebnisse._boxen_je_zeile[zeile])), suche=eingabe)
+    assert ergebnisse.offen_bei(birke)
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.No)
+    satz = "Noch nicht gespeicherte Eingaben unter „Ergebnisse eintragen“ (Birke) können dabei verloren gehen."
+    andere = next(r for r in range(4) if tab.tabelle.item(r, 1).text() != "Birke")
+    _zeilen_markieren(tab, andere)
+    tab.loeschen_btn.click()
+    _zeilen_markieren(tab, *range(4))
+    tab.loeschen_btn.click()
+    assert [satz in str(f) for f in fragen] == [False, True]  # eine Frage je Löschen
+
+
+def test_enter_auf_einem_knopf_im_hauptfenster_bleibt_wie_es_war(qtbot, termin, monkeypatch):
+    conn, pfad = termin
+    _liste_mit_luecken(conn)
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.rahmen.oeffnen("teilnehmer")
+    with qtbot.waitActive(fenster):
+        fenster.show()
+        fenster.activateWindow()
+    tab = fenster.teilnehmer_tab
+    geoeffnet = []
+    monkeypatch.setattr(TeilnehmerDialog, "exec", lambda d: geoeffnet.append(1) or QDialog.Rejected)
+    _zeilen_markieren(tab, next(r for r in range(4) if tab.tabelle.item(r, 1).text() == "Birke"))
+    tab.bezahlt_btn.setFocus()
+    qtbot.keyClick(tab.bezahlt_btn, Qt.Key_Return)
+    assert next(t for t in list_teilnehmer(conn) if t["nachname"] == "Birke")["bezahlt"] and geoeffnet == []
+    tab.tabelle.setFocus()
+    qtbot.keyClick(tab.tabelle, Qt.Key_Return)
+    assert geoeffnet == [1]
+
+
+# --- Marco 24.12.2026: Anmeldung ohne Prüfung ergänzen (Frage 70), Chip-Nr. mit falscher Länge (Frage 71) ---
+
+
+def _anmeldung(datei="otto.pdf", hund="Oskar", gegenstaende=None, **werte):
+    from db_import import AnmeldungOhnePruefung
+
+    daten = dict(nachname="Otto", vorname="Olga", rufname_hund=hund, art="DK", stufe=3, disziplin=None,
+                 verein="HV Probedorf", chip_nr="276099900000777", telefon="0123 45", halter_nachname="Halterin")
+    daten.update(werte)
+    return AnmeldungOhnePruefung(datei, NeuerTeilnehmer(**daten), {2: ["Socke"]} if gegenstaende is None else gegenstaende,
+                                 f"{hund} (Olga Otto)")
+
+
+def _formular_import(qtbot, conn, monkeypatch, tmp_path, anmeldungen, je_dialog, antwort="ergaenzen", importiert=0):
+    """Import mit `anmeldungen` ohne Prüfung; `je_dialog(dialog)` füllt aus und liefert, ob gespeichert wird."""
+    from desktop_dialoge_basis import RollMeldung
+
+    set_veranstaltung(conn, verein="SV Musterstadt", datum=_tag(30).isoformat(), angebotene_pruefungen=pruefungen_als_text(
+        ["ED1-Flächensuche", "ED2-Trümmerfeld", "DK2"]))
+    monkeypatch.setattr("app.QFileDialog.getOpenFileNames", lambda *a, **k: ([str(tmp_path / "otto.pdf")], ""))
+    monkeypatch.setattr("desktop_formular.importiere_anmeldeformular_pdf", lambda *_a: CsvImportErgebnis(
+        importiert=importiert, fehler=[], gelesen=len(anmeldungen), ohne_pruefung=anmeldungen))
+    meldungen = import_meldungen_sammeln(monkeypatch)
+    knoepfe = []
+
+    def zeigen(meldung):
+        meldungen.append(meldung.text())
+        knoepfe.append(meldung.beschriftungen())
+        if antwort in meldung._knoepfe:
+            meldung.knopf(antwort).click()
+        return 0
+
+    monkeypatch.setattr(RollMeldung, "exec", zeigen)
+    fenster = []
+
+    def dialog_zeigen(dialog):
+        fenster.append((dialog.windowTitle(), dialog.pruefung_auswahl.currentText()))
+        if je_dialog(dialog):
+            dialog._pruefen_und_akzeptieren()
+        return dialog.result()
+
+    monkeypatch.setattr(TeilnehmerDialog, "exec", dialog_zeigen)
+    tab = FormularImportTab(conn)
+    qtbot.addWidget(tab)
+    tab._anmeldeformulare_importieren()
+    return tab, meldungen, knoepfe, fenster
+
+
+def _pruefung_waehlen(dialog, text):
+    dialog.pruefung_auswahl.setCurrentText(text)
+    assert dialog.pruefung_auswahl.currentText() == text
+
+
+def test_anmeldung_ohne_pruefung_jetzt_ergaenzen(qtbot, conn, monkeypatch, tmp_path):
+    def ausfuellen(dialog):
+        assert (dialog.nachname.text(), dialog.verein.text(), dialog.telefon.text()) == ("Otto", "HV Probedorf", "0123 45")
+        assert dialog.halter_weicht_ab.isChecked() and dialog.halter_nachname.text() == "Halterin"
+        assert dialog.gegenstand_1.text() == "Socke"
+        assert dialog.startnummer_unbekannt.isChecked()
+        _pruefung_waehlen(dialog, "Trümmer LK 2")
+        return True
+
+    gefragt = []
+    ueberall_ersetzen(monkeypatch, "_startnummern_nach_import_anbieten", lambda *a: gefragt.append(a))
+    tab, meldungen, knoepfe, fenster = _formular_import(qtbot, conn, monkeypatch, tmp_path, [_anmeldung()], ausfuellen)
+    assert len(gefragt) == 1  # auch wenn erst das Ergänzen eine Meldung angelegt hat
+    assert knoepfe == [["Meldung kopieren und schließen", "Später", "Jetzt ergänzen…"]]
+    assert ("Noch nicht angelegt, bei 1 Anmeldung fehlt nur die Prüfung (bitte erfragen):\n"
+            "otto.pdf – Oskar (Olga Otto)") in meldungen[0]
+    assert fenster == [("Angaben ergänzen", "Bitte wählen …")]
+    (t,) = list_teilnehmer(conn)
+    assert (t["art"], t["stufe"], t["disziplin"], t["gegenstand_1"], t["gegenstand_1_disziplin"], t["halter_nachname"]) == (
+        "ED", 2, "Trümmerfeld", "Socke", "Trümmerfeld", "Halterin")
+    text = tab.letzter_import_text.toPlainText()
+    assert text.startswith("1 Formular gelesen, 1 Meldung angelegt.") and "Noch nicht angelegt" not in text
+
+
+def test_anmeldungen_ergaenzen_abbrechen_ueberspringt_nur_diese(qtbot, conn, monkeypatch, tmp_path):
+    anmeldungen = [_anmeldung(f"{h}.pdf", h, chip_nr=None) for h in ("Ajax", "Bruno", "Cora")]
+
+    def ausfuellen(dialog):
+        if dialog.rufname_hund.text() == "Bruno":
+            return False
+        _pruefung_waehlen(dialog, "Fläche LK 1")
+        return True
+
+    tab, meldungen, _knoepfe, fenster = _formular_import(qtbot, conn, monkeypatch, tmp_path, anmeldungen, ausfuellen)
+    assert [titel for titel, _ in fenster] == [f"Angaben ergänzen ({n} von 3)" for n in (1, 2, 3)]
+    assert [t["rufname_hund"] for t in list_teilnehmer(conn)] == ["Ajax", "Cora"]
+    assert "2 von 3 Anmeldungen ergänzt." in meldungen[1]
+    assert "Nicht ergänzt und deshalb nicht angelegt:\nBruno.pdf – Bruno (Olga Otto)" in meldungen[1]
+    text = tab.letzter_import_text.toPlainText()
+    assert text.startswith("3 Formulare gelesen, 2 Meldungen angelegt.")
+    assert "Bruno.pdf" in text and "Ajax.pdf" not in text
+
+
+def test_anmeldung_ergaenzen_zeigt_den_dateinamen_als_klartext(qtbot, conn, monkeypatch, tmp_path):
+    def ansehen(dialog):
+        assert dialog.fuss_label.textFormat() == Qt.PlainText
+        assert "Aus „<b>x</b>.pdf“" in dialog.fuss_label.text()
+        return False
+
+    _tab, meldungen, _knoepfe, fenster = _formular_import(
+        qtbot, conn, monkeypatch, tmp_path, [_anmeldung("<b>x</b>.pdf")], ansehen)
+    assert len(fenster) == 1 and "<b>x</b>.pdf – Oskar (Olga Otto)" in meldungen[0]
+
+
+def test_anmeldung_ergaenzen_spaeter_legt_nichts_an(qtbot, conn, monkeypatch, tmp_path):
+    tab, meldungen, _knoepfe, fenster = _formular_import(
+        qtbot, conn, monkeypatch, tmp_path, [_anmeldung()], lambda _d: True, antwort="ok")
+    assert (fenster, list_teilnehmer(conn), len(meldungen)) == ([], [], 1)
+    assert "otto.pdf" in tab.letzter_import_text.toPlainText()
+
+
+def test_anmeldung_ergaenzen_haelt_die_ueblichen_pruefungen_ein(qtbot, conn, monkeypatch, tmp_path):
+    """Ohne gewählte Prüfung nicht speichern; Doppelmeldung und zu junger Hund fragen wie bei „Teilnehmer hinzufügen“."""
+    set_veranstaltung(conn, verein="SV", datum=_tag(30).isoformat())
+    _teilnehmer_anlegen(conn, nachname="Otto", vorname="Olga", rufname_hund="Oskar", startnummer=4)
+    warnungen = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, titel, text, *a: warnungen.append(text))
+    fragen = rueckfragen_sammeln(monkeypatch, QMessageBox.Yes, QMessageBox.No, merke="titel")
+
+    def ausfuellen(dialog):
+        dialog._pruefen_und_akzeptieren()
+        assert warnungen == ["Bitte noch die Prüfung wählen."] and dialog.result() != QDialog.Accepted
+        _pruefung_waehlen(dialog, "Fläche LK 1")
+        return True
+
+    _formular_import(qtbot, conn, monkeypatch, tmp_path,
+                     [_anmeldung(chip_nr=None, wurftag=_tag(-60).isoformat())], ausfuellen)
+    assert fragen == ["Hund zu jung", "Schon gemeldet"]
+    assert len(list_teilnehmer(conn)) == 1
+
+
+def test_anmeldung_ergaenzen_nimmt_die_gegenstaende_der_gewaehlten_lk(qtbot):
+    dialog = TeilnehmerDialog(anmeldung=_anmeldung(gegenstaende={1: ["Eins"], 2: ["Zwei", "Drei"]}),
+                              angebotene={"ED1-Flächensuche", "DK2", "DK3"})
+    qtbot.addWidget(dialog)
+    felder = (dialog.gegenstand_1, dialog.gegenstand_2, dialog.gegenstand_3)
+    assert [f.text() for f in felder] == ["Eins", "", ""]
+    _pruefung_waehlen(dialog, "DK LK 2")
+    assert [f.text() for f in felder] == ["Zwei", "Drei", ""]
+    dialog.gegenstand_1.setText("Von Hand")
+    _pruefung_waehlen(dialog, "Fläche LK 1")
+    assert [f.text() for f in felder] == ["Von Hand", "", ""]
+    assert dialog.gegenstand_1_disziplin.currentText() == "Flächensuche"
+
+
+@pytest.mark.parametrize("chip, ziffern", [("27609810000001", 14), ("276-098", 6), ("276098100000010", 0), ("Täto 123", 0),
+                                           ("0", 0), ("", 0)])
+def test_chip_mit_falscher_laenge_hinweis_am_feld_und_in_der_liste(qtbot, conn, chip, ziffern):
+    _teilnehmer_anlegen(conn, chip_nr=chip or None, gegenstand_1="Socke", gegenstand_1_disziplin="Flächensuche")
+    gespeichert = []
+    dialog = TeilnehmerDialog(vorhandener=list_teilnehmer(conn)[0], speichern=gespeichert.append)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.chip_hinweis.text() == (f"{ziffern} statt 15 Ziffern, bitte prüfen" if ziffern else "")
+    assert dialog.chip_hinweis.isVisible() == bool(ziffern)
+    dialog._pruefen_und_akzeptieren()
+    assert len(gespeichert) == 1  # keine Sperre, kein Fenster
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    zelle = tab.tabelle.item(0, 7)
+    assert (zelle.text() == "Chip-Nr. prüfen") == bool(ziffern)
+    if ziffern:
+        assert f"{ziffern} statt 15 Ziffern" in zelle.toolTip()
+        assert tab.chips.chip("pruefen").text() == "Angaben prüfen 1"
+
+
+def test_chip_mit_falscher_laenge_steht_in_der_importmeldung(qtbot, conn, monkeypatch, tmp_path):
+    datei = tmp_path / "liste.csv"
+    zeilen = [("Ahorn", "Mia", "Rex", "2760981"), ("Birke", "Bo", "Bello", "276098100000010"), ("Ceder", "Cy", "Cora", "12345"),
+              ("Dorn", "Di", "Dux", "Täto 99")]
+    datei.write_text("nachname;vorname;rufname_hund;chip_nr;art;stufe;disziplin\n" + "".join(
+        f"{n};{v};{h};{c};ED;1;Flächensuche\n" for n, v, h, c in zeilen), encoding="utf-8")
+    monkeypatch.setattr("app.QFileDialog.getOpenFileName", lambda *a, **k: (str(datei), ""))
+    meldungen = import_meldungen_sammeln(monkeypatch)
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab._teilnehmerliste_importieren()
+    (zeile,) = [z for z in meldungen[0].splitlines() if "15 Ziffern" in z]
+    assert zeile == ("Die Chip-Nr. hat nicht 15 Ziffern, bitte prüfen (unter „Teilnehmer“ mit „Angaben prüfen“): "
+                     "Rex (Mia Ahorn), Cora (Cy Ceder)")
+
+
+# --- Abgelaufene Tollwutimpfung, schon Gemeldete aus anderem Termin (UX-Test 24.12.2026) ---
+
+@pytest.mark.parametrize("stichtag, bis, abgelaufen", [
+    ("2027-03-13", "12.03.2027", True), ("2027-03-13", "2027-03-12", True), ("13.03.27", "12.03.2027", True),
+    ("2027-03-13", "13.03.2027", False), ("2027-03-13", "", False), ("2027-03-13", "12.03.20", False),
+    ("2027-03-13", "folgt", False), (None, "12.03.2020", False),
+])
+def test_abgelaufene_tollwutimpfung_hinweis_am_feld(qtbot, stichtag, bis, abgelaufen):
+    gespeichert = []
+    dialog = TeilnehmerDialog(vergebene_nummern=set(), stichtag=stichtag, speichern=lambda d: gespeichert.append(d.ergebnis()))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert not dialog.impf_hinweis.isVisible()
+    dialog.tollwutimpfung_bis.setText(bis)
+    assert dialog.impf_hinweis.isVisible() == abgelaufen
+    assert dialog.impf_hinweis.text() == ("Am Prüfungstag (13.03.2027) abgelaufen, bitte prüfen" if abgelaufen else "")
+    if abgelaufen:  # keine Sperre, kein Fenster
+        for feld in (dialog.nachname, dialog.vorname, dialog.rufname_hund):
+            feld.setText("Ahorn")
+        dialog._pruefen_und_akzeptieren()
+        assert len(gespeichert) == 1
+
+
+def test_abgelaufene_tollwutimpfung_steht_auch_beim_bearbeiten(qtbot, conn):
+    tid = _teilnehmer_anlegen(conn, tollwutimpfung_bis="2026-01-31")
+    dialog = TeilnehmerDialog(vergebene_nummern=set(), stichtag="2026-02-01", vorhandener=get_teilnehmer(conn, tid))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    assert dialog.impf_hinweis.isVisible()
+
+
+@pytest.mark.parametrize("schon_da", [True, False])
+def test_aus_anderem_termin_nennt_schon_gemeldete(qtbot, conn, tmp_path, monkeypatch, schon_da):
+    quelle = init_db(str(tmp_path / "quelle.db"))
+    ids = [_teilnehmer_anlegen(quelle, nachname=n, rufname_hund=h, startnummer=None) for n, h in (("Ahorn", "Rex"), ("Birke", "Bello"))]
+    if schon_da:
+        _teilnehmer_anlegen(conn, nachname="Ahorn", rufname_hund="Rex", startnummer=1)
+    monkeypatch.setattr("desktop_teilnehmer.TerminImportDialog", _import_dialog_attrappe(quelle, ids))
+    meldungen = import_meldungen_sammeln(monkeypatch)
+    gefragt = []
+    monkeypatch.setattr("desktop_teilnehmer._startnummern_nach_import_anbieten", lambda *a: gefragt.append(a[3:]))
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab._aus_anderem_termin_importieren()
+    assert len(list_teilnehmer(conn)) == 2 + schon_da  # weiter angelegt, nur genannt
+    assert ("Derselbe Hund war schon gemeldet" in meldungen[0]) == schon_da
+    assert ("Rex (Max Ahorn): neu Fläche LK 1, schon gemeldet in Fläche LK 1" in meldungen[0]) == schon_da
+    assert "Bello (Max Birke): neu" not in meldungen[0]
+    assert gefragt == [(schon_da,)]  # wie bei den anderen Importen: Vorgabe „Nein“, solange das offen ist
+
+
+# --- Strg+Z in der ganzen Ansicht (UX-Test 24.12.2026) ---
+
+@pytest.fixture
+def fenster_mit_loeschbarem(qtbot, termin, monkeypatch):
+    conn, pfad = termin
+    set_veranstaltung(conn, verein="SV Musterstadt", datum=_tag(30).isoformat())
+    for nr, name in enumerate(("Ahorn", "Birke"), start=1):
+        _teilnehmer_anlegen(conn, nachname=name, startnummer=nr)
+    fenster = HauptFenster(conn, pfad)
+    qtbot.addWidget(fenster)
+    fenster.show()
+    fenster.activateWindow()
+    qtbot.waitUntil(fenster.isActiveWindow, timeout=2000)
+    rueckfragen_beantworten(monkeypatch, QMessageBox.Yes)
+    if QApplication.platformName() == "windows" and QApplication.activeWindow() is None:
+        pytest.skip("Windows gibt dem Test den Vordergrund nicht, Tastenkürzel wirken dann nicht")
+    fenster.rahmen.oeffnen("teilnehmer")
+    return fenster, fenster.teilnehmer_tab
+
+
+def _ersten_loeschen(tab):
+    tab.tabelle.selectRow(0)
+    tab.loeschen_btn.click()
+    assert len(list_teilnehmer(tab.conn)) == 1
+
+
+def _strg_z(qtbot):
+    qtbot.keyClick(QApplication.focusWidget(), Qt.Key_Z, Qt.ControlModifier)
+
+
+@pytest.mark.parametrize("fokus", ["seitenleiste", "knopf", "danach"])
+def test_strg_z_wirkt_in_der_ganzen_teilnehmeransicht(qtbot, fenster_mit_loeschbarem, fokus):
+    fenster, tab = fenster_mit_loeschbarem
+    if fokus == "danach":  # der Fokus bleibt, wo ihn das Löschen über den Knopf aus der Seitenleiste heraus lässt
+        fenster.rahmen.seitenleiste.knopf("teilnehmer").setFocus()
+    _ersten_loeschen(tab)
+    if fokus == "seitenleiste":
+        fenster.rahmen.seitenleiste.knopf("teilnehmer").setFocus()
+    elif fokus == "knopf":
+        tab.hinzufuegen_btn.setFocus()
+    _strg_z(qtbot)
+    assert len(list_teilnehmer(tab.conn)) == 2
+    assert "wiederhergestellt" in tab.status_label.text()
+    assert tab.tabelle.hasFocus()
+
+
+def test_nach_dem_knopf_rueckgaengig_liegt_der_fokus_in_der_liste(qtbot, fenster_mit_loeschbarem):
+    _fenster, tab = fenster_mit_loeschbarem
+    _ersten_loeschen(tab)
+    tab.rueckgaengig_btn.setFocus()
+    tab.rueckgaengig_btn.click()
+    assert tab.tabelle.hasFocus()
+
+
+def test_strg_z_im_suchfeld_gehoert_ohne_schritt_der_eingabe(qtbot, fenster_mit_loeschbarem):
+    _fenster, tab = fenster_mit_loeschbarem
+    tab.filter_name.setFocus()
+    qtbot.keyClicks(tab.filter_name, "Bir")
+    _strg_z(qtbot)
+    assert tab.filter_name.text() == "" and tab.filter_name.hasFocus()
+
+
+@pytest.mark.parametrize("ansicht", ["ueberblick", "zeitplan", "ergebnisse"])
+def test_strg_z_in_einer_anderen_ansicht_holt_keine_teilnehmer_zurueck(qtbot, fenster_mit_loeschbarem, ansicht):
+    fenster, tab = fenster_mit_loeschbarem
+    _ersten_loeschen(tab)
+    fenster.rahmen.oeffnen(ansicht)
+    assert not tab.isVisible()
+    knopf = fenster.rahmen.seitenleiste.knopf(ansicht)
+    knopf.setFocus()
+    _strg_z(qtbot)
+    assert len(list_teilnehmer(tab.conn)) == 1 and tab.rueckgaengig_btn.isEnabled()
+
+
+def test_gekuerzter_text_im_teilnehmerfenster_wird_gemeldet(qtbot):
+    """Frage 68 (24.12.2026): Hinweis unter dem Feld, auch bei den ausgeblendeten Gegenständen im Dreikampf."""
+    dialog = _teilnehmer_dialog_ausgefuellt(qtbot)
+    satz = "Der Text darf höchstens {} Zeichen lang sein."
+
+    def gezeigt(feld):
+        return [h.text() for h in dialog.findChildren(QLabel)
+                if h.text() == satz.format(feld.maxLength()) and not h.isHidden()]
+
+    assert not gezeigt(dialog.nachname)
+    QApplication.clipboard().setText("x" * 1000)
+    dialog.nachname.selectAll()
+    dialog.nachname.paste()
+    assert len(dialog.nachname.text()) == dialog.nachname.maxLength()
+    assert len(gezeigt(dialog.nachname)) == 1
+    dialog.nachname.setText("Muster")
+    assert not gezeigt(dialog.nachname)
+
+    dialog.art.setCurrentText("DK")
+    dialog.stufe.setCurrentText("2")
+    dialog.gegenstand_2.paste()
+    assert len(gezeigt(dialog.gegenstand_2)) == 1
+    dialog.art.setCurrentText("ED")  # Gegenstand 2 ist dann weg, sein Hinweis auch
+    assert not gezeigt(dialog.gegenstand_2)
+    dialog.art.setCurrentText("DK")
+    assert len(gezeigt(dialog.gegenstand_2)) == 1

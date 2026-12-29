@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{# Rückfrage vor dem Löschen eines Termins oder Benutzers (app_web.admin_termin_loeschen, admin_benutzer_loeschen).
+   Erst „Endgültig löschen“ schickt `bestaetigt` mit. „Abbrechen“ steht vorn und ist ein Link: Die Eingabetaste löst
+   ihn nie versehentlich als Löschen aus. #}
+{% set frage = "Termin löschen?" if termin else "Benutzer löschen?" %}
+{% block titel %}{{ frage }} – SHS Prüfung{% endblock %}
+{% block inhalt %}
+<div class="karte">
+  <h1>{{ frage }}</h1>
+  {# Was die Rückfrage gezeigt hat, stimmt nicht mehr (Feld `stand`): neu fragen statt löschen. #}
+  {% if geaendert %}<div class="fehler warnung" role="alert"><strong>Es wurde nichts gelöscht.</strong>
+    {% if termin %}Bei diesem Termin sind inzwischen Ergebnisse dazugekommen oder Angaben geändert worden.
+    {% else %}Dieses Konto hat sich inzwischen geändert.{% endif %} Bitte noch einmal prüfen.</div>{% endif %}
+  {% if termin %}
+  {% if termin.lesbar %}
+  <p><strong>{{ termin.verein or "(ohne Vereinsnamen)" }}</strong>{% if termin.ort %}, {{ termin.ort }}{% endif %}<br>
+    {{ termin.datum | datum or "ohne Datum" }}</p>
+  {% else %}
+  <p><strong>Nicht lesbarer Termin</strong> ({{ termin.schema_name }})<br>Verein und Datum lassen sich nicht anzeigen.</p>
+  {% endif %}
+  {% if stand %}
+  <p>{{ stand.gesamt }} {{ "Start" if stand.gesamt == 1 else "Starts" }}, davon {{ stand.bewertet }} bewertet
+    {%- if stand.angefangen %}, {{ stand.angefangen }} angefangen{% endif %}
+    {%- if stand.abbruch %}, {{ stand.abbruch }} Abbruch{% endif %}{% if stand.dq %}, {{ stand.dq }} disqualifiziert{% endif %}.</p>
+  {% else %}
+  <p>Starts und Ergebnisse: Anzahl nicht ermittelbar.</p>
+  {% endif %}
+  <div class="fehler" role="alert">Ergebnisse, die noch nicht zurückgeholt sind, gehen endgültig verloren.</div>
+  <p><small>Die Termin-Datei im Desktop-Programm bleibt erhalten.</small></p>
+  {% else %}
+  <p><strong>{{ benutzer.benutzername }}</strong> ({{ "Administrator" if benutzer.ist_admin else "Nur Eintragen" }})</p>
+  <p>Dieses Konto kann sich danach nicht mehr anmelden. Eingetragene Ergebnisse bleiben erhalten.</p>
+  {% if eigenes_konto %}<div class="fehler warnung" role="alert">Das ist dein eigenes Konto. Du wirst sofort abgemeldet.</div>{% endif %}
+  {% endif %}
+  <div class="knopfreihe getrennt">
+    <a class="knopf knopf-sekundaer" href="{{ url_for('admin_termine' if termin else 'admin_benutzer') }}">Abbrechen</a>
+    <form method="post" action="{{ url_for('admin_termin_loeschen', schema_name=termin.schema_name) if termin
+                                   else url_for('admin_benutzer_loeschen') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if benutzer %}<input type="hidden" name="benutzername" value="{{ benutzer.benutzername }}">{% endif %}
+      <input type="hidden" name="stand" value="{{ pruefwert }}">
+      <button type="submit" class="knopf-gefahr" name="bestaetigt" value="1">Endgültig löschen</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

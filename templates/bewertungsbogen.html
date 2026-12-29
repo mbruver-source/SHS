@@ -1,141 +1,194 @@
 {% extends "base.html" %}
 {% import "_bausteine.html" as b %}
+{% import "_symbole.html" as s %}
 {% block titel %}Bewertungsbogen {{ disziplin }} – SHS Prüfung{% endblock %}
+{% block main_attr %} class="bogenseite"{% endblock %}
 {% block stil %}
 <style>
-  /* Online-Bewertungsbogen: Aufbau wie der Papierbogen, reine Formularseite ohne JavaScript
-     (CSP script-src 'none'). Suchleistung und Anzeigeleistung stehen nebeneinander. */
-  /* Beschriftung höchstens 45 % breit (darf umbrechen), damit lange Werte („Trümmerfeld“, Zwingernamen)
-     am Handy nicht über die Karte ragen; nur zu lange Einzelwörter werden getrennt. */
-  .bogen-kopf { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 0.2em 1em; margin: 0.6em 0; }
-  .bogen-kopf dt { font-weight: 600; }
-  .bogen-kopf dd { margin: 0; overflow-wrap: break-word; }
-  .bogen-punkte { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8em; margin: 0.8em 0; }
-  .bogen-punkte > div { border: 1px solid var(--grau-rand); border-radius: 6px; padding: 0 0.8em 0.8em; }
-  /* „Schiefer und Signal“ (Marco 21.11.2026): die Punkte sind der eigentliche Inhalt - groß, mit
-     kräftigem Rahmen in Tinte und Ziffern gleicher Breite, auch draußen in der Sonne gut lesbar. */
-  .bogen-punkte input[type=number] { font-size: 1.9em; font-weight: 600; text-align: center;
-                                     border: 2px solid var(--text); font-variant-numeric: tabular-nums; }
+  /* Online-Bewertungsbogen: reine Formularseite ohne JavaScript (CSP script-src 'none'). */
   /* UX-Test Web 12/2026 (W11): gesperrt sind die Punkte wie auf der Einzelseite (Funktionstest B2) nur per
      CSS, solange „Disqualifiziert“ angehakt ist (alte PO: auch bei „Abbruch ohne Grund“) - ohne `readonly`,
-     damit Rücknahme und neue Punkte in EINEM Speichern gehen. Der Server ignoriert Punkte eines gesperrten
-     Starts und sagt das (app_web.bewertungsbogen). Browser ohne :has() zeigen die Felder offen. */
+     damit Rücknahme und neue Punkte in EINEM Speichern gehen. Der Server speichert vorher getippte Punkte
+     mit, sie werden nur nicht gewertet (Marco 23.12.2026). Nach einem Eingabefehler sind die Felder offen,
+     damit sich die Punkte berichtigen lassen. Browser ohne :has() zeigen die Felder offen. */
+  {% if not zeile.fehler and not zeile.punkte_offen %}
   form.bogen:has(input[name^=dq_]:checked) .bogen-punkte input{% if not neue_po %},
   form.bogen:has(select[name^=abbruch_] option[value=ohne_grund]:checked) .bogen-punkte input{% endif %} {
     background: var(--grau-hell); color: var(--gedaempft); border-color: var(--rand); pointer-events: none;
   }
+  {% endif %}
   /* Der Hinweis dazu folgt dem Häkchen; ohne :has() gilt der gespeicherte Stand (Klasse versteckt). */
   .sperr-hinweis.versteckt { display: none; }
   form.bogen:has(input[name^=dq_]:checked) .sperr-hinweis-dq { display: block; }
   form.bogen:not(:has(input[name^=dq_]:checked)) .sperr-hinweis-dq { display: none; }
   form.bogen:has(select[name^=abbruch_] option[value=ohne_grund]:checked) .sperr-hinweis-ohne-grund { display: block; }
   form.bogen:not(:has(select[name^=abbruch_] option[value=ohne_grund]:checked)) .sperr-hinweis-ohne-grund { display: none; }
-  textarea.notiz { font: inherit; padding: 0.55em; border: 1px solid var(--rand); border-radius: 4px;
-                   background: var(--karte); color: var(--text); width: 100%; box-sizing: border-box; min-height: 6em; }
-  .bogen-gesamt { border: 2px solid var(--grau-rand); border-radius: 6px; padding: 0.8em 1em; margin: 1em 0; }
-  .bogen-gesamt strong { font-size: 1.3em; }
-  .bogen-gesamt p { margin: 0.4em 0 0; }
-  .bogen-gesamt p:first-child { margin-top: 0; }
-  .bogen-knoepfe { display: flex; flex-wrap: wrap; gap: 0.6em; margin: 1em 0 0; align-items: flex-start; }
-  .bogen-knoepfe .naechster { flex: 1 1 100%; }
-  .naechster-hinweis { margin: 0.35em 0 0.2em; color: var(--gedaempft); font-size: 0.95em; }
-  /* Abbrechen als Textlink, groß genug zum Antippen (mindestens 44 px hoch). */
-  p.abbrechen { margin: 0.8em 0 0; }
-  p.abbrechen a { display: inline-block; padding: 0.7em 0.2em; min-height: 44px; box-sizing: border-box; }
+  .verleitung { margin: 0 0 0.8em; }
+  ul.verleitung { padding-left: 1.2em; }
+  ul.verleitung li { margin: 0.15em 0; }
+  /* Nach einem Konflikt die Notiz des anderen: ganz zu sehen, ein Antippen markiert sie zum Kopieren. */
+  .gespeicherte-notiz { margin: 12px 0 0; padding: 10px 12px; border: 2px solid var(--signal); border-radius: var(--radius); background: var(--band-hell); }
+  .gespeicherte-notiz p { margin: 0 0 4px; font-weight: 600; }
+  .gespeicherte-notiz div { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+  p.verleitung-titel { margin: 0; font-weight: 600; }
+  textarea.notiz { min-height: 5em; }
+  .bogen-gesamt strong { font-size: 1.2em; }
+  .bogen-knoepfe { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .naechster-hinweis { margin: 6px 0 0; color: var(--gedaempft); font-size: 0.95em; line-height: 1.3; }
+  /* Eine Zeile: Der Name wird gekürzt, die Start-Nr. davor und der Zusatz dahinter bleiben stehen. */
+  .naechster-hinweis.eine-zeile { display: flex; }
+  .naechster-hinweis > span { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+  .naechster-hinweis .kuerzbar { flex: 0 1 auto; min-width: 0; }
+  .naechster-hinweis .zusatz { flex: none; max-width: calc(100% - 10em); }  /* 10em für „Danach: Start-Nr. 12, …“ */
+  @media (max-width: 350px) {  /* zu schmal für beides: Der Zusatz steht ungekürzt in einer zweiten Zeile. */
+    .naechster-hinweis.eine-zeile { flex-wrap: wrap; }
+    .naechster-hinweis .zusatz { max-width: 100%; }
+  }
+  /* „gilt auch für Start-Nr. 13“: Links so hoch wie eine Tippfläche, ohne Umbruch in der Nummer. */
+  .verweise a { display: inline-block; padding: 11px 0; }
+  /* Abbrechen als Textlink, groß genug zum Antippen. */
+  p.abbrechen { margin: 4px 0 0; }
+  p.abbrechen a { display: inline-flex; align-items: center; min-height: var(--tippflaeche); }
+  .bogen-angaben { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 2px 1em; margin: 0.4em 0; }
+  .bogen-angaben dt { font-weight: 600; }
+  .bogen-angaben dd { margin: 0; overflow-wrap: break-word; }
   /* Skizze (B21): 3x3-Raster aus großen, antippbaren Feldern; das gewählte Feld ist kräftig umrandet. */
-  fieldset.skizze { border: 1px solid var(--grau-rand); border-radius: 6px; margin: 0.8em 0; padding: 0.4em 0.8em 0.8em; }
-  fieldset.skizze legend { font-weight: 600; padding: 0 0.3em; }
-  .raster { display: grid; grid-template-columns: repeat(3, minmax(44px, 5em)); gap: 4px; margin: 0.4em 0; }
-  .rasterfeld { display: flex; align-items: center; justify-content: center; gap: 0.3em; min-height: 44px;
-                border: 1px dashed var(--rand); border-radius: 4px; cursor: pointer; font-weight: 600; }
+  fieldset.skizze { border: 0; margin: 12px 0; padding: 12px 0 0; border-top: 1px solid var(--grau-rand); min-width: 0; }
+  fieldset.skizze legend { font-weight: 600; padding: 0; float: left; width: 100%; margin-bottom: 6px; }
+  fieldset.skizze legend + * { clear: both; }
+  .raster { display: grid; grid-template-columns: repeat(3, minmax(44px, 6em)); gap: 4px; }
+  .rasterfeld { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; margin: 0;
+                border: 1px solid var(--rand); border-radius: 6px; cursor: pointer; }
   .rasterfeld:has(input:checked) { border: 3px solid var(--text); background: var(--grau-hell); }
-  .rasterfeld input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .keine-angabe { display: inline-flex; align-items: center; gap: 0.3em; min-height: 44px; }
-  .skizze-auswahl { display: flex; flex-wrap: wrap; gap: 0.8em; }
-  .unsichtbar { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  p.verleitung { margin: 0.6em 0; }
-  @media (max-width: 480px) { .bogen-punkte { grid-template-columns: 1fr; } }
+  .keine-angabe { display: inline-flex; align-items: center; gap: 8px; min-height: var(--tippflaeche); margin: 4px 0 0; }
+  .skizze-auswahl { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .skizze-auswahl > div { flex: 1 1 8em; max-width: 14em; }
+  .skizze-auswahl label { margin-top: 0; }
+  @media (max-width: 700px) {
+    /* Die Disziplin steht schon im Kopf darüber: am Handy zählt der Platz bis zu den Punktefeldern. */
+    .bogen-titel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    form.bogen { padding-top: 8px; }
+    .bogen-titel + * { margin-top: 0; }
+    /* „Trümmerfeld schon eingetragen“: der Bogen ist der dieser Disziplin, am Handy reicht „schon eingetragen“. */
+    .naechster-hinweis .disziplin { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  }
+  @media (min-width: 1000px) {
+    .bogen-spalten { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: var(--abstand); align-items: start; }
+    .bogen-spalten .daumenleiste > button { width: auto; }
+  }
+  /* Hauptknopf und „weiter mit <Disziplin>“ nebeneinander; am Handy zweizeilig statt höher. */
+  .daumenleiste.zu-zweit { display: flex; flex-wrap: wrap; gap: 0 8px; }
+  .daumenleiste.zu-zweit > button { width: auto; flex: 1 1 0; min-width: 0; }
+  .daumenleiste.zu-zweit > p { flex: 1 0 100%; min-width: 0; }
+  @media (max-width: 700px) {
+    .daumenleiste.zu-zweit { padding: 6px 0; }
+    .daumenleiste.zu-zweit > button { padding: 4px 6px; font-size: 0.95em; line-height: 1.2; }
+  }
+  @media (min-width: 1000px) { .daumenleiste.zu-zweit > button { flex: none; } }
+  .fortschritt { white-space: nowrap; }
+  /* Auf Papier steht alles da, auch was am Bildschirm zugeklappt ist (Angaben des Bogens, Erklärung). */
+  @media print {
+    main details::details-content { content-visibility: visible; display: block; block-size: auto; }
+    main details > summary svg { display: none; }
+    main details > summary { min-height: 0; text-decoration: none; font-weight: 600; }
+    .abbrechen, .sperr-hinweis, .bogen-knoepfe { display: none; }
+    .bogen-spalten { display: block; }
+    .bogen-punkte input[type=number] { height: 1.5em; }
+    .rasterfeld { min-height: 1.8em; }
+    .raster { grid-template-columns: repeat(3, 5em); }
+    textarea.notiz { min-height: 3.5em; }
+  }
 </style>
 {% endblock %}
 {% block inhalt %}
 {% set t = teilnehmer %}
 <div class="karte">
-  <h1>Bewertungsbogen SHS – Spürhundsport</h1>
-  <dl class="bogen-kopf">
-    <dt>Start-Nr.</dt><dd>{% if t.startnummer %}{{ t.startnummer }}{% else %}–{% endif %}</dd>
-    <dt>LK/Art</dt><dd>{{ label }}</dd>
-    <dt>Teilnehmer</dt><dd>{{ t.nachname }}, {{ t.vorname }}</dd>
-    <dt>Hund</dt><dd>{% if t.zwingername %}{{ t.zwingername }}, {% endif %}Rufname: „{{ t.rufname_hund }}“</dd>
-    {% if t.verein %}<dt>Verein</dt><dd>{{ t.verein }}</dd>{% endif %}
-    {% if veranstaltung %}
-      <dt>Austragender Verein</dt><dd>{{ veranstaltung.verein }}</dd>
-      <dt>Datum</dt><dd>{{ veranstaltung.datum | datum }}</dd>
-    {% endif %}
-    <dt>Disziplin</dt><dd><strong>{{ disziplin }}</strong></dd>
-    {# UX-Test Web 19.11.2026 (D4): „nicht hinterlegt“ war unklar - ohne Gegenstand entfällt die Zeile. #}
-    {% if gegenstand %}<dt>Zu suchender Gegenstand</dt><dd>{{ gegenstand }}</dd>{% endif %}
-  </dl>
+  <div class="start-kopf">
+    <span class="start-nr"><span class="unsichtbar">Start-Nr. </span>{{ t.startnummer or "–" }}</span>
+    <div>
+      <h1>{{ t.nachname }}, {{ t.vorname }}</h1>
+      <p>{{ t.rufname_hund }} · {{ label }}</p>
+      <p class="start-aufgabe"><strong>{{ disziplin }}</strong>{% if gegenstand %} Gegenstand: {{ gegenstand }}{% endif %}</p>
+    </div>
+  </div>
 </div>
 
-{% if meldung %}<div class="karte karte-erfolg" role="status">{{ meldung }}</div>{% endif %}
-{% if zeile.fehler %}<div class="fehler" role="alert">Es wurde nichts gespeichert: {{ zeile.fehler }}</div>{% endif %}
-{% if zeile.konflikt %}<div class="fehler warnung" role="alert">{{ zeile.konflikt | join(' ') }}</div>{% endif %}
+{% if meldung and not zeile.konflikt %}<div class="karte karte-erfolg" role="status">{{ meldung }}</div>{% endif %}
+{# id des betroffenen Feldes: „suche_Trümmerfeld“ heißt hier „suche“, „dq_grund“ und die übrigen gleich. #}
+{% set falsch = (fehlerfeld or "").replace("_" ~ disziplin, "") if zeile.fehler else "" %}
+{% if falsch == "position" and disziplin != "Behältnisstrecke" %}{% set falsch = "skizze" %}{% endif %}
+{% if zeile.fehler %}{{ b.fehlermeldung(zeile.fehler, falsch) }}{% endif %}
+{% if zeile.konflikt %}{% call b.konfliktmeldung(zeile.konflikt, erlaeuterungen, meldung) %}{% if notiz_offen %} <a href="#gespeicherte-notiz">Zur gespeicherten Notiz</a>{% endif %}{% endcall %}{% endif %}
 
+<div class="bogen-spalten">
 <form class="karte bogen" method="post" action="{{ speichern_url }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="termin" value="{{ termin_feld }}">
   {# Versteckte Felder mit dem beim Laden sichtbaren Stand: Grundlage des Lost-Update-Schutzes
      (siehe app_web.bewertungsbogen) - unveränderte Werte werden beim Speichern nicht angefasst. #}
   <input type="hidden" name="geladen_{{ zeile.id }}" value="{{ zeile.geladen }}">
-  <input type="hidden" name="geladen_notiz_{{ zeile.id }}" value="{{ notiz_geladen }}">
+  <input type="hidden" name="geladen_notiz_{{ zeile.id }}" value="{{ notiz_geladen or '' }}">
+  {# gezeigt_*: der Stand, der neben einer nicht gespeicherten Eingabe auf dieser Seite steht (app_web._GEZEIGT_FELD). #}
+  {% if zeile.gezeigt %}<input type="hidden" name="gezeigt_{{ zeile.id }}" value="{{ zeile.gezeigt }}">{% endif %}
+  {% if notiz_gezeigt is not none %}<input type="hidden" name="gezeigt_notiz_{{ zeile.id }}" value="{{ notiz_gezeigt }}">{% endif %}
+  {% if skizze_gezeigt %}<input type="hidden" name="gezeigt_skizze_{{ zeile.id }}" value="{{ skizze_gezeigt }}">{% endif %}
 
-  <h2 class="ohne-abstand">Bewertung {{ disziplin }}</h2>
-  {# Verleitungs-Hinweis wie auf dem Papierbogen (B21; LK 1 hat keinen - UX-Test Web 12/2026, W9: das steht
-     jetzt auch da, damit niemand einen fehlenden Text vermutet). #}
-  {% if verleitung %}<p class="verleitung">{{ verleitung }}</p>
-  {% elif teilnehmer.stufe == 1 %}<p class="verleitung">LK 1: keine Verleitungen</p>{% endif %}
-  <div class="bogen-punkte">
+  <h2 class="bogen-titel">Bewertung {{ disziplin }}</h2>
+  <div class="bogen-punkte{% if zeile.punkte_offen %} offen{% endif %}">
     <div>
-      <label for="suche">Suchleistung – Punktzahl (0-{{ suche_max }})</label>
-      {{ b.zahlenfeld("suche", "suche_" ~ disziplin ~ "_" ~ zeile.id, suche_max, punkte.suche, "hinweis-suche") }}
+      <label for="suche">Suchleistung – Punktzahl <span class="bereich">(0-{{ suche_max }})</span></label>
+      {{ b.zahlenfeld("suche", "suche_" ~ disziplin ~ "_" ~ zeile.id, suche_max, punkte.suche, "hinweis-suche", falsch=falsch == "suche") }}
     </div>
     <div>
-      <label for="anzeige">Anzeige – Punktzahl (0-{{ anzeige_max }})</label>
-      {{ b.zahlenfeld("anzeige", "anzeige_" ~ disziplin ~ "_" ~ zeile.id, anzeige_max, punkte.anzeige, "hinweis-anzeige") }}
+      <label for="anzeige">Anzeige – Punktzahl <span class="bereich">(0-{{ anzeige_max }})</span></label>
+      {{ b.zahlenfeld("anzeige", "anzeige_" ~ disziplin ~ "_" ~ zeile.id, anzeige_max, punkte.anzeige, "hinweis-anzeige", falsch=falsch == "anzeige") }}
     </div>
   </div>
-  {# W11: Hinweise zur Sperre, sichtbar je nach Häkchen bzw. Auswahl (CSS oben). #}
-  <p class="sperr-hinweis sperr-hinweis-dq{% if not zeile.dq %} versteckt{% endif %}"><small>Die Punkte werden zurzeit
-    nicht gewertet und beim Speichern nicht verändert. Zum Eintragen von Punkten das Häkchen bei „Disqualifiziert“
+  {% if zeile.punkte_offen %}{{ b.offen_hinweis(b.punkte_text(offen[disziplin])) }}{% endif %}
+  {# W11: Hinweise zur Sperre, sichtbar je nach Häkchen bzw. Auswahl (CSS oben). Nicht neben nicht gespeicherten
+     Eingaben: „Die Punkte werden gespeichert“ widerspräche dem Hinweis darüber. #}
+  {% if not offen %}
+  <p class="sperr-hinweis sperr-hinweis-dq{% if not zeile.dq %} versteckt{% endif %}"><small>Die Punkte werden
+    gespeichert, aber zurzeit nicht gewertet. Zum Ändern der Punkte das Häkchen bei „Disqualifiziert“
     entfernen; Rücknahme und Punkte werden dann zusammen gespeichert.</small></p>
   {% if not neue_po %}
   <p class="sperr-hinweis sperr-hinweis-ohne-grund{% if zeile.dq or zeile.abbruch != 'ohne_grund' %} versteckt{% endif %}"><small>Die
-    Punkte werden zurzeit nicht gewertet und beim Speichern nicht verändert. Zum Eintragen von Punkten einen Grund
+    Punkte werden gespeichert, aber zurzeit nicht gewertet. Zum Ändern der Punkte einen Grund
     für den Abbruch wählen.</small></p>
   {% endif %}
+  {% endif %}
+  {# Verleitungs-Hinweis wie auf dem Papierbogen (B21; LK 1 hat keinen - UX-Test Web 12/2026, W9: das steht
+     jetzt auch da, damit niemand einen fehlenden Text vermutet). Eine Vorgabe für den Richter: immer offen, unter
+     den Punktefeldern, damit diese im ersten Bildschirm bleiben. #}
+  {% if verleitungen[0] %}<p class="verleitung-titel">Verleitungen LK {{ teilnehmer.stufe }}</p>
+  {% if verleitungen | length > 1 %}<ul class="verleitung">{% for punkt in verleitungen %}<li>{{ punkt }}</li>{% endfor %}</ul>
+  {% else %}<p class="verleitung">{{ verleitungen[0] }}</p>{% endif %}
+  {% elif teilnehmer.stufe == 1 %}<p class="verleitung">LK 1: keine Verleitungen</p>{% endif %}
 
-  <div class="status-auswahl">
-    <label class="dq"><input type="checkbox" name="dq_{{ zeile.id }}" value="1"{% if zeile.dq %} checked{% endif %}> Disqualifiziert</label>
+  <div class="status-auswahl{% if zeile.status_offen %} offen{% endif %}">
     <div>
+      <label class="dq"><input type="checkbox" id="dq" name="dq_{{ zeile.id }}" value="1"{% if zeile.dq %} checked{% endif %}{{ b.ungueltig(falsch == "dq") }}> Disqualifiziert</label>
       <label for="dq_grund">Grund der Disqualifikation</label>
-      <select id="dq_grund" name="dq_grund_{{ zeile.id }}">{{ b.dq_optionen(dq_gruende, zeile.dq_grund) }}</select>
+      <select id="dq_grund" name="dq_grund_{{ zeile.id }}"{{ b.ungueltig(falsch == "dq_grund") }}>{{ b.dq_optionen(dq_gruende, zeile.dq_grund) }}</select>
     </div>
     <div>
       <label for="abbruch">Abbruch</label>
-      <select id="abbruch" name="abbruch_{{ zeile.id }}">{{ b.abbruch_optionen(zeile.abbruch_gruende, zeile.abbruch, zeile.abbruch_ohne_grund) }}</select>
+      <select id="abbruch" name="abbruch_{{ zeile.id }}"{{ b.ungueltig(falsch == "abbruch") }}>{{ b.abbruch_optionen(zeile.abbruch_gruende, zeile.abbruch, zeile.abbruch_ohne_grund) }}</select>
     </div>
   </div>
-  {{ b.status_erklaerung(je_disziplin=true, neue_po=neue_po) }}
+  {% if zeile.status_offen %}{{ b.offen_hinweis(zeile.status_aktuell) }}{% endif %}
+  {{ b.status_erklaerung(je_disziplin=true, neue_po=neue_po, dreikampf=teilnehmer.art == 'DK') }}
 
   {# B21 (Marco 05.12.2026): Skizze des Papierbogens als reine Formularfelder (kein JavaScript):
      3x3-Raster aus Radio-Knöpfen bzw. Auswahl von Behältnis- und Kammer-Nr. #}
   <input type="hidden" name="geladen_skizze_{{ zeile.id }}" value="{{ skizze_geladen }}">
   {% if disziplin == "Behältnisstrecke" %}
-  <fieldset class="skizze">
+  <fieldset class="skizze{% if skizze_offen %} offen{% endif %}">
     <legend>Position Gegenstand</legend>
     <div class="skizze-auswahl">
       <div>
         <label for="position">Behältnis-Nr.</label>
-        <select id="position" name="position_{{ zeile.id }}">
+        <select id="position" name="position_{{ zeile.id }}"{{ b.ungueltig(falsch == "position") }}>
           <option value=""{% if not skizze_position %} selected{% endif %}>keine Angabe</option>
           {% for n in positionen %}<option value="{{ n }}"{% if skizze_position == n|string %} selected{% endif %}>{{ n }}</option>{% endfor %}
         </select>
@@ -150,7 +203,7 @@
     </div>
   </fieldset>
   {% else %}
-  <fieldset class="skizze">
+  <fieldset class="skizze{% if skizze_offen %} offen{% endif %}" id="skizze"{{ b.ungueltig(falsch == "skizze") }}>
     <legend>Position Gegenstand ({{ "Trümmerfeld" if disziplin == "Trümmerfeld" else "Fläche" }} in neun Felder geteilt)</legend>
     <div class="raster">
       {% for n in positionen %}
@@ -162,41 +215,55 @@
   </fieldset>
   {% endif %}
 
+  {% if skizze_offen %}{{ b.offen_hinweis(skizze_offen) }}{% endif %}
+
+  {% if notiz_offen %}
+  <div class="gespeicherte-notiz" id="gespeicherte-notiz">
+    <p>Gespeicherte Notiz</p>
+    <div>{{ notiz_offen }}</div>
+    <small>Sollen beide Texte bleiben: diesen kopieren und unten in das Notizfeld einfügen.</small>
+  </div>
+  {% endif %}
   <label for="notiz">Notiz zum Bogen (Besonderheiten)</label>
-  <textarea class="notiz" id="notiz" name="notiz_{{ zeile.id }}" maxlength="{{ notiz_max }}" rows="4">{{ notiz }}</textarea>
-  <small>Höchstens {{ notiz_max }} Zeichen.</small>
+  {% if notiz_offen is not none %}{{ b.offen_hinweis("keine Notiz" if not notiz_offen else "der Text darüber") }}{% endif %}
+  <textarea class="notiz{% if notiz_offen is not none %} offen{% endif %}" id="notiz" name="notiz_{{ zeile.id }}" maxlength="{{ notiz_max }}" rows="3" aria-describedby="notiz-hinweis"{{ b.ungueltig(falsch == "notiz") }}>{{ notiz }}</textarea>
+  <small id="notiz-hinweis">Höchstens {{ notiz_max }} Zeichen.</small>
 
   {# „Schiefer und Signal“ (Marco 21.11.2026): ein Hauptknopf „Speichern, nächster Start“ (nächste
      Startnummer mit dieser Disziplin; nach der letzten zurück, woher der Bogen kam). Er steht zuerst,
      damit auch die Eingabetaste ihn auslöst. Die übrigen Wege sind sekundär. #}
   {# Persona Heinz (21.11.2026): unter dem Hauptknopf steht, wer als Nächstes kommt; „Abbrechen“ ist
      ein Textlink statt eines Knopfs, damit es sich von den Speicherknöpfen absetzt. #}
+  <div class="daumenleiste{% if naechste_disziplin %} zu-zweit{% endif %}">
+    <button type="submit" name="weiter" value="naechster" aria-describedby="naechster-hinweis">Speichern, nächster Start</button>
+    {# Dreikampf: die nächste noch offene Disziplin desselben Hundes ohne Rollen erreichbar. #}
+    {% if naechste_disziplin %}<button type="submit" name="weiter" value="disziplin:{{ naechste_disziplin }}" class="knopf-sekundaer">Speichern, weiter mit {{ naechste_disziplin }}</button>{% endif %}
+    {# W8 (UX-Test Web 12/2026): ein schon erledigter nächster Start ist gekennzeichnet. #}
+    <p class="naechster-hinweis{% if naechster %} eine-zeile{% endif %}" id="naechster-hinweis">{% if naechster %}<span class="kuerzbar">Danach: {% if naechster.startnummer %}Start-Nr. {{ naechster.startnummer }}, {% endif %}{{ naechster.nachname }}, {{ naechster.vorname }} ({{ naechster.rufname_hund }})</span>{% if naechster_zusatz %}<span class="zusatz"> – {% if naechster_zusatz.startswith(disziplin) %}<span class="disziplin">{{ disziplin }} </span>{{ naechster_zusatz[disziplin | length + 1:] }}{% else %}{{ naechster_zusatz }}{% endif %}</span>{% endif %}{% else %}Das ist der letzte Start in dieser Disziplin - danach geht es zurück {{ zurueck_ziel }}.{% endif %}</p>
+  </div>
   <div class="bogen-knoepfe">
-    <div class="naechster">
-      <button type="submit" name="weiter" value="naechster" aria-describedby="naechster-hinweis">Speichern, nächster Start</button>
-      {# W8 (UX-Test Web 12/2026): ein schon erledigter nächster Start ist gekennzeichnet. #}
-      <p class="naechster-hinweis" id="naechster-hinweis">{% if naechster %}Danach: {% if naechster.startnummer %}Start-Nr. {{ naechster.startnummer }}, {% endif %}{{ naechster.nachname }}, {{ naechster.vorname }} ({{ naechster.rufname_hund }}){% if naechster_zusatz %} – {{ naechster_zusatz }}{% endif %}{% else %}Das ist der letzte Start in dieser Disziplin - danach geht es zurück {{ zurueck_ziel }}.{% endif %}</p>
-    </div>
     <button type="submit" name="weiter" value="tabelle" class="knopf-sekundaer">Speichern und zurück {{ zurueck_ziel }}</button>
     <button type="submit" name="weiter" value="bogen" class="knopf-sekundaer">Nur speichern</button>
     {# W8: beim Dreikampf die beiden anderen Disziplinen desselben Hundes - als Absendeknöpfe, die vorher
        speichern (wie „Bogen“ in der Tabelle, C3); sie stehen hinter dem Hauptknopf (Eingabetaste). #}
-    {% for d in andere_disziplinen %}
+    {% for d in andere_disziplinen if d != naechste_disziplin %}
     <button type="submit" name="weiter" value="disziplin:{{ d }}" class="knopf-sekundaer">Speichern, weiter mit {{ d }}</button>
     {% endfor %}
   </div>
   <p class="abbrechen"><a href="{{ tabelle_url }}">Abbrechen / Zurück (ohne Speichern)</a></p>
 </form>
 
+<div>
 <div class="karte bogen-gesamt" aria-live="polite">
+  <h2>Gespeicherter Stand</h2>
   <p>Gesamtpunktzahl {{ disziplin }}:
     <strong>{% if zusammenfassung.gesamt is not none %}{{ zusammenfassung.gesamt }}{% else %}–{% endif %}</strong>
     {#- W12 (UX-Test Web 12/2026): bei Disqualifikation stehen die Punkte da, zählen aber nicht. #}
     {% if zusammenfassung.gesamt is none %}<small>(sobald Suche und Anzeige gespeichert sind)</small>
     {%- elif zusammenfassung.dq %}(wird nicht gewertet){% endif %}</p>
-  <p>Status: <span class="status {% if zusammenfassung.status == 'gespeichert' %}status-fertig{% else %}status-offen{% endif %}">{{ zusammenfassung.status }}</span></p>
+  <p>Status: {{ b.tabellen_status(zusammenfassung.schild) }}{% if zusammenfassung.fortschritt %} <span class="fortschritt">{{ zusammenfassung.fortschritt }}</span>{% endif %}</p>
   {# W13: woher eine übertragene Disqualifikation kommt, beim Anzeigen ermittelt (app_web._weitere_dq_starts). #}
-  {% if weitere_dq %}<p>Gleicher Hund auch disqualifiziert in {% for v in weitere_dq %}{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+  {% if weitere_dq %}<p class="verweise">Diese Disqualifikation gilt auch für {% for v in weitere_dq %}{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
   {# Funktionstest 12/2026 (B5): Teilbewertung des Dreikampfs nach einem Abbruch, wie im PDF-Bogen. #}
   {% if zusammenfassung.teilbewertung %}
     <p>Teilbewertung Dreikampf: <strong>{{ zusammenfassung.teilbewertung.gesamt }} Punkte</strong>
@@ -208,6 +275,28 @@
   {% elif zusammenfassung.wertnote_hinweis %}
     <p><small>{{ zusammenfassung.wertnote_hinweis }}</small></p>
   {% endif %}
-  <p><small>Angezeigt ist der gespeicherte Stand.</small></p>
+</div>
+{# Der Ausdruck dieser Seite ist nur eine Hilfe; der amtliche Bogen kommt als PDF aus demselben Stand. #}
+<p class="verweise nicht-drucken">{% if pdf_url %}<a href="{{ pdf_url }}">Amtlicher Bewertungsbogen als PDF</a>
+  {%- else %}<small>Den amtlichen Bewertungsbogen gibt es als PDF in der Ergebnistabelle („Bögen als PDF“), sobald für den Start etwas gespeichert ist.</small>{% endif %}</p>
+<details class="karte mehr">
+  <summary>{{ s.symbol('chevron-right') }}Alle Angaben des Bogens</summary>
+  <p><strong>Bewertungsbogen SHS – Spürhundsport</strong></p>
+  <dl class="bogen-angaben">
+    <dt>Start-Nr.</dt><dd>{% if t.startnummer %}{{ t.startnummer }}{% else %}–{% endif %}</dd>
+    <dt>LK/Art</dt><dd>{{ label }}</dd>
+    <dt>Teilnehmer</dt><dd>{{ t.nachname }}, {{ t.vorname }}</dd>
+    <dt>Hund</dt><dd>{% if t.zwingername %}{{ t.zwingername }}, {% endif %}Rufname: „{{ t.rufname_hund }}“</dd>
+    {% if t.verein %}<dt>Verein</dt><dd>{{ t.verein }}</dd>{% endif %}
+    {% if veranstaltung %}
+      <dt>Austragender Verein</dt><dd>{{ veranstaltung.verein }}</dd>
+      <dt>Datum</dt><dd>{{ veranstaltung.datum | datum }}</dd>
+    {% endif %}
+    <dt>Disziplin</dt><dd>{{ disziplin }}</dd>
+    {# UX-Test Web 19.11.2026 (D4): „nicht hinterlegt“ war unklar - ohne Gegenstand entfällt die Zeile. #}
+    {% if gegenstand %}<dt>Zu suchender Gegenstand</dt><dd>{{ gegenstand }}</dd>{% endif %}
+  </dl>
+</details>
+</div>
 </div>
 {% endblock %}

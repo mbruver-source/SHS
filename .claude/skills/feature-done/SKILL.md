@@ -18,8 +18,9 @@ Edit/Write ändern, nicht mit Skript-Ersetzungen.
 3. **Handbuch und README:** `docs/HANDBUCH.md` und `README*.md` zur neuen Funktion nachziehen.
    Das Handbuch-PDF wird erst beim Build erzeugt (`shs-build`, Schritt 3), hier nicht.
 4. **Screenshots:** betroffene Bilder mit `PY tools/screenshots.py --nur name1,name2` neu
-   aufnehmen und ansehen (`git status docs/bilder`). Neue Oberflächen im Skript ergänzen.
-   Web-Bilder: `PY tools/web_screenshots.py [--nur name1,name2]` (Edge headless, Web-Oberfläche
+   aufnehmen und ansehen (`git status docs/bilder`). Namen mit `--liste`, Probelauf mit
+   `--ziel ORDNER`, anderer Prüfungstag mit `--pruefungstag JJJJ-MM-TT`. Neue Oberflächen im Skript ergänzen.
+   Web-Bilder: `PY tools/web_screenshots.py` mit denselben Schaltern (Edge headless, Web-Oberfläche
    im Prozess mit SQLite-Ersatz). Nach dem Versionsbump beim Build noch einmal aufnehmen, damit
    sie die neue Version zeigen.
 5. **Website (`docs/`):** Seiten zu diesem Bereich im Arbeitsstand anpassen, aber nicht

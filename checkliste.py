@@ -1,5 +1,5 @@
 """
-Checkliste zum Abhaken im Reiter „Verwaltung“ (Marco, 09.11.2026): der Ablauf eines
+Checkliste zum Abhaken in der Ansicht „Checkliste“ (Marco, 09.11.2026): der Ablauf eines
 Prüfungstermins aus Kapitel 1 des Handbuchs in einzelnen Schritten, dazu eigene Kategorien und
 Punkte. Reine Fachlogik ohne Qt und ohne Datenbankzugriff.
 
@@ -15,12 +15,18 @@ Gespeichert wird je Termin in zwei Spalten der Tabelle `veranstaltung`:
   mitgezählt werden (Marco 09.11.2026: Teile der Vorauswahl ignorieren). Feste Einträge werden
   nie gelöscht, nur ausgeblendet; „alle einblenden“ stellt sie wieder her.
 
+Dazu `ausdrucke` (Marco 23.12.2026): wann ein Ausdruck oder eine Datensicherung zuletzt erstellt wurde,
+`{"statistik": "2027-03-06"}` (Kennung des Punkts -> Tag). Die Checkliste weist nur darauf hin, abgehakt wird
+von Hand. Bei „sicherung“ kommt unter SICHERUNG_STAND die Prüfsumme der gesicherten Daten dazu
+(db.termin_stand). Die Spalte steht bewusst nicht in db.set_veranstaltung (siehe db.speichere_ausdrucke).
+
 Die festen Kennungen und Schlüssel sind stabil (nie umbenennen oder wiederverwenden); unbekannte
 Kennungen in der Datei werden beim Lesen ignoriert. Eigene Kennungen heißen "e1", "e2", ….
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 from dataclasses import dataclass
@@ -32,7 +38,7 @@ CHECKLISTE: list[tuple[str, str, list[tuple[str, str]]]] = [
         ("anmeldeformular", "Anmeldeformular (PDF) erzeugt und mit der Ausschreibung verschickt"),
     ]),
     ("meldungen", "Mit den Meldungen", [
-        ("teilnehmer", "Teilnehmer erfasst (auch aus Formular-Import, CSV oder OMA)"),
+        ("teilnehmer", "Teilnehmer erfasst (auch über „Meldungen einlesen“: Formulare, CSV oder OMA)"),
         ("zahlungen", "Zahlungen abgehakt"),
     ]),
     ("tage8", "8 Tage vorher", [
@@ -63,6 +69,24 @@ CHECKLISTE: list[tuple[str, str, list[tuple[str, str]]]] = [
 
 ALLE_KENNUNGEN = [kennung for _s, _t, punkte in CHECKLISTE for kennung, _text in punkte]
 _FESTE_SCHLUESSEL = [schluessel for schluessel, _t, _p in CHECKLISTE]
+
+#: Punkt der Checkliste -> Anfang des vorgeschlagenen Dateinamens seines Ausdrucks (desktop_gemeinsam
+#: ._export_dateiname). Verglichen wird der ganze Vorschlag, deshalb zählen z. B. die Rangliste nur einer
+#: Prüfung, die leere Ergebnisliste oder die Etiketten für Behältnisse nicht. Die Abrechnung zählt auch als CSV.
+AUSDRUCK_DATEINAMEN: dict[str, str] = {
+    "anmeldeformular": "Anmeldeformular",
+    "richter_kontakt": "Zeitplan",
+    "bewertungsboegen": "Bewertungsboegen",
+    "ergebnisliste": "Ergebnisliste",
+    "etiketten": "Etiketten",
+    "statistik": "Statistik",
+    "abrechnung": "Abrechnung_Leistungsrichter",
+}
+#: Zählt ebenfalls zu „abrechnung“; dahinter steht der Name des Richters.
+QUITTUNG_DATEINAME = "Quittung_"
+#: Alle Punkte, zu denen sich die Termin-Datei einen Tag merkt.
+MIT_ERSTELLT = (*AUSDRUCK_DATEINAMEN, "sicherung")
+SICHERUNG_STAND = "sicherung_stand"
 
 # Grenzen gegen Tippfehler und beschädigte Dateien
 MAX_KATEGORIEN = 20
@@ -154,6 +178,89 @@ def struktur(veranstaltung: dict | None) -> list[Kategorie]:
     ]
     ergebnis += [Kategorie(k["id"], k["name"], True, tuple(eigene_punkte(k["id"]))) for k in eigene["kategorien"]]
     return ergebnis
+
+
+def _ausdrucke_roh(veranstaltung: dict | None) -> dict:
+    try:
+        daten = json.loads((veranstaltung or {}).get("ausdrucke") or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    return daten if isinstance(daten, dict) else {}
+
+
+def ausdrucke_lesen(veranstaltung: dict | None) -> dict[str, datetime.date]:
+    """Wann ein Ausdruck zuletzt erstellt wurde (Kennung -> Tag); Unlesbares und Unbekanntes entfällt."""
+    daten = _ausdrucke_roh(veranstaltung)
+    ergebnis = {}
+    for kennung in MIT_ERSTELLT:
+        try:
+            ergebnis[kennung] = datetime.date.fromisoformat(daten[kennung])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return ergebnis
+
+
+def sicherung_stand(veranstaltung: dict | None) -> str | None:
+    """Prüfsumme der Daten bei der letzten vermerkten Datensicherung, None ohne Angabe."""
+    stand = _ausdrucke_roh(veranstaltung).get(SICHERUNG_STAND)
+    return stand if isinstance(stand, str) and stand else None
+
+
+def ausdrucke_als_text(ausdrucke: dict[str, datetime.date], stand: str | None = None) -> str:
+    daten = {k: ausdrucke[k].isoformat() for k in MIT_ERSTELLT if k in ausdrucke}
+    if stand:
+        daten[SICHERUNG_STAND] = stand
+    return json.dumps(daten)
+
+
+def ist_offen(veranstaltung: dict | None, kennung: str) -> bool:
+    """Weder abgehakt noch erstellt - und nicht ausgeblendet, dann braucht der Verein den Punkt nicht."""
+    return (kennung in alle_kennungen(struktur(veranstaltung)) and kennung not in erledigte(veranstaltung)
+            and kennung not in ausdrucke_lesen(veranstaltung))
+
+
+#: Bis so viele Tage vor der Prüfung ist eine Kategorie an der Reihe, die späteste zuerst (UX-Test 12/2026, B16).
+#: Vorher beginnt die Liste ganz vorn, nach dem Prüfungstag mit „danach“.
+_AB_TAGEN = ((0, "tag"), (3, "kurz"), (8, "tage8"))
+
+
+def _kategorie_an_der_reihe(tage: int | None) -> str:
+    if tage is None:
+        return _FESTE_SCHLUESSEL[0]
+    if tage < 0:
+        return "danach"
+    return next((schluessel for grenze, schluessel in _AB_TAGEN if tage <= grenze), _FESTE_SCHLUESSEL[0])
+
+
+def einstieg(kategorien: list[Kategorie], erledigt: set[str], tage: int | None) -> tuple[str | None, list[str]]:
+    """Wo die Ansicht `tage` vor der Prüfung beginnt: Schlüssel der passenden Kategorie (ist sie ausgeblendet, der
+    nächsten danach; None ohne Datum) und die Kategorien davor, je offenem Punkt einmal."""
+    if tage is None:
+        return None, []
+    ab = _FESTE_SCHLUESSEL.index(_kategorie_an_der_reihe(tage))
+    feste = [(_FESTE_SCHLUESSEL.index(k.schluessel), k) for k in kategorien if not k.eigen]
+    passend = next((k.schluessel for stelle, k in feste if stelle >= ab), None)
+    return passend, [k.schluessel for stelle, k in feste if stelle < ab
+                     for p in k.punkte if p.kennung not in erledigt]
+
+
+def naechste_punkte(veranstaltung: dict | None, tage: int | None, hoechstens: int) -> tuple[list[tuple[Punkt, str]], int]:
+    """Die nächsten offenen Punkte mit dem Titel ihrer Kategorie, `tage` vor der Prüfung (None: kein Datum): zuerst
+    die Kategorie, die gerade an der Reihe ist, dann die späteren und die eigenen, zuletzt die früheren. Dazu, wie
+    viele frühere Punkte offen, aber nicht dabei sind. Es zählt der feste Schlüssel, nie der Name einer Kategorie."""
+    erledigt = erledigte(veranstaltung)
+    frueher_als = _FESTE_SCHLUESSEL.index(_kategorie_an_der_reihe(tage))
+    frueher, jetzt = [], []
+    for kat in struktur(veranstaltung):
+        vorbei = not kat.eigen and _FESTE_SCHLUESSEL.index(kat.schluessel) < frueher_als
+        (frueher if vorbei else jetzt).extend((p, kat.titel) for p in kat.punkte if p.kennung not in erledigt)
+    return (jetzt + frueher)[:hoechstens], len(frueher) - max(0, min(len(frueher), hoechstens - len(jetzt)))
+
+
+def erstellt_text(tag: datetime.date, heute: datetime.date) -> str:
+    """Hinweis an einem noch nicht abgehakten Punkt, z. B. „heute erstellt, bitte abhaken“."""
+    wann = "heute" if tag == heute else f"am {tag.day:02d}.{tag.month:02d}.{tag.year}"
+    return f"{wann} erstellt, bitte abhaken"
 
 
 def alle_kennungen(kategorien: list[Kategorie]) -> list[str]:
