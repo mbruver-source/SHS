@@ -2,6 +2,12 @@
 
 **Laufende Historie (ab 12.2026).** Ältere Monate stehen unverändert in `historie/` (Übersicht: `historie/README.md`). Zum Nachlesen eines früheren Beschlusses dort suchen (`git grep -i "Stichwort" -- historie`); den aktuellen Stand liefern `OFFEN.md`, `Architektur.md` und `entscheidungen/`.
 
+## 29.12.2026: Nach dem Release 1.0.67
+
+- **Bilder zur Edge-Warnung** (Marcos Aufnahmen mit 1.0.67) in Handbuch, Kurzanleitung und Website getauscht, beide PDFs neu.
+- **EXE-Selbsttest** der installierten Version 1.0.67: 21 bestanden, 1 übersprungen, Version stimmt.
+- **Bau für Mac mit Apple Silicon** beim ersten Lauf von GitHub abgebrochen (kein freier Rechner), auf Marcos Ja neu gestartet.
+
 ## Version 1.0.67 (29.12.2026): Neue Oberfläche, neue DQ-Regel, Richter am Handy (Marco)
 
 Von Marco nach seiner Abnahme angefordert. Enthält alles, was unten seit dem 23.12.2026 als „kommt mit der neuen Oberfläche“ oder
