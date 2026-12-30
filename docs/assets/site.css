@@ -209,6 +209,27 @@ p { margin: 0; }
 .bilder figure { margin: 0; }
 .bilder figcaption, .bild-breit figcaption { font-size: 0.88rem; color: var(--tinte-2); margin-top: 0.6rem; }
 
+/* Videos: Vorschaubild mit Link zu YouTube, bewusst kein eingebetteter Player - so geht erst nach dem
+   Klick etwas an Google (Marco 27.12.2026). */
+.videos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }
+@media (min-width: 901px) { .videos.vier { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.video { display: block; background: var(--flaeche); border: 1px solid var(--linie); border-radius: var(--radius); overflow: hidden; color: var(--tinte); text-decoration: none; padding-bottom: 1.1rem; }
+.video:hover { color: var(--tinte); border-color: var(--tinte-2); }
+.video:hover h3, .video:focus-visible h3 { text-decoration: underline; }
+.video-bild { position: relative; display: block; border-bottom: 1px solid var(--linie); }
+.video-bild img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+.video-dauer { position: absolute; right: 0.5rem; bottom: 0.5rem; padding: 0.3rem 0.5rem; border-radius: 4px; background: #1B2220; color: #FFFFFF; font: 650 0.85rem/1 var(--schrift); font-variant-numeric: tabular-nums; }
+.video h3 { font-size: 1.05rem; font-weight: 680; margin: 0.9rem 1.1rem 0; }
+.video p { color: var(--tinte-2); font-size: 0.93rem; margin: 0.35rem 1.1rem 0; }
+.video-alle { margin-top: 1.75rem; }
+.video-hinweis { color: var(--tinte-2); font-size: 0.9rem; margin-top: 1rem; }
+.video-seite h1 { font-size: clamp(1.9rem, 3.6vw, 2.5rem); letter-spacing: -0.02em; font-weight: 750; }
+.video-seite .huelle { padding-block: 2.5rem 4rem; }
+.video-seite .lead { color: var(--tinte-2); font-size: 1.07rem; margin-top: 0.8rem; max-width: 44rem; }
+.video-seite h2 { font-size: 1.45rem; letter-spacing: -0.015em; font-weight: 700; margin: 2.75rem 0 1rem; }
+.video-seite h2 + .zusatz { color: var(--tinte-2); margin: -0.5rem 0 1rem; max-width: 44rem; }
+.nur-vorlesen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 /* Zweispaltige Inhaltsblöcke */
 .zwei { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem; }
 .block h2 { font-size: 1.45rem; letter-spacing: -0.015em; font-weight: 700; }
@@ -274,7 +295,7 @@ p { margin: 0; }
   .start .huelle { grid-template-columns: minmax(0, 1fr); gap: 2.25rem; }
   .ablauf { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 1.8rem; }
   .ablauf li:nth-child(3)::after { display: none; }
-  .funktionen { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .funktionen, .videos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .anleitung .huelle { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
   .inhalt-navi { display: none; }
   .inhalt-navi-mobil { display: block; border: 1px solid var(--linie); border-radius: 8px; background: var(--flaeche); }
@@ -291,7 +312,7 @@ p { margin: 0; }
   .ablauf { grid-template-columns: minmax(0, 1fr); row-gap: 1rem; }
   .ablauf li { padding: 0 0 0 2.6rem; min-height: 1.8rem; }
   .ablauf li::after { display: none; }
-  .funktionen, .zwei, .bilder { grid-template-columns: minmax(0, 1fr); }
+  .funktionen, .videos, .zwei, .bilder { grid-template-columns: minmax(0, 1fr); }
   .hinweis { grid-template-columns: minmax(0, 1fr); }
   .skala-balken > div { font-size: 0.68rem; padding-inline: 0.15rem; }
 }
