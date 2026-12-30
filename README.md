@@ -15,6 +15,9 @@ richtet sich dabei nach dem Prüfungsdatum des Termins.
 
 🌐 **Website mit Handbuch:** [shs-pruefungsprogramm.de](https://shs-pruefungsprogramm.de/)
 
+🎬 **Als Video:** [Das Programm in drei Minuten](https://www.youtube.com/watch?v=9qvzPjJj7kY) (YouTube) ·
+[alle 18 Videos](https://shs-pruefungsprogramm.de/videos.html) zu einzelnen Aufgaben, zur neuen Prüfungsordnung und zum Bau von Behältnissen
+
 ![Ansicht „Ergebnisse eintragen“: Punkte je Disziplin eintragen, ungespeicherte Zeilen sind gelb markiert](docs/bilder/ergebniserfassung.png)
 
 ## Download

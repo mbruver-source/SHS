@@ -57,6 +57,9 @@
   .po-hinweis { display: inline-block; margin: 0 0 0.35rem; padding: 0.15rem 0.55rem; border-radius: 999px; background: var(--signal); color: #1E2A33; font-size: 0.78rem; font-weight: 700; }
   h1 { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; margin: 0; font-weight: 800; font-size: clamp(1.5rem, 4.5vw, 2.5rem); letter-spacing: -0.02em; line-height: 1.05; }
   header p.sub { margin: 0.4rem 0 0; color: var(--muted); font-size: 0.95rem; max-width: 44ch; line-height: 1.45; }
+  .bau-videos { margin: 0.35rem 0 0; font-size: 0.88rem; color: var(--muted); }
+  .bau-videos a { pointer-events: auto; display: inline-block; padding: 0.2rem 0.3rem; font-weight: 600; color: var(--ink); text-underline-offset: 0.18em; }
+  .bau-videos a:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   #stage { flex: 1; min-height: 0; position: relative; touch-action: none; }
   #stage canvas { display: block; width: 100% !important; height: 100% !important; outline: none; }
 
@@ -169,6 +172,7 @@
     <span class="po-hinweis">Prüfungsordnung ab 01.01.2027</span>
     <h1 id="title">SHS-Behältnis LK 1</h1>
     <p class="sub"><span id="subtitle"></span> Ziehen zum Drehen, zwei Finger oder Mausrad zum Zoomen<span class="nur-einzel">, Glas antippen zum Entnehmen</span>.</p>
+    <p class="bau-videos">Bauvideos auf YouTube: <a href="https://www.youtube.com/watch?v=ThbOTBdR_7g" aria-label="Video: Behältnis für LK 1 bauen">LK 1</a> <a href="https://www.youtube.com/watch?v=ot8MggkM2Kk" aria-label="Video: Behältnis für LK 2 bauen">LK 2</a> <a href="https://www.youtube.com/watch?v=EV2mMxgLb1U" aria-label="Video: Behältnisse für LK 3 bauen">LK 3</a></p>
   </header>
   <div id="stage">
     <details class="panel" id="panel">
