@@ -48,9 +48,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # Hängt ein GUI-Test, bricht der Job nach 2 h ab statt erst nach 6 h. Seit der neuen Oberfläche dauert ein Lauf deutlich
-    # länger, lokal rund eine Stunde (29.12.2026), vor allem durch die Tests zu „Richter am Handy“.
-    timeout-minutes: 120
+    # Hängt ein GUI-Test, bricht der Job nach 3 h ab statt erst nach 6 h. Seit der neuen Oberfläche dauert ein Lauf deutlich
+    # länger, lokal rund eine Stunde (29.12.2026), vor allem durch die Tests zu „Richter am Handy“;
+    # unter Windows auf GitHub je nach Rechner 96 Minuten bis über 2 h.
+    timeout-minutes: 180
     strategy:
       matrix:
         python-version: ["3.14"]
@@ -110,7 +111,7 @@ jobs:
 
   test-windows:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       matrix:
         python-version: ["3.14"]

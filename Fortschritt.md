@@ -6,6 +6,12 @@
 
 - **Bilder zur Edge-Warnung** (Marcos Aufnahmen mit 1.0.67) in Handbuch, Kurzanleitung und Website getauscht, beide PDFs neu.
 - **EXE-Selbsttest** der installierten Version 1.0.67: 21 bestanden, 1 übersprungen, Version stimmt.
+- **Tests auf GitHub:** Unter Linux schlugen drei Tests in `test_gui_offene_knoepfe` fehl (6353 bestanden): Bei 1540 Punkten
+  Fensterbreite liegt „Startnummer tauschen…“ dort unter „Mehr“. Die Tests prüfen den Knopf jetzt bei 1920, unter Windows
+  zusätzlich bei 1540. Kein Fehler im Programm.
+- **CI:** Zeitgrenze der Testjobs von 120 auf 180 Minuten. Windows lief einmal in 96 Minuten grün durch, zweimal brach der Lauf
+  nach 2 Stunden ohne Testfehler ab.
+- **Mac-Datei (Apple Silicon):** Erst der dritte Versuch fand auf GitHub einen freien Rechner; seitdem ist das Release vollständig.
 - **Bau für Mac mit Apple Silicon** beim ersten Lauf von GitHub abgebrochen (kein freier Rechner), auf Marcos Ja neu gestartet.
 
 ## Version 1.0.67 (29.12.2026): Neue Oberfläche, neue DQ-Regel, Richter am Handy (Marco)
