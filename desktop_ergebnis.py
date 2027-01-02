@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from db import (
+    disziplinen_von,
     ALLE_DISZIPLINEN,
     DISZIPLIN_SPALTEN,
     NOTIZ_SPALTEN,
@@ -52,8 +53,10 @@ from db import (
 )
 from shs_core import (
     ANZEIGE_MAX,
-    DQ_GRUENDE,
     SUCHE_MAX,
+    ergebnis_status_text,
+    punkte_gesperrt,
+    punkte_lesen,
     abbruch_statustext,
     dq_wert,
 )
@@ -76,7 +79,6 @@ from desktop_ergebnis_zellen import (
     NAME_SPALTE,
     NR_SPALTE,
     PRUEFUNG_SPALTE,
-    _ABBRUCH_OHNE_GRUND,
     _NOTIZ_ROLLE,
     _NotizDialog,
     _PUNKTESPALTEN,
@@ -614,10 +616,7 @@ class ErgebnisTab(_ErgebnisEingabeMixin, _ErgebnisSpeichernMixin, _ErgebnisDqMix
         return dq_box.grund(), abbruch_box.grund()
 
     def _punkte_gesperrt(self, status: tuple[str | bool | None, str | None]) -> bool:
-        """Punkte gesperrt bei Disqualifiziert und (nur nach der bisherigen PO) Abbruch ohne Grund;
-        mit Grund gilt eine Teilbewertung, die Punkte bleiben eingebbar (R7, Marco 01.11.2026).
-        Ab der neuen PO zählt auch ein Abbruch ohne Grund als Teilbewertung (Marco 15.12.2026)."""
-        return bool(status[0]) or (status[1] == _ABBRUCH_OHNE_GRUND and not self._neue_po)
+        return punkte_gesperrt(bool(status[0]), status[1], self._neue_po)
 
     def zelle_gesperrt(self, zeile: int, disziplin: str) -> bool:
         """True, solange BEIDE Punktezellen der Disziplin wegen Disqualifiziert/Abbruch
@@ -877,7 +876,7 @@ class ErgebnisTab(_ErgebnisEingabeMixin, _ErgebnisSpeichernMixin, _ErgebnisDqMix
         # doch einmal verletzt sein, führt das nur zu leeren Punktefeldern statt zu
         # einem Absturz des gesamten Tabs.
         aktuell = ergebnis_rows.get(t["id"], {})
-        zutreffende_disziplinen = ALLE_DISZIPLINEN if t["art"] == "DK" else [t["disziplin"]]
+        zutreffende_disziplinen = disziplinen_von(t)
         punkte_override = werte_override.get(t["id"], {})
         nummer = f"Nr. {t['startnummer']} – " if t["startnummer"] is not None else ""
         # Gründe für verworfene Eingaben dieser Person; am Zeilenende zu einem einzigen
@@ -1452,11 +1451,8 @@ class ErgebnisTab(_ErgebnisEingabeMixin, _ErgebnisSpeichernMixin, _ErgebnisDqMix
 
     @staticmethod
     def _textwert(text: str) -> int | None:
-        text = text.strip()
-        if not text:
-            return None
         try:
-            return int(text)
+            return punkte_lesen(text)
         except ValueError:
             return None
 
@@ -1806,16 +1802,7 @@ class ErgebnisTab(_ErgebnisEingabeMixin, _ErgebnisSpeichernMixin, _ErgebnisDqMix
     def _gespeicherter_status_text(self, row: int) -> str:
         """UX-Test 2026-11, T3: Disqualifiziert und Abbruch stehen ausdrücklich im Status -
         vorher stand dort nur „gespeichert“, und die Zeile wirkte wie ein normales Ergebnis."""
-        disqualifiziert, grund = self._status_geladen_je_zeile[row]
-        if disqualifiziert in DQ_GRUENDE:  # PO5: mit Grund
-            return f"disqualifiziert: {_dq_bezeichnung(disqualifiziert)}"
-        if disqualifiziert:
-            return "disqualifiziert"
-        if grund == _ABBRUCH_OHNE_GRUND:
-            return "Abbruch"
-        if grund:
-            return f"Abbruch: {abbruch_statustext(grund) or grund}"
-        return "gespeichert"
+        return ergebnis_status_text(*self._status_geladen_je_zeile[row]) or "gespeichert"
 
     def _zeile_ist_leer(self, row: int) -> bool:
         """Weder Punkte noch Disqualifiziert/Abbruch - gespeichert oder eingegeben."""

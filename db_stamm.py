@@ -14,7 +14,7 @@ import sqlite3
 import unicodedata
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 from db_verbindung import (
     angebotene_pruefungen,
@@ -333,38 +333,26 @@ def teilnehmer_maengel(t: NeuerTeilnehmer, bisher: dict | None = None) -> Iterat
         yield (f"Startnummer {nummer if lesbar else 'außerhalb des Bereichs'} ist ungültig "
                f"– erlaubt sind die Zahlen 1 bis {HOECHSTE_STARTNUMMER}")
 
+#: Die Felder von NeuerTeilnehmer heißen wie die Spalten der Tabelle teilnehmer.
+_MELDUNG_SPALTEN = tuple(feld.name for feld in fields(NeuerTeilnehmer))
+
+
+def _meldung_werte(t: NeuerTeilnehmer) -> tuple:
+    return tuple(int(t.bezahlt) if spalte == "bezahlt" else getattr(t, spalte) for spalte in _MELDUNG_SPALTEN)
+
+
+def meldung_aus_zeile(zeile: dict) -> NeuerTeilnehmer:
+    """Die Stammdaten einer Zeile der Tabelle teilnehmer; was eine ältere Datei nicht kennt, bleibt leer."""
+    return NeuerTeilnehmer(**{s: zeile.get(s) for s in _MELDUNG_SPALTEN if s != "bezahlt"}, bezahlt=bool(zeile.get("bezahlt")))
+
+
 @_mit_rollback
 def add_teilnehmer(conn: sqlite3.Connection, t: NeuerTeilnehmer, *, commit: bool = True) -> int:
     """Legt eine Meldung samt leerer Ergebniszeile an und gibt ihre ID zurück. commit=False wie bei
     eintragen_ergebnis() (Web-Sync-Export in einer Transaktion, L6)."""
     pruefe_teilnehmer_werte(t)
-    cur = conn.execute(
-        """
-        INSERT INTO teilnehmer (
-            nachname, vorname, verein, zwingername, rufname_hund, geschlecht,
-            schulterhoehe_cm, chip_nr, art, stufe, disziplin, startnummer,
-            gegenstand_1, gegenstand_2, gegenstand_3,
-            gegenstand_1_disziplin, gegenstand_2_disziplin, gegenstand_3_disziplin, bezahlt,
-            verband, mitgliedsnummer, wurftag, strasse, hausnummer, plz, ort, email, telefon,
-            rasse, tollwutimpfung_bis, geburtsdatum,
-            halter_vorname, halter_nachname, halter_strasse, halter_hausnummer,
-            halter_plz, halter_ort, halter_mitgliedsverein, halter_mitgliedsnummer, halter_lu_nr
-        ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        )
-        """,
-        (
-            t.nachname, t.vorname, t.verein, t.zwingername, t.rufname_hund, t.geschlecht,
-            t.schulterhoehe_cm, t.chip_nr, t.art, t.stufe, t.disziplin, t.startnummer,
-            t.gegenstand_1, t.gegenstand_2, t.gegenstand_3,
-            t.gegenstand_1_disziplin, t.gegenstand_2_disziplin, t.gegenstand_3_disziplin, int(t.bezahlt),
-            t.verband, t.mitgliedsnummer, t.wurftag, t.strasse, t.hausnummer, t.plz, t.ort, t.email, t.telefon,
-            t.rasse, t.tollwutimpfung_bis, t.geburtsdatum,
-            t.halter_vorname, t.halter_nachname, t.halter_strasse, t.halter_hausnummer,
-            t.halter_plz, t.halter_ort, t.halter_mitgliedsverein, t.halter_mitgliedsnummer, t.halter_lu_nr,
-        ),
-    )
+    cur = conn.execute(f"INSERT INTO teilnehmer ({', '.join(_MELDUNG_SPALTEN)}) VALUES ({', '.join('?' * len(_MELDUNG_SPALTEN))})",
+                       _meldung_werte(t))
     teilnehmer_id = cur.lastrowid
     conn.execute("INSERT INTO ergebnisse (teilnehmer_id) VALUES (?)", (teilnehmer_id,))
     if commit:
@@ -623,32 +611,8 @@ def _vorhandener_teilnehmer(conn: sqlite3.Connection, teilnehmer_id: int) -> dic
 def update_teilnehmer(conn: sqlite3.Connection, teilnehmer_id: int, t: NeuerTeilnehmer) -> None:
     """Speichert die Stammdaten; TeilnehmerGeloescht, wenn es den Teilnehmer nicht mehr gibt."""
     pruefe_teilnehmer_werte(t, _vorhandener_teilnehmer(conn, teilnehmer_id))  # nur geänderte Felder
-    conn.execute(
-        """
-        UPDATE teilnehmer SET
-            nachname=?, vorname=?, verein=?, zwingername=?, rufname_hund=?, geschlecht=?,
-            schulterhoehe_cm=?, chip_nr=?, art=?, stufe=?, disziplin=?, startnummer=?,
-            gegenstand_1=?, gegenstand_2=?, gegenstand_3=?,
-            gegenstand_1_disziplin=?, gegenstand_2_disziplin=?, gegenstand_3_disziplin=?, bezahlt=?,
-            verband=?, mitgliedsnummer=?, wurftag=?, strasse=?, hausnummer=?, plz=?, ort=?, email=?, telefon=?,
-            rasse=?, tollwutimpfung_bis=?, geburtsdatum=?,
-            halter_vorname=?, halter_nachname=?, halter_strasse=?, halter_hausnummer=?,
-            halter_plz=?, halter_ort=?, halter_mitgliedsverein=?, halter_mitgliedsnummer=?, halter_lu_nr=?
-        WHERE id=?
-        """,
-        (
-            t.nachname, t.vorname, t.verein, t.zwingername, t.rufname_hund, t.geschlecht,
-            t.schulterhoehe_cm, t.chip_nr, t.art, t.stufe, t.disziplin, t.startnummer,
-            t.gegenstand_1, t.gegenstand_2, t.gegenstand_3,
-            t.gegenstand_1_disziplin, t.gegenstand_2_disziplin, t.gegenstand_3_disziplin,
-            int(t.bezahlt),
-            t.verband, t.mitgliedsnummer, t.wurftag, t.strasse, t.hausnummer, t.plz, t.ort, t.email, t.telefon,
-            t.rasse, t.tollwutimpfung_bis, t.geburtsdatum,
-            t.halter_vorname, t.halter_nachname, t.halter_strasse, t.halter_hausnummer,
-            t.halter_plz, t.halter_ort, t.halter_mitgliedsverein, t.halter_mitgliedsnummer, t.halter_lu_nr,
-            teilnehmer_id,
-        ),
-    )
+    conn.execute(f"UPDATE teilnehmer SET {', '.join(f'{spalte}=?' for spalte in _MELDUNG_SPALTEN)} WHERE id=?",
+                 (*_meldung_werte(t), teilnehmer_id))
     conn.commit()
 
 def teilnehmer_sichern(conn: sqlite3.Connection, teilnehmer_id: int) -> dict | None:

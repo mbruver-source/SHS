@@ -222,9 +222,9 @@ class TestTresorOhneWindows(unittest.TestCase):
                          "schreibt in den echten Windows-Tresor: nur unter Windows mit SHS_TEST_TRESOR=1")
     def test_tresor_rundlauf_unter_windows(self):
         adresse = "https://tresor-test.invalid:65000"
+        if not web_tresor.passwort_speichern(adresse, "tester", "Pä55wort-üß"):
+            self.skipTest("Anmeldeinformationsverwaltung in dieser Sitzung nicht beschreibbar")
         try:
-            if not web_tresor.passwort_speichern(adresse, "tester", "Pä55wort-üß"):
-                self.skipTest("Anmeldeinformationsverwaltung in dieser Sitzung nicht beschreibbar")
             self.assertEqual(web_tresor.passwort_lesen(adresse), "Pä55wort-üß")
             self.assertTrue(web_tresor.passwort_speichern(adresse, "tester", "anders"))
             self.assertEqual(web_tresor.passwort_lesen(adresse), "anders")
@@ -638,18 +638,18 @@ class TestRueckholStatus(unittest.TestCase):
         bericht = self.db.importiere_ergebnisse_aus_liste(
             self.conn, [self._web_eintrag(tid, dq_grund="fehlverhalten_hf")])
         self.assertEqual(bericht.status_geaendert,
-                         ["Nr. 1 Muster, Ina: disqualifiziert → disqualifiziert (Unsportliches Verhalten des Hundeführers)"])
+                         ["Nr. 1 Muster, Ina: disqualifiziert → disqualifiziert: Unsportliches Verhalten des Hundeführers"])
         self.assertEqual(self.db.get_ergebnis(self.conn, tid)["dq_grund"], "fehlverhalten_hf")
 
     def test_status_kurztext(self):
         from db_sync import _status_text
 
         self.assertEqual(_status_text(True, False, None, "sozialvertraeglichkeit"),
-                         "disqualifiziert (Mangelhafte Sozialverträglichkeit)")
+                         "disqualifiziert: Mangelhafte Sozialverträglichkeit")
         self.assertEqual(_status_text(True, False, None, None), "disqualifiziert")
         self.assertEqual(_status_text(True, False, None, "unbekannt"), "disqualifiziert")
         self.assertEqual(_status_text(False, True, "fehlverhalten"),
-                         "Abbruch (Fehlverhalten des Hundes/Hundeführers)")  # A6: ohne Doppelklammer
+                         "Abbruch: Fehlverhalten des Hundes/Hundeführers")  # ohne „(Teilbewertung)“
         self.assertEqual(_status_text(False, False, None), "ohne Status")
 
     def test_aelterer_server_abbruch_ohne_grund(self):

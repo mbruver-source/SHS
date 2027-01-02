@@ -533,17 +533,29 @@ def disziplin_punkte(ergebnis: dict, disziplin: str) -> int | None:
         return None
     return suche + anzeige
 
+def disziplinen_von(teilnehmer: dict) -> list[str]:
+    """Die Disziplinen eines Starts: beim Dreikampf alle drei, sonst die eine."""
+    return [teilnehmer["disziplin"]] if teilnehmer["art"] == "ED" else list(ALLE_DISZIPLINEN)
+
+def teilpunkte_je_disziplin(ergebnis: dict, neue_po: bool) -> dict[str, int | None]:
+    """Punkte je Disziplin eines Dreikampfs bei Teilbewertung, None = nichts zu zeigen. Ab der neuen PO zählt ein leeres Feld
+    0, damit die Summe nachvollziehbar ist (Marco 15.12.2026); vorher stehen nur vollständige Disziplinen da."""
+    punkte: dict[str, int | None] = {}
+    for disziplin, spalten in DISZIPLIN_SPALTEN.items():
+        werte = [ergebnis.get(spalte) for spalte in spalten]
+        fehlt = all(w is None for w in werte) if neue_po else None in werte
+        punkte[disziplin] = None if fehlt else sum(w or 0 for w in werte)
+    return punkte
+
 def _teilpunkte(teilnehmer: dict, ergebnis: dict) -> int:
     """R7: Summe aller eingetragenen Punkte der Disziplinen des Teilnehmers (leere Felder
     zählen 0) - für die Teilbewertung nach einem Abbruch mit Grund."""
-    disziplinen = [teilnehmer["disziplin"]] if teilnehmer["art"] == "ED" else ALLE_DISZIPLINEN
-    return sum(ergebnis.get(spalte) or 0 for d in disziplinen for spalte in DISZIPLIN_SPALTEN[d])
+    return sum(ergebnis.get(spalte) or 0 for d in disziplinen_von(teilnehmer) for spalte in DISZIPLIN_SPALTEN[d])
 
 def _suchpunkte(teilnehmer: dict, ergebnis: dict) -> int:
     """PO1 (neue PO 15.3, Marco 15.12.2026): Suchpunkte für den Gleichstand - bei einer
     Einzeldisziplin die Suchleistung, beim Dreikampf die Summe der drei Suchleistungen."""
-    disziplinen = [teilnehmer["disziplin"]] if teilnehmer["art"] == "ED" else ALLE_DISZIPLINEN
-    return sum(ergebnis.get(DISZIPLIN_SPALTEN[d][0]) or 0 for d in disziplinen)
+    return sum(ergebnis.get(DISZIPLIN_SPALTEN[d][0]) or 0 for d in disziplinen_von(teilnehmer))
 
 def wertnote_aus_punkten(teilnehmer: dict, ergebnis: dict):
     """Berechnet die Wertnote (inkl. Mindestpunktzahl-je-Disziplin-Prüfung, siehe
@@ -1027,7 +1039,7 @@ def bewertungsstand(conn: sqlite3.Connection) -> Bewertungsstand:
     ergebnisse, stand = ergebnisse_je_teilnehmer(conn), Bewertungsstand([], [], [])
     for t in list_teilnehmer(conn, nur_teilnehmende=True):
         ergebnis = ergebnisse.get(t["id"]) or {}
-        disziplinen = [t["disziplin"]] if t["art"] == "ED" else ALLE_DISZIPLINEN
+        disziplinen = disziplinen_von(t)
         felder = [(d, name, ergebnis.get(spalte)) for d in disziplinen
                   for name, spalte in zip(("Suche", "Anzeige"), DISZIPLIN_SPALTEN[d])]
         fehlen = [(d, name) for d, name, wert in felder if wert is None]

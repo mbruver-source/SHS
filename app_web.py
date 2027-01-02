@@ -1621,8 +1621,7 @@ def _pruefe_und_parse_formular(
     for disziplin in disziplinen:
         suche_text, anzeige_text = _disziplin_text_werte(formular, disziplin)
         try:
-            suche = int(suche_text) if suche_text else None
-            anzeige = int(anzeige_text) if anzeige_text else None
+            suche, anzeige = db.punkte_lesen(suche_text), db.punkte_lesen(anzeige_text)
         except ValueError:
             return {}, f"Bitte bei {disziplin} nur Zahlen eintragen."
         if suche is not None and not (0 <= suche <= db.SUCHE_MAX):
@@ -1993,7 +1992,7 @@ def ergebnis_erfassen(conn, teilnehmer_id):
     teilnehmer = db.get_teilnehmer(conn, teilnehmer_id)
     if teilnehmer is None or teilnehmer.get("keine_teilnahme"):
         abort(404)
-    disziplinen = [teilnehmer["disziplin"]] if teilnehmer["art"] == "ED" else db.ALLE_DISZIPLINEN
+    disziplinen = db.disziplinen_von(teilnehmer)
 
     fehler = None
     konflikt = None
@@ -2247,7 +2246,7 @@ def _punkte_gesperrt(dq: bool, abbruch: str, *_rest, neue_po: bool) -> bool:
     Ab der neuen PO zählt auch ein Abbruch ohne Grund als Teilbewertung, die Punkte bleiben bearbeitbar
     (Marco 15.12.2026, wie db.berechne_auswertung). Weitere Teile eines Status-Tupels (DQ-Grund) spielen
     keine Rolle."""
-    return dq or (abbruch == _ABBRUCH_OHNE_GRUND and not neue_po)
+    return db.punkte_gesperrt(dq, abbruch, neue_po)
 
 
 def _abbruch_code_gueltig(abbruch: str) -> bool:
@@ -2654,11 +2653,11 @@ _STATUS_OHNE_HAKEN = (None, "", "")  # geladener Status, der zu keinem Stand pas
 _TABELLE_MAX_FORMULARFELDER = 10000
 _TABELLE_MAX_FORMULARBYTES = 4 * 1024 * 1024
 _TABELLE_SAMMELSPEICHERN_UEBER = 200  # wie _SAMMELSPEICHERN_UEBER_TEILNEHMER im Desktop
-_ABBRUCH_OHNE_GRUND = "ohne_grund"  # wie desktop_ergebnis_zellen._ABBRUCH_OHNE_GRUND (Altdaten)
+_ABBRUCH_OHNE_GRUND = db.ABBRUCH_OHNE_GRUND
 
 
 def _disziplinen_von(teilnehmer: dict) -> list[str]:
-    return [teilnehmer["disziplin"]] if teilnehmer["art"] == "ED" else list(db.ALLE_DISZIPLINEN)
+    return db.disziplinen_von(teilnehmer)
 
 
 def _abbruch_code(ergebnis: dict) -> str:
@@ -2686,20 +2685,14 @@ def _abbruch_auswahl(neue_po: bool, *gewaehlt: str) -> list[tuple[str, str]]:
 
 
 def _dq_text(ergebnis: dict) -> str:
-    """„disqualifiziert“, mit Grund (PO5) z. B. „disqualifiziert (Sozialverträglichkeit)“."""
-    code = db.dq_code(ergebnis)
-    return f"disqualifiziert ({db.DQ_GRUENDE[code][0]})" if code else "disqualifiziert"
+    """„disqualifiziert“, mit Grund (PO5) z. B. „disqualifiziert: Sozialverträglichkeit“, wie im Desktop."""
+    return db.ergebnis_status_text(db.dq_wert(ergebnis) or db.DQ_OHNE_GRUND, None)
 
 
 def _tabellen_status_text(ergebnis: dict) -> str:
     """Status wie im Desktop (_gespeicherter_status_text); PO5: mit Grund der Disqualifikation."""
-    code = _abbruch_code(ergebnis)
-    if ergebnis.get("disqualifiziert"):
-        return _dq_text(ergebnis)
-    if code == _ABBRUCH_OHNE_GRUND:
-        return "Abbruch"
-    if code:
-        return f"Abbruch: {db.abbruch_statustext(code)}"
+    if text := db.ergebnis_status_text(db.dq_wert(ergebnis), db.abbruch_wert(ergebnis)):
+        return text
     if any(ergebnis.get(spalte) is not None for spalten in db.DISZIPLIN_SPALTEN.values() for spalte in spalten):
         return "gespeichert"
     return "noch kein Ergebnis"
@@ -2712,7 +2705,7 @@ def _status_stand_text(status: tuple) -> str:
         return f"disqualifiziert, {db.dq_wert_text(_dq_wert(status))}"
     if not abbruch:
         return "kein Abbruch, nicht disqualifiziert"
-    return "Abbruch" if abbruch == _ABBRUCH_OHNE_GRUND else f"Abbruch: {db.abbruch_statustext(abbruch)}"
+    return db.ergebnis_status_text(None, abbruch)
 
 
 def _status_aktuell_text(ergebnis: dict) -> str:
@@ -3600,14 +3593,7 @@ def _dk_teilbewertung(conn, teilnehmer: dict, ergebnis: dict, neue_po: bool) -> 
     eintrag = next((e for e in fertig if e.id == str(teilnehmer["id"])), None)
     if eintrag is None or not eintrag.wertnote.teilbewertung:
         return None
-    je_disziplin = []
-    for disziplin in db.ALLE_DISZIPLINEN:
-        werte = tuple(ergebnis.get(spalte) for spalte in db.DISZIPLIN_SPALTEN[disziplin])
-        if neue_po:
-            text = "–" if werte == (None, None) else str(sum(w or 0 for w in werte))
-        else:
-            text = "–" if None in werte else str(sum(werte))
-        je_disziplin.append((disziplin, text))
+    je_disziplin = [(d, "–" if p is None else str(p)) for d, p in db.teilpunkte_je_disziplin(ergebnis, neue_po).items()]
     return {"je_disziplin": je_disziplin, "gesamt": eintrag.wertnote.punkte}
 
 

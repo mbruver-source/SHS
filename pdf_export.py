@@ -55,6 +55,8 @@ from reportlab.platypus import (
 )
 
 from db import (
+    disziplinen_von,
+    teilpunkte_je_disziplin,
     _GEGENSTAND_FELDER,
     ALLE_DISZIPLINEN,
     ANMELDEFORMULAR_HUENDIN,
@@ -121,6 +123,7 @@ from lr_abrechnung import (
     satz_text as lr_satz_text,
 )
 from shs_core import (
+    teilbewertung_gilt,
     ABBRUCH_ABK,
     ABBRUCH_TEXT,
     DISQUALIFIZIERT_ABK,
@@ -377,13 +380,10 @@ def _abbruch_grund_text(ergebnis: dict | None, neue_po: bool = False) -> str | N
     """R7 (Marco 01.11.2026): Eintrag laut PO ("Abbruch wegen …") bei einem Abbruch mit
     Grund (Teilbewertung), sonst None - dann gilt _status_text wie bisher. PO4: ab der neuen PO
     deren Einträge, auch für den neuen Grund „Fehlverhalten“ (abbruch_grund_neu)."""
-    if not ergebnis or ergebnis.get("disqualifiziert") or not ergebnis.get("abbruch"):
+    if not ergebnis or not teilbewertung_gilt(ergebnis, neue_po):
         return None
     code = abbruch_code(ergebnis)
-    if code is None:
-        # Ab der neuen PO zählt auch ein Abbruch ohne Grund als Teilbewertung (Marco 15.12.2026).
-        return ABBRUCH_TEXT if neue_po else None
-    return abbruch_eintrag(code, neue_po)
+    return abbruch_eintrag(code, neue_po) if code else ABBRUCH_TEXT
 
 
 def _status_text(ergebnis: dict | None, status_abk: str, neue_po: bool = False) -> str:
@@ -843,7 +843,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
     story.append(Spacer(1, 3 * mm))
     story.append(_stammdaten_tabelle(t))
 
-    disziplinen = ALLE_DISZIPLINEN if t["art"] == "DK" else [t["disziplin"]]
+    disziplinen = disziplinen_von(t)
 
     if t["art"] == "DK":
         # Listet alle drei Gegenstände (nach Position 1-3, wie erfasst) auf - die konkrete
@@ -915,13 +915,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         ]
         grund_text = _abbruch_grund_text(ergebnis, _neue_po(veranstaltung))
         if grund_text is not None and _neue_po(veranstaltung):
-            # Marco 15.12.2026: ab der neuen PO zeigen die Pkt.-Zellen bei Teilbewertung die
-            # eingetragenen Teilpunkte wie _teil_text (leeres Feld zählt 0, "-" ohne Eintrag),
-            # damit die GESAMT-Summe nachvollziehbar ist.
-            werte_zeile = [
-                "-" if einzelpunkte[d] == (None, None) else str(sum(v or 0 for v in einzelpunkte[d]))
-                for d in ALLE_DISZIPLINEN
-            ]
+            werte_zeile = ["-" if p is None else str(p) for p in teilpunkte_je_disziplin(ergebnis, True).values()]
         if grund_text is not None:
             # R7: Teilbewertung - Summe der eingetragenen Punkte und Eintrag laut PO.
             summe = sum(v or 0 for d in ALLE_DISZIPLINEN for v in einzelpunkte[d])

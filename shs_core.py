@@ -134,6 +134,9 @@ DQ_GRUND_HUNDEFUEHRER = "fehlverhalten_hf"
 #: DQ-Wert (dq_wert) einer Disqualifikation ohne Grund.
 DQ_OHNE_GRUND = "ohne_grund"
 
+#: Abbruch ohne (gültigen) Grund: nur Altdaten vor R7 und fremde Dateien.
+ABBRUCH_OHNE_GRUND = "ohne_grund"
+
 #: Einträge laut bisheriger PO für Prüfungen vor PO_2027_STICHTAG (QS-Befund 15.12.2026): die bisherige
 #: PO sieht „Disqualifikation wegen unsportlichen Verhaltens“ vor. Fehlt ein Code hier, gilt der Text aus
 #: DQ_GRUENDE. Für „sozialvertraeglichkeit“ beginnen beide Fassungen gleich („Disqualifikation wegen
@@ -184,8 +187,8 @@ TEILBEWERTUNG_ZUSATZ = " (Teilbewertung)"
 
 
 def abbruch_statustext(code: str | None) -> str | None:
-    """Abbruchgrund für Status- und Berichtstexte, die ihn selbst in Klammern setzen („Abbruch (…)“): der
-    Listentext ohne TEILBEWERTUNG_ZUSATZ, damit keine doppelten Klammern entstehen (Marco 16.12.2026)."""
+    """Abbruchgrund für Status- und Berichtstexte („Abbruch: …“): der Listentext ohne TEILBEWERTUNG_ZUSATZ
+    (Marco 16.12.2026)."""
     text = abbruch_listentext(code)
     return text.removesuffix(TEILBEWERTUNG_ZUSATZ) if text else text
 
@@ -204,6 +207,46 @@ def dq_wert(ergebnis: dict | None) -> str | None:
     if not ergebnis or not ergebnis.get("disqualifiziert"):
         return None
     return dq_code(ergebnis) or DQ_OHNE_GRUND
+
+
+def abbruch_wert(ergebnis: dict) -> str | None:
+    """Abbruch einer Ergebniszeile als ein Wert: None (kein Abbruch), ABBRUCH_OHNE_GRUND oder der Code (abbruch_code)."""
+    return (abbruch_code(ergebnis) or ABBRUCH_OHNE_GRUND) if ergebnis.get("abbruch") else None
+
+
+def punkte_gesperrt(disqualifiziert: bool, abbruch: str | None, neue_po: bool) -> bool:
+    """Keine Punkte bei Disqualifikation und, nur nach der PO bis 31.12.2026, bei Abbruch ohne Grund. Sonst gilt nach einem
+    Abbruch die Teilbewertung: Die Punkte bleiben und zählen (R7, Marco 01.11.2026; neue PO 14.1, Marco 15.12.2026)."""
+    return disqualifiziert or (abbruch == ABBRUCH_OHNE_GRUND and not neue_po)
+
+
+def teilbewertung_gilt(ergebnis: dict, neue_po: bool) -> bool:
+    """Zählen nach dem Abbruch in `ergebnis` die eingetragenen Punkte? False auch ohne Abbruch."""
+    return bool(ergebnis.get("abbruch")) and not punkte_gesperrt(
+        bool(ergebnis.get("disqualifiziert")), abbruch_wert(ergebnis), neue_po)
+
+
+def ergebnis_status_text(dq: str | None, abbruch: str | None) -> str | None:
+    """„disqualifiziert: <Grund>“ bzw. „Abbruch: <Grund>“, ohne Grund nur das Wort; None ohne beides. Desktop und Web zeigen
+    denselben Text. `dq` und `abbruch` wie dq_wert() und abbruch_wert()."""
+    if dq:
+        return f"disqualifiziert: {DQ_GRUENDE[dq][0]}" if dq in DQ_GRUENDE else "disqualifiziert"
+    if not abbruch:
+        return None
+    return "Abbruch" if abbruch == ABBRUCH_OHNE_GRUND else f"Abbruch: {abbruch_statustext(abbruch) or abbruch}"
+
+
+def ist_ganze_zahl(text: str) -> bool:
+    """Nur Ziffern 0-9. int() nähme auch „4_5“ (als 45), „+5“ und Ziffern anderer Schriften an."""
+    return text.isascii() and text.isdigit()
+
+
+def punkte_lesen(text: str) -> int | None:
+    """Eingegebene Punkte, leer = None. ValueError, wenn es keine ganze Zahl ist. Gilt für Desktop und Web."""
+    text = text.strip()
+    if text and not ist_ganze_zahl(text.removeprefix("-")):  # „-5“ lehnt erst die Prüfung auf 0 bis … ab, mit dem passenden Hinweis
+        raise ValueError(f"Keine ganze Zahl: {text[:20]!r}")
+    return int(text) if text else None
 
 
 def dq_eintrag(code: str | None, neue_po: bool) -> str | None:

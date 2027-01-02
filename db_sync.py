@@ -33,11 +33,13 @@ from shs_core import (
     ALLE_ABBRUCH_CODES,
     DQ_GRUENDE,
     DQ_OHNE_GRUND,
+    ergebnis_status_text,
     abbruch_code,
     abbruch_statustext,
     dq_code,
 )
 from db_stamm import (
+    meldung_aus_zeile,
     add_teilnehmer,
     get_teilnehmer,
     get_veranstaltung,
@@ -140,33 +142,6 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
     return id_zuordnung
 
 
-def _meldung_fuer_kopie(alt: dict) -> NeuerTeilnehmer:
-    """Die Stammdaten, die kopiere_termin_daten() mitnimmt."""
-    return NeuerTeilnehmer(
-        nachname=alt["nachname"], vorname=alt["vorname"], rufname_hund=alt["rufname_hund"],
-        art=alt["art"], stufe=alt["stufe"], disziplin=alt["disziplin"],
-        verein=alt.get("verein"), zwingername=alt.get("zwingername"), geschlecht=alt.get("geschlecht"),
-        schulterhoehe_cm=alt.get("schulterhoehe_cm"), chip_nr=alt.get("chip_nr"),
-        startnummer=alt.get("startnummer"),
-        gegenstand_1=alt.get("gegenstand_1"), gegenstand_2=alt.get("gegenstand_2"),
-        gegenstand_3=alt.get("gegenstand_3"),
-        gegenstand_1_disziplin=alt.get("gegenstand_1_disziplin"),
-        gegenstand_2_disziplin=alt.get("gegenstand_2_disziplin"),
-        gegenstand_3_disziplin=alt.get("gegenstand_3_disziplin"),
-        bezahlt=bool(alt.get("bezahlt")),
-        verband=alt.get("verband"), mitgliedsnummer=alt.get("mitgliedsnummer"), wurftag=alt.get("wurftag"),
-        strasse=alt.get("strasse"), hausnummer=alt.get("hausnummer"), plz=alt.get("plz"), ort=alt.get("ort"),
-        email=alt.get("email"), telefon=alt.get("telefon"),
-        rasse=alt.get("rasse"), tollwutimpfung_bis=alt.get("tollwutimpfung_bis"),
-        geburtsdatum=alt.get("geburtsdatum"),
-        halter_vorname=alt.get("halter_vorname"), halter_nachname=alt.get("halter_nachname"),
-        halter_strasse=alt.get("halter_strasse"), halter_hausnummer=alt.get("halter_hausnummer"),
-        halter_plz=alt.get("halter_plz"), halter_ort=alt.get("halter_ort"),
-        halter_mitgliedsverein=alt.get("halter_mitgliedsverein"),
-        halter_mitgliedsnummer=alt.get("halter_mitgliedsnummer"), halter_lu_nr=alt.get("halter_lu_nr"),
-    )
-
-
 class AngabenUnzulaessig(ValueError):
     """Ein Teilnehmer des Termins hat Angaben, die eine Meldung heute nicht mehr haben darf; der Text ist für den Nutzer
     bestimmt und nennt alle Betroffenen."""
@@ -232,7 +207,7 @@ def _kopiere_termin_daten_ohne_commit(quelle_conn, ziel_conn) -> dict[int, int]:
         speichere_disziplin_einzeln(ziel_conn, zeitplan_disziplin_einzeln(veranstaltung), commit=False)
 
     id_zuordnung: dict[int, int] = {}
-    starter = [(alt, _meldung_fuer_kopie(alt)) for alt in list_teilnehmer(quelle_conn, nur_teilnehmende=True)]
+    starter = [(alt, meldung_aus_zeile(alt)) for alt in list_teilnehmer(quelle_conn, nur_teilnehmende=True)]
     _angaben_pruefen(starter)
     for alt, neu in starter:
         neue_id = add_teilnehmer(ziel_conn, neu, commit=False)
@@ -455,11 +430,9 @@ class ImportBericht:
 def _status_text(disqualifiziert: bool, abbruch: bool, grund, dq_grund=None) -> str:
     teile = []
     if disqualifiziert:
-        teile.append("disqualifiziert" + (f" ({DQ_GRUENDE[dq_grund][0]})" if dq_grund in DQ_GRUENDE else ""))
+        teile.append(ergebnis_status_text(dq_grund or DQ_OHNE_GRUND, None))
     if abbruch:
-        # ohne „(Teilbewertung)“, sonst doppelte Klammern (A6, Marco 16.12.2026)
-        text = abbruch_statustext(grund) if grund in ALLE_ABBRUCH_CODES else None
-        teile.append("Abbruch" + (f" ({text})" if text else ""))
+        teile.append(ergebnis_status_text(None, grund if grund in ALLE_ABBRUCH_CODES else ABBRUCH_OHNE_GRUND))
     return " und ".join(teile) or "ohne Status"
 
 def _status_aus_ergebnis(ergebnis: dict):

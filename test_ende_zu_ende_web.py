@@ -456,7 +456,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
         self.assertIn("Nr. 3", text)
         self.assertIn("disqualifiziert → ohne Status", text)
         self.assertIn("Nr. 4", text)
-        self.assertIn("Abbruch (Krankheit) → Abbruch (Verletzung Hund)", text)
+        self.assertIn("Abbruch: Krankheit → Abbruch: Verletzung Hund", text)
         self.assertIn("Nr. 7", text)
         self.assertIn("Nr. 8", text)
 

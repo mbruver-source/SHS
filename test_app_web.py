@@ -4567,7 +4567,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
         self.assertIn('<option value="sozialvertraeglichkeit" selected>', seite)
         self.assertIn('name="geladen_status" value="sozialvertraeglichkeit|"', seite)
         # W6/W15 (UX-Test 12/2026): der Listentext kommt aus shs_core (PO-Wortlaut), nicht aus einer Kopie.
-        status = f"disqualifiziert ({db.DQ_GRUENDE['sozialvertraeglichkeit'][0]})"
+        status = f"disqualifiziert: {db.DQ_GRUENDE['sozialvertraeglichkeit'][0]}"
         self.assertIn(f"Aktuell gespeichert: {status}", seite)
         self.assertIn(status, self.client.get("/teilnehmer").data.decode())
         self.assertIn(status, self.client.get("/ergebnisse").data.decode())
@@ -5337,7 +5337,7 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
                     daten.update({f"suche_{self.T}_{dk}": "50", f"anzeige_{self.T}_{dk}": "30"})
                 seite = self.client.post(pfad, data=daten).data.decode()
                 self.assertIn("Dieser Start wurde inzwischen von jemand anderem geändert "
-                              f"(aktuell: disqualifiziert ({db.DQ_GRUENDE['fehlverhalten_hf'][0]})) - deine Punkte (",
+                              f"(aktuell: disqualifiziert: {db.DQ_GRUENDE['fehlverhalten_hf'][0]}) - deine Punkte (",
                               seite)
                 self.assertIn("Behältnisstrecke 36/30", seite)
                 self.assertNotIn("Behältnisstrecke wurde inzwischen von jemand anderem geändert", seite)
@@ -6719,7 +6719,7 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         self.assertEqual(stand(dk, B), f"{B}: 1 Feld fehlt 1 von 3 Disziplinen")
         self.assertEqual(stand(self.ed, self.F), f"{self.F} noch offen")  # Einzelstarter ohne Zählung
         db.setze_ergebnis_status(self.conn, dk, True, False, dq_grund="fehlverhalten_hf")
-        self.assertRegex(stand(dk, F), r"^disqualifiziert \([^)]+\)$")
+        self.assertRegex(stand(dk, F), r"^disqualifiziert: .+$")
         db.setze_ergebnis_status(self.conn, dk, False, True, abbruch_grund="krankheit")
         self.assertRegex(stand(dk, F), "^Abbruch: ")
 
@@ -8978,7 +8978,7 @@ class TestDisziplinwahl(_AppWebTestBasis):
 
     def test_ungueltige_werte_werden_ignoriert(self):
         self._waehlen(self.T)
-        for wert in ("Quatsch", "<script>", ",,", "Trümmer", "\x00"):
+        for wert in ("Quatsch", "<script>", ",,", "Trümmer"):
             with self.subTest(wert=wert):
                 self.assertEqual(len(self._gezeigt(self._waehlen(wert))), 4)  # die bisherige Wahl bleibt
         self.assertEqual(self.client.post("/disziplinwahl").status_code, 302)

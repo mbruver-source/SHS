@@ -52,14 +52,17 @@ from PySide6.QtWidgets import (
 )
 
 from shs_core import (
+    ABBRUCH_OHNE_GRUND,
     ALLE_ABBRUCH_CODES,
     DQ_GRUENDE,
+    DQ_OHNE_GRUND,
     TEILBEWERTUNG_ZUSATZ,
-    abbruch_code,
+    abbruch_wert,
+    dq_wert,
+    ist_ganze_zahl,
     abbruch_eintrag,
     abbruch_gruende,
     abbruch_listentext,
-    dq_code,
     dq_eintrag,
 )
 from db_verbindung import NOTIZ_MAX
@@ -87,8 +90,7 @@ if TYPE_CHECKING:  # nur für die Typangabe; ein echter Import wäre ein Importk
 def unlesbar(text: str) -> bool:
     """Ist die Eingabe keine ganze Zahl („45,“)? Unabhängig von der Spracheinstellung des Systems, die sonst "," als
     Tausender-Trennzeichen annimmt (CI-Befund 03.10.2026). Leer gilt als „noch nicht eingetragen“."""
-    zahl = text.strip()
-    return bool(text) and not (zahl.isascii() and zahl.isdigit())
+    return bool(text) and not ist_ganze_zahl(text.strip())
 
 
 # Hund und Prüfung sind ausgeblendet: Die Namenszelle zeigt sie in ihrer zweiten Zeile.
@@ -372,10 +374,10 @@ class _PunkteItem(QTableWidgetItem):
 
 #: R7 (Marco 01.11.2026): Abbruch aus Daten vor R7, ohne Grund - verhält sich wie bisher
 #: (Punkte gesperrt, keine Teilbewertung) und wird in der Auswahlliste nur dann angeboten.
-_ABBRUCH_OHNE_GRUND = "ohne_grund"
+_ABBRUCH_OHNE_GRUND = ABBRUCH_OHNE_GRUND
 
 #: PO5 (Marco 15.12.2026): Disqualifiziert ohne Grund - anders als beim Abbruch immer wählbar.
-_DQ_OHNE_GRUND = "ohne_grund"
+_DQ_OHNE_GRUND = DQ_OHNE_GRUND
 
 #: B9e (UX-Test 12/2026): Kurzform des DQ-Grunds für die Zelle der Ergebniserfassung, wenn der Listentext
 #: (PO-Wortlaut, A6) nicht in die Spalte passt - statt „Sozialverträglichk…“. Auswahlliste und Tooltip
@@ -422,9 +424,7 @@ def _abbruch_grund_aus_db(ergebnis: dict) -> str | None:
     """Grund wie in der Tabelle: None (kein Abbruch), Code aus ALLE_ABBRUCH_CODES (über
     shs_core.abbruch_code, auch „fehlverhalten“ der neuen PO) oder _ABBRUCH_OHNE_GRUND für einen
     Abbruch ohne (gültigen) Grund."""
-    if not ergebnis.get("abbruch"):
-        return None
-    return abbruch_code(ergebnis) or _ABBRUCH_OHNE_GRUND
+    return abbruch_wert(ergebnis)
 
 
 def _dq_bezeichnung(grund: str | None) -> str:
@@ -437,9 +437,7 @@ def _dq_bezeichnung(grund: str | None) -> str:
 
 def _dq_grund_aus_db(ergebnis: dict) -> str | None:
     """PO5: None (nicht disqualifiziert), Code aus DQ_GRUENDE oder _DQ_OHNE_GRUND."""
-    if not ergebnis.get("disqualifiziert"):
-        return None
-    return dq_code(ergebnis) or _DQ_OHNE_GRUND
+    return dq_wert(ergebnis)
 
 
 class _GrundItem(QTableWidgetItem):
@@ -447,7 +445,7 @@ class _GrundItem(QTableWidgetItem):
     PO5): leer, „ohne Grund“ oder ein Code. isChecked/setChecked wie bei einem Häkchen:
     irgendein Wert gesetzt bzw. „ohne Grund“ setzen/entfernen."""
 
-    OHNE_GRUND = "ohne_grund"
+    OHNE_GRUND = ABBRUCH_OHNE_GRUND
 
     def __init__(self, grund: str | None, neue_po: bool = False):
         super().__init__("")

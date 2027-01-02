@@ -18,6 +18,7 @@ import datetime
 import os
 import unittest
 
+import shs_core
 from shs_core import (
     ABBRUCH_GRUENDE,
     ABBRUCH_GRUENDE_2027,
@@ -433,8 +434,35 @@ class TestGruendeAbbruchDq(unittest.TestCase):
         self.assertIsNone(dq_code({"disqualifiziert": 1, "dq_grund": "unbekannt"}))
         self.assertIsNone(dq_code({"disqualifiziert": 1}))
 
+    def test_status_ein_text_fuer_desktop_und_web(self):
+        for dq, abbruch, text in ((None, None, None), ("ohne_grund", None, "disqualifiziert"), ("unbekannt", None, "disqualifiziert"),
+                                  ("fehlverhalten_hf", "fehlverhalten", "disqualifiziert: Unsportliches Verhalten des Hundeführers"),
+                                  (None, "ohne_grund", "Abbruch"), (None, "fehlverhalten", "Abbruch: Fehlverhalten des Hundes/Hundeführers"),
+                                  (None, "fremd", "Abbruch: fremd")):
+            with self.subTest(dq=dq, abbruch=abbruch):
+                self.assertEqual(shs_core.ergebnis_status_text(dq, abbruch), text)
+
+    def test_punkte_gesperrt_und_teilbewertung(self):
+        """Disqualifiziert: nie Punkte. Abbruch ohne Grund: bisherige PO keine, neue PO Teilbewertung. Abbruch mit Grund: Teilbewertung."""
+        for dq, abbruch, alt, neu in ((False, None, False, False), (True, None, True, True), (True, "fehlverhalten", True, True),
+                                      (False, "ohne_grund", True, False), (False, "fehlverhalten", False, False)):
+            ergebnis = {"disqualifiziert": int(dq), "abbruch": int(abbruch is not None),
+                        "abbruch_grund": abbruch if abbruch != "ohne_grund" else None}
+            for neue_po, gesperrt in ((False, alt), (True, neu)):
+                with self.subTest(dq=dq, abbruch=abbruch, neue_po=neue_po):
+                    self.assertEqual(shs_core.abbruch_wert(ergebnis), abbruch)
+                    self.assertEqual(shs_core.punkte_gesperrt(dq, abbruch, neue_po), gesperrt)
+                    self.assertEqual(shs_core.teilbewertung_gilt(ergebnis, neue_po), abbruch is not None and not gesperrt)
+
+    def test_punkte_lesen_nur_ziffern(self):
+        for text, punkte in (("45", 45), (" 45 ", 45), ("0", 0), ("007", 7), ("-5", -5), ("", None), ("  ", None)):
+            self.assertEqual(shs_core.punkte_lesen(text), punkte)
+        for text in ("4_5", "+5", "--5", "-", "45,", "4.5", "٤٥", "²", "x"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                shs_core.punkte_lesen(text)
+
     def test_abbruch_statustext_ohne_teilbewertung(self):
-        """A6 (Marco 16.12.2026): Status- und Berichtstexte setzen den Grund selbst in Klammern, deshalb ohne
+        """A6 (Marco 16.12.2026): Status- und Berichtstexte nennen den Grund ohne
         „(Teilbewertung)“; die Auswahlliste behält den Zusatz. Andere Gründe bleiben unverändert."""
         from shs_core import abbruch_statustext
 

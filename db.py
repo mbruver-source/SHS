@@ -67,6 +67,11 @@ from shs_core import (
     DQ_GRUND_HUNDEFUEHRER,
     DQ_OHNE_GRUND,
     dq_wert,
+    ABBRUCH_OHNE_GRUND,
+    abbruch_wert,
+    ergebnis_status_text,
+    punkte_gesperrt,
+    punkte_lesen,
     abbruch_code,
     abbruch_eintrag,
     abbruch_gruende,
@@ -153,6 +158,9 @@ from db_verbindung import (  # noqa: F401
     _ZEITPLAN_EINTRAG_NEUE_SPALTEN,
 )
 from db_stamm import (  # noqa: F401
+    _MELDUNG_SPALTEN,
+    _meldung_werte,
+    meldung_aus_zeile,
     add_teilnehmer,
     bereiche_automatisch_berechnen,
     chip_fehlt,
@@ -265,6 +273,8 @@ from db_stamm import (  # noqa: F401
     _teilnehmer_kuerzel,
 )
 from db_ergebnisse import (  # noqa: F401
+    disziplinen_von,
+    teilpunkte_je_disziplin,
     _verbundene_meldungen,
     alle_leistungsklassen,
     BEHAELTNIS_BEDARF_SPALTEN,
@@ -430,7 +440,6 @@ from db_zeitplan import (  # noqa: F401
     _zeitplan_zeilen,
 )
 from db_disqualifikation import (  # noqa: F401
-    ABBRUCH_OHNE_GRUND,
     bestehende_dq_je_start,
     dq_hinweis_neue_starts,
     dq_hinweis_zeilen,
@@ -689,7 +698,6 @@ from db_sync import (  # noqa: F401
     AngabenUnzulaessig,
     _angaben_pruefen,
     _BETROFFENE_MAX,
-    _meldung_fuer_kopie,
     kopie_zum_hochladen,
     _hochgeladenes_merken,
     basis_nach_upload,
