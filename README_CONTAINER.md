@@ -210,7 +210,7 @@ Routen und Felder stehen in `Architektur.md`, Abschnitt „API für den Desktop�
 Das Image enthält seit 18.11.2026 auch `pdf_export.py`, `lr_abrechnung.py`, die Schriften aus `fonts/`
 und `reportlab` (für „Benutzte Bögen als PDF“ in der Ergebnistabelle); kein Qt, kein PySide6.
 
-Nach einer Code-Änderung an `db.py`/`app_web.py` neu bauen:
+Nach einer Code-Änderung an `db*.py`, `app_web*.py` oder `templates/` neu bauen:
 
 ```
 podman-compose up --build -d

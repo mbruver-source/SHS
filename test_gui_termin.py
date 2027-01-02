@@ -41,7 +41,7 @@ from desktop_seitenleiste import ANSICHTEN, ANSICHTEN_UNTEN
 from desktop_termindaten import TermindatenAnsicht
 from desktop_verwaltung import DatensicherungTab, Wiederherstellung
 from desktop_zeitplan import ZeitplanTab
-from desktop_gemeinsam import _aktualisiere_veranstaltung_feld
+from desktop_gemeinsam import _aktualisiere_veranstaltung_feld, _klartext_tooltip
 from gui_hilfen import *  # noqa: F401,F403
 
 
@@ -2965,7 +2965,7 @@ def test_startdialog_mit_kopfbalken_und_symbolen(qtbot, monkeypatch, tmp_path):
     assert not knoepfe["Demoprüfung"].icon().isNull()
     texte = {label.text() for label in dialog.findChildren(QLabel)}
     assert {"Deine Termine", "Zum ersten Mal hier?"} <= texte
-    assert dialog.hinweis_label.toolTip() == str(tmp_path) and "Neue Termine werden" in dialog.hinweis_label.text()  # wo sie landen
+    assert dialog.hinweis_label.toolTip() == _klartext_tooltip(str(tmp_path)) and "Neue Termine werden" in dialog.hinweis_label.text()  # wo sie landen
 
 
 def test_hauptfenster_reihenfolge_der_ansichten(qtbot, termin):

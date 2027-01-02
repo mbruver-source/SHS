@@ -10,7 +10,8 @@ Verwaltungssoftware für Spürhundsport-Prüfungen (SHS) eines Vereins. Bevor du
   Schrift nicht mehr abgeschnitten"). Hauptshell ist PowerShell unter Windows; Bash nur für
   POSIX-Skripte.
 - **Architekturüberblick (mit Diagramm):** `Architektur.md` - lies das zuerst, bevor du dich
-  selbst durch die großen Module (`app.py`, `db.py`, `desktop_dialoge.py`) durcharbeitest.
+  selbst durch die großen Module (`desktop_container.py`, `pdf_export.py`, `desktop_web.py`, `desktop_zeitplan.py`)
+  durcharbeitest.
   Die Abläufe und Klassen als UML (Mermaid) stehen in `UML.md`.
 - **Offene, zurückgestellte und akzeptierte Punkte auf einen Blick:** `OFFEN.md` - vor jeder
   Planung und bevor du einen Befund meldest dort nachsehen; jede zurückgestellte oder
@@ -32,12 +33,13 @@ Verwaltungssoftware für Spürhundsport-Prüfungen (SHS) eines Vereins. Bevor du
 
 ## Arbeitsweise mit Subagents (mit dem Nutzer am 20.09.2026 abgestimmt)
 
-1. **Große Module nicht komplett lesen.** In `app.py`, `db.py` und `desktop_dialoge.py` die
-   relevante Stelle gezielt suchen. Ein Explore-Subagent lohnt sich, wenn die Suche viele
+1. **Große Module nicht komplett lesen.** In `desktop_container.py`, `pdf_export.py`, `desktop_web.py`,
+   `desktop_zeitplan.py` und den großen Testdateien die relevante Stelle gezielt suchen (`db.py` und `desktop_dialoge.py`
+   sind nur noch Fassaden, `app_web.py` nur der Einstieg). Ein Explore-Subagent lohnt sich, wenn die Suche viele
    Dateien oder Namensmuster umfasst; ein paar Such- und Leseaufrufe erledigt die Sitzung selbst.
 2. **Bereichs-Subagents für große, unabhängige Teile.** Betrifft eine Änderung mehrere der drei
    Bereiche Desktop (`app.py`, `desktop_*.py`, `test_gui_*.py`, `gui_hilfen.py`, `test_theme.py`),
-   Web (`app_web.py`, `templates/`, `test_app_web.py`) und Daten (`db.py` und die
+   Web (`app_web.py`, `app_web_*.py`, `templates/`, `test_app_web.py`) und Daten (`db.py` und die
    Schichtmodule `db_*.py`, `db_import.py`, `db_sicherung.py`, `shs_core.py`, `test_db.py`, `test_backup.py`,
    `test_db_postgres_wrapper.py`) und ist der Anteil je Bereich groß und unabhängig, parallele
    Subagents je Bereich. Kleine bereichsübergreifende Änderungen setzt die Sitzung selbst um.

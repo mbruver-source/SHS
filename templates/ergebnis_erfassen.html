@@ -17,8 +17,8 @@
      die wegen eines Konflikts nicht gespeichert sind, sind die Felder offen, damit sich die Punkte
      berichtigen lassen. Browser ohne :has() zeigen die Felder offen. */
   {% if not punkte_offen %}
-  form.einzelseite:has(input[name=dq]:checked) input.punktefeld{% if not neue_po %},
-  form.einzelseite:has(select[name=abbruch] option[value=ohne_grund]:checked) input.punktefeld{% endif %} {
+  form.einzelseite:has(input[name=dq_{{ zeile.id }}]:checked) input.punktefeld{% if not neue_po %},
+  form.einzelseite:has(select[name=abbruch_{{ zeile.id }}] option[value=ohne_grund]:checked) input.punktefeld{% endif %} {
     background: var(--grau-hell); color: var(--gedaempft); border-color: var(--rand); pointer-events: none;
   }
   {% endif %}
@@ -31,73 +31,64 @@
   <span class="start-nr"><span class="unsichtbar">Start-Nr. </span>{{ teilnehmer.startnummer or "–" }}</span>
   <div>
     <h1>{{ teilnehmer.nachname }}, {{ teilnehmer.vorname }}</h1>
-    <p>{{ teilnehmer.rufname_hund }} · {{ label }}</p>
+    <p>{{ teilnehmer.rufname_hund }} · {{ zeile.label }}</p>
     {# Nach einem Konflikt stünde ein grünes „gespeichert“ direkt über „nicht gespeichert“; der Stand steht in der Meldung. #}
-    {% if not erlaeuterungen %}<p>{{ b.tabellen_status(stand_text) }}</p>{% endif %}
+    {% if not erlaeuterungen %}<p>{{ b.tabellen_status(zeile.status) }}</p>{% endif %}
   </div>
 </div>
 
 {% if meldung and not konflikt %}<div class="karte karte-erfolg" role="status">{{ meldung }}</div>{% endif %}
 {% if naechster %}<p><a class="knopf" href="{{ url_for('ergebnis_erfassen', teilnehmer_id=naechster.id) }}">Nächster offener Start{% if naechster.startnummer %}: Nr. {{ naechster.startnummer }}{% endif %} {{ s.symbol('chevron-right') }}</a></p>{% endif %}
-{% if fehler %}{{ b.fehlermeldung(fehler, fehlerfeld) }}{% endif %}
+{% if zeile.fehler %}{{ b.fehlermeldung(zeile.fehler, zeile.fehlerfeld) }}{% endif %}
 {% if konflikt %}{{ b.konfliktmeldung(konflikt, erlaeuterungen, meldung) }}{% endif %}
 
 <form method="post" class="karte einzelseite">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="termin" value="{{ termin_feld }}">
-  {# Stand von Disqualifiziert/Abbruch beim Laden (Lost-Update-Schutz, siehe
-     app_web._status_einheiten_schreiben). #}
-  <input type="hidden" name="geladen_status" value="{{ geladen_status }}">
-  {# gezeigt_*: der Stand, der neben einer nicht gespeicherten Eingabe auf dieser Seite steht (app_web._GEZEIGT_FELD). #}
-  {% if gezeigt_status %}<input type="hidden" name="gezeigt_status" value="{{ gezeigt_status }}">{% endif %}
-  {% for zeile in zeilen %}
+  {# Der beim Laden gespeicherte Stand, Grundlage für den Schutz vor dem Überschreiben fremder Änderungen
+     (app_web_regeln._geladen_text); Feldnamen wie in Tabelle und Bogen. #}
+  <input type="hidden" name="geladen_{{ zeile.id }}" value="{{ zeile.geladen }}">
+  {# gezeigt_*: der Stand, der neben einer nicht gespeicherten Eingabe auf dieser Seite steht (app_web_regeln._GEZEIGT_FELD). #}
+  {% if zeile.gezeigt %}<input type="hidden" name="gezeigt_{{ zeile.id }}" value="{{ zeile.gezeigt }}">{% endif %}
+  {% for feld in punkte %}
   <section class="disziplin">
-    <h2>{{ zeile.disziplin }}</h2>
-    {# Versteckte Felder mit dem beim Laden der Seite sichtbaren Stand - Grundlage für
-       den Lost-Update-Schutz beim Speichern (siehe app_web._geladene_werte_aus_formular/
-       ergebnis_erfassen): unverändert lassende Disziplinen werden dadurch beim
-       Speichern nicht angefasst, auch wenn zwischenzeitlich ein anderer Richter eine
-       ANDERE Disziplin desselben Teilnehmers geändert hat. #}
-    <input type="hidden" name="geladen_suche_{{ zeile.disziplin }}" value="{{ zeile.geladen_suche }}">
-    <input type="hidden" name="geladen_anzeige_{{ zeile.disziplin }}" value="{{ zeile.geladen_anzeige }}">
-    {% if zeile.gezeigt %}<input type="hidden" name="gezeigt_{{ zeile.disziplin }}" value="{{ zeile.gezeigt }}">{% endif %}
-    {% set punkte_nicht_gespeichert = offen and zeile.disziplin in offen %}
-    <div class="bogen-punkte{% if punkte_nicht_gespeichert %} offen{% endif %}">
+    <h2>{{ feld.disziplin }}</h2>
+    <div class="bogen-punkte{% if feld.offen %} offen{% endif %}">
       <div>
-        <label for="suche_{{ zeile.disziplin }}">Suchleistung <span class="bereich">(0–{{ suche_max }})</span></label>
-        {{ b.zahlenfeld("suche_" ~ zeile.disziplin, "suche_" ~ zeile.disziplin, suche_max, zeile.suche,
-                        "hinweis-suche-" ~ loop.index, falsch=fehlerfeld == "suche_" ~ zeile.disziplin) }}
+        <label for="suche_{{ feld.disziplin }}">Suchleistung <span class="bereich">(0–{{ suche_max }})</span></label>
+        {{ b.zahlenfeld("suche_" ~ feld.disziplin, "suche_" ~ feld.disziplin ~ "_" ~ zeile.id, suche_max, feld.suche,
+                        "hinweis-suche-" ~ loop.index, falsch=zeile.fehlerfeld == "suche_" ~ feld.disziplin) }}
       </div>
       <div>
-        <label for="anzeige_{{ zeile.disziplin }}">Anzeigeleistung <span class="bereich">(0–{{ anzeige_max }})</span></label>
-        {{ b.zahlenfeld("anzeige_" ~ zeile.disziplin, "anzeige_" ~ zeile.disziplin, anzeige_max, zeile.anzeige,
-                        "hinweis-anzeige-" ~ loop.index, falsch=fehlerfeld == "anzeige_" ~ zeile.disziplin) }}
+        <label for="anzeige_{{ feld.disziplin }}">Anzeigeleistung <span class="bereich">(0–{{ anzeige_max }})</span></label>
+        {{ b.zahlenfeld("anzeige_" ~ feld.disziplin, "anzeige_" ~ feld.disziplin ~ "_" ~ zeile.id, anzeige_max, feld.anzeige,
+                        "hinweis-anzeige-" ~ loop.index, falsch=zeile.fehlerfeld == "anzeige_" ~ feld.disziplin) }}
       </div>
     </div>
-    {% if punkte_nicht_gespeichert %}{{ b.offen_hinweis(b.punkte_text(offen[zeile.disziplin])) }}{% endif %}
+    {% if feld.offen %}{{ b.offen_hinweis(b.punkte_text(offen[feld.disziplin])) }}{% endif %}
   </section>
   {% endfor %}
   {% if gesperrt and not offen %}<p><small>Die Punkte oben werden gespeichert, aber zurzeit nicht gewertet.
-    {% if punkte_offen %}{% elif dq %}Zum Ändern der Punkte das Häkchen bei „Disqualifiziert“ entfernen; Rücknahme und Punkte werden
+    {% if punkte_offen %}{% elif zeile.dq %}Zum Ändern der Punkte das Häkchen bei „Disqualifiziert“ entfernen; Rücknahme und Punkte werden
     dann zusammen gespeichert.{% else %}Zum Ändern der Punkte einen Grund für den Abbruch wählen.{% endif %}</small></p>{% endif %}
 
   {# UX-Test Web 19.11.2026 (D1): Disqualifikation und Abbruch auch hier, nicht nur in der Tabelle. #}
   <section class="disziplin">
     <h2>Disqualifikation oder Abbruch</h2>
     {# Dasselbe Wort wie im Schild oben. Ohne Disqualifikation und Abbruch genügt das Schild. #}
-    {% if stand_text.startswith(("disqualifiziert", "Abbruch")) %}<p><small>Aktuell gespeichert: {{ stand_text }}</small></p>{% endif %}
-    <div class="status-auswahl{% if status_offen %} offen{% endif %}">
+    {% if zeile.status.startswith(("disqualifiziert", "Abbruch")) %}<p><small>Aktuell gespeichert: {{ zeile.status }}</small></p>{% endif %}
+    <div class="status-auswahl{% if zeile.status_offen %} offen{% endif %}">
       <div>
-        <label class="dq"><input type="checkbox" id="dq" name="dq" value="1"{% if dq %} checked{% endif %}{{ b.ungueltig(fehlerfeld == "dq") }}> Disqualifiziert</label>
+        <label class="dq"><input type="checkbox" id="dq" name="dq_{{ zeile.id }}" value="1"{% if zeile.dq %} checked{% endif %}{{ b.ungueltig(zeile.fehlerfeld == "dq") }}> Disqualifiziert</label>
         <label for="dq_grund">Grund der Disqualifikation</label>
-        <select id="dq_grund" name="dq_grund"{{ b.ungueltig(fehlerfeld == "dq_grund") }}>{{ b.dq_optionen(dq_gruende, dq_grund) }}</select>
+        <select id="dq_grund" name="dq_grund_{{ zeile.id }}"{{ b.ungueltig(zeile.fehlerfeld == "dq_grund") }}>{{ b.dq_optionen(dq_gruende, zeile.dq_grund) }}</select>
       </div>
       <div>
         <label for="abbruch">Abbruch</label>
-        <select id="abbruch" name="abbruch"{{ b.ungueltig(fehlerfeld == "abbruch") }}>{{ b.abbruch_optionen(abbruch_gruende, abbruch, abbruch_ohne_grund) }}</select>
+        <select id="abbruch" name="abbruch_{{ zeile.id }}"{{ b.ungueltig(zeile.fehlerfeld == "abbruch") }}>{{ b.abbruch_optionen(zeile.abbruch_gruende, zeile.abbruch, zeile.abbruch_ohne_grund) }}</select>
       </div>
     </div>
-    {% if status_offen %}{{ b.offen_hinweis(status_aktuell) }}{% endif %}
+    {% if zeile.status_offen %}{{ b.offen_hinweis(zeile.status_aktuell) }}{% endif %}
     {{ b.status_erklaerung(neue_po=neue_po, dreikampf=teilnehmer.art == 'DK') }}
   </section>
 
@@ -109,8 +100,8 @@
     <p><small>Notizen und Position des Gegenstands stehen im Bewertungsbogen. Der Knopf speichert vorher die Eingaben
       dieser Seite.</small></p>
     <div class="knopfreihe einzelseite-bogen">
-      {% for zeile in zeilen %}
-      <button type="submit" class="knopf-sekundaer" name="bogen" value="{{ zeile.disziplin }}">Bewertungsbogen {{ zeile.disziplin }} öffnen</button>
+      {% for feld in punkte %}
+      <button type="submit" class="knopf-sekundaer" name="bogen" value="{{ feld.disziplin }}">Bewertungsbogen {{ feld.disziplin }} öffnen</button>
       {% endfor %}
     </div>
   </section>

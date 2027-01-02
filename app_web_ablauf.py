@@ -26,7 +26,7 @@ from app_web_regeln import (
     _TERMIN_GEWECHSELT_TEXT, _TERMIN_WECHSELN, _UEBERSPRINGEN, _WAHL_SCHLUESSEL, _WIEDER, _ZeilenFormular,
     _abbruch_ungueltig, _bleibt_offen, _disziplin_text_werte, _disziplin_unveraendert, _disziplinen_von, _dq_pruefwert,
     _dq_start_text, _dq_wert, _eingaben_anzeige, _eingaben_ausgepackt, _eingaben_lesen, _einheit_entscheiden,
-    _extern_gesperrt, _feld_zu_text, _felder_weiterreichen, _geladen_aus_formular, _geladene_werte_aus_formular,
+    _extern_gesperrt, _feld_zu_text, _felder_weiterreichen, _geladen_aus_formular, _geladene_punkte, _einzelseite_altes_formular,
     _gesammelt_speichern, _gesperrt_konflikt_text, _offene_fuer_rueckfrage, _offener_status, _ohne_sperre_text,
     _paar_text, _punkte_gesperrt, _punkte_konflikt_text, _punkte_normal, _status_aktuell_text, _status_einheiten,
     _status_konflikt_text, _status_neu, _status_tupel, _vor_wann, _wert_entscheiden, _wert_zu_text, _zustand_status,
@@ -579,10 +579,10 @@ def _zeile_wieder_offen(conn, teilnehmer: dict, formular, ergebnis: dict, neue_p
     """_wieder_offen für eine abgeschickte Zeile der Tabelle bzw. den Bogen."""
     tid, disziplinen = teilnehmer["id"], _disziplinen_von(teilnehmer)
     geladen = _geladen_aus_formular(teilnehmer, formular)
-    zeile = _ZeilenFormular(formular, tid, geladen)
+    zeile = _ZeilenFormular(formular, tid)
     status = _status_neu(_feld_zu_text(zeile, "dq") == "1", _feld_zu_text(zeile, "abbruch"), _feld_zu_text(zeile, "dq_grund"))
     return _wieder_offen(
-        conn, tid, {d: _disziplin_text_werte(zeile, d) for d in disziplinen}, _geladene_werte_aus_formular(zeile, disziplinen),
+        conn, tid, {d: _disziplin_text_werte(zeile, d) for d in disziplinen}, _geladene_punkte(geladen, disziplinen),
         (status, geladen and _zustand_status(geladen)), geladen["offen"] if geladen else (), ergebnis, neue_po,
         mit_haken=mit_haken, auch_neue=auch_neue)
 
@@ -768,7 +768,11 @@ def _fehlerseite(fehler: HTTPException):
         if (request.endpoint in _EINGABEN_ANSICHTEN and (request.content_length or 0) <= _EINGABEN_MAX_BYTES
                 and _anfrage_von_eigener_seite()
                 and sum(len(liste) for _, liste in request.form.lists()) <= _EINGABEN_MAX_FELDER):
-            eingaben = _eingaben_lesen(request.endpoint, request.form)
+            form = request.form
+            if request.endpoint == "ergebnis_erfassen":
+                form = _einzelseite_altes_formular(form, request.view_args["teilnehmer_id"], [
+                    d for d in db.ALLE_DISZIPLINEN if f"suche_{d}" in form])
+            eingaben = _eingaben_lesen(request.endpoint, form)
             werte = eingaben.werte
         if session.get("benutzername"):
             titel, text = "Nicht gespeichert", ("Diese Seite war veraltet. Es wurde nichts gespeichert. Bitte die Seite neu "

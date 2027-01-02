@@ -125,10 +125,10 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="termin" value="{{ termin_feld }}">
   {# Versteckte Felder mit dem beim Laden sichtbaren Stand: Grundlage des Lost-Update-Schutzes
-     (siehe app_web.bewertungsbogen) - unveränderte Werte werden beim Speichern nicht angefasst. #}
+     (siehe app_web_eingabe.bewertungsbogen) - unveränderte Werte werden beim Speichern nicht angefasst. #}
   <input type="hidden" name="geladen_{{ zeile.id }}" value="{{ zeile.geladen }}">
   <input type="hidden" name="geladen_notiz_{{ zeile.id }}" value="{{ notiz_geladen or '' }}">
-  {# gezeigt_*: der Stand, der neben einer nicht gespeicherten Eingabe auf dieser Seite steht (app_web._GEZEIGT_FELD). #}
+  {# gezeigt_*: der Stand, der neben einer nicht gespeicherten Eingabe auf dieser Seite steht (app_web_regeln._GEZEIGT_FELD). #}
   {% if zeile.gezeigt %}<input type="hidden" name="gezeigt_{{ zeile.id }}" value="{{ zeile.gezeigt }}">{% endif %}
   {% if notiz_gezeigt is not none %}<input type="hidden" name="gezeigt_notiz_{{ zeile.id }}" value="{{ notiz_gezeigt }}">{% endif %}
   {% if skizze_gezeigt %}<input type="hidden" name="gezeigt_skizze_{{ zeile.id }}" value="{{ skizze_gezeigt }}">{% endif %}
@@ -262,7 +262,7 @@
     {% if zusammenfassung.gesamt is none %}<small>(sobald Suche und Anzeige gespeichert sind)</small>
     {%- elif zusammenfassung.dq %}(wird nicht gewertet){% endif %}</p>
   <p>Status: {{ b.tabellen_status(zusammenfassung.schild) }}{% if zusammenfassung.fortschritt %} <span class="fortschritt">{{ zusammenfassung.fortschritt }}</span>{% endif %}</p>
-  {# W13: woher eine übertragene Disqualifikation kommt, beim Anzeigen ermittelt (app_web._weitere_dq_starts). #}
+  {# W13: woher eine übertragene Disqualifikation kommt, beim Anzeigen ermittelt (app_web_eingabe._weitere_dq_starts). #}
   {% if weitere_dq %}<p class="verweise">Diese Disqualifikation gilt auch für {% for v in weitere_dq %}{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
   {# Funktionstest 12/2026 (B5): Teilbewertung des Dreikampfs nach einem Abbruch, wie im PDF-Bogen. #}
   {% if zusammenfassung.teilbewertung %}

@@ -5,7 +5,7 @@
 {% block inhalt %}
 {# UX-Test Web 12/2026 (W23): Bestätigung nach dem Abmelden; Anrede überall „du“ (Marco 25.12.2026). #}
 {% if abgemeldet %}<div class="karte karte-erfolg" role="status">Du bist abgemeldet.</div>{% endif %}
-{# Speichern mit abgelaufener Anmeldung (app_web._fehlerseite): Die Eingaben gehen in `eingaben` mit durch die Anmeldung. #}
+{# Speichern mit abgelaufener Anmeldung (app_web_ablauf._fehlerseite): Die Eingaben gehen in `eingaben` mit durch die Anmeldung. #}
 {% if abgelaufen %}<div class="fehler warnung" role="alert">Deine Anmeldung ist abgelaufen. Es wurde nichts gespeichert.
   <p class="weiter">{% if eingaben %}Melde dich wieder an, dann kommst du zu diesen Eingaben zurück.
     {% else %}Notiere dir die Eingaben, bevor du dich anmeldest: Für die Rückkehr zum Formular ist es zu viel.{% endif %}

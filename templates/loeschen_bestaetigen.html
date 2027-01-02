@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{# Rückfrage vor dem Löschen eines Termins oder Benutzers (app_web.admin_termin_loeschen, admin_benutzer_loeschen).
+{# Rückfrage vor dem Löschen eines Termins oder Benutzers (app_web_verwaltung.admin_termin_loeschen, admin_benutzer_loeschen).
    Erst „Endgültig löschen“ schickt `bestaetigt` mit. „Abbrechen“ steht vorn und ist ein Link: Die Eingabetaste löst
    ihn nie versehentlich als Löschen aus. #}
 {% set frage = "Termin löschen?" if termin else "Benutzer löschen?" %}

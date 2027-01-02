@@ -1,6 +1,6 @@
 # B23: Regel-Funktionen der Web-Version nicht in ein eigenes Modul ausgelagert
 
-- **Status:** bewusst zurückgestellt
+- **Status:** überholt am 02.01.2027 (Marco, QS-Prüfung 01/2027): aufgeteilt, die Regeln stehen in `app_web_regeln.py`
 - **Bereich:** Web
 - **Datum:** 20.11.2026 (Marco, Aufräumpaket aus der QS-Wartbarkeitsprüfung in U13)
 
@@ -21,7 +21,13 @@ Nutzen für die Anwender.
 
 Bei der nächsten größeren Änderung an der Web-Version oder wenn `app_web.py` weiter deutlich wächst.
 
+## Neubewertung am 02.01.2027
+
+`app_web.py` war auf 4623 Zeilen gewachsen. Marco hat die Aufteilung freigegeben; sie ist umgesetzt (`app_web_regeln.py`,
+`_basis`, `_ablauf`, `_eingabe`, `_verwaltung`, `_api`), ohne Änderung am Verhalten.
+
 ## Fundstellen
 
+- `Fortschritt.md` „02.01.2027: Funde der monatlichen QS-Prüfung“
 - `historie/2026-11.md` „20.11.2026: Rückfragen aus dem UX-Test Web geklärt (Marco)“, „UX-Test Web U16 …“
 - `berichte/UX-Test-2026-11-Web/aufgaben-umsetzung.md`, Aufräumpaket

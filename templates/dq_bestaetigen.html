@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block titel %}{{ titel }} – SHS Prüfung{% endblock %}
 {# Bestätigungsseite einer Disqualifikation oder Rücknahme, die weitere Starts trifft (ab der neuen PO, siehe
-   app_web._dq_bestaetigen). Ohne JavaScript: Alle Eingaben des Formulars stehen in versteckten Feldern und
+   app_web_ablauf._dq_bestaetigen). Ohne JavaScript: Alle Eingaben des Formulars stehen in versteckten Feldern und
    gehen an dieselbe Adresse zurück. „Abbrechen“ steht vorn, damit die Eingabetaste nichts speichert. #}
 {% macro liste(titel, starts, grund_zeigen=true) %}
 {% if starts %}

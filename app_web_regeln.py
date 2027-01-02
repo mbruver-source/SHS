@@ -275,7 +275,7 @@ def _feld_zu_text(formular, name: str) -> str:
 def _disziplin_text_werte(formular, disziplin: str) -> tuple[str, str]:
     """Rohe (nicht geparste) Formulartexte einer Disziplin - gemeinsame Grundlage sowohl
     für die Validierung (_pruefe_und_parse_formular) als auch für den
-    Lost-Update-Vergleich (siehe _geladene_werte_aus_formular/ergebnis_erfassen)."""
+    Lost-Update-Vergleich (siehe _geladene_punkte)."""
     return _feld_zu_text(formular, f"suche_{disziplin}"), _feld_zu_text(formular, f"anzeige_{disziplin}")
 
 
@@ -304,7 +304,7 @@ def _pruefe_und_parse_formular(
     keins von beiden" (db.pruefe_ergebnis_eingabe, dieselbe wie in der Desktop-Version) -
     bisher speicherte das Web eine halb ausgefüllte Disziplin klaglos. Geprüft werden
     dabei NUR vom Richter veränderte Disziplinen (siehe _disziplin_unveraendert, dafür
-    geladene_werte aus _geladene_werte_aus_formular): eine unveränderte Disziplin wird
+    geladene_werte aus _geladene_punkte): eine unveränderte Disziplin wird
     ohnehin nicht gespeichert (Lost-Update-Schutz), und ein bereits halb gespeicherter
     Altbestand (z. B. aus der Zeit vor dieser Prüfung) darf das Speichern der ANDEREN
     Disziplinen desselben Dreikampf-Teilnehmers nicht blockieren. Ohne geladene_werte
@@ -341,7 +341,7 @@ def _pruefe_und_parse_formular(
 def _feld_roh(formular, name: str) -> str | None:
     """Wie _feld_zu_text, liefert aber None statt einer leeren Zeichenkette, wenn das
     Feld im Formular komplett FEHLT (nicht bloß leer ist) - wichtig für den
-    Lost-Update-Vergleich in _geladene_werte_aus_formular unten: ein fehlendes
+    Lost-Update-Vergleich in _geladen_aus_formular: ein fehlendes
     "geladen_*"-Feld bedeutet "keine Information über den ursprünglich geladenen Stand
     vorhanden" und muss deshalb IMMER als "verändert" (also: speichern) behandelt werden
     - sicherer Standard, lieber einmal zu viel speichern als eine echte Eingabe
@@ -350,23 +350,11 @@ def _feld_roh(formular, name: str) -> str | None:
     return None if wert is None else wert.strip()
 
 
-def _geladene_werte_aus_formular(formular, disziplinen: list[str]) -> dict[str, tuple[str | None, str | None]]:
-    """Liest die beim Laden der Seite (GET, siehe ergebnis_erfassen/_zeilen_aus_ergebnis)
-    in versteckten Formularfeldern ("geladen_suche_<disziplin>"/"geladen_anzeige_
-    <disziplin>", siehe templates/ergebnis_erfassen.html) mitgeschickten Werte je
-    Disziplin aus - der zu diesem Zeitpunkt sichtbare DB-Stand. Dient als
-    Vergleichsbasis gegen die gerade abgeschickten Formularwerte, um einen "Lost Update"
-    bei gleichzeitiger Bearbeitung verschiedener Disziplinen desselben
-    Dreikampf-Teilnehmers durch zwei Richter zu vermeiden (QS-Fund 21.09., siehe
-    ergebnis_erfassen: ohne das überschrieb ein Richter beim Speichern IMMER alle drei
-    Disziplinen mit dem bei ihm noch alten Stand, auch die von einem anderen Richter
-    zwischenzeitlich geänderte). Hat die Seite neben einer offenen Eingabe einen fremden Stand gezeigt (_GEZEIGT_FELD),
-    gilt dieser."""
-    return {
-        disziplin: _paar_lesen(_feld_roh(formular, f"{_GEZEIGT_FELD}{disziplin}")) or (
-            _feld_roh(formular, f"geladen_suche_{disziplin}"), _feld_roh(formular, f"geladen_anzeige_{disziplin}"))
-        for disziplin in disziplinen
-    }
+def _geladene_punkte(geladen: dict | None, disziplinen: list[str]) -> dict[str, tuple[str | None, str | None]]:
+    """Vergleichsstand je Disziplin aus _geladen_aus_formular: die Punkte, die beim Laden der Seite gespeichert waren bzw.
+    neben einer offenen Eingabe standen. (None, None), wenn der Stand unbekannt ist. Ohne ihn überschrieb beim Dreikampf ein
+    Richter still die Disziplinen, die ein anderer inzwischen eingetragen hatte (QS-Fund 21.09.)."""
+    return {d: (None, None) if geladen is None else geladen["punkte"][d] for d in disziplinen}
 
 
 #: Vergleichsstand, der zu keinem gespeicherten Stand passt und deshalb immer einen Konflikt ergibt: je Teil eines Paares
@@ -386,49 +374,6 @@ def _paar_lesen(text: str | None) -> tuple[str, str] | None:
 
 def _wert_zu_text(wert: int | None) -> str:
     return "" if wert is None else str(wert)
-
-
-def _zeilen_aus_ergebnis(ergebnis: dict, disziplinen: list[str]) -> list[dict]:
-    """Baut die Zeilen fürs Formular-Template beim erstmaligen Laden der Seite (GET) aus
-    dem aktuellen DB-Stand auf - "suche"/"anzeige" (für die sichtbaren Eingabefelder)
-    und "geladen_suche"/"geladen_anzeige" (für die versteckten Vergleichsfelder, siehe
-    _geladene_werte_aus_formular) sind hier bewusst identisch: der "geladene" Stand ist
-    genau der, der beim GET sichtbar war."""
-    zeilen = []
-    for disziplin in disziplinen:
-        spalte_suche, spalte_anzeige = db.DISZIPLIN_SPALTEN[disziplin]
-        suche_text = _wert_zu_text(ergebnis.get(spalte_suche))
-        anzeige_text = _wert_zu_text(ergebnis.get(spalte_anzeige))
-        zeilen.append({
-            "disziplin": disziplin,
-            "suche": suche_text, "anzeige": anzeige_text,
-            "geladen_suche": suche_text, "geladen_anzeige": anzeige_text,
-        })
-    return zeilen
-
-
-def _zeilen_aus_formular(formular, disziplinen: list[str]) -> list[dict]:
-    """Baut die Zeilen fürs Formular-Template nach einem Validierungsfehler (POST) aus
-    den GERADE ABGESCHICKTEN Werten auf, NICHT aus dem (ggf. davon abweichenden)
-    DB-Stand - QS-Fund 21.09.: sonst gingen bei einem Fehler in einer Disziplin (z. B.
-    Wert außerhalb 0-60) auch die korrekt eingegebenen Werte der übrigen Disziplinen
-    derselben Absendung verloren. Die "geladen_*"-Felder werden dabei UNVERÄNDERT aus
-    dem Formular übernommen (sie stammen aus dem ursprünglichen GET-Aufruf und müssen für
-    den Lost-Update-Vergleich beim nächsten Speicherversuch weiterhin den ECHTEN
-    ursprünglichen DB-Stand widerspiegeln, nicht die fehlerhafte Zwischeneingabe - siehe
-    ergebnis_erfassen)."""
-    geladene_werte = _geladene_werte_aus_formular(formular, disziplinen)
-    zeilen = []
-    for disziplin in disziplinen:
-        suche_text, anzeige_text = _disziplin_text_werte(formular, disziplin)
-        geladen_suche, geladen_anzeige = geladene_werte[disziplin]
-        zeilen.append({
-            "disziplin": disziplin,
-            "suche": suche_text, "anzeige": anzeige_text,
-            "geladen_suche": "" if geladen_suche is None else geladen_suche,
-            "geladen_anzeige": "" if geladen_anzeige is None else geladen_anzeige,
-        })
-    return zeilen
 
 
 # Offene Eingaben (Marco 24. und 25.12.2026, C7): Steht neben einer nicht gespeicherten Eingabe ein fremder Stand auf der
@@ -557,27 +502,45 @@ def _weggefallene_wahl_text(neu: tuple, geladen: tuple | None, aktuell: tuple) -
 # sichtbare Stand steht im versteckten Feld geladen_status („0|“, „1|krankheit“ ...; PO5: mit
 # Grund der Disqualifikation steht dessen Code statt der „1“, z. B. „sozialvertraeglichkeit|“).
 
-def _einzelseite_status_text(dq: bool, abbruch: str, dq_grund: str = "") -> str:
-    """Inhalt des versteckten Feldes geladen_status: „<DQ-Teil>|<Abbruchcode>“ (siehe _dq_teil)."""
+def _status_text(dq: bool, abbruch: str, dq_grund: str = "") -> str:
+    """Status in den versteckten Feldern geladen_<id> und gezeigt_<id>: „<DQ-Teil>|<Abbruchcode>“ (siehe _dq_teil)."""
     return f"{_dq_teil(dq, dq_grund)}|{abbruch}"
 
 
-def _einzelseite_status_lesen(formular) -> dict | None:
-    """Abgeschickter Status der Einzelseite oder None, wenn das Formular keinen Status trägt
-    (weder geladen_status noch der gezeigte Stand). Ist geladen_status kaputt, passt geladen zu keinem Stand
-    (_status_passt_nie)."""
-    roh = _feld_roh(formular, "geladen_status")
-    gezeigt = _status_lesen(_feld_roh(formular, f"{_GEZEIGT_FELD}status"))
-    if roh is None and gezeigt is None:
-        return None
-    return {"dq": _feld_zu_text(formular, "dq") == "1", "abbruch": _feld_zu_text(formular, "abbruch"),
-            "dq_grund": _feld_zu_text(formular, "dq_grund"), "gezeigt": gezeigt,
-            "geladen": gezeigt or _status_lesen(roh) or (None if roh is None else _status_passt_nie()),
-            "geladen_roh": roh or ""}
+def _einzelseite_altes_formular(formular, teilnehmer_id: int, disziplinen: list[str], ergebnis: dict | None = None) -> MultiDict:
+    """Seite je Teilnehmer, die noch vor dem Umstieg auf die Feldnamen von Tabelle und Bogen geöffnet wurde (02.01.2027,
+    Version nach 1.0.67): dieselben Eingaben mit den heutigen Namen; ein heutiges Formular unverändert. Ohne das wären
+    Eingaben, die über ein Update der Web-Version offen waren, beim Speichern still weg. Fehlt dem alten Formular der
+    Status, gilt der aus `ergebnis`, damit er unberührt bleibt."""
+    if "geladen_status" not in formular and not any(f"suche_{d}" in formular or f"anzeige_{d}" in formular for d in disziplinen):
+        return formular
+    status = ("dq", "dq_grund", "abbruch")
+    punkte = [f"{art}_{d}" for d in disziplinen for art in ("suche", "anzeige")]
+    alt = {*status, *punkte, *(f"geladen_{name}" for name in punkte), "geladen_status",
+           *(f"{_GEZEIGT_FELD}{name}" for name in (*disziplinen, "status"))}
+    neu = MultiDict((name, wert) for name, wert in formular.items(multi=True) if name not in alt)
+    for name in (*status, *punkte):
+        if name in formular:
+            neu[f"{name}_{teilnehmer_id}"] = formular[name]
+    geladen_status = _feld_roh(formular, "geladen_status")
+    if geladen_status is None and f"{_GEZEIGT_FELD}status" not in formular:
+        dq, abbruch, dq_grund = _status_tupel(ergebnis or {})
+        geladen_status = _status_text(dq, abbruch, dq_grund)
+        neu.update({f"dq_{teilnehmer_id}": "1" if dq else "", f"abbruch_{teilnehmer_id}": abbruch,
+                    f"dq_grund_{teilnehmer_id}": dq_grund})
+    if any(name.startswith("geladen_") for name in formular):
+        neu[f"geladen_{teilnehmer_id}"] = "|".join([
+            *(",".join(_feld_roh(formular, f"geladen_{art}_{d}") or "" for art in ("suche", "anzeige")) for d in disziplinen),
+            geladen_status or ""])
+    if any(name.startswith(_GEZEIGT_FELD) for name in formular):
+        neu[f"{_GEZEIGT_FELD}{teilnehmer_id}"] = "|".join([
+            *(_feld_zu_text(formular, f"{_GEZEIGT_FELD}{d}") for d in disziplinen),
+            _feld_zu_text(formular, f"{_GEZEIGT_FELD}status") or "|"])
+    return neu
 
 
 def _status_lesen(text: str | None) -> tuple[bool, str, str] | None:
-    """Gegenstück zu _einzelseite_status_text als Status-Tupel (_status_tupel); None, wenn der Text fehlt oder kaputt ist."""
+    """Gegenstück zu _status_text als Status-Tupel (_status_tupel); None, wenn der Text fehlt oder kaputt ist."""
     dq_text, trenner, abbruch = (text or "").partition("|")
     dq_teil = (None, "") if dq_text == _PASST_NIE else _dq_teil_lesen(dq_text)
     if not trenner or dq_teil is None or not _abbruch_code_gueltig(abbruch):
@@ -949,7 +912,7 @@ def _gezeigt_text(teilnehmer: dict, offen: dict[str, tuple]) -> str:
         return ""
     status = offen.get(db.BEREICH_STATUS)
     return "|".join([*(",".join(offen.get(d, ())) for d in _disziplinen_von(teilnehmer)),
-                     _einzelseite_status_text(*status) if status else "|"])
+                     _status_text(*status) if status else "|"])
 
 
 def _gezeigt_lesen(teilnehmer: dict, roh: str | None) -> dict[str, tuple]:
@@ -1006,24 +969,14 @@ def _zustand_mit(zustand: dict, einheiten: dict[str, tuple]) -> dict:
 
 
 class _ZeilenFormular:
-    """Sicht auf die Felder EINER Tabellenzeile mit den Feldnamen der Einzelseite
-    (suche_<Disziplin>, geladen_suche_<Disziplin> ...), damit _pruefe_und_parse_formular und die
-    Lost-Update-Hilfen unverändert wiederverwendet werden: Eingabefelder heißen in der Tabelle
-    <name>_<Teilnehmer-ID>, der geladene Stand kommt aus dem einen Feld geladen_<id>."""
+    """Sicht auf die Felder EINES Starts ohne die ID am Ende der Feldnamen (suche_<Disziplin>_<id> → suche_<Disziplin>).
+    Tabelle, Bogen und Seite je Teilnehmer haben dieselben Namen; der geladene Stand steht in geladen_<id>."""
 
-    def __init__(self, formular, teilnehmer_id: int, geladen: dict | None):
+    def __init__(self, formular, teilnehmer_id: int):
         self._formular = formular
         self._id = teilnehmer_id
-        self._geladen = geladen
 
     def get(self, name: str, default=None):
-        if name.startswith(_GEZEIGT_FELD):  # steckt schon in `geladen` (_geladen_aus_formular)
-            return default
-        if name.startswith(("geladen_suche_", "geladen_anzeige_")):
-            art, _, disziplin = name[len("geladen_"):].partition("_")
-            if self._geladen is None or disziplin not in self._geladen["punkte"]:
-                return default
-            return self._geladen["punkte"][disziplin][0 if art == "suche" else 1]
         return self._formular.get(f"{name}_{self._id}", default)
 
 
@@ -1070,7 +1023,7 @@ def _tabelle_pruefen(formular, ids: list[int], teilnehmer_je_id: dict, neue_po: 
         t = teilnehmer_je_id[tid]
         disziplinen = _disziplinen_von(t)
         geladen = _geladen_aus_formular(t, formular)
-        zeile = _ZeilenFormular(formular, tid, geladen)
+        zeile = _ZeilenFormular(formular, tid)
         dq = _feld_zu_text(formular, f"dq_{tid}") == "1"
         abbruch = _feld_zu_text(formular, f"abbruch_{tid}")
         dq_grund = _feld_zu_text(formular, f"dq_grund_{tid}")
@@ -1084,7 +1037,7 @@ def _tabelle_pruefen(formular, ids: list[int], teilnehmer_je_id: dict, neue_po: 
         if status_fehler:
             fehler[tid] = status_fehler
             continue
-        geladene_werte = _geladene_werte_aus_formular(zeile, disziplinen)
+        geladene_werte = _geladene_punkte(geladen, disziplinen)
         werte, text = _pruefe_und_parse_formular(zeile, disziplinen, geladene_werte, abbruch=bool(abbruch))
         if text is not None:
             fehler[tid] = text
@@ -1132,7 +1085,7 @@ def _tabellenzeile(t: dict, ergebnis: dict, formular=None, fehler: str | None = 
     """Eine Tabellenzeile fürs Template, ohne `formular` ganz aus der Datenbank. Mit `formular` (dem abgeschickten) stammen
     die Einheiten aus `offen` von dort: Eingaben, Häkchen, Auswahl und in geladen_<id> der ursprünglich geladene Stand;
     der gezeigte steht in gezeigt_<id>. `wieder`: Das Formular wird nur wieder angezeigt (Eingabefehler, „Abbrechen“,
-    neue Anmeldung), alle Eingaben und der geladene Stand kommen von dort (wie _zeilen_aus_formular). Status und
+    neue Anmeldung), alle Eingaben und der geladene Stand kommen von dort. Status und
     Abbruch-Optionen zeigen immer den gespeicherten Stand. `neue_po`: Abbruchgründe und Sperre der Punkte nach der neuen PO.
     `gesperrt` (Punktefelder nur lesbar) gilt nur für gespeicherte Sperren und nicht für eine Zeile mit Fehler
     oder nicht gespeicherten Punkten: ohne JavaScript ließen sich die Punkte sonst nicht berichtigen.
@@ -1146,7 +1099,7 @@ def _tabellenzeile(t: dict, ergebnis: dict, formular=None, fehler: str | None = 
     einst_offen: dict[str, tuple] = {}
     haken_gesetzt = ungespeichert = False
     if formular is not None:
-        zeile = _ZeilenFormular(formular, t["id"], None)
+        zeile = _ZeilenFormular(formular, t["id"])
         roh = _feld_roh(formular, f"geladen_{t['id']}")
         urspruenglich, vorher = _geladen_lesen(t, roh), _geladen_aus_formular(t, formular)
         schon_gezeigt = _gezeigt_lesen(t, _feld_roh(formular, f"{_GEZEIGT_FELD}{t['id']}"))
@@ -1626,13 +1579,6 @@ def _eingaben_lesen(ansicht: str, form, zeilen: dict[str, int] | None = None) ->
         if abbruch != vorher[1]:
             werte.append((f"{vorsatz}Abbruch", (db.abbruch_listentext(abbruch) or "ohne Grund") if abbruch else "kein Abbruch"))
 
-    if ansicht == "ergebnis_erfassen":
-        abgeschickt = _einzelseite_status_lesen(form)
-        vergleichen("", form, {d: tuple(w or "" for w in paar) for d, paar in _geladene_werte_aus_formular(
-            form, list(db.ALLE_DISZIPLINEN)).items()}, abgeschickt["geladen"] if abgeschickt else None)
-        namen += [*punkte, *status, *(f"geladen_{name}" for name in punkte), "geladen_status",
-                  *(f"{_GEZEIGT_FELD}{name}" for name in (*db.ALLE_DISZIPLINEN, "status"))]
-        return ergebnis({})
     geaendert: dict[str, int] = {}
     for nummer, tid in enumerate(_zeilen_ids_aus_formular(form), 1):
         nummer = (zeilen or {}).get(str(tid), nummer)
@@ -1642,7 +1588,7 @@ def _eingaben_lesen(ansicht: str, form, zeilen: dict[str, int] | None = None) ->
         art = "DK" if roh.count("|") > 2 else "ED"
         geladen = (_geladen_aus_formular({"id": tid, "art": art, "disziplin": disziplinen[0]}, form)
                    if disziplinen else None)
-        vergleichen(f"Zeile {nummer}: " if ansicht == "ergebnistabelle" else "", _ZeilenFormular(form, tid, geladen),
+        vergleichen(f"Zeile {nummer}: " if ansicht == "ergebnistabelle" else "", _ZeilenFormular(form, tid),
                     geladen["punkte"] if geladen else {}, _zustand_status(geladen) if geladen else None)
         notiz = _notiz_text(form.get(_BOGEN_NOTIZ_FELD.format(tid)))
         gezeigt = f"{_GEZEIGT_FELD}notiz_{tid}"
@@ -1667,4 +1613,8 @@ def _eingaben_anzeige(werte: list[tuple[str, str]]) -> dict:
 
 
 def _eingaben_ausgepackt(daten: dict) -> _Eingaben:
-    return _eingaben_lesen(daten["ansicht"], MultiDict(daten["felder"]), daten.get("zeilen"))
+    form = MultiDict(daten["felder"])
+    if daten["ansicht"] == "ergebnis_erfassen":
+        form = _einzelseite_altes_formular(form, daten["teile"]["teilnehmer_id"], [
+            d for d in db.ALLE_DISZIPLINEN if f"suche_{d}" in form])
+    return _eingaben_lesen(daten["ansicht"], form, daten.get("zeilen"))

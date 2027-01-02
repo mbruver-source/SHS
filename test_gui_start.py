@@ -26,6 +26,7 @@ import desktop_programm
 import desktop_start
 from db import GRUND_ZU_GROSS, TerminInfo
 from desktop_bausteine import UNTERZEILE_ROLLE
+from desktop_gemeinsam import _klartext_tooltip
 from desktop_start import StartDialog
 from gui_hilfen import *  # noqa: F401,F403
 from gui_hilfen import _abgeschnitten
@@ -179,7 +180,7 @@ def test_startfenster_ist_nie_hoeher_als_der_bildschirm(qtbot, start, darstellun
         QApplication.processEvents()
         assert fenster.web_btn.visibleRegion().boundingRect() == fenster.web_btn.rect()  # erreichbar
         ort, _, zweiter_satz = fenster.hinweis_label.text().partition("\n")
-        assert fenster.hinweis_label.toolTip() == pfad and "Schrift zu klein" in zweiter_satz
+        assert fenster.hinweis_label.toolTip() == _klartext_tooltip(pfad) and "Schrift zu klein" in zweiter_satz
         assert QFontMetrics(fenster.hinweis_label.font()).horizontalAdvance(ort) <= fenster.hinweis_label.width()
         assert (pfad in ort) == ("langer" not in pfad) or "…" in ort
 

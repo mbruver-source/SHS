@@ -54,7 +54,7 @@
   </details>
 {%- endmacro %}
 
-{# Schild zum gespeicherten Stand (app_web._tabellen_stand, im Bogen _bogen_zusammenfassung.schild). Farben wie am PC
+{# Schild zum gespeicherten Stand (app_web_regeln._tabellen_stand, im Bogen _bogen_zusammenfassung.schild). Farben wie am PC
    (desktop_ergebnis_zellen._status_malen): „n Felder fehlen“ ist so neutral wie „offen“. #}
 {% macro tabellen_status(text) -%}
   {% set art = 'dq' if text.startswith('disqualifiziert') else 'abbruch' if text.startswith('Abbruch') else 'fertig' if text == 'gespeichert' or text.endswith(' gespeichert') else 'offen' -%}
@@ -67,7 +67,7 @@
 {%- endmacro %}
 {% macro ungueltig(ja) %}{% if ja %} aria-invalid="true"{% endif %}{% endmacro %}
 
-{# Nicht gespeicherte Eingaben aus der eigenen Anfrage (app_web._eingaben_werte), zum Ablesen und Kopieren. #}
+{# Nicht gespeicherte Eingaben aus der eigenen Anfrage (app_web_regeln._eingaben_lesen), zum Ablesen und Kopieren. #}
 {% macro eingaben_liste(werte, weitere=0) -%}
   {% if werte %}
   <h2 class="abschnitt" id="eingaben-liste">Nicht gespeichert</h2>
@@ -85,7 +85,7 @@
     {%- if gespeichert %}<p class="weiter">{{ gespeichert }}</p>{% endif %}</div>
 {%- endmacro %}
 
-{# Nach einem Konflikt bei der eigenen, stehen gebliebenen Eingabe (app_web._Konflikt): was gespeichert ist. #}
+{# Nach einem Konflikt bei der eigenen, stehen gebliebenen Eingabe (app_web_regeln._Konflikt): was gespeichert ist. #}
 {% macro offen_hinweis(stand) %}<p class="offen-hinweis">Deine Eingabe ist nicht gespeichert. Gespeichert: {{ stand }}.</p>{% endmacro %}
 {% macro punkte_text(paar) %}{% if paar[0] or paar[1] %}Suche {{ paar[0] or "–" }}, Anzeige {{ paar[1] or "–" }}{% else %}keine Punkte{% endif %}{% endmacro %}
 

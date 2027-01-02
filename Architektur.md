@@ -16,7 +16,7 @@ Das Programm existiert in zwei parallelen Frontends, die auf denselben Fachfunkt
 - **Desktop-App** (`app.py` + `desktop_*.py`, PySide6) - läuft lokal bei der Prüfungsleitung, eine Person,
   eine SQLite-Datei je Termin (`termine_ordner()`), volle Funktionalität (Termin anlegen,
   Teilnehmer, Ergebnisse, Zeitplan, PDF-Ausgabe, Datensicherung).
-- **Web-Backend** (`app_web.py`, Flask) - läuft im Container am Prüfungstag, mehrere Richter
+- **Web-Backend** (`app_web.py` + `app_web_*.py`, Flask) - läuft im Container am Prüfungstag, mehrere Richter
   gleichzeitig, NUR Ergebniserfassung (bewusst eingeschränkter Umfang, siehe Modul-Docstring
   dort). Datenhaltung in PostgreSQL, ein Schema je Termin ("Weg B").
 
@@ -42,7 +42,7 @@ flowchart TB
     end
 
     subgraph WebBackend["Web-Backend (Flask, im Container)"]
-        AppWeb["app_web.py<br/>Login/CSRF, Termin-Auswahl,<br/>Ergebniserfassung, Admin (Benutzer/Termine)"]
+        AppWeb["app_web.py (Einstieg) über app_web_regeln, _basis, _ablauf,<br/>_eingabe, _verwaltung, _api: Login/CSRF, Termin-Auswahl,<br/>Ergebniserfassung, Admin (Benutzer/Termine), API"]
         Templates["templates/*.html<br/>(Jinja2)"]
     end
 
@@ -57,7 +57,7 @@ flowchart TB
         Postgres[("PostgreSQL<br/>ein Schema je Termin<br/>(Web, 'Weg B')")]
     end
 
-    Sync["Brücke SQLite &lt;-&gt; PostgreSQL:<br/>sync_termin.py (CLI)<br/>+ app_web.py /admin/termine<br/>(Veröffentlichen/Zurückholen per Upload/Download)"]
+    Sync["Brücke SQLite &lt;-&gt; PostgreSQL:<br/>sync_termin.py (CLI)<br/>+ app_web_verwaltung.py /admin/termine<br/>(Veröffentlichen/Zurückholen per Upload/Download)"]
 
     AppPy --> DbPy
     AppPy --> DeskStart
@@ -99,7 +99,7 @@ flowchart TB
     Sync -.exportiere_termin_nach_postgres /<br/>importiere_ergebnisse_aus_postgres.-> DbPy
 
     subgraph Deploy["Deployment"]
-        Container["Containerfile + compose.yaml<br/>Services: web (Flask/waitress) + db (postgres:16)"]
+        Container["Containerfile + compose.yaml<br/>Services: proxy (Caddy, HTTPS), web (Flask/waitress)<br/>und db (postgres:16)"]
     end
     subgraph CI[".github/workflows"]
         Tests["tests.yml<br/>pytest unter Linux (inkl. PostgreSQL-Service-Container)<br/>und Windows, jeweils mit PySide6-GUI-Tests (pytest-qt)"]
@@ -167,7 +167,13 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
 | `desktop_beagle.py` | Beagle in der Seitenleiste (Klickzähler, Zeichnung) | `test_gui_darstellung.py` |
 | `lr_abrechnung.py` | Rechenlogik der Leistungsrichter-Abrechnung (ohne Qt/DB) | `test_lr_abrechnung.py` |
 | `checkliste.py` | Fachlogik der Checkliste (ohne Qt/DB) | `test_lr_abrechnung.py` |
-| `app_web.py`, `templates/` | Flask-Web-Backend: Login, Ergebniserfassung, Admin | `test_app_web.py`, `test_web_oberflaeche.py` |
+| `app_web.py`, `templates/` | Flask-Web-Backend: Einstieg (`app_web:app`), seit 02.01.2027 auf die folgenden Module verteilt; jedes nutzt nur die davor | `test_app_web.py`, `test_web_oberflaeche.py` |
+| `app_web_regeln.py` | Regeln ohne Anfrage und Sitzung: Formularwerte, Punkte, Status, Konflikte, Texte | `test_app_web.py` |
+| `app_web_basis.py` | Anwendung `app`: Einstellungen, CSRF-Schutz, Datenbankverbindung, Anmeldeprüfung | `test_app_web.py` |
+| `app_web_ablauf.py` | Gemeinsame Abläufe: gewählter Termin, Bestätigung einer Disqualifikation, Schreiben, Fehlerseiten | `test_app_web.py` |
+| `app_web_eingabe.py` | Seiten der Richter: Teilnehmerliste, Seite je Teilnehmer, Ergebnistabelle, Bewertungsbogen | `test_app_web.py` |
+| `app_web_verwaltung.py` | Anmeldung, Terminwahl, Benutzer- und Terminverwaltung | `test_app_web.py` |
+| `app_web_api.py` | JSON-Schnittstelle `/api/` für das Desktop-Programm | `test_app_web.py`, `test_web_sync.py` |
 | `db.py` | Fassade der Datenschicht (seit 11.11.2026): reicht alle Namen der neun Schichtmodule weiter, `from db import …` und `db.<Name>` gelten wie vorher | `test_db_fassade.py` |
 | `db_verbindung.py` | Schicht 0: Verbindung, Schema, Migrationen, Prüfung fremder Termin-Dateien (`pruefe_fremdschluessel`, `pruefe_werte_der_kopie`), `_PostgresConnection`, `_mit_rollback` | `test_db.py`, `test_db_postgres_wrapper.py` |
 | `db_stamm.py` | Schicht 1: Veranstaltung, Teilnehmer, Startnummern-Bereiche, Datumsfelder, Längengrenzen der Textfelder (`FELD_LAENGEN`, `pruefe_teilnehmer_werte`) | `test_db.py` |
@@ -226,7 +232,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   beim Start und beim Terminwechsel darauf hin.
 - **Web-Umfang bewusst eng gehalten**: nur Ergebniserfassung + Admin (Benutzer/Termine).
   Termin anlegen, Teilnehmerverwaltung, Zeitplan, PDF-Export bleiben Desktop-Aufgaben.
-- **Ergebnistabelle im Web (`/ergebnisse`, `ergebnistabelle` in `app_web.py`, Template
+- **Ergebnistabelle im Web (`/ergebnisse`, `ergebnistabelle` in `app_web_eingabe.py`, Template
   `ergebnis_tabelle.html`, 18.11.2026)**: zusätzlich zur Erfassung je Teilnehmer
   (`/teilnehmer/<id>`) eine Tabelle ähnlich der Desktop-Ansicht „Ergebnisse eintragen“ (Start-Nr./Name/Hund,
   Art/LK, je Disziplin Suche und Anzeige, Disqualifiziert, Abbruch mit Grund aus
@@ -234,8 +240,10 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   Reine Formulartabelle ohne JavaScript (CSP `script-src 'none'`): Filter (Art/LK, Start-Nr.,
   Name/Hund) als GET-Formular, die Filterwerte hängen an der Adresse des Speicher-Formulars; die
   erste Spalte bleibt per `position: sticky` stehen. Gespeichert wird mit „Alle speichern“ in zwei
-  Phasen: (1) alle abgeschickten Zeilen prüfen - mit denselben Regeln wie die Einzelseite
-  (`_pruefe_und_parse_formular` über die Feldsicht `_ZeilenFormular`) -, **bei einem Fehler in
+  Phasen (seit 02.01.2027 speichert auch die Einzelseite so, mit denselben Feldnamen und Hilfen `_tabelle_pruefen`,
+  `_tabelle_schreiben`, `_tabellenzeile`; ein Formular aus einer Version bis 1.0.67 übersetzt
+  `_einzelseite_altes_formular`): (1) alle abgeschickten Zeilen prüfen (`_pruefe_und_parse_formular`
+  über die Feldsicht `_ZeilenFormular`), **bei einem Fehler in
   irgendeiner Zeile wird nichts gespeichert** und die Seite aus den abgeschickten Werten neu
   aufgebaut, oben mit Sprungmarken `#zeile-<id>` zu jeder Fehlerzeile (`_tabellen_fehlermeldung`, seit
   16.12.2026). Die Tabellenfelder haben kein `max`-Attribut mehr, damit der Browser einen zu großen
@@ -255,7 +263,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   mit einem Commit je Wert. Kein Stechen, keine Summe/Platz/Note (wie in der Desktop-Ansicht).
   `request.max_form_parts` wird für diese Route in `_csrf_pruefen` angehoben (Standard 1000 Felder).
 - **Online-Bewertungsbogen im Web (`GET/POST /bewertungsbogen/<id>/<Disziplin>`, `bewertungsbogen` in
-  `app_web.py`, Template `bewertungsbogen.html`, 18.11.2026)**: je Zeile und aktiver Disziplin der
+  `app_web_eingabe.py`, Template `bewertungsbogen.html`, 18.11.2026)**: je Zeile und aktiver Disziplin der
   Ergebnistabelle ein Knopf „Bogen“ (Dreikampf drei, ED einer; Zeilenanker `#zeile-<id>`), der im
   selben Tab den ausfüllbaren Bogen einer Disziplin öffnet - ein Blatt je Richter. Seit 19.11.2026
   (UX-Test Web, A1) auch über Links je Disziplin in der Teilnehmerliste und über „Bewertungsbogen …
@@ -306,7 +314,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   Bericht genannt). Der PDF-Bogen markiert die Angabe in der Skizze (Kreuz im Raster, eingekreistes Behältnis,
   Kammer-Nr. auf der Linie); ohne Angabe bleibt er unverändert.
 - **Sammel-PDF der benutzten Bewertungsbögen (`GET /ergebnisse/boegen.pdf`, `ergebnis_boegen_pdf` in
-  `app_web.py`, 18.11.2026)**: Knopf „Benutzte Bögen als PDF“ in der Ergebnistabelle (Link ohne
+  `app_web_eingabe.py`, 18.11.2026)**: Knopf „Benutzte Bögen als PDF“ in der Ergebnistabelle (Link ohne
   JavaScript, trägt den Filter `lk`/`nr`/`q` mit). Beide Rollen, `@_termin_erforderlich`, nur GET.
   „Benutzt“ (`_bogen_benutzt`): teilnehmender Teilnehmer, der den Filter erfüllt (`_tabellen_teilnehmer`
   wie die Tabelle, unbekannte Art/LK zählt wie „Alle“) und mindestens einen Punktwert, Disqualifiziert,
@@ -411,7 +419,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   - CI: Schreibrechte nur in den Veröffentlichungs-Jobs, Actions auf Commit-Hashes, feste
     Werkzeugversionen.
 
-### API für den Desktop (`/api/`, `app_web.py`, Blueprint `api`)
+### API für den Desktop (`/api/`, `app_web_api.py`, Blueprint `api`)
 
 Das Desktop-Programm veröffentlicht Termine und holt Web-Ergebnisse über eine JSON-Schnittstelle
 des Web-Backends, angemeldet mit dem Web-Administrator-Konto. Sie liegt nur hinter HTTPS: vor
@@ -613,11 +621,11 @@ Kurzfassung - die vollständige, für jede Sitzung geltende Fassung steht in `CL
 Repo-Wurzelverzeichnis (wird von Claude-Sitzungen, die in diesem Ordner arbeiten, automatisch
 gelesen):
 
-1. **Explore-Subagent vor neuen, nicht-trivialen Aufgaben** - statt `app.py` oder `db.py` (die beiden
-   mit Abstand größten Module, mehrere tausend Zeilen) komplett zu lesen, zuerst einen schnellen Such-Subagent die relevante
+1. **Explore-Subagent vor neuen, nicht-trivialen Aufgaben** - statt ein großes Modul
+   (`desktop_container.py`, `pdf_export.py`, `desktop_web.py`, `desktop_zeitplan.py`) komplett zu lesen, zuerst einen schnellen Such-Subagent die relevante
    Stelle lokalisieren lassen.
 2. **Bereichs-Subagents bei bereichsübergreifenden Änderungen** - betrifft eine Änderung
-   mehrere der drei Bereiche Desktop (`app.py`+`desktop_*.py`), Web (`app_web.py`+`templates/`)
+   mehrere der drei Bereiche Desktop (`app.py`+`desktop_*.py`), Web (`app_web.py`+`app_web_*.py`+`templates/`)
    und Daten (`db.py`+`db_import.py`/`db_sicherung.py`), parallele Subagents je Bereich statt sequenziell.
 3. **Differenzierte QS-Rollen statt identischer Aufträge** - die monatliche QS-Prüfung
    (Scheduled Task) gibt den 3 Subagents jetzt unterschiedliche Schwerpunkte: Sicherheit /

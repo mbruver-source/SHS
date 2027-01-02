@@ -73,7 +73,7 @@
   }
 </style>
 {% endblock %}
-{# „Trümmerfeld und Flächensuche“, höchstens alle Disziplinen bis auf eine (app_web._disziplinwahl) #}
+{# „Trümmerfeld und Flächensuche“, höchstens alle Disziplinen bis auf eine (app_web_ablauf._disziplinwahl) #}
 {% set wahl_text = gewaehlt | join(' und ') %}
 {% macro wahl_felder(offen) %}
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -81,7 +81,7 @@
   {% if suche %}<input type="hidden" name="q" value="{{ suche }}">{% endif %}
   {% if offen %}<input type="hidden" name="offen" value="1">{% endif %}
 {% endmacro %}
-{# Disziplinwahl der Richter (Marco 29.12.2026, app_web.disziplin_waehlen). Ohne Skript ist jeder Knopf ein Absenden. #}
+{# Disziplinwahl der Richter (Marco 29.12.2026, app_web_eingabe.disziplin_waehlen). Ohne Skript ist jeder Knopf ein Absenden. #}
 {% macro wahl_frage() %}
   <form method="post" action="{{ url_for('disziplin_waehlen') }}">
     {{ wahl_felder(nur_offene) }}
@@ -149,7 +149,7 @@
       <span class="startnummer">{% if t.startnummer %}<span class="unsichtbar">Start-Nr. </span>{{ t.startnummer }}{% else %}–{% endif %}</span>
       <span><strong>{{ t.nachname }}, {{ t.vorname }}</strong> <small>{{ t.rufname_hund }} · {{ zeile.label }}</small></span>
       {# Vier Stufen (UX-Test Web 19.11.2026, B2): offen, teilweise, bewertet, disqualifiziert bzw. Abbruch - immer als
-         Text, die Farbe ist nur Zusatz (app_web._listen_status). Seit W20 (12/2026) mit der Summe bzw. der
+         Text, die Farbe ist nur Zusatz (app_web_regeln._listen_status). Seit W20 (12/2026) mit der Summe bzw. der
          Teilbewertung, ohne Plätze. #}
       <span class="status-zelle"><span class="status status-{{ zeile.status.art }}">{% if zeile.status.art == 'fertig' %}{{ s.symbol('check') }}{% endif %}{{ zeile.status.text }}</span></span>
     </a>
@@ -168,7 +168,7 @@
 
 {% if wahl_knoepfe and suche %}<div class="karte wahl">{{ wahl_frage() }}</div>{% endif %}
 
-{# Nach dem Speichern der nächste nach dem gespeicherten Start (app_web._naechster_offener). #}
+{# Nach dem Speichern der nächste nach dem gespeicherten Start (app_web_regeln._naechster_offener). #}
 {% if naechster and not suche %}
 <div class="daumenleiste naechster-offen">
   <a class="knopf" href="{{ url_for('ergebnis_erfassen', teilnehmer_id=naechster.id) }}">Nächster offener Start{% if naechster.startnummer %}: Nr. {{ naechster.startnummer }}{% endif %} {{ s.symbol('chevron-right') }}</a>

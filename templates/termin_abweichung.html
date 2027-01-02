@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block titel %}Nicht gespeichert – SHS Prüfung{% endblock %}
-{# Siehe app_web._termin_abweichung. #}
+{# Siehe app_web_ablauf._termin_abweichung. #}
 {% macro name(t) %}{{ t.verein or "(ohne Vereinsnamen)" }}{% if t.ort %}, {{ t.ort }}{% endif %}, {{ t.datum | datum or "ohne Datum" }}{% endmacro %}
 {% block inhalt %}
 <div class="karte">
