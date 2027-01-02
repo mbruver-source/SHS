@@ -107,6 +107,9 @@ Schlägt etwas fehl: nicht committen, Marco das Ergebnis zeigen.
 - Hinweis an Marco: Nach dem Tag-Lauf unter „Actions“ prüfen, ob alle Jobs grün sind, auch
   `build-macos` (2x) und `build-linux`. Ein Fehler dort hält das Release nicht auf, dann
   fehlen nur die betroffenen Dateien (.dmg, AppImage, .deb) im Release.
+- Hinweis an Marco: Am Release hängen sieben Stücklisten `SHS-Stueckliste-X.Y.Z-….cdx.json` (Windows, macOS 2x, Linux,
+  Container 3x). Die der Container kommen etwas später (Job `stuecklisten-anhaengen`). Danach auf Wunsch
+  `PY tools/pruefung/cve_abgleich.py --release vX.Y.Z`; der Bericht bleibt in `_unveroeffentlicht/`.
 - **Quellcode-Spiegel automatisch nachziehen (Marco 09.11.2026):** Nach dem Build-Commit alle
   Dateien aus `git ls-files` außer `.claude/` nach `..\SHS-Pruefungsprogramm-Quellcode`
   kopieren, die Workflows aus `.github/workflows/` zusätzlich in dessen Wurzelordner, nichts

@@ -1,55 +1,35 @@
-## Was ist neu in 1.0.67
+## Was ist neu in 1.0.68
 
-### Neue Oberfläche
-
-Das Programm sieht neu aus und ist einfacher zu bedienen. Links steht jetzt eine **Seitenleiste** in der Reihenfolge eines
-Prüfungstermins: Vorbereiten, Prüfungstag, Abschluss. Der neue **Überblick** zeigt, was als Nächstes ansteht. Alle bisherigen
-Funktionen sind noch da; wo etwas hingekommen ist, steht in der Hilfe unter „Früher hier, jetzt dort“.
-
-- **Ergebnisse eintragen:** Startnummer tippen, Enter, Punkte tippen. Gelb heißt „noch nicht gespeichert“, halbe Eingaben bleiben
-  rot stehen, und die letzte Eingabe lässt sich vor dem Speichern zurücknehmen.
-- **Zeitplan:** Blöcke lassen sich mit der Maus verschieben, auch zu einem anderen Richter. Eine feste Mittagspause teilt eine laufende
-  Prüfung zwischen zwei Teams. „Automatisch verteilen“ vermeidet Überschneidungen besser.
-- **Startfenster:** „Sicherung wiederherstellen…“ geht direkt, auch auf einem neuen Rechner ohne Termin.
-- Das Programmfenster öffnet sich maximiert.
-
-### Disqualifikation ab 01.01.2027: bitte aktualisieren
-
-Bei Prüfungen ab 2027 gilt eine Disqualifikation wegen **unsportlichen Verhaltens des Hundeführers** für alle Starts dieser Person,
-auch mit einem zweiten Hund. Das Programm nennt die betroffenen Starts und fragt nach. Version 1.0.66 überträgt sie nur auf die
-Starts desselben Hundes. Aktualisiert deshalb alle PCs und den Web-Server vor der ersten Prüfung 2027.
-
-### Richter tragen am Handy ein
-
-Unter Windows richtet das Programm die Web-Version jetzt selbst ein: Ansicht **„Richter am Handy“**, einmal zu Hause mit Internet
-vorbereiten, am Prüfungstag nur noch „Starten“. Fehlende Hilfsprogramme (WSL, Podman) installiert es nach Rückfrage. Es lädt
-immer die Web-Version, die zum installierten Programm passt.
-
-- Die Seiten am Handy sind neu gestaltet. Richter können wählen, welche Disziplin sie richten, und sehen dann nur ihre Starts.
-- Beim Holen der Ergebnisse gilt der Wert, der geändert wurde, am PC oder im Web. Haben beide denselben Wert geändert, gilt das Web,
-  und der Bericht nennt beide Werte.
+Diese Version behebt Fehler und bringt die mitgelieferten Bausteine auf den neuesten Stand. An der Bedienung ändert sich nichts.
 
 ### Ausdrucke
 
-- Chipnummernliste mit Kästchen „Geprüft“, Ergebnisliste mit Verein und Richtern im Kopf.
-- Im Anmeldeformular lässt sich der Name in das Unterschriftsfeld tippen.
-- Der Bewertungsbogen nennt den Gegenstand der Behältnisstrecke immer, auch lange Namen vollständig.
+- **Dreikampf-Bogen:** Ein langer Grund bei Abbruch oder Disqualifikation ergibt keine dritte Seite mehr.
+- **Listen:** Lange Namen mit Bindestrich ragen nicht mehr in die Nachbarspalte, und der Bindestrich geht beim Umbruch nicht mehr verloren.
 
-### Behobene Fehler aus früheren Versionen
+### Termine und Sicherung
 
-- Änderungen an Termindaten, Checkliste, Startzeit im Zeitplan und Abrechnung gingen beim Schließen verloren, wenn danach nichts anderes
-  gespeichert wurde.
-- Wer in der Ergebnistabelle eine Ziffer auf einem Feld mit „–“ tippte, konnte Punkte eines anderen Starts überschreiben.
-- Das Holen aus dem Web überschrieb Änderungen am PC ohne Hinweis.
-- Punkte für Starter ohne Startnummer kamen beim Holen nicht an. Das Programm warnt jetzt vor dem Veröffentlichen und ordnet beim
-  Holen über Name, Hund und Prüfung zu, wenn das eindeutig ist.
-- Speicherten zwei Personen im Web denselben Start, gingen Punkte der einen ohne Hinweis verloren.
-- „Termin löschen“ und „Benutzer löschen“ im Web fragten nicht nach.
-- „Ergebnisse wiederherstellen…“ konnte Punkte in einen inzwischen umgemeldeten Start schreiben.
-- Nach einem Klick auf ein schon gewähltes Punktefeld ging die erste getippte Ziffer verloren.
-- **Sicherheit:** weitere Absicherungen der Web-Version und beim Einlesen von Dateien.
+- Die automatischen Kopien von Terminen mit fast gleichem Namen (zum Beispiel „A“ und „A-“) verdrängen sich nicht mehr gegenseitig.
+- „Rückgängig“ nach dem Löschen holt jetzt auch Teilnehmer mit sehr langen Angaben aus älteren Versionen zurück.
+- Ist eine Sicherungsdatei beschädigt, erscheint eine verständliche Meldung.
+
+### Web-Version
+
+- **Veröffentlichen:** Sind Angaben zu lang oder enthalten sie unzulässige Zeichen, nennt das Programm vorher alle betroffenen Teilnehmer und
+  Felder auf einmal. Gekürzt wird nichts.
+- Unzulässige Zeichen in einer Eingabe führen zu einer verständlichen Meldung statt zu „Fehler im Programm“.
+- Nach einem Update können sich gleich mehrere Richter gleichzeitig anmelden.
+- Punkte nimmt das Web jetzt genauso streng an wie das Programm am PC: nur Ziffern, zum Beispiel nicht „+5“.
+- PostgreSQL 16.16 und Python 3.14.11. Vorhandene Termine laufen ohne Umwandlung weiter.
+
+### Sicherheit
+
+- Eine weitere Absicherung und aktualisierte Bausteine.
+- Neu sind **Stücklisten** unter „Assets“ (`SHS-Stueckliste-….cdx.json`). Darin steht, welche fremden Bausteine in welcher Version enthalten
+  sind. Zum Installieren braucht ihr sie nicht.
 
 ### Vor dem Aktualisieren
 
 - Aktualisiert nicht während einer laufenden Prüfung.
 - Nutzt ihr die Web-Version: vorher alle Ergebnisse holen, danach offene Seiten auf den Handys neu laden.
+- Für Prüfungen ab 01.01.2027 braucht ihr auf allen PCs und dem Web-Server mindestens Version 1.0.67.
