@@ -90,6 +90,7 @@ class TestWorkflows(unittest.TestCase):
         self.assertNotIn("contents: write", self._job(container, "stuecklisten"))
         job = self._job(container, "stuecklisten")
         self.assertIn("packages: read", job)
+        self.assertIn('SYFT_PACKAGE_EXCLUDE_BINARY_OVERLAP_BY_OWNERSHIP: "false"', job)  # sonst fehlt „postgresql“ in der Liste
         self.assertIn('web="registry:$IMAGE@$DIGEST"', job)
         self.assertIn('image="$IMAGE@$DIGEST"', job)
         self.assertEqual(job.count("DIGEST: ${{ needs.publish.outputs.digest }}"), 2)

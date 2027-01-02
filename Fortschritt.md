@@ -146,3 +146,6 @@ Tests erscheint. Die Release-Notizen hat Marco mit der Anforderung des Builds fr
 - Erster Build mit der Sperre und den Stücklisten. Nach dem Release nachsehen: sieben Stücklisten am Release, ihr Inhalt für Windows,
   danach `handbuch_github_assets.png` erneuern.
 - Testdaten der Version 1.0.68 für die Upgrade-Tests angelegt, Quellcode-Spiegel nachgezogen und Datei für Datei verglichen.
+- **Nach dem Push:** Der Job `stuecklisten` scheiterte auf GitHub an der Liste für PostgreSQL. Syft lässt unter Linux Programme weg, die zu
+  einem Debian-Paket gehören; die lokale Probe lief mit Syft für Windows, das sie nennt. Ein Schalter im Workflow behebt das (nachgestellt
+  mit Syft für Linux: gleiche Liste wie in der Probe). Er wirkt erst ab dem nächsten Release.

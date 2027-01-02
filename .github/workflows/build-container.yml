@@ -239,6 +239,8 @@ jobs:
     env:
       # Nur Pakete, nicht jede einzelne Datei (die Listen wären sonst mehrfach so groß, ohne mehr zu sagen)
       SYFT_FILE_METADATA_SELECTION: none
+      # Sonst lässt Syft unter Linux Programme weg, deren Datei zu einem Debian-Paket gehört (z. B. „postgresql“ neben „postgresql-16“)
+      SYFT_PACKAGE_EXCLUDE_BINARY_OVERLAP_BY_OWNERSHIP: "false"
       SYFT_CHECK_FOR_APP_UPDATE: "false"
     steps:
       - name: Code auschecken
