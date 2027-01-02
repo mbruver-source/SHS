@@ -124,7 +124,7 @@ die Hälfte des Wechsels aus). Bis 500 Meldungen werden Neuaufbau und Sortieren 
 Fundstellen:
 
 - `historie/2026-10.md`, Abschnitt „19.10.2026: Rückfragen 3–8 der offenen Punkte entschieden und umgesetzt“
-- `Fortschritt.md`, Abschnitt „16.12.2026: UX- und Lasttest der neuen PO (Marco)“
+- `historie/2026-12.md`, Abschnitt „16.12.2026: UX- und Lasttest der neuen PO (Marco)“
 
 ## C32: Website- und Projekt-Kleinigkeiten
 

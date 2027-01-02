@@ -24,6 +24,6 @@ Wenn 3.14 sich dem Ende seiner Unterstützung nähert (Sicherheitsupdates bis Ok
 ## Fundstellen
 
 - `historie/2026-10.md`, Abschnitt „19.10.2026: Python-Version bleibt vorerst 3.11 (Marco)“
-- `Fortschritt.md`, Abschnitt „05.12.2026: Umstellung auf Python 3.14 (Marco)“
+- `historie/2026-12.md`, Abschnitt „05.12.2026: Umstellung auf Python 3.14 (Marco)“
 
 Neue Entscheidungen bitte nach `entscheidungen/VORLAGE.md` anlegen und in `OFFEN.md` eintragen.

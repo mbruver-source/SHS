@@ -28,5 +28,5 @@ Wenn eine Rückmeldung aus einer Prüfung zeigt, dass der Fall vorkommt.
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“
+- `historie/2026-12.md`, Abschnitt „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“
 - `db_disqualifikation.py` (`dq_vorschau`, `setze_status_mehrere`), `desktop_ergebnis_dq.py`

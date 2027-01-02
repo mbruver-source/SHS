@@ -10,7 +10,7 @@
 > ein Doppelklick sonst in der Zelle bearbeitet weiter die Punkte. Das Kontextmenü bietet immer „Notiz zu
 > <Disziplin> …“ (auch zum Anlegen). `ERGEBNIS_WERTE` kennt jetzt Notiz und Skizze je Disziplin
 > (`notiz:<Disziplin>`, `skizze:<Disziplin>`), sie lassen sich also einzeln aus der automatischen Kopie
-> zurückholen. Fundstelle: `Fortschritt.md` „05.12.2026: B20 und B21 umgesetzt …“.
+> zurückholen. Fundstelle: `historie/2026-12.md` „05.12.2026: B20 und B21 umgesetzt …“.
 
 ## Entscheidung
 

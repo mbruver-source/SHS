@@ -29,5 +29,5 @@ wenn Ergebniszeilen künftig getrennt vom Teilnehmer gelöscht werden können.
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“
+- `historie/2026-12.md`, Abschnitt „15.12.2026: Text der neuen Prüfungsordnung liegt vor (Marco)“
 - `db_verbindung.py` (`SCHEMA`, `_ERGEBNISSE_NEUE_SPALTEN`), `shs_core.py` (`abbruch_code`, `dq_code`)

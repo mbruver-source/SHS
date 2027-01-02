@@ -25,4 +25,4 @@ sind und das Ergebnis schon veröffentlicht wurde.
 ## Fundstellen
 
 - `berichte/Funktionstest-2026-12/pruefungsleitung.md`, Befund H1
-- `Fortschritt.md`, Abschnitt „16.12.2026: Funktionstest der neuen PO, Befunde umgesetzt (Marco)“
+- `historie/2026-12.md`, Abschnitt „16.12.2026: Funktionstest der neuen PO, Befunde umgesetzt (Marco)“

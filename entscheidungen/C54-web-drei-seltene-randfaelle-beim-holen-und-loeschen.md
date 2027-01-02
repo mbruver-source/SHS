@@ -25,5 +25,5 @@ Wenn eine Rückmeldung zeigt, dass Eingaben fehlen, oder wenn mehrere Vereine gl
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „29.12.2026: Auswertung, Disziplinwahl am Handy, langer Gegenstand (Marco)“
+- `historie/2026-12.md`, Abschnitt „29.12.2026: Auswertung, Disziplinwahl am Handy, langer Gegenstand (Marco)“
 - `db_sync.py`, `web_beleg.py`, `desktop_container.py`

@@ -27,5 +27,5 @@ Wenn eine Rückmeldung aus einer Prüfung zeigt, dass überflüssige Wartezeiten
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „15.12.2026: Gesamtprüfung der PO-Umsetzung, Befunde umgesetzt (Marco)“
+- `historie/2026-12.md`, Abschnitt „15.12.2026: Gesamtprüfung der PO-Umsetzung, Befunde umgesetzt (Marco)“
 - `db_zeitplan.py` (`automatische_zeitplan_verteilung`, `_DkEntzerrer`)

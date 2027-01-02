@@ -13,7 +13,7 @@
 > Prüfung je LK in `db_ergebnisse.pruefe_skizze`, Lost-Update-Schutz wie bei der Notiz, Übernahme beim
 > Veröffentlichen und Zurückholen (Web-Stand führt; seit 26.12.2026 nur noch, wenn er sich im Web geändert hat; fehlender Schlüssel lässt den Wert der Datei,
 > `ImportBericht.skizzen_uebernommen`), Anzeige in der PDF-Skizze (Kreuz im Raster, eingekreistes Behältnis,
-> Kammer-Nr. auf der Linie). Fundstelle: `Fortschritt.md` „05.12.2026: B20 und B21 umgesetzt …“.
+> Kammer-Nr. auf der Linie). Fundstelle: `historie/2026-12.md` „05.12.2026: B20 und B21 umgesetzt …“.
 
 ## Entscheidung
 

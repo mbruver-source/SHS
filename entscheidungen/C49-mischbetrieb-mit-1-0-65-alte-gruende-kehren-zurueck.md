@@ -30,4 +30,4 @@ falschen Grund nach so einem Wechsel zeigt.
 ## Fundstellen
 
 - `berichte/Funktionstest-2026-12/admin.md`, Befund M1
-- `Fortschritt.md`, Abschnitt „16.12.2026: Funktionstest der neuen PO, Befunde umgesetzt (Marco)“
+- `historie/2026-12.md`, Abschnitt „16.12.2026: Funktionstest der neuen PO, Befunde umgesetzt (Marco)“

@@ -22,5 +22,5 @@ Wenn Prüfungsleitungen bei echten Prüfungen den Plan deswegen regelmäßig von
 
 ## Fundstellen
 
-- `Fortschritt.md`, Abschnitt „16.12.2026: UX- und Lasttest der neuen PO (Marco)“
+- `historie/2026-12.md`, Abschnitt „16.12.2026: UX- und Lasttest der neuen PO (Marco)“
 - `berichte/UX-Test-2026-12/Bericht-Desktop-A.md` (D-A20), `berichte/UX-Test-2026-12/aufgaben.md` (B9c)
