@@ -15,7 +15,6 @@ Inhalt jeder Altdatei (siehe Füllskript im Erzeugungs-Skript):
 """
 
 import json
-import os
 import shutil
 import tempfile
 import unittest

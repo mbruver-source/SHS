@@ -43,7 +43,7 @@ flowchart TB
 
     subgraph WebBackend["Web-Backend (Flask, im Container)"]
         AppWeb["app_web.py<br/>Login/CSRF, Termin-Auswahl,<br/>Ergebniserfassung, Admin (Benutzer/Termine)"]
-        Templates["templates/*.html<br/>(14 Seiten, Jinja2)"]
+        Templates["templates/*.html<br/>(Jinja2)"]
     end
 
     subgraph Shared["Gemeinsame Schicht"]

@@ -1755,6 +1755,8 @@ class ErgebnisTab(_ErgebnisEingabeMixin, _ErgebnisSpeichernMixin, _ErgebnisDqMix
                 if notiz:  # B20: Notiz der Disziplin (nur an der Suche-Zelle)
                     teile.append(f"Notiz: {notiz}")
                 tooltip = "\n".join(teile)
+                if notiz or text is not None:
+                    tooltip = _klartext_tooltip(tooltip)
                 if item.toolTip() != tooltip:
                     item.setToolTip(tooltip)
 
@@ -1797,7 +1799,7 @@ class ErgebnisTab(_ErgebnisEingabeMixin, _ErgebnisSpeichernMixin, _ErgebnisDqMix
                     status_item.setIcon(symbol("check", "TEXT"))
                     status_item.setForeground(_farbe("TEXT"))
                 if text != "gespeichert":
-                    tooltip = f"gespeichert: {text}"  # die Spalte kann schmal sein
+                    tooltip = _klartext_tooltip(f"gespeichert: {text}")  # die Spalte kann schmal sein
             if status_item.toolTip() != tooltip:
                 status_item.setToolTip(tooltip)
 

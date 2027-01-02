@@ -85,6 +85,7 @@ from db import (
     ergebnisse_je_teilnehmer,
     get_veranstaltung,
     importiere_web_staende,
+    AngabenUnzulaessig,
     kopie_zum_hochladen,
     list_teilnehmer,
     nur_im_web,
@@ -1667,6 +1668,9 @@ def _kopie_zum_hochladen(tab, ziel_pfad: str) -> Vormerkung | None:
     try:
         with _wartecursor():
             return upload_vormerken(tab.conn, kopie_zum_hochladen(tab.conn, ziel_pfad))
+    except AngabenUnzulaessig as exc:
+        QMessageBox.warning(tab, "Angaben prüfen", f"{exc}\n\nEs ist noch nichts hochgeladen.")
+        return None
     except (OSError, *_UNBRAUCHBAR) as exc:
         _db_fehler_anzeigen(tab, exc, "Das Hochladen ließ sich nicht vorbereiten. Es ist noch nichts hochgeladen.")
         return None

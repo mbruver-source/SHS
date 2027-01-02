@@ -68,7 +68,6 @@ from db import (
     ANMELDEFORMULAR_VOLLJAEHRIG_NEIN,
     angebotene_pruefungen,
     anmeldeformular_gegenstand_feld,
-    neue_po_gilt_fuer_veranstaltung,
     BEHAELTNIS_BEDARF_SPALTEN,
     BEHAELTNIS_BEDARF_TITEL,
     BEHAELTNIS_KLASSEN_SATZ,
@@ -1100,7 +1099,7 @@ def erstelle_alle_bewertungsboegen_pdf(
 
 # --- Etiketten für die Behältnisse (Gegenstände einsammeln) ------------------
 
-def _text_passend(c, text: str, schrift: str, groesse: float, max_breite: float, min_groesse: float = 6) -> tuple[str, float]:
+def _text_passend(text: str, schrift: str, groesse: float, max_breite: float, min_groesse: float = 6) -> tuple[str, float]:
     """Verkleinert die Schrift schrittweise, bis der Text in `max_breite` passt; reicht auch
     die Mindestgröße nicht, wird er mit "…" gekürzt (die Etikettengröße ist fest)."""
     while stringWidth(text, schrift, groesse) > max_breite and groesse > min_groesse:
@@ -1176,7 +1175,7 @@ def erstelle_behaeltnis_etiketten_pdf(
         text_y = y + h - innen
         for text, schrift, groesse in zeilen_text:
             groesse = max(groesse * faktor, 5.5)
-            text, groesse = _text_passend(c, text, schrift, groesse, voll, min_groesse=5)
+            text, groesse = _text_passend(text, schrift, groesse, voll, min_groesse=5)
             text_y -= groesse * 1.05
             c.setFont(schrift, groesse)
             c.drawString(x + innen, text_y, text)

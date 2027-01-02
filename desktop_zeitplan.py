@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -1567,7 +1566,6 @@ class ZeitplanTab(QWidget):
         return status_liste
 
     def _richter_spalte(self, richter: dict, zeilen: list) -> QGroupBox:
-        richter_id = richter["id"]
         # Gleich mit Elternteil: dessen Stylesheet (_SPALTEN_QSS) zählt für die Mindestbreite unten mit.
         box = QGroupBox(text_ohne_kuerzel(richter["name"]), self._scroll.widget())
         box.setObjectName("richterSpalte")  # schmalere Knöpfe, siehe _QSS_TEMPLATE

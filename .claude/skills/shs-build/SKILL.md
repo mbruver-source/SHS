@@ -64,8 +64,10 @@ Lege für die Schritte eine Aufgabenliste an und hake sie einzeln ab.
 ## 4. Tests
 
 ```
-PY -m unittest test_db test_db_fassade test_db_postgres_wrapper test_backup test_pdf_export test_app_web test_bump_version test_shs_core test_bewertung_referenz test_altversionen test_drittlizenzen
+PY -m unittest test_db test_db_fassade test_db_postgres_wrapper test_backup test_pdf_export test_app_web test_bump_version test_shs_core test_bewertung_referenz test_altversionen test_drittlizenzen test_ci_freigabe
 ```
+
+Dazu `ruff check .` (wie in der CI).
 
 Zusätzlich die SHS Test Suite (token-sparend, enthält auch die GUI-Tests; grün = eine Zeile):
 
@@ -97,6 +99,11 @@ Schlägt etwas fehl: nicht committen, Marco das Ergebnis zeigen.
   git tag vX.Y.Z
   git push --tags
   ```
+- Hinweis an Marco: Release und Container-Image erscheinen erst, wenn der Testlauf für den
+  Commit auf `main` grün ist (Job `tests-gruen`, wartet selbst darauf; die Tests laufen je Commit
+  nur einmal). Ist er rot, wird nichts veröffentlicht. Bei einem Aussetzer erst im Testlauf, dann
+  im Installer- und Container-Lauf „Re-run failed jobs“ wählen; bei einem echten Fehler: beheben,
+  neue Version, neuer Tag.
 - Hinweis an Marco: Nach dem Tag-Lauf unter „Actions“ prüfen, ob alle Jobs grün sind, auch
   `build-macos` (2x) und `build-linux`. Ein Fehler dort hält das Release nicht auf, dann
   fehlen nur die betroffenen Dateien (.dmg, AppImage, .deb) im Release.

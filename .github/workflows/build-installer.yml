@@ -352,14 +352,35 @@ jobs:
             Output/*.AppImage
             Output/*.deb
 
+  tests-gruen:
+    # Marco 02.01.2027: Veröffentlicht wird nur, wenn der Testlauf (tests.yml) für genau diesen Commit grün ist. Der Tag startet
+    # keinen eigenen Testlauf; dieser Job wartet auf den vom Push auf main. v1.0.67 ging noch mit rotem Lauf hinaus.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      actions: read # Ergebnis des Testlaufs nachsehen
+      contents: read
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Auf grüne Tests dieses Commits warten
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/tests_gruen_abwarten.py
+
   release:
     # S-3: eigener Job mit Schreibrecht, nur bei einem Versions-Tag - führt keinen Build-
     # Code aus, sondern veröffentlicht nur die geprüften Artefakte der Build-Jobs.
     # Mac und Linux sind Vorschau (Marco 07.10.2026): Schlägt einer dieser Jobs fehl, wird
     # das Release trotzdem mit der Windows-Version erstellt (always() + Prüfung von build);
     # es fehlen dann nur die betroffenen Dateien. Der fehlgeschlagene Job bleibt im Lauf rot.
-    needs: [build, build-macos, build-linux]
-    if: always() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    # tests-gruen steht ausdrücklich in der Bedingung, weil always() die Sperre durch needs aufhebt.
+    needs: [build, build-macos, build-linux, tests-gruen]
+    if: always() && needs.build.result == 'success' && needs.tests-gruen.result == 'success' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write # nötig, um das GitHub-Release anzulegen

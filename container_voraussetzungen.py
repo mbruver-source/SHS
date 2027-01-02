@@ -44,7 +44,6 @@ LINK_WSL = "https://learn.microsoft.com/de-de/windows/wsl/install"
 LINK_WSL_LIZENZ = "https://github.com/microsoft/WSL/blob/master/LICENSE"
 LINK_PODMAN = "https://podman.io/"
 LINK_PODMAN_LIZENZ = "https://github.com/containers/podman/blob/main/LICENSE"
-LINK_WINGET = "https://learn.microsoft.com/de-de/windows/package-manager/winget/"
 
 
 class RechteVerweigert(ContainerFehler):

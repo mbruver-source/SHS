@@ -200,7 +200,7 @@ def erzeuge(ziel: Path) -> Path:
            "S", 13, TEXT)
     f.text(60, 136, "bis 31.12.2026 die bisherige PO, ab 01.01.2027 die neue VDH PO-SHS. "
            "Welche gilt, zeigt „Hilfe » PO Stand“.", groesse=12, farbe=TEXT)
-    y = f.punktliste(48, 178, [
+    f.punktliste(48, 178, [
         "Zwei Einzeldisziplinen oder ein Dreikampf je Hund (keine Mischung)",
         "Derselbe Hund wird an Chip- oder Tätowiernummer erkannt",
         "Disqualifikation gilt für alle Starts des Hundes,\nbei unsportlichem Verhalten für alle Starts des Hundeführers",

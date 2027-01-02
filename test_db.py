@@ -100,7 +100,6 @@ from db import (
     loesche_termin_wenn_unveraendert,
     loesche_zeitplan_eintrag,
     loesche_zeitplan_richter,
-    naechste_freie_startnummer,
     oeffne_termin_postgres,
     benutzer_stand,
     pruefe_login,
@@ -125,7 +124,6 @@ from db import (
     zeitplan_gruppen_status,
     zeitplan_richter_aus_veranstaltung_anlegen,
     fehlende_startnummern_vergeben,
-    naechste_freie_startnummer_im_bereich,
     pruefe_startnummer_bereiche,
     pruefungs_kuerzel,
     startnummer_bereiche,
@@ -158,8 +156,8 @@ class TestDatenbank(unittest.TestCase):
     # Die folgenden drei Klassenattribute/-methoden werden von TestDatenbankPostgres
     # (siehe Dateiende) überschrieben, um genau dieselben Tests zusätzlich gegen eine
     # echte PostgreSQL-Datenbank laufen zu lassen - das stellt sicher, dass die
-    # Kernlogik (nicht nur die SQLite-spezifische Desktop-Variante) für die geplante
-    # Podman/Web-Version tatsächlich funktioniert, ohne den ganzen Testsatz zu duplizieren.
+    # Kernlogik (nicht nur die SQLite-spezifische Desktop-Variante) für die
+    # Web-Version tatsächlich funktioniert, ohne den ganzen Testsatz zu duplizieren.
 
     # sqlite3 und psycopg2 werfen bei einer CHECK-/UNIQUE-Verletzung unterschiedliche
     # Exception-Typen.
@@ -2997,27 +2995,6 @@ class TestDatenbank(unittest.TestCase):
             nachname="B", vorname="B", rufname_hund="H", art="ED", stufe=1, disziplin="Trümmerfeld"))
         self.assertEqual(len(list_teilnehmer(self.conn)), 2)
 
-    def test_naechste_freie_startnummer(self):
-        self.assertEqual(naechste_freie_startnummer(self.conn), 1)
-        add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="A", vorname="A", rufname_hund="H", art="ED", stufe=1,
-            disziplin="Trümmerfeld", startnummer=1))
-        add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="B", vorname="B", rufname_hund="H", art="ED", stufe=1,
-            disziplin="Trümmerfeld", startnummer=2))
-        self.assertEqual(naechste_freie_startnummer(self.conn), 3)
-
-    def test_naechste_freie_startnummer_fuellt_luecken(self):
-        a = add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="A", vorname="A", rufname_hund="H", art="ED", stufe=1,
-            disziplin="Trümmerfeld", startnummer=1))
-        add_teilnehmer(self.conn, NeuerTeilnehmer(
-            nachname="B", vorname="B", rufname_hund="H", art="ED", stufe=1,
-            disziplin="Trümmerfeld", startnummer=3))
-        delete_teilnehmer(self.conn, a)
-        # Nummer 1 ist jetzt wieder frei (durch Löschen) und kleiner als eine neue "4"
-        self.assertEqual(naechste_freie_startnummer(self.conn), 1)
-
     def test_vergebene_startnummern_ohne_eigene_beim_bearbeiten(self):
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="A", vorname="A", rufname_hund="H", art="ED", stufe=1,
@@ -3960,8 +3937,6 @@ class TestZeitplan(unittest.TestCase):
         self.assertEqual(len(ergebnis.vergeben), 4)
         self.assertEqual([t["id"] for t in ergebnis.bereich_voll], [t3])
         self.assertEqual([t["id"] for t in ergebnis.ohne_bereich], [ohne])
-        self.assertEqual(naechste_freie_startnummer_im_bereich(self.conn, (1, 3)), None)
-        self.assertEqual(naechste_freie_startnummer_im_bereich(self.conn, (1, 3), ausser_teilnehmer_id=b), 3)
 
     def test_teilnehmer_loeschen_und_wiederherstellen(self):
         """Marco 10.11.2026: „Rückgängig“ nach dem Löschen - gleiche ID, Stammdaten und Ergebnis."""
@@ -4053,9 +4028,58 @@ class TestZeitplan(unittest.TestCase):
         sicherung = teilnehmer_sichern(self.conn, tid)
         delete_teilnehmer(self.conn, tid)
         sicherung["teilnehmer"]["nachname"] = "N" * 3000
-        with self.assertRaises(KopieWerteUnzulaessig):
+        with self.assertRaisesRegex(KopieWerteUnzulaessig, "Nachname .höchstens 100 Zeichen, hier 3000"):
             teilnehmer_wiederherstellen(self.conn, sicherung)
         self.assertEqual(list_teilnehmer(self.conn), [])
+
+    def test_rueckgaengig_bringt_einen_ueberlangen_altwert_mit_zurueck(self):
+        """QS-Prüfung 02.01.2027: Ein Telefonfeld aus der Zeit vor den Längengrenzen stand schon in dieser Datei. „Rückgängig“
+        scheiterte daran dauerhaft und sprach von einer unbekannten Prüfungsart."""
+        tid = self._teilnehmer("ED", 1, "Flächensuche", nachname="Albers")
+        self.conn.execute("UPDATE teilnehmer SET telefon = ? WHERE id = ?", ("0" * 45, tid))
+        self.conn.commit()
+        sicherung = teilnehmer_sichern(self.conn, tid)
+        delete_teilnehmer(self.conn, tid)
+        self.assertEqual(teilnehmer_wiederherstellen(self.conn, sicherung, eigener_stand=True), tid)
+        self.assertEqual(list_teilnehmer(self.conn)[0]["telefon"], "0" * 45)
+
+    def test_veroeffentlichen_nennt_alle_mit_unzulaessigen_angaben(self):
+        """QS-Prüfung 02.01.2027: Die Meldung nannte nur ein Feld, nicht den Teilnehmer. Geschrieben wird nichts."""
+        from contextlib import closing
+
+        from db import AngabenUnzulaessig, init_db, kopiere_termin_daten
+        erster = self._teilnehmer("ED", 1, "Flächensuche", nachname="Albers", startnummer=4)
+        self._teilnehmer("ED", 1, "Flächensuche", nachname="Brandt")
+        dritter = self._teilnehmer("ED", 1, "Flächensuche", nachname="Conrad")
+        fehlt = self._teilnehmer("ED", 1, "Flächensuche", nachname="Dorn")
+        for tid in (erster, fehlt):
+            self.conn.execute("UPDATE teilnehmer SET telefon = ?, plz = ? WHERE id = ?", ("0" * 45, "6" * 41, tid))
+        self.conn.execute("UPDATE teilnehmer SET ort = ? WHERE id = ?", ("O" * 201, dritter))
+        self.conn.execute("UPDATE teilnehmer SET keine_teilnahme = 1 WHERE id = ?", (fehlt,))
+        self.conn.commit()
+        with closing(init_db(":memory:")) as ziel:
+            with self.assertRaises(AngabenUnzulaessig) as fehler:
+                kopiere_termin_daten(self.conn, ziel)
+            self.assertEqual(list_teilnehmer(ziel), [])
+        zeilen = sorted(str(fehler.exception).splitlines()[1:], key=lambda z: "Conrad" in z)
+        self.assertEqual(len(zeilen), 2)
+        self.assertTrue(zeilen[0].startswith("– Nr. 4 Albers, "))
+        self.assertIn("PLZ ist zu lang (höchstens 40 Zeichen, hier 41); Telefon ist zu lang (höchstens 40 Zeichen, hier 45)", zeilen[0])
+        self.assertTrue(zeilen[1].startswith("– Conrad, "))
+
+    def test_veroeffentlichen_kuerzt_eine_lange_liste(self):
+        from contextlib import closing
+
+        from db import AngabenUnzulaessig, init_db, kopiere_termin_daten
+        for nr in range(17):
+            self._teilnehmer("ED", 1, "Flächensuche", nachname=f"Name{nr:02}")
+        self.conn.execute("UPDATE teilnehmer SET telefon = ?", ("0" * 45,))
+        self.conn.commit()
+        with closing(init_db(":memory:")) as ziel, self.assertRaises(AngabenUnzulaessig) as fehler:
+            kopiere_termin_daten(self.conn, ziel)
+        zeilen = str(fehler.exception).splitlines()
+        self.assertEqual(len(zeilen), 17)  # Einleitung, 15 Teilnehmer, Rest
+        self.assertEqual(zeilen[-1], "… und 2 weitere")
 
     def test_startnummern_wiederherstellen(self):
         a = self._teilnehmer("DK", 1, startnummer=5, nachname="Bauer")
@@ -5466,7 +5490,7 @@ class TestZeitplan(unittest.TestCase):
         # Ein passender Block reicht aus, egal bei welchem Richter er liegt - die
         # Zuteilung der Teilnehmer erfolgt ohnehin live über Art/Stufe/Disziplin.
         self._teilnehmer("ED", 1, "Trümmerfeld", startnummer=1)
-        r1 = add_zeitplan_richter(self.conn, name="R1")
+        add_zeitplan_richter(self.conn, name="R1")
         r2 = add_zeitplan_richter(self.conn, name="R2")
         add_zeitplan_pruefungsblock(self.conn, r2, art="ED", stufe=1, disziplin="Trümmerfeld", dauer_minuten=10)
         status = zeitplan_gruppen_status(self.conn)
@@ -9914,14 +9938,13 @@ class TestTerminImportStammdaten(unittest.TestCase):
         self.assertEqual(list_teilnehmer(self.ziel), [])
 
 
-# --- Dieselben Tests zusätzlich gegen PostgreSQL (geplante Podman/Web-Version) --------
+# --- Dieselben Tests zusätzlich gegen PostgreSQL (Web-Version) --------
 #
 # TestTerminuebersicht oben bleibt bewusst NUR gegen SQLite: sie testet die
 # Datei-Verwaltung (termine_ordner/liste_termine/dateiname_vorschlagen) - "ein Termin =
 # eine Datei" ist ein Konzept der Desktop-Version (siehe Moduldocstring in db.py) und hat
-# für eine gemeinsame PostgreSQL-Datenbank kein direktes Gegenstück; wie die Web-Version
-# einzelne Termine in einer gemeinsamen Datenbank unterscheidet, ist eine eigene, noch zu
-# klärende Design-Frage (nicht Teil dieser Umstellung).
+# für eine gemeinsame PostgreSQL-Datenbank kein direktes Gegenstück; dort hat jeder Termin ein
+# eigenes Schema, geprüft in TestTerminverwaltungPostgres.
 #
 # TestDatenbank und TestZeitplan dagegen decken die eigentliche Kernlogik ab (Teilnehmer,
 # Ergebnisse, Zeitplan) - genau die Funktionen, die künftig sowohl von der SQLite-
@@ -10595,6 +10618,41 @@ class TestTerminverwaltungPostgres(unittest.TestCase):
         finally:
             self.conn.rollback()
 
+    def test_gleichzeitiges_oeffnen_ergaenzt_fehlende_spalten_nur_einmal(self):
+        """QS-Prüfung 02.01.2027: Nach einem Update der Web-Version öffnen mehrere Richter denselben älteren Termin zugleich.
+        Beide sahen die fehlende Spalte, und der zweite bekam einen Fehler, weil es sie dann schon gab."""
+        import threading
+
+        termin = erstelle_termin_postgres(self.conn)
+        anzahl, fehler = 8, []
+        verbindungen = [verbinde_postgres_server(_POSTGRES_TEST_DSN) for _ in range(anzahl)]
+        try:
+            for _runde in range(5):
+                for tabelle, spalte in (("ergebnisse", "notiz_behaeltnis"), ("teilnehmer", "geburtsdatum")):
+                    self.conn.execute(f"ALTER TABLE {termin.schema_name}.{tabelle} DROP COLUMN {spalte}")
+                self.conn.commit()
+                start = threading.Barrier(anzahl)
+
+                def oeffnen(conn):
+                    try:
+                        start.wait(10)
+                        oeffne_termin_postgres(conn, termin.schema_name)
+                        conn.commit()
+                    except Exception as exc:  # noqa: BLE001 - im Hauptfaden ausgewertet
+                        fehler.append(exc)
+                        conn.rollback()
+
+                faeden = [threading.Thread(target=oeffnen, args=(conn,)) for conn in verbindungen]
+                for faden in faeden:
+                    faden.start()
+                for faden in faeden:
+                    faden.join(30)
+                self.assertFalse(any(faden.is_alive() for faden in faeden))
+                self.assertEqual(fehler, [])
+        finally:
+            for conn in verbindungen:
+                conn.close()
+
     def test_zwei_termine_sind_voneinander_isoliert(self):
         a = erstelle_termin_postgres(self.conn)
         oeffne_termin_postgres(self.conn, a.schema_name)
@@ -11225,7 +11283,6 @@ class TestDemoDaten(unittest.TestCase):
 
     def setUp(self):
         import demo_daten
-        from db import fehlende_startnummern_vergeben, set_veranstaltung
 
         self.demo = demo_daten
         self.tmp = tempfile.TemporaryDirectory()

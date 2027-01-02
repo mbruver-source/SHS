@@ -203,7 +203,6 @@ class TestImportImWebImage(unittest.TestCase):
     der Ergebnistabelle, 18.11.2026) - sonst fällt das erst im Container auf."""
 
     def test_pdf_export_laeuft_mit_den_dateien_des_web_images(self):
-        import re
         import shutil
         import subprocess
         import sys
@@ -901,7 +900,7 @@ class TestPdfExport(unittest.TestCase):
         # über _wert() direkt in einen Paragraph eingebaut wurde (name_info bei den
         # Etiketten, "namen" der noch ausstehenden Teilnehmer in der Ergebnisliste, sowie
         # eine frei benannte Zeitplan-Pause).
-        tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
+        add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="Muster & Sohn", vorname="<i>Max", rufname_hund="Rex<br/>",
             art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=1,
             verein="H&K Sportverein",
@@ -1845,7 +1844,7 @@ class TestPdfExport(unittest.TestCase):
         a = add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="Holst", vorname="Katrin", rufname_hund="Freda", verein="SGV Köppern e.V.",
             art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=2))
-        b = add_teilnehmer(self.conn, NeuerTeilnehmer(
+        add_teilnehmer(self.conn, NeuerTeilnehmer(
             nachname="Musterfrau", vorname="Erika", rufname_hund="Bella", verein="RHV Musterstadt",
             art="ED", stufe=1, disziplin="Trümmerfeld", startnummer=1))
         # a hat bereits ein digitales Ergebnis - das leere Formular soll die Werte

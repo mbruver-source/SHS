@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Kommandozeilen-Werkzeug zum Austausch EINES Termins zwischen der lokalen
-SQLite-Desktop-Datei und der gemeinsam genutzten PostgreSQL-Datenbank der geplanten
-Web-Version (V1: nur Ergebniseingabe) - siehe db.exportiere_termin_nach_postgres()/
+SQLite-Desktop-Datei und der gemeinsam genutzten PostgreSQL-Datenbank der
+Web-Version - siehe db.exportiere_termin_nach_postgres()/
 db.importiere_ergebnisse_aus_postgres() für die eigentliche Logik sowie app_web.py für
 den Web-Server selbst.
 
@@ -82,12 +82,25 @@ def _postgres_dsn(uebergeben: str | None) -> str:
     return dsn
 
 
+def _termin_datei_pruefen(sqlite_pfad: str) -> None:
+    """Beendet das Werkzeug, wenn es die Termin-Datei nicht gibt: init_db() legte sonst eine leere an, und bei einem
+    Tippfehler im Pfad stand ein leerer Termin im Web (QS-Prüfung 02.01.2027)."""
+    if not os.path.isfile(sqlite_pfad):
+        print(f"Die Termin-Datei gibt es nicht: {sqlite_pfad}", file=sys.stderr)
+        sys.exit(1)
+
+
 def _export(sqlite_pfad: str, postgres_dsn: str | None) -> None:
+    _termin_datei_pruefen(sqlite_pfad)
     dsn = _postgres_dsn(postgres_dsn)
     sqlite_conn = db.init_db(sqlite_pfad)
     postgres_conn = db.verbinde_postgres_server(dsn)
     try:
-        termin = db.exportiere_termin_nach_postgres(sqlite_conn, postgres_conn)
+        try:
+            termin = db.exportiere_termin_nach_postgres(sqlite_conn, postgres_conn)
+        except db.AngabenUnzulaessig as fehler:
+            print(fehler, file=sys.stderr)
+            sys.exit(1)
         try:
             db.basis_nach_export(sqlite_conn, postgres_conn, termin)
         except Exception as fehler:  # noqa: BLE001 - veröffentlicht ist der Termin trotzdem
@@ -102,11 +115,12 @@ def _export(sqlite_pfad: str, postgres_dsn: str | None) -> None:
     print("  Ab sofort in der Termin-Auswahl der Web-Oberfläche wählbar (nach Anmeldung")
     print("  mit einem Benutzerkonto - siehe README_CONTAINER.md, 'Benutzerkonten').")
     print()
-    print(f"Zum Zurückholen der Ergebnisse nach der Prüfung:")
+    print("Zum Zurückholen der Ergebnisse nach der Prüfung:")
     print(f"  python sync_termin.py import {termin.schema_name} {sqlite_pfad} --dsn <Postgres-DSN>")
 
 
 def _import(postgres_dsn: str | None, schema_name: str, sqlite_pfad: str) -> None:
+    _termin_datei_pruefen(sqlite_pfad)
     dsn = _postgres_dsn(postgres_dsn)
     postgres_conn = db.verbinde_postgres_server(dsn)
     sqlite_conn = db.init_db(sqlite_pfad)

@@ -1,0 +1,11 @@
+# Linter der CI (Job "linter" in tests.yml), lokal: ruff check .
+# Nur echte Fehler und toter Code, keine Stilregeln.
+
+[lint]
+select = ["E9", "F"]
+# Sternimporte aus gui_hilfen in den GUI-Tests
+ignore = ["F403", "F405"]
+
+[lint.per-file-ignores]
+# Fassade: reicht die Namen der db_*-Module weiter
+"db.py" = ["F401"]

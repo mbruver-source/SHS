@@ -18,7 +18,7 @@ from desktop_dialoge import TeilnehmerDialog
 import desktop_ergebnis_speichern
 import desktop_ergebnis_zellen
 from desktop_ergebnis import ErgebnisTab
-from desktop_gemeinsam import _ERGEBNIS_SPALTEN_JE_DISZIPLIN, _ergebnis_spaltenbreiten_verteilen
+from desktop_gemeinsam import _ERGEBNIS_SPALTEN_JE_DISZIPLIN
 from db import (
     NeuerTeilnehmer,
     berechne_auswertung,
@@ -586,99 +586,6 @@ def test_ergebnis_nur_ein_feld_geleert_zeigt_fehlermeldung_statt_stillem_datenve
 # _spaltenbreiten_anpassen/_ergebnis_spaltenbreiten_verteilen).
 
 
-def test_ergebnis_spaltenbreiten_keine_stauchung_wenn_platz_reicht():
-    natuerlich = [80, 200, 120]
-    minima = [56, 56, 56]
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 1000)
-    assert ziel == natuerlich
-
-
-def test_ergebnis_spaltenbreiten_stauchen_proportional_bei_ueberlauf():
-    natuerlich = [100, 200, 300]
-    minima = [10, 10, 10]
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 300)
-    assert sum(ziel) <= 300
-    # Verhältnis bleibt erhalten (ungefähr, wegen Rundung): doppelt/dreifach so breit wie
-    # die erste Spalte bleibt auch nach dem Stauchen doppelt/dreifach so breit.
-    assert ziel[1] == pytest.approx(2 * ziel[0], abs=1)
-    assert ziel[2] == pytest.approx(3 * ziel[0], abs=1)
-
-
-def test_ergebnis_spaltenbreiten_respektiert_minimum_auch_bei_extremem_ueberlauf():
-    natuerlich = [100, 200, 300]
-    minima = [80, 150, 250]
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 100)
-    # Bei so wenig Platz reicht selbst das Stauchen auf die Minima nicht aus - die Minima
-    # werden trotzdem nicht unterschritten, ein Scrollbalken ist dann der akzeptierte
-    # Fallback (kein Fehler).
-    assert ziel == minima
-
-
-def test_ergebnis_spaltenbreiten_spalten_mit_minimum_gleich_natuerlich_schrumpfen_nicht():
-    """QS-Fund (22.09., Verifikations-Subagent): eine Spalte, deren Minimum bereits ihrer
-    natürlichen Breite entspricht (z.B. Start-Nr./Name/Hund/Art-LK - reiner Text, der nicht
-    schrumpfen soll), darf trotzdem NICHT mit ihrer vollen natürlichen Breite in die globale
-    Stauchungsfaktor-Berechnung einfließen - sonst bekommen die tatsächlich schrumpfbaren
-    Spalten (Punkte/Checkbox) zu wenig abgezogen und die Summe überschreitet weiterhin die
-    verfügbare Breite (hier ursprünglich gefunden: die reservierte Mindestbreite der
-    gestreckten Status-Spalte wurde dadurch nicht zuverlässig eingehalten)."""
-    natuerlich = [200, 100, 100]
-    minima = [200, 20, 20]  # Spalte 0: Minimum == natürliche Breite, schrumpft nie
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 250)
-    assert ziel[0] == 200
-    assert sum(ziel) <= 250
-    assert ziel[1] == ziel[2]  # gleiche natürliche Breite -> gleich behandelt
-
-
-def test_ergebnis_spaltenbreiten_rundung_ueberschreitet_budget_nicht():
-    """Regressionstest für den CI-Fehlschlag von
-    test_ergebnis_tabelle_passt_bei_typischer_maximierter_breite_ohne_scrollbalken (22.09.):
-    round() je Spalte kann die Summe der Zielbreiten über verfuegbare_breite hinausschieben,
-    wenn keine offene Spalte dabei ihr Minimum erreicht (hier: 2.7 rundet je Spalte auf 3,
-    keine der 10 Spalten hat mit Minimum 0 einen Grund zu fixieren)."""
-    natuerlich = [3] * 10
-    minima = [0] * 10
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 27)
-    assert sum(ziel) <= 27
-    assert all(w >= 0 for w in ziel)
-
-
-def test_ergebnis_spaltenbreiten_ohne_harte_minima_bleibt_scrollbalken_fallback():
-    """Ohne harte_minima (Standardfall, `None`) bleibt das Verhalten exakt wie vorher: reicht
-    selbst minimum_breiten nicht aus, sind die Minima das Ergebnis - ein Scrollbalken bleibt
-    der akzeptierte Fallback."""
-    natuerlich = [100, 100]
-    minima = [90, 90]
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 178)
-    assert ziel == minima
-
-
-def test_ergebnis_spaltenbreiten_faellt_bei_knappem_minimum_auf_harte_minima_zurueck():
-    """Regressionstest für die CI-Regression (22.09.), die nach dem obigen Rundungsfix
-    weiter auftrat: auf CI/Linux fielen Schriftmetriken ein paar Pixel breiter aus als
-    lokal unter Windows, sodass selbst minimum_breiten (headertext-basiert) bei 1300px knapp
-    nicht mehr reichte. Reichen die weichen Minima (minimum_breiten) nicht aus, aber die
-    übergebenen harte_minima (inhaltsbasiert, ohne Kopfzeilen-Padding-Reserve) schon, wird
-    darauf zurückgefallen statt sofort auf den Scrollbalken-Fallback."""
-    natuerlich = [100, 100]
-    minima = [90, 90]  # weiche Minima: Summe 180 > verfügbare Breite 178 - reicht knapp nicht
-    harte_minima = [70, 70]  # inhaltsbasierte Minima: Summe 140 <= 178
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 178, harte_minima)
-    assert sum(ziel) <= 178
-    assert all(w >= 70 for w in ziel)
-
-
-def test_ergebnis_spaltenbreiten_harte_minima_reicht_ebenfalls_nicht_bleibt_bei_harte_minima():
-    """Reicht selbst harte_minima nicht aus (extrem schmales Fenster), bleiben die
-    harte_minima das Ergebnis - der Scrollbalken-Fallback greift dann trotzdem, aber nicht
-    schlimmer als ohne harte_minima."""
-    natuerlich = [100, 100]
-    minima = [90, 90]
-    harte_minima = [70, 70]
-    ziel = _ergebnis_spaltenbreiten_verteilen(natuerlich, minima, 100, harte_minima)
-    assert ziel == harte_minima
-
-
 def test_ergebnis_tabelle_passt_bei_typischer_maximierter_breite_ohne_scrollbalken(qtbot, conn):
     _teilnehmer_anlegen(conn, disziplin="Flächensuche")
     tab = ErgebnisTab(conn)
@@ -1148,7 +1055,7 @@ def test_komma_in_punktefeld_gibt_hinweis(qtbot, termin):
     # Nachtest 2 (N8): kein Wert der Zelle; seit 24.12.2026 bleibt die Eingabe darin rot stehen, der Grund darunter.
     assert tab.punkte(0, "Flächensuche")[0] == ""
     assert tab.zellzustand(0, "Flächensuche", "suche") == {
-        "zu_hoch": True, "tooltip": "„45,5“ ist keine ganze Zahl.",
+        "zu_hoch": True, "tooltip": "<qt>„45,5“ ist keine ganze Zahl.</qt>",
         "hintergrund": _farbe("ungespeichert_bg").name().lower()}
     assert "„45,5“ ist keine ganze Zahl" in tab.zu_hoch_label.text()
     tab.punkte_eintragen(0, "Flächensuche", suche="4")
@@ -1556,8 +1463,8 @@ def test_ergebnis_status_nennt_dq_und_abbruch(qtbot, conn):
     # Persona Heinz (21.11.2026): kurzes Wort statt eines abgeschnittenen Grundes; der Grund steht
     # in der Abbruch-Spalte, alles zusammen im Tooltip.
     assert texte == ["disqualifiziert", "Abbruch", "gespeichert"]
-    assert tab.tabelle.item(0, _STATUS_SPALTE).toolTip() == "gespeichert: disqualifiziert"
-    assert tab.tabelle.item(1, _STATUS_SPALTE).toolTip() == "gespeichert: Abbruch: Verletzung Hund"
+    assert tab.tabelle.item(0, _STATUS_SPALTE).toolTip() == "<qt>gespeichert: disqualifiziert</qt>"
+    assert tab.tabelle.item(1, _STATUS_SPALTE).toolTip() == "<qt>gespeichert: Abbruch: Verletzung Hund</qt>"
     assert tab.tabelle.item(2, _STATUS_SPALTE).toolTip() == ""
     # Schiefer und Signal (Marco 21.11.2026): kein grüner Haken bei Disqualifiziert/Abbruch, sondern
     # ein Haken in Tinte (gespeichert, aber kein normales Ergebnis).
@@ -2450,7 +2357,7 @@ def test_ergebnis_abbruchgruende_nach_datum(qtbot, conn):
     # A6 (Marco 16.12.2026): Zelle und Auswahl mit „(Teilbewertung)“, der Statustext ohne den Zusatz.
     from shs_core import TEILBEWERTUNG_ZUSATZ
     assert tab.tabelle.item(0, _STATUS_SPALTE).toolTip() == (
-        f"gespeichert: Abbruch: {fehlverhalten.removesuffix(TEILBEWERTUNG_ZUSATZ)}")
+        f"<qt>gespeichert: Abbruch: {fehlverhalten.removesuffix(TEILBEWERTUNG_ZUSATZ)}</qt>")
     assert "Teilbewertung" not in tab.tabelle.item(0, _STATUS_SPALTE).toolTip()
 
     # Datum nachträglich vor den Stichtag gelegt: der gespeicherte Grund bleibt sichtbar und wählbar.

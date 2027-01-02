@@ -1,8 +1,8 @@
 # "Containerfile" ist der von Podman bevorzugte Name (inhaltlich identisch zu einem
 # Dockerfile) - funktioniert unverändert auch mit `docker build`/`docker compose`.
 #
-# Baut NUR das Web-Backend (app_web.py, V1: Ergebniseingabe über einen gemeinsamen
-# Zugangscode je Termin) - siehe README_CONTAINER.md für den Gesamtablauf
+# Baut NUR das Web-Backend (app_web.py, Anmeldung mit Benutzerkonten)
+# - siehe README_CONTAINER.md für den Gesamtablauf
 # (compose.yaml, Versionsnummer, Prüfungstag) und Fortschritt.md für den Architektur-
 # Hintergrund (Weg B: ein PostgreSQL-Schema je Termin). Enthält bewusst NICHT die
 # SQLite-Desktop-Version (PySide6 aus requirements.txt wird hier nicht installiert,

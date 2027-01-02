@@ -26,7 +26,7 @@ from db_verbindung import (
 
 # --- Terminverwaltung für PostgreSQL (mehrere Termine in EINER gemeinsamen Datenbank) --
 #
-# Pendant zum Terminübersicht-Abschnitt oben, für die geplante Podman/Web-Version mit
+# Pendant zum Terminübersicht-Abschnitt oben, für die Web-Version mit
 # Mehrbenutzerzugriff (siehe Grobkonzept/Fortschritt.md). Bei der SQLite-Desktop-Version
 # entspricht ein Termin einer eigenen Datei - "alle Termine auflisten" heißt dort einfach
 # "den Ordner auflisten" (liste_termine()), und "einen Termin löschen" heißt "die Datei

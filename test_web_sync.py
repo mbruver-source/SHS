@@ -21,7 +21,6 @@ import unittest
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
-from unittest import mock
 
 import web_sync
 import web_tresor

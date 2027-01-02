@@ -229,7 +229,7 @@ CREATE TABLE IF NOT EXISTS zeitplan_eintrag (
 );
 """
 
-# PostgreSQL-Variante desselben Schemas (für die geplante Podman/Web-Version mit
+# PostgreSQL-Variante desselben Schemas (für die Web-Version im Container mit
 # Mehrbenutzerzugriff, siehe init_db_postgres() weiter unten). Der einzige tatsächliche
 # Syntax-Unterschied zwischen SQLite und PostgreSQL in diesem Schema ist die
 # Autoincrement-Schreibweise der drei id-Spalten (teilnehmer/zeitplan_richter/
@@ -602,9 +602,15 @@ def _migriere_spalten(conn, tabelle: str, neue_spalten: list) -> None:
     (Typ dann TEXT, siehe _VERANSTALTUNG_NEUE_SPALTEN) oder ein (Spaltenname, SQL-Typ)-Tupel,
     falls ein anderer Typ/DEFAULT/NOT NULL gebraucht wird (siehe _TEILNEHMER_NEUE_SPALTEN/
     _ERGEBNISSE_NEUE_SPALTEN)."""
+    spalten = [e if isinstance(e, tuple) else (e, "TEXT") for e in neue_spalten]
     vorhandene_spalten = _vorhandene_spalten(conn, tabelle)
-    for eintrag in neue_spalten:
-        spalte, sql_typ = eintrag if isinstance(eintrag, tuple) else (eintrag, "TEXT")
+    if isinstance(conn, _PostgresConnection) and any(s not in vorhandene_spalten for s, _typ in spalten):
+        # Nach einem Update der Web-Version öffnen mehrere Richter denselben Termin zugleich. Ohne Sperre ergänzten beide
+        # dieselbe Spalte, und einer bekam einen Fehler (QS-Prüfung 02.01.2027). Sie gilt bis zum Commit; wer gewartet hat,
+        # sieht beim zweiten Nachsehen die Spalten des anderen.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('shs_web_tabellen'))").fetchall()
+        vorhandene_spalten = _vorhandene_spalten(conn, tabelle)
+    for spalte, sql_typ in spalten:
         if spalte not in vorhandene_spalten:
             conn.execute(f"ALTER TABLE {tabelle} ADD COLUMN {spalte} {sql_typ}")
     conn.commit()
@@ -959,7 +965,7 @@ def init_db_postgres(dsn: str) -> _PostgresConnection:
     Funktionen. Alle übrigen Funktionen in diesem Modul funktionieren mit der
     zurückgegebenen Verbindung unverändert (siehe _PostgresConnection).
 
-    Für die geplante Podman/Web-Version mit MEHREREN Terminen in EINER gemeinsam
+    Für die Web-Version mit MEHREREN Terminen in EINER gemeinsam
     genutzten Datenbank (Mehrbenutzerzugriff) siehe stattdessen die Terminverwaltung
     weiter unten (verbinde_postgres_server()/erstelle_termin_postgres()/
     oeffne_termin_postgres()/loesche_termin_postgres()) - diese Funktion hier bleibt der

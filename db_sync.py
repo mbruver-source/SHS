@@ -47,6 +47,7 @@ from db_stamm import (
     set_veranstaltung,
     speichere_disziplin_einzeln,
     speichere_standard_dauer,
+    teilnehmer_maengel,
     zeitplan_disziplin_einzeln,
 )
 from db_verbindung import (
@@ -96,8 +97,7 @@ from db_web_basis import (
 # --- Austausch zwischen einer SQLite-Termin-Datei (Desktop) und einem PostgreSQL-
 # Termin-Schema (Web) ---------------------------------------------------------
 #
-# Für die geplante V1 der Web-Version ("nur Ergebniseingabe", siehe Chatverlauf) wird ein
-# Termin weiterhin ganz normal in der Desktop-Version angelegt/geplant (Teilnehmer,
+# Ein Termin wird ganz normal in der Desktop-Version angelegt/geplant (Teilnehmer,
 # Zeitplan, ...) und erst VOR dem Prüfungstag als eigener PostgreSQL-Termin
 # "veröffentlicht" (exportiere_termin_nach_postgres) - danach tragen mehrere Richter
 # gleichzeitig über die Web-Oberfläche Ergebnisse ein. NACH der Prüfung werden diese
@@ -140,6 +140,60 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
     return id_zuordnung
 
 
+def _meldung_fuer_kopie(alt: dict) -> NeuerTeilnehmer:
+    """Die Stammdaten, die kopiere_termin_daten() mitnimmt."""
+    return NeuerTeilnehmer(
+        nachname=alt["nachname"], vorname=alt["vorname"], rufname_hund=alt["rufname_hund"],
+        art=alt["art"], stufe=alt["stufe"], disziplin=alt["disziplin"],
+        verein=alt.get("verein"), zwingername=alt.get("zwingername"), geschlecht=alt.get("geschlecht"),
+        schulterhoehe_cm=alt.get("schulterhoehe_cm"), chip_nr=alt.get("chip_nr"),
+        startnummer=alt.get("startnummer"),
+        gegenstand_1=alt.get("gegenstand_1"), gegenstand_2=alt.get("gegenstand_2"),
+        gegenstand_3=alt.get("gegenstand_3"),
+        gegenstand_1_disziplin=alt.get("gegenstand_1_disziplin"),
+        gegenstand_2_disziplin=alt.get("gegenstand_2_disziplin"),
+        gegenstand_3_disziplin=alt.get("gegenstand_3_disziplin"),
+        bezahlt=bool(alt.get("bezahlt")),
+        verband=alt.get("verband"), mitgliedsnummer=alt.get("mitgliedsnummer"), wurftag=alt.get("wurftag"),
+        strasse=alt.get("strasse"), hausnummer=alt.get("hausnummer"), plz=alt.get("plz"), ort=alt.get("ort"),
+        email=alt.get("email"), telefon=alt.get("telefon"),
+        rasse=alt.get("rasse"), tollwutimpfung_bis=alt.get("tollwutimpfung_bis"),
+        geburtsdatum=alt.get("geburtsdatum"),
+        halter_vorname=alt.get("halter_vorname"), halter_nachname=alt.get("halter_nachname"),
+        halter_strasse=alt.get("halter_strasse"), halter_hausnummer=alt.get("halter_hausnummer"),
+        halter_plz=alt.get("halter_plz"), halter_ort=alt.get("halter_ort"),
+        halter_mitgliedsverein=alt.get("halter_mitgliedsverein"),
+        halter_mitgliedsnummer=alt.get("halter_mitgliedsnummer"), halter_lu_nr=alt.get("halter_lu_nr"),
+    )
+
+
+class AngabenUnzulaessig(ValueError):
+    """Ein Teilnehmer des Termins hat Angaben, die eine Meldung heute nicht mehr haben darf; der Text ist für den Nutzer
+    bestimmt und nennt alle Betroffenen."""
+
+
+#: So viele Teilnehmer nennt AngabenUnzulaessig einzeln.
+_BETROFFENE_MAX = 15
+
+
+def _angaben_pruefen(starter: list[tuple[dict, NeuerTeilnehmer]]) -> None:
+    """Wirft AngabenUnzulaessig, bevor etwas geschrieben ist (QS-Prüfung 02.01.2027: Ein einziger überlanger Altwert, z. B. im
+    Feld Telefon, verhinderte das Veröffentlichen, ohne den Teilnehmer zu nennen). Gekürzt wird nichts (Marco 02.01.2027)."""
+    zeilen = []
+    for alt, neu in starter:
+        maengel = list(teilnehmer_maengel(neu))
+        if maengel:
+            nummer = f"Nr. {_einzeilig(alt['startnummer'], 20)} " if alt.get("startnummer") is not None else ""
+            zeilen.append(f"{nummer}{_teilnehmer_kurztext(alt)}: {'; '.join(maengel)}")
+    if zeilen:
+        rest = len(zeilen) - _BETROFFENE_MAX
+        raise AngabenUnzulaessig(
+            "Der Termin lässt sich so nicht veröffentlichen. Bitte diese Angaben im Programm unter „Bearbeiten…“ "
+            "ändern und dann noch einmal veröffentlichen:\n"
+            + "\n".join(f"– {zeile}" for zeile in zeilen[:_BETROFFENE_MAX])
+            + (f"\n… und {rest} weitere" if rest > 0 else ""))
+
+
 def _kopiere_termin_daten_ohne_commit(quelle_conn, ziel_conn) -> dict[int, int]:
     """Der eigentliche Kopiervorgang von kopiere_termin_daten(), ohne Commit (jeder Schreibaufruf mit
     commit=False)."""
@@ -178,30 +232,9 @@ def _kopiere_termin_daten_ohne_commit(quelle_conn, ziel_conn) -> dict[int, int]:
         speichere_disziplin_einzeln(ziel_conn, zeitplan_disziplin_einzeln(veranstaltung), commit=False)
 
     id_zuordnung: dict[int, int] = {}
-    for alt in list_teilnehmer(quelle_conn, nur_teilnehmende=True):
-        neu = NeuerTeilnehmer(
-            nachname=alt["nachname"], vorname=alt["vorname"], rufname_hund=alt["rufname_hund"],
-            art=alt["art"], stufe=alt["stufe"], disziplin=alt["disziplin"],
-            verein=alt.get("verein"), zwingername=alt.get("zwingername"), geschlecht=alt.get("geschlecht"),
-            schulterhoehe_cm=alt.get("schulterhoehe_cm"), chip_nr=alt.get("chip_nr"),
-            startnummer=alt.get("startnummer"),
-            gegenstand_1=alt.get("gegenstand_1"), gegenstand_2=alt.get("gegenstand_2"),
-            gegenstand_3=alt.get("gegenstand_3"),
-            gegenstand_1_disziplin=alt.get("gegenstand_1_disziplin"),
-            gegenstand_2_disziplin=alt.get("gegenstand_2_disziplin"),
-            gegenstand_3_disziplin=alt.get("gegenstand_3_disziplin"),
-            bezahlt=bool(alt.get("bezahlt")),
-            verband=alt.get("verband"), mitgliedsnummer=alt.get("mitgliedsnummer"), wurftag=alt.get("wurftag"),
-            strasse=alt.get("strasse"), hausnummer=alt.get("hausnummer"), plz=alt.get("plz"), ort=alt.get("ort"),
-            email=alt.get("email"), telefon=alt.get("telefon"),
-            rasse=alt.get("rasse"), tollwutimpfung_bis=alt.get("tollwutimpfung_bis"),
-            geburtsdatum=alt.get("geburtsdatum"),
-            halter_vorname=alt.get("halter_vorname"), halter_nachname=alt.get("halter_nachname"),
-            halter_strasse=alt.get("halter_strasse"), halter_hausnummer=alt.get("halter_hausnummer"),
-            halter_plz=alt.get("halter_plz"), halter_ort=alt.get("halter_ort"),
-            halter_mitgliedsverein=alt.get("halter_mitgliedsverein"),
-            halter_mitgliedsnummer=alt.get("halter_mitgliedsnummer"), halter_lu_nr=alt.get("halter_lu_nr"),
-        )
+    starter = [(alt, _meldung_fuer_kopie(alt)) for alt in list_teilnehmer(quelle_conn, nur_teilnehmende=True)]
+    _angaben_pruefen(starter)
+    for alt, neu in starter:
         neue_id = add_teilnehmer(ziel_conn, neu, commit=False)
         id_zuordnung[alt["id"]] = neue_id
 

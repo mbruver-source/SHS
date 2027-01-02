@@ -2678,7 +2678,7 @@ FRUEHER = "Früheren Termin löschen?"
 def test_fremde_termine_werden_nie_von_selbst_geloescht(veroeffentlicht, termin, server, wahlen, meldungen, monkeypatch, fremd):
     """Sie werden genannt und bleiben, auch wenn schon einmal aus ihnen geholt wurde."""
     import copy
-    tab, conn = veroeffentlicht, termin[0]
+    tab = veroeffentlicht
     if fremd in ("andere_kennung", "nur_geholt"):
         meta, liste = copy.deepcopy(server.termine["termin_1"])
         server.termine["termin_2"] = ({**meta, "schema_name": "termin_2"}, liste)
@@ -3516,6 +3516,20 @@ def test_frueherer_ohne_vermerk_auf_diesem_rechner_bleibt(veroeffentlicht, termi
     if weiterer:
         assert "Gelöscht wird er in keinem Fall." in wahlen.gezeigt[1][1] and _werte(termin[0], "Beta") == (11, 12)
         assert "nicht gelöscht, denn er kann von einem anderen Rechner stammen" in meldungen.information[-1][1]
+
+
+def test_ueberlanger_altwert_nennt_den_teilnehmer(veroeffentlicht, termin, server, meldungen):
+    """QS-Prüfung 02.01.2027: Ein einziges überlanges Feld hielt das Veröffentlichen an, ohne zu sagen, bei wem."""
+    conn = termin[0]
+    server.termine.clear()
+    server.von_richtern.clear()
+    conn.execute("UPDATE teilnehmer SET telefon = ? WHERE nachname = 'Beta'", ("0" * 45,))
+    conn.commit()
+    meldungen.warning.clear()
+    desktop_web.termin_veroeffentlichen(veroeffentlicht)
+    (titel, text), = meldungen.warning
+    assert titel == "Angaben prüfen" and "Nr. 2 Beta" in text and "Telefon ist zu lang" in text and "Alpha" not in text
+    assert text.endswith("Es ist noch nichts hochgeladen.") and server.termine == {}
 
 
 def test_eigene_uploads_bleiben_begrenzt():

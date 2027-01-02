@@ -86,11 +86,6 @@ _SYMBOL = 20
 _BILD = 44
 
 
-def ansicht_titel(schluessel: str) -> str:
-    """Sichtbarer Name einer Ansicht zu ihrem Schlüssel."""
-    return _JE_SCHLUESSEL[schluessel].titel
-
-
 class UmbruchLabel(QLabel):
     """Label mit Wortumbruch, dessen Höhe zur Breite passt - ein schlichtes QLabel schneidet neben einem
     Knopf sonst Zeilen ab. Reiner Text (S-1: Vereinsname und Ort stammen aus der Termin-Datei)."""

@@ -177,10 +177,10 @@ class TestEinstellungenUmgeleitet(unittest.TestCase):
 class TestUhrSimulation(unittest.TestCase):
     def test_feste_uhr_nur_mit_umgebungsvariable(self):
         code = "import datetime; print(datetime.date.today(), datetime.datetime.now().isoformat())"
-        mit = _ausfuehren("-c", code, env={"PYTHONPATH": KASTEN, "SHS_FAKE_HEUTE": "2027-01-02T12:00:00"})
-        self.assertEqual(mit.stdout.split(), ["2027-01-02", "2027-01-02T12:00:00"], mit.stderr)
+        mit = _ausfuehren("-c", code, env={"PYTHONPATH": KASTEN, "SHS_FAKE_HEUTE": "2020-01-02T12:00:00"})
+        self.assertEqual(mit.stdout.split(), ["2020-01-02", "2020-01-02T12:00:00"], mit.stderr)
         ohne = _ausfuehren("-c", code, env={"PYTHONPATH": KASTEN, "SHS_FAKE_HEUTE": ""})
-        self.assertNotEqual(ohne.stdout.split()[0], "2027-01-02")
+        self.assertNotEqual(ohne.stdout.split()[0], "2020-01-02")
 
 
 @unittest.skipUnless(shutil.which("git"), "git fehlt")

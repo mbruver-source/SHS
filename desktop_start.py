@@ -72,6 +72,7 @@ from desktop_gemeinsam import (
     _heute,
     _ja_nein,
     _klartext_fehler,
+    _klartext_tooltip,
     _pfad_anzeige,
     symbol_setzen,
     tab_verlaesst_tabelle,
@@ -384,7 +385,7 @@ class StartDialog(QDialog):
             karte.inhalt.addWidget(knopf, 0, Qt.AlignLeft)
         # UX-Test 02.10.2026, U14: Laien fanden das Design "Hoher Kontrast" nicht.
         self.hinweis_label = UmbruchLabel(name="leise")
-        self.hinweis_label.setToolTip(_pfad_anzeige(str(termine_ordner())))
+        self.hinweis_label.setToolTip(_klartext_tooltip(_pfad_anzeige(str(termine_ordner()))))
         self._speicherort_zeigen()
 
         innen = QVBoxLayout()

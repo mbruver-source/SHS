@@ -11,11 +11,14 @@ eine PostgreSQL-Anbindung verfügbar ist. Lief lokal bereits gegen einen echten
 PostgreSQL-16-Server (siehe Entwicklungs-Notizen); diese Tests sichern die
 Übersetzungslogik dauerhaft ab, ohne dafür einen Server zu benötigen."""
 
+import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 import db
+import db_verbindung
 
 
 class TestPostgresConnectionWrapper(unittest.TestCase):
@@ -339,6 +342,77 @@ class TestVerbindePostgresServerPasswort(unittest.TestCase):
         for leer in (None, ""):
             with self.subTest(password=leer):
                 self.assertNotIn("password", self._verbinden(leer).kwargs)
+
+
+class TestSpaltenErgaenzen(unittest.TestCase):
+    def _ablauf(self, *spaltenstaende):
+        conn = db._PostgresConnection(MagicMock())
+        sqls = []
+        conn.execute = lambda sql, params=(): sqls.append(sql) or MagicMock()
+        with patch("db_verbindung._vorhandene_spalten", side_effect=[set(s) for s in spaltenstaende]):
+            db_verbindung._migriere_spalten(conn, "teilnehmer", ["neu", ("zahl", "INTEGER")])
+        return sqls
+
+    def test_ohne_fehlende_spalte_keine_sperre(self):
+        """Läuft bei jeder Anfrage: Im Normalfall darf nichts aufeinander warten."""
+        self.assertEqual(self._ablauf(["neu", "zahl"]), [])
+
+    def test_fehlende_spalte_erst_sperren_dann_noch_einmal_nachsehen(self):
+        sperre, ergaenzt = self._ablauf([], ["neu"])
+        self.assertIn("pg_advisory_xact_lock", sperre)
+        self.assertEqual(ergaenzt, "ALTER TABLE teilnehmer ADD COLUMN zahl INTEGER")
+
+
+class TestSyncTerminAufruf(unittest.TestCase):
+    """Die Befehlszeile von sync_termin.py (QS-Prüfung 02.01.2027: main() war ungetestet)."""
+
+    def _aufruf(self, *argumente):
+        import contextlib
+        import io
+
+        import sync_termin
+
+        ausgabe, fehler = io.StringIO(), io.StringIO()
+        code = 0
+        with (patch.object(sys, "argv", ["sync_termin.py", *argumente]), contextlib.redirect_stdout(ausgabe),
+              contextlib.redirect_stderr(fehler)):
+            try:
+                sync_termin.main()
+            except SystemExit as ende:
+                code = ende.code
+        return code, ausgabe.getvalue(), fehler.getvalue()
+
+    def test_fehlende_termin_datei_wird_nicht_angelegt(self):
+        with tempfile.TemporaryDirectory() as ordner, patch.object(db, "verbinde_postgres_server") as verbinden:
+            pfad = os.path.join(ordner, "Tippfehler.sqlite")
+            for argumente in (("export", pfad), ("import", "termin_1", pfad)):
+                with self.subTest(befehl=argumente[0]):
+                    code, _aus, fehler = self._aufruf(*argumente, "--dsn", "postgresql://shs@db/shs")
+                    self.assertEqual(code, 1)
+                    self.assertIn("Die Termin-Datei gibt es nicht", fehler)
+                    self.assertEqual(os.listdir(ordner), [])
+            verbinden.assert_not_called()
+
+    def test_befehle_reichen_ihre_angaben_weiter(self):
+        with patch("sync_termin._export") as export, patch("sync_termin._import") as holen:
+            self.assertEqual(self._aufruf("export", "a.sqlite", "--dsn", "dsn1")[0], 0)
+            self.assertEqual(self._aufruf("import", "termin_3", "b.sqlite")[0], 0)
+        export.assert_called_once_with("a.sqlite", "dsn1")
+        holen.assert_called_once_with(None, "termin_3", "b.sqlite")
+
+    def test_ohne_befehl_endet_mit_hinweis(self):
+        code, _aus, fehler = self._aufruf()
+        self.assertEqual(code, 2)
+        self.assertIn("befehl", fehler)
+
+    def test_ueberlange_angabe_ergibt_eine_meldung_statt_eines_tracebacks(self):
+        with tempfile.TemporaryDirectory() as ordner:
+            pfad = os.path.join(ordner, "termin.sqlite")
+            db.init_db(pfad).close()
+            with (patch.object(db, "verbinde_postgres_server"),
+                  patch.object(db, "exportiere_termin_nach_postgres", side_effect=db.AngabenUnzulaessig("Telefon ist zu lang"))):
+                code, _aus, fehler = self._aufruf("export", pfad, "--dsn", "postgresql://shs@db/shs")
+        self.assertEqual((code, fehler.strip()), (1, "Telefon ist zu lang"))
 
 
 class TestSyncTerminDsnWarnung(unittest.TestCase):

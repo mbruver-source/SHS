@@ -1545,7 +1545,7 @@ class TeilnehmerTab(QWidget):
         self._rueckgaengig_merken(
             f"Löschen von {len(sicherungen)} Teilnehmer(n)" if len(sicherungen) > 1
             else f"Löschen von „{sicherungen[0]['teilnehmer']['nachname']}“",
-            lambda: self._teilnehmer_zurueckholen(sicherungen), loeschung=True, geloeschte=sicherungen, stand=stand)
+            lambda: self._teilnehmer_zurueckholen(sicherungen, eigener_stand=True), loeschung=True, geloeschte=sicherungen, stand=stand)
 
     def _offene_ergebnisse_text(self, teilnehmer: list[dict]) -> str:
         """Satz für die Löschfrage zu Eingaben, die unter „Ergebnisse eintragen“ noch nicht gespeichert sind: Sobald
@@ -1758,10 +1758,12 @@ class TeilnehmerTab(QWidget):
         self.aktualisieren()
         self.status_label.setText(f"Rückgängig: {beschreibung}. {meldung}".strip())
 
-    def _teilnehmer_zurueckholen(self, sicherungen: list, neue_id: bool = False) -> str:
-        """`neue_id`: Steht unter der Kennnummer inzwischen ein anderer Start, kommt dieser zusätzlich dazu."""
+    def _teilnehmer_zurueckholen(self, sicherungen: list, neue_id: bool = False, eigener_stand: bool = False) -> str:
+        """`neue_id`: Steht unter der Kennnummer inzwischen ein anderer Start, kommt dieser zusätzlich dazu.
+        `eigener_stand`: siehe teilnehmer_wiederherstellen."""
         try:
-            ids = [teilnehmer_wiederherstellen(self.conn, s, neue_id=neue_id) for s in sicherungen]
+            ids = [teilnehmer_wiederherstellen(self.conn, s, neue_id=neue_id, eigener_stand=eigener_stand)
+                   for s in sicherungen]
         finally:
             desktop_container.belege_geaendert()
         zahl = sum(i is not None for i in ids)

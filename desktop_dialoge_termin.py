@@ -695,14 +695,14 @@ class ErgebnisseSicherungDialog(_NurMitHaken, QDialog):
             return
         with QSignalBlocker(self.baum):
             self._baum_fuellen(unterschiede)
-            self._rest_zeigen(nur_kopie, bool(unterschiede))
+            self._rest_zeigen(nur_kopie)
         self._haken_geaendert()
 
     def _haken_geaendert(self) -> None:
         waehlbar = any(self.baum.topLevelItem(i).flags() & Qt.ItemIsUserCheckable for i in range(self.baum.topLevelItemCount()))
         self._ok_aktualisieren(waehlbar, bool(self.ausgewaehlte_werte()))
 
-    def _rest_zeigen(self, nur_kopie: list[dict], auch_unterschiede: bool) -> None:
+    def _rest_zeigen(self, nur_kopie: list[dict]) -> None:
         """Ergebnisse, die nur in der Kopie stehen: ohne Haken, denn sie gehören zu keinem Start im Termin eindeutig."""
         for eintrag in nur_kopie:
             kopf = QTreeWidgetItem([f"Nicht zuzuordnen: {eintrag['name']}"])

@@ -204,7 +204,12 @@ ist, oder um den Build-Schritt nicht mehr manuell erledigen zu müssen.
    git push origin v1.2.0
    ```
 
-   Das löst den Workflow automatisch aus, baut die Setup-Datei, prüft die gebaute und die
+   `main` muss vorher oder zugleich gepusht sein: Veröffentlicht wird nur, wenn der Testlauf
+   (`tests.yml`) für genau diesen Commit grün ist. Der Tag startet keinen eigenen Testlauf,
+   der Job `tests-gruen` wartet auf den vorhandenen (je nach Rechner bis über 2 Stunden). Ist er
+   rot, erscheint nichts; nach einem Aussetzer dort und danach hier „Re-run failed jobs“ wählen.
+
+   Der Tag löst den Workflow automatisch aus, baut die Setup-Datei, prüft die gebaute und die
    still installierte .exe mit `--selbsttest` (bricht bei einem Fehler ab) und veröffentlicht
    sie – zusammen mit den Mac- und Linux-Dateien, siehe
    [macOS- und Linux-Vorschau](#macos--und-linux-vorschau) – als GitHub Release (Reiter „Releases" im Repo). Als Beschreibung dient

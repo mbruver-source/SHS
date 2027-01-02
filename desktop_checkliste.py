@@ -51,6 +51,7 @@ from desktop_gemeinsam import (
     _export_dateiname,
     _heute,
     _ja_nein,
+    _klartext_tooltip,
     _pdf_exportieren,
     symbol_setzen,
     text_ohne_kuerzel,
@@ -290,7 +291,7 @@ class ChecklisteAnsicht(QWidget):
         if hinweise:
             self.web_btn.setText(text_ohne_kuerzel(hinweise[0].titel))
             self.web_btn.setAccessibleName(hinweise[0].titel)
-            self.web_btn.setToolTip(hinweise[0].text)
+            self.web_btn.setToolTip(_klartext_tooltip(hinweise[0].text))
             self._web_auswahl = hinweise[0].auswahl
 
     def showEvent(self, event) -> None:  # type: ignore[override]  # noqa: N802

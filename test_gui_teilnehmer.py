@@ -3424,7 +3424,6 @@ def test_sicherung_dialog_waehlt_juengste_kopie_mit_fehlenden_vor(qtbot, termin,
 def test_sicherung_dialog_passt_auf_kleinen_bildschirm(qtbot, termin, tmp_path, darstellung_speicher, schrift):
     """Bilder zum Handbuch 25.12.2026: Zwei Hinweise ohne Umbruch machten das Fenster über 1000 px breit (bei
     „Sehr groß“ 1278). Jetzt brechen sie um; auf 1366x728 sind alle Texte ganz zu sehen und die Knöpfe im Bild."""
-    import datetime
 
     import desktop_darstellung
     from db_sicherung import auto_sicherungen_zu_termin
@@ -5754,6 +5753,22 @@ def test_fehlende_bereiche_meldung_fuehrt_zur_einstellung(qtbot, termin, monkeyp
     if weg == "knopf":
         assert tab.status_label.text() == ("1 Startnummer vergeben." if ja else
                                            "Startnummern-Bereiche gespeichert, noch keine Nummern vergeben.")
+
+
+def test_rueckgaengig_nach_loeschen_mit_ueberlangem_altwert(qtbot, conn, monkeypatch):
+    """QS-Prüfung 02.01.2027: Der Wert stand schon vorher in der Datei, das Löschen ließ sich trotzdem nie zurücknehmen."""
+    tid = _teilnehmer_anlegen(conn, nachname="Albers", startnummer=5)
+    conn.execute("UPDATE teilnehmer SET telefon = ? WHERE id = ?", ("0" * 45, tid))
+    conn.commit()
+    tab = TeilnehmerTab(conn)
+    qtbot.addWidget(tab)
+    tab.show()
+    rueckfragen_sammeln(monkeypatch, QMessageBox.Yes)
+    _zeilen_markieren(tab, 0)
+    tab._teilnehmer_loeschen()
+    assert _nummern(conn) == {}
+    tab.rueckgaengig_btn.click()
+    assert _nummern(conn) == {"Albers": 5}
 
 
 @pytest.mark.parametrize("zurueck", ["alle", "einer"])

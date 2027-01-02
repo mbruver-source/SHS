@@ -1,4 +1,4 @@
-"""Tests für app_web.py - Flask-Backend der Web-Version (V1: Ergebniseingabe, siehe
+"""Tests für app_web.py - Flask-Backend der Web-Version (siehe
 Modul-Docstring dort für den Architektur-Hintergrund).
 
 Testet die eigentliche Anfragen-Logik (Ersteinrichtung/Login mit Benutzerkonten,
@@ -1805,6 +1805,17 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertEqual(antwort.status_code, 200)
         self.assertIn("keine gültige SHS-Termin-Datei".encode(), antwort.data)
         self.assertEqual(self.export_aufrufe, [])
+
+    def test_termin_veroeffentlichen_nennt_unzulaessige_angaben(self):
+        self._anmelden()
+        with patch_db("exportiere_termin_nach_postgres",
+                      MagicMock(side_effect=db.AngabenUnzulaessig("Nr. 4 Albers: Telefon ist zu lang"))):
+            antwort = self.client.post(
+                "/admin/termine/veroeffentlichen",
+                data={"sqlite_datei": self._echte_sqlite_datei_mit_veranstaltung("Testverein", "2026-09-19")},
+                content_type="multipart/form-data")
+        self.assertEqual(antwort.status_code, 200)
+        self.assertIn("Nr. 4 Albers: Telefon ist zu lang", antwort.get_data(as_text=True))
 
     def test_termin_veroeffentlichen_zeigt_dublette_hinweis_bei_gleichem_verein_und_datum(self):
         """QS-Fund 21.09. (niedrigste Priorität der 6): bisher legte jeder Klick auf
@@ -5549,6 +5560,25 @@ class TestCsrfSchutz(_AppWebTestBasis):
         self.assertEqual(antwort.status_code, 200)
         self.assertTrue(db.gibt_es_admin(self.conn))
 
+    def test_unzulaessige_zeichen_ergeben_400_statt_500(self):
+        """QS-Prüfung 02.01.2027: NUL-Zeichen kann PostgreSQL nicht speichern, die Anfrage endete in „Fehler im Programm“."""
+        self.client.get("/")
+        with self.client.session_transaction() as sitzung:
+            token = sitzung["csrf_token"]
+        for felder in ({"benutzername": "a\x00b"}, {"na\x00me": "x"}):
+            with self.subTest(felder=felder):
+                self.assertEqual(self.client.post("/", data={**felder, "csrf_token": token}).status_code, 400)
+        for adresse in ("/?q=a%00b", "/?a%00=1", "/tei%00l"):
+            with self.subTest(adresse=adresse):
+                antwort = self.client.get(adresse)
+                self.assertEqual(antwort.status_code, 400)
+                self.assertIn("Das hat nicht geklappt", antwort.get_data(as_text=True))
+        for text, unzulaessig in (("a\ud800", True), ("\udfff", True), ("Zoë 🐕", False), ("", False)):
+            self.assertEqual(app_web._unzulaessige_zeichen(text), unzulaessig)
+        for koerper in ({"benutzername": "a\x00", "passwort": "x"}, {"benutzername": "a", "passwort": "\ud800"}):
+            with self.subTest(koerper=koerper):
+                self.assertEqual(self.client.post("/api/login", json=koerper).status_code, 400)
+
     def test_get_anfragen_brauchen_kein_csrf_token(self):
         # GET verändert nichts - hier wäre eine CSRF-Prüfung wirkungslos gegen den
         # eigentlichen Angriff (unerwünschte SCHREIBENDE Aktionen) und würde nur ganz
@@ -5861,6 +5891,13 @@ class TestApiDesktop(_AppWebTestBasis):
             antwort = hochladen(ungueltig)
             self.assertEqual((antwort.status_code, antwort.get_json()), (400, {"fehler": "Die Angabe upload_kennung ist ungültig."}))
         self.assertEqual(self.export_aufrufe, [])
+
+    def test_veroeffentlichen_nennt_unzulaessige_angaben(self):
+        """QS-Prüfung 02.01.2027: ein überlanger Altwert ergab 500 ohne Hinweis, welcher Teilnehmer gemeint ist."""
+        text = "Bitte ändern:\n– Nr. 4 Albers, Ina: Telefon ist zu lang"
+        with patch_db("exportiere_termin_nach_postgres", MagicMock(side_effect=db.AngabenUnzulaessig(text))):
+            antwort = self._veroeffentlichen(TestAppWeb._echte_sqlite_datei_mit_veranstaltung("Testverein", "2026-09-19"))
+        self.assertEqual((antwort.status_code, antwort.get_json()), (400, {"fehler": text}))
 
     def test_veroeffentlichen_meldet_dublette_ohne_zu_blockieren(self):
         self.termine = [_termin_info("termin_9", verein="Testverein", datum="2026-09-19")]
@@ -6411,7 +6448,7 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         ohne_nr = self._teilnehmer("Ohne", "Nummer", "Kim", "ED", 1, None, self.B)
         self._anmelden()
         html = self._html("/ergebnisse")
-        self.assertRegex(html, rf'<span class="startnummer">#5</span><span class="name-teil">Muster, Anna<br>')
+        self.assertRegex(html, r'<span class="startnummer">#5</span><span class="name-teil">Muster, Anna<br>')
         # ohne Startnummer bleibt der Name immer sichtbar
         self.assertRegex(html, r'<span class="startnummer">–</span>Ohne, Nummer<br>')
         stil = re.search(r"@media \(max-width: 700px\) \{(.*?)\n  \}", html, re.S).group(1)

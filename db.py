@@ -11,7 +11,7 @@ Enthält reine Datenhaltung + die Verbindung zur Kernlogik aus shs_core.py
 (Notenberechnung, Rangbildung). Keine GUI-Abhängigkeiten - lässt sich
 unabhängig von PySide6 testen.
 
-Zweite Datenbank-Anbindung (für die geplante Podman/Web-Version mit
+Zweite Datenbank-Anbindung (für die Web-Version im Container mit
 Mehrbenutzerzugriff): init_db_postgres() öffnet dieselbe fachliche Datenbank auf
 PostgreSQL statt SQLite. Damit dafür keine zweite Fassung jeder einzelnen
 Datenfunktion gepflegt werden muss, geben init_db()/init_db_postgres() jeweils ein
@@ -209,9 +209,7 @@ from db_stamm import (  # noqa: F401
     kurzer_text,
     lies_datum,
     list_teilnehmer,
-    naechste_freie_startnummer,
     bereiche_ergaenzt,
-    naechste_freie_startnummer_im_bereich,
     NeuerTeilnehmer,
     normalisiere_datum,
     nummern_ausserhalb_nach_tausch,
@@ -253,6 +251,7 @@ from db_stamm import (  # noqa: F401
     TeilnehmerGeloescht,
     _vorhandener_teilnehmer,
     VERANSTALTUNG_LAENGEN,
+    teilnehmer_maengel,
     teilnehmer_ohne_startnummer,
     teilnehmer_sichern,
     teilnehmer_wiederherstellen,
@@ -687,6 +686,10 @@ from db_sync import (  # noqa: F401
     importiere_ergebnisse_aus_postgres,
     _kennung_im_web,
     hochgeladener_stand,
+    AngabenUnzulaessig,
+    _angaben_pruefen,
+    _BETROFFENE_MAX,
+    _meldung_fuer_kopie,
     kopie_zum_hochladen,
     _hochgeladenes_merken,
     basis_nach_upload,

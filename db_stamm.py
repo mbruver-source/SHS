@@ -13,7 +13,7 @@ import re
 import sqlite3
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
 from db_verbindung import (
@@ -24,7 +24,6 @@ from db_verbindung import (
     pruefe_werte_der_kopie,
     SCHEMA,
     schreibsperre,
-    UNZULAESSIGE_KOPIE_WERTE_TEXT,
     _mit_rollback,
     _PostgresConnection,
     _soll_spalten,
@@ -305,28 +304,34 @@ def pruefe_teilnehmer_werte(t: NeuerTeilnehmer, bisher: dict | None = None) -> N
     oder eine Zahl nicht in die Datenbank passt (Sicherheitskorrektur I-5/I-1). Mit `bisher` (der
     vorhandene Datensatz beim Bearbeiten) werden nur geänderte Felder geprüft, damit ein Altwert über
     der Grenze das Speichern anderer Änderungen nicht blockiert."""
+    for mangel in teilnehmer_maengel(t, bisher):
+        raise ValueError(mangel)
+
+def teilnehmer_maengel(t: NeuerTeilnehmer, bisher: dict | None = None) -> Iterator[str]:
+    """Alle Angaben von `t`, die pruefe_teilnehmer_werte ablehnt, je ein Text. `bisher` wie dort."""
     bisher = bisher or {}
     for feld, bezeichnung, hoechstens in _FELD_LAENGEN:
         wert = getattr(t, feld)
         if isinstance(wert, str) and len(wert) > hoechstens and wert != bisher.get(feld):
-            raise ValueError(f"{bezeichnung} ist zu lang (höchstens {hoechstens} Zeichen, hier {len(wert)})")
+            yield f"{bezeichnung} ist zu lang (höchstens {hoechstens} Zeichen, hier {len(wert)})"
     hoehe = t.schulterhoehe_cm
     if "schulterhoehe_cm" in bisher and bisher["schulterhoehe_cm"] == hoehe:
         hoehe = None  # unverändert: nicht erneut prüfen
     if hoehe is not None and (isinstance(hoehe, bool) or not isinstance(hoehe, (int, float))):
-        raise ValueError("Schulterhöhe ist keine Zahl")  # z. B. Text oder BLOB aus einer fremden Datei
-    if hoehe is not None and not SCHULTERHOEHE_MIN <= hoehe <= SCHULTERHOEHE_MAX:
-        raise ValueError(f"Schulterhöhe {hoehe if abs(hoehe) < 10**6 else 'außerhalb des Bereichs'} ist ungültig "
-                         f"– bitte eine ganze Zahl von {SCHULTERHOEHE_MIN} bis {SCHULTERHOEHE_MAX} cm angeben")
+        yield "Schulterhöhe ist keine Zahl"  # z. B. Text oder BLOB aus einer fremden Datei
+    elif hoehe is not None and not SCHULTERHOEHE_MIN <= hoehe <= SCHULTERHOEHE_MAX:
+        yield (f"Schulterhöhe {hoehe if abs(hoehe) < 10**6 else 'außerhalb des Bereichs'} ist ungültig "
+               f"– bitte eine ganze Zahl von {SCHULTERHOEHE_MIN} bis {SCHULTERHOEHE_MAX} cm angeben")
     for feld in ("startnummer", "stufe"):
         wert = getattr(t, feld)
         if isinstance(wert, int) and abs(wert) >= 2 ** 62:
-            raise ValueError(f"{feld} ist zu groß")
+            yield f"{feld} ist zu groß"
     nummer = t.startnummer
     if nummer is not None and nummer != bisher.get("startnummer") and (
             isinstance(nummer, bool) or not isinstance(nummer, int) or not 1 <= nummer <= HOECHSTE_STARTNUMMER):
-        raise ValueError(f"Startnummer {nummer if abs(nummer) < 10**6 else 'außerhalb des Bereichs'} ist ungültig "
-                         f"– erlaubt sind die Zahlen 1 bis {HOECHSTE_STARTNUMMER}")
+        lesbar = isinstance(nummer, (int, float)) and abs(nummer) < 10**6
+        yield (f"Startnummer {nummer if lesbar else 'außerhalb des Bereichs'} ist ungültig "
+               f"– erlaubt sind die Zahlen 1 bis {HOECHSTE_STARTNUMMER}")
 
 @_mit_rollback
 def add_teilnehmer(conn: sqlite3.Connection, t: NeuerTeilnehmer, *, commit: bool = True) -> int:
@@ -391,15 +396,6 @@ def vergebene_startnummern(conn: sqlite3.Connection, ausser_teilnehmer_id: int |
     # dict-artigen Zeilen der PostgreSQL-Verbindung (_PostgresConnection) nur den Zugriff
     # per Spaltenname - siehe SCHEMA_POSTGRES/init_db_postgres weiter oben.
     return {row["startnummer"] for row in conn.execute(query, params).fetchall()}
-
-def naechste_freie_startnummer(conn: sqlite3.Connection) -> int:
-    """Kleinste noch nicht vergebene Startnummer ab 1 (füllt auch Lücken durch
-    gelöschte Teilnehmer wieder auf, statt immer nur hochzuzählen)."""
-    vergeben = vergebene_startnummern(conn)
-    n = 1
-    while n in vergeben:
-        n += 1
-    return n
 
 # --- Startnummern-Bereiche und Sammelvergabe (UX-Test 02.10.2026, U1) ---------------
 # Marcos Entscheidungen: Bereich je Prüfung (Art + LK + Disziplin), je Termin gespeichert;
@@ -517,13 +513,6 @@ def bereiche_ergaenzt(conn: sqlite3.Connection) -> dict[str, tuple[int, int]] | 
         if sum(n not in vergeben for n in range(von, bis + 1)) < zahl:
             return None
     return None if pruefe_startnummer_bereiche(bereiche) else bereiche
-
-def naechste_freie_startnummer_im_bereich(
-    conn: sqlite3.Connection, bereich: tuple[int, int], ausser_teilnehmer_id: int | None = None
-) -> int | None:
-    """Kleinste freie Startnummer innerhalb von `bereich` oder None, wenn er voll ist."""
-    vergeben = vergebene_startnummern(conn, ausser_teilnehmer_id)
-    return next((n for n in range(bereich[0], bereich[1] + 1) if n not in vergeben), None)
 
 @dataclass
 class StartnummernVergabe:
@@ -761,13 +750,17 @@ def verdraengte_teilnehmer(quelle: sqlite3.Connection, conn: sqlite3.Connection)
             and not any(m.gleicher_start(_Startmerkmale.aus(t)) for m in merkmale)]
 
 @_mit_rollback
-def teilnehmer_wiederherstellen(conn: sqlite3.Connection, sicherung: dict, neue_id: bool = False) -> int | None:
+def teilnehmer_wiederherstellen(conn: sqlite3.Connection, sicherung: dict, neue_id: bool = False, *,
+                                eigener_stand: bool = False) -> int | None:
     """Legt einen mit teilnehmer_sichern() gesicherten Teilnehmer wieder an (gleiche ID, mit
     Ergebnis). Ist seine Startnummer inzwischen vergeben, bleibt er ohne Nummer. Liefert die ID, oder
     None, wenn es sie schon gibt (nichts wird geändert); mit `neue_id` bekommt er dann eine neue (verdraengte_teilnehmer,
     nur SQLite). Stünden danach Werte in der Datei,
     die das Programm beim Öffnen ablehnt, wirft sie KopieWerteUnzulaessig und nichts wird
-    geändert (Sicherheitskorrektur D-6)."""
+    geändert (Sicherheitskorrektur D-6).
+
+    `eigener_stand`: Die Sicherung ist der Stand, der beim Löschen in genau dieser Datei stand („Rückgängig“). Ein
+    überlanger Wert aus der Zeit vor den Längengrenzen war dann schon darin und kommt mit zurück."""
     daten = dict(sicherung["teilnehmer"])
     if conn.execute("SELECT 1 FROM teilnehmer WHERE id = ?", (daten["id"],)).fetchone():
         if not neue_id:
@@ -790,10 +783,13 @@ def teilnehmer_wiederherstellen(conn: sqlite3.Connection, sicherung: dict, neue_
     _web_abgleich_vergessen(conn, daten["id"], heil)
     if heil.get(TABELLE_STARTER):
         starter_zurueck(conn, daten["id"], sicherung.get("web_starter"))
-    for feld, wert in daten.items():  # Längengrenzen wie beim Anlegen (Sicherheitskorrektur I-5)
-        hoechstens = FELD_LAENGEN.get(feld)
-        if hoechstens and isinstance(wert, str) and len(wert) > hoechstens:
-            raise KopieWerteUnzulaessig(UNZULAESSIGE_KOPIE_WERTE_TEXT)
+    for feld, bezeichnung, hoechstens in _FELD_LAENGEN if not eigener_stand else ():
+        wert = daten.get(feld)  # Längengrenzen wie beim Anlegen (Sicherheitskorrektur I-5)
+        if isinstance(wert, str) and len(wert) > hoechstens:
+            name = " ".join(str(daten.get(f) or "")[:80] for f in ("vorname", "nachname")).strip()
+            raise KopieWerteUnzulaessig(
+                f"Bei {name or 'einem Teilnehmer'} ist in der Kopie eine Angabe zu lang: {bezeichnung} "
+                f"(höchstens {hoechstens} Zeichen, hier {len(wert)}). Dieser Teilnehmer wurde nicht übernommen.")
     spalten = _spalten_fuer_einfuegen(postgres, "teilnehmer", daten)
     # PostgreSQL: id ist GENERATED ALWAYS AS IDENTITY, die alte ID braucht OVERRIDING SYSTEM VALUE
     # (die Sequenz liegt ohnehin schon darüber, die ID wurde früher von ihr vergeben).

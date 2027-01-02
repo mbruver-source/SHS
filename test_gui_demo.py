@@ -855,7 +855,6 @@ def test_demo_weiter_knopf_bleibt_an_derselben_stelle(qtbot, termin, demo_umgebu
     """Marco 01.11.2026 (in 1.0.52 beobachtet): Erklärfenster änderten je Schritt Größe und
     Lage, man musste „Weiter“ jedes Mal mit der Maus suchen. Jetzt bleiben Unterkante und
     rechte Kante fest, das Fenster wächst nach oben."""
-    from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QApplication
 
     import desktop_darstellung

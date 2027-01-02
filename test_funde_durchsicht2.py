@@ -1,14 +1,10 @@
 """Tests zu den Funden der zweiten Durchsicht vom 28.11.2026 (berichte/Funde-2026-11-28b/aufgaben.md)."""
 
-import contextlib
-import io
 import os
 import tempfile
 import unittest
-from unittest import mock
 
 import db
-import sync_termin
 
 
 def _t(nachname="Muster", vorname="Anna", rufname="Rex", **rest):

@@ -127,6 +127,30 @@ def _csrf_kontext():
     return {"csrf_token": _csrf_token}
 
 
+def _unzulaessige_zeichen(text: str) -> bool:
+    """Zeichen, die PostgreSQL nicht speichern und UTF-8 nicht darstellen kann (NUL, einzelne Surrogate). Kein Browser
+    schickt sie von selbst; ungeprüft endete die Anfrage in der Seite „Fehler im Programm“ (QS-Prüfung 02.01.2027)."""
+    try:
+        text.encode("utf-8")  # scheitert an Surrogaten; zeichenweise wäre es bei großen Formularen zu langsam
+    except UnicodeEncodeError:
+        return True
+    return "\x00" in text
+
+
+def _zeichen_pruefen(angaben: MultiDict) -> None:
+    """400, wenn ein Name oder Wert in `angaben` unzulässige Zeichen hat."""
+    if any(_unzulaessige_zeichen(text) for paar in angaben.items(multi=True) for text in paar):
+        abort(400)
+
+
+@app.before_request
+def _adresse_pruefen():
+    """Pfad und Angaben in der Adresse; die Formularfelder prüft _csrf_pruefen() nach dem Token."""
+    if _unzulaessige_zeichen(request.path):
+        abort(400)
+    _zeichen_pruefen(request.args)
+
+
 @app.before_request
 def _csrf_pruefen():
     """Lehnt jede eingehende POST-Anfrage ohne exakt passendes CSRF-Token ab (siehe
@@ -170,6 +194,7 @@ def _csrf_pruefen():
     if not erwartet or not secrets.compare_digest(erwartet.encode("utf-8"), erhalten.encode("utf-8")):
         g.formular_veraltet = True  # nur für den Text der Fehlerseite (_fehlerseite)
         abort(403)
+    _zeichen_pruefen(request.form)
 
 
 # Sicherheitsprüfung 03.10.2026, S-6: zentrale Schutz-Header für jede Antwort.
@@ -1094,6 +1119,9 @@ def admin_termin_veroeffentlichen():
         try:
             dublette_hinweis = _dublette_hinweis_pruefen(conn, veranstaltung)
             termin = db.exportiere_termin_nach_postgres(sqlite_conn, conn)
+        except db.AngabenUnzulaessig as unzulaessig:
+            return render_template(
+                "admin_termine.html", termine=db.liste_termine_postgres(conn), fehler=str(unzulaessig))
         finally:
             sqlite_conn.close()
     finally:
@@ -2936,7 +2964,7 @@ def _gesammelt_speichern(plaene: dict) -> bool:
     return len(plaene) > _TABELLE_SAMMELSPEICHERN_UEBER
 
 
-def _tabelle_schreiben(conn, plaene: dict, teilnehmer_je_id: dict, ergebnis_je_id: dict,
+def _tabelle_schreiben(conn, plaene: dict, ergebnis_je_id: dict,
                        freigabe: _DqFreigabe, *, mit_haken: bool) -> tuple[set, dict[int, _Konflikt]]:
     """Phase 2: Konfliktprüfung gegen den aktuellen DB-Stand und Schreiben. Liefert (IDs der
     Zeilen mit geschriebenen Werten, {id: was offen blieb}). Zuerst alle Status zusammen
@@ -3274,7 +3302,7 @@ def ergebnistabelle(conn):
             seite, geschrieben = _dq_speichern(
                 conn, _status_einheiten(plaene),
                 url_for("ergebnistabelle", _anchor="meldung", **{k: v for k, v in filter_.items() if v}),
-                lambda stand, freigabe: _tabelle_schreiben(conn, plaene, teilnehmer_je_id, stand, freigabe, mit_haken=True),
+                lambda stand, freigabe: _tabelle_schreiben(conn, plaene, stand, freigabe, mit_haken=True),
                 lambda stand, folgen: [text for tid in ids for text in _zeile_offene_texte(
                     conn, teilnehmer_je_id[tid], request.form, stand.get(tid) or {}, neue_po, mit_haken=True, folge=tid in folgen)],
                 gesammelt=_gesammelt_speichern(plaene))
@@ -3895,7 +3923,7 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
             seite, tabelle_geschrieben = _dq_speichern(
                 conn, _status_einheiten(plaene),
                 url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=disziplin, **filter_),
-                lambda stand, freigabe: _tabelle_schreiben(conn, plaene, {teilnehmer_id: sicht}, stand, freigabe, mit_haken=False),
+                lambda stand, freigabe: _tabelle_schreiben(conn, plaene, stand, freigabe, mit_haken=False),
                 offene_texte)
             if seite is not None:
                 return seite
@@ -4361,7 +4389,7 @@ def _api_admin_erforderlich(view):
     return wrapper
 
 
-def _login_schluessel(benutzername: str) -> list[str]:
+def _login_schluessel() -> list[str]:
     # Nur die Client-IP wird gezählt, nicht der Benutzername: sonst könnte ein Fremder, der den
     # Admin-Namen kennt, die Desktop-Anmeldung des Admins mit Fehlversuchen sperren.
     return ["i:" + (request.remote_addr or "?")]
@@ -4421,13 +4449,15 @@ def api_login():
     if not isinstance(benutzername, str) or not isinstance(passwort, str) or not benutzername.strip():
         return _api_fehler("Erwartet wird JSON mit benutzername und passwort.", 400)
 
-    schluessel = _login_schluessel(benutzername)
+    schluessel = _login_schluessel()
     wartezeit = _login_wartezeit(schluessel)
     if wartezeit:
         return _api_fehler(
             "Zu viele fehlgeschlagene Anmeldungen - bitte später erneut versuchen.", 429,
             Retry_After=str(wartezeit),
         )
+    if _unzulaessige_zeichen(benutzername + passwort):
+        return _api_fehler("Erwartet wird JSON mit benutzername und passwort.", 400)
     konto = db.pruefe_login(_postgres_verbindung(), benutzername, passwort)
     if not konto:
         _login_fehlversuch_merken(schluessel)
@@ -4468,7 +4498,7 @@ def api_termin_veroeffentlichen():
     "veroeffentlicht", "upload_kennung"},
     "dublette_hinweis": str|null} - der Hinweis (gleicher Verein und Datum bereits
     veröffentlicht) blockiert nicht.
-    Fehler: 400 (Datei fehlt, falsche Endung, keine gültige SHS-Termin-Datei, ungültige upload_kennung),
+    Fehler: 400 (Datei fehlt, falsche Endung, keine gültige SHS-Termin-Datei, ungültige upload_kennung, überlange Angaben),
     413 (zu groß), 500 (Serverfehler beim Veröffentlichen)."""
     request.max_content_length = _API_MAX_UPLOAD_BYTES
     if request.content_length is not None and request.content_length > _API_MAX_UPLOAD_BYTES:
@@ -4492,6 +4522,8 @@ def api_termin_veroeffentlichen():
         try:
             dublette_hinweis = _dublette_hinweis_pruefen(conn, veranstaltung)
             termin = db.exportiere_termin_nach_postgres(sqlite_conn, conn, upload_kennung)
+        except db.AngabenUnzulaessig as unzulaessig:
+            return _api_fehler(str(unzulaessig), 400)
         except Exception:
             app.logger.exception("Veröffentlichen über die API fehlgeschlagen")
             return _api_fehler("Das Veröffentlichen ist auf dem Server fehlgeschlagen.", 500)
@@ -4580,7 +4612,7 @@ def api_termin_loeschen(schema_name):
     gelöscht), 503 (gerade belegt, von einem Richter oder einer früheren Löschanfrage: später erneut versuchen), 500."""
     daten = request.get_json(silent=True)
     pruefwert = daten.get("pruefwert") if isinstance(daten, dict) else None
-    if not isinstance(pruefwert, str) or not pruefwert:
+    if not isinstance(pruefwert, str) or not pruefwert or _unzulaessige_zeichen(pruefwert):
         return _api_fehler("Erwartet wird JSON mit pruefwert.", 400)
     conn = _postgres_verbindung()
     try:
@@ -4614,7 +4646,7 @@ app.register_blueprint(api)
 
 if __name__ == "__main__":
     # Nur für lokale Tests/Entwicklung - der echte Einsatz am Prüfungstag läuft über
-    # einen WSGI-Server (z.B. waitress/gunicorn) innerhalb des geplanten Podman-Containers,
+    # einen WSGI-Server (z.B. waitress/gunicorn) im Container (siehe Containerfile),
     # nicht über den eingebauten Flask-Entwicklungsserver. Ohne HTTPS-Proxy davor wäre ein
     # Secure-Cookie nie anmeldbar: der Entwicklungsserver setzt es deshalb auf "aus", außer
     # SHS_WEB_COOKIE_SECURE ist ausdrücklich gesetzt.

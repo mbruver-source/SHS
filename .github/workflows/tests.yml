@@ -1,12 +1,12 @@
 name: Tests
 
-# Läuft bei jedem Push und bei jedem Pull Request automatisch die komplette
+# Läuft bei jedem Push auf einen Branch und bei jedem Pull Request automatisch die komplette
 # Testsuite: test_db.py, test_db_postgres_wrapper.py, test_pdf_export.py,
 # test_shs_core.py, test_bump_version.py, test_backup.py, test_drittlizenzen.py,
 # test_agents_spiegel.py (AGENTS.md muss zu CLAUDE.md passen) (reine
 # Logik/Datenschicht bzw. Build-Werkzeuge, kein Qt),
 # test_theme.py (Farbschemata, braucht PySide6),
-# test_app_web.py (Flask-Backend der geplanten Web-Version, siehe app_web.py) UND
+# test_app_web.py (Web-Version, siehe app_web.py) UND
 # test_gui_*.py (echte PySide6-GUI-Tests über pytest-qt: Klicks, Checkbox-Toggle,
 # Dialog-Öffnen usw.). Alles läuft headless über die Qt-eigene "offscreen"-Plattform
 # (QT_QPA_PLATFORM unten) - es wird also kein echter Bildschirm/Xvfb benötigt, nur ein
@@ -16,10 +16,10 @@ name: Tests
 # die auf init_db_postgres() aufbauen (TestDatenbankPostgres/TestZeitplanPostgres/
 # TestTerminverwaltungPostgres/TestTerminSyncPostgres - siehe dortige Kommentare),
 # zusätzlich zur SQLite-Desktop-Variante auch gegen eine echte PostgreSQL-Datenbank
-# laufen - Grundlage für die geplante Podman/Web-Version mit Mehrbenutzerzugriff.
+# laufen, wie sie die Web-Version im Container nutzt.
 # Lokal (ohne SHS_TEST_POSTGRES_DSN/psycopg2) werden diese Tests übersprungen statt zu
 # scheitern, siehe test_db.py. requirements-web.txt (Flask) wird zusätzlich installiert,
-# damit test_app_web.py (Web-Backend, V1: Ergebniseingabe) laufen kann.
+# damit test_app_web.py laufen kann.
 #
 # Zweiter Job test-windows (Verbesserungen V2, 19.10.2026): dieselbe Suite noch einmal unter
 # Windows, weil fast alle Nutzer dort arbeiten (Pfade, Dateisperren, Zeichensatz, Qt-Plattform).
@@ -38,14 +38,33 @@ name: Tests
 # kann so keinen anderen Code in den Build bringen. Aktualisieren: neuen Hash per
 # "git ls-remote https://github.com/<owner>/<action> refs/tags/<version>" ermitteln.
 
+# Nicht für Tags (Marco 02.01.2027): Ein Versions-Tag zeigt auf einen Commit, der hier schon geprüft wurde. Die Sperre vor dem
+# Veröffentlichen (Job tests-gruen in build-installer.yml und build-container.yml) sieht bei diesem Lauf nach.
 on:
   push:
+    branches:
+      - "**"
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
+  linter:
+    # Ungenutzte Importe und Variablen, undefinierte Namen, Syntaxfehler; Regeln in ruff.toml (QS-Prüfung 02.01.2027).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: ruff
+        run: |
+          pip install "$(grep '^ruff==' requirements-dev.txt)"
+          ruff check .
+
   test:
     runs-on: ubuntu-latest
     # Hängt ein GUI-Test, bricht der Job nach 3 h ab statt erst nach 6 h. Seit der neuen Oberfläche dauert ein Lauf deutlich
