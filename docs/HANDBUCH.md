@@ -337,6 +337,13 @@ erprobt. Rückmeldungen dazu sind willkommen (siehe
   **„Lizenzen anzeigen“** öffnet den vollständigen Lizenztext und darunter eine Übersicht aller mitgelieferten
   Fremdkomponenten (Name, Version, Lizenz) samt deren Lizenztexten. In der Web-Version führt
   der Link **„Lizenzen“** in der Fußzeile zur selben Übersicht.
+- **Stücklisten (für Technik-Interessierte):** Bei jeder neuen Version liegen auf der
+  [Download-Seite](https://github.com/mbruver-source/SHS/releases/latest) unter „Assets“ auch Dateien mit dem Namen
+  `SHS-Stueckliste-….cdx.json`. Darin steht wie auf einer Zutatenliste, welche fremden Bausteine in welcher Version im
+  Programm stecken: für Windows, Mac (zwei Dateien, je nach Prozessor), Linux und die drei Teile der Web-Version. Damit kann zum Beispiel eine
+  IT-Abteilung prüfen, ob eine bekannt gewordene Sicherheitslücke das Programm betreffen könnte. Zum Installieren brauchst
+  du diese Dateien nicht. Das Format heißt CycloneDX (SBOM). Eine kurze, lesbare Fassung ist die
+  [Übersicht der Bausteine](https://github.com/mbruver-source/SHS/blob/main/STUECKLISTE.md).
 - **Programm schon geöffnet:** Startest du das Programm ein zweites Mal, fragt es, ob wirklich
   ein weiteres Fenster aufgehen soll. Arbeiten zwei Fenster am selben Termin, können sich
   Änderungen gegenseitig überschreiben.

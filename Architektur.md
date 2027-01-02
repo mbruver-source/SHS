@@ -194,7 +194,7 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
 | `gui_hilfen.py` | Gemeinsame Fixtures und Hilfen der GUI-Tests | – |
 | `testumgebung.py` | nur Tests: leitet Programmeinstellungen und Benutzerordner in einen Temp-Ordner um, auch bei `python -m unittest` (vor `app`/`desktop_*` importieren) | `test_pruefkasten.py` |
 | `bump_version.py` | Versionsnummer für Releases hochzählen | `test_bump_version.py` |
-| `tools/` | Screenshots, Handbuch-PDF, Altdaten, Lizenzliste, Programmsymbol, Linux-Pakete | `test_gui_darstellung.py`, `test_altversionen.py`, `test_drittlizenzen.py` |
+| `tools/` | Screenshots, Handbuch-PDF, Altdaten, Lizenzliste, Software-Stücklisten (`stueckliste.py`, Übersicht `STUECKLISTE.md`), Programmsymbol, Linux-Pakete | `test_gui_darstellung.py`, `test_altversionen.py`, `test_drittlizenzen.py` |
 | `Containerfile`, `compose.yaml`, `Caddyfile`, `tools/zertifikat_erzeugen.ps1` | Container und Compose-Setup der Web-Version samt HTTPS-Proxy und Zertifikat-Skript | `build-container.yml` |
 | `installer.iss`, `build.spec` | Windows-Installer und PyInstaller-Bündelung | `build-installer.yml` |
 | `symbole/`, `symbol/`, `fonts/`, `schrift/`, `static/`, `lizenzen/` | Icons, Programmsymbol, PDF-Schrift, Schrift der Desktop-Oberfläche, Web-Dateien, Lizenztexte | Selbsttest |

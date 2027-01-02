@@ -310,5 +310,7 @@ zusätzlich zur Windows-Version (alle nicht signiert, als „Vorschau“ gekennz
       und geprüft, dass (a) die neue Version läuft und (b) vorhandene
       Termine-Dateien weiterhin sichtbar sind
 - [ ] `AppId` in `installer.iss` **nicht** verändert
+- [ ] Nach dem Release: Dort hängen sieben Stücklisten `SHS-Stueckliste-X.Y.Z-….cdx.json` (Windows, macOS 2x,
+      Linux, Container 3x). Fehlt eine, den Job im Lauf ansehen; das Release selbst hält das nicht auf
 - [ ] Nach dem Tag-Lauf unter „Actions“ prüfen, dass auch `build-macos` (2x) und
       `build-linux` grün sind und das Release .exe, beide .dmg, AppImage und .deb enthält

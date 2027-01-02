@@ -157,11 +157,19 @@ jobs:
           if ($t.ExitCode -ne 0) { Write-Error "Selbsttest der installierten .exe fehlgeschlagen (Exit-Code $($t.ExitCode))"; exit 1 }
           if ($u.ExitCode -ne 0) { Write-Error "Deinstallation fehlgeschlagen (Exit-Code $($u.ExitCode))"; exit 1 }
 
+      - name: Software-Stückliste erzeugen
+        # Marco 02.01.2027: CycloneDX-Liste dessen, was PyInstaller wirklich eingepackt hat. Fehlt sie, hält das das Release nicht
+        # auf; der Schritt ist dann im Lauf als fehlgeschlagen zu sehen.
+        continue-on-error: true
+        run: python tools/stueckliste.py desktop Windows Output
+
       - name: Setup-.exe als Artefakt hochladen
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: SHS-Pruefungsprogramm-Setup-${{ steps.version.outputs.version }}
-          path: Output\SHS-Pruefungsprogramm-Setup-*.exe
+          path: |
+            Output\SHS-Pruefungsprogramm-Setup-*.exe
+            Output\SHS-Stueckliste-*.cdx.json
 
   build-macos:
     # Vorschau (Marco 07.10.2026): je Mac-Typ auf dem passenden Runner gebaut und getestet,
@@ -262,11 +270,19 @@ jobs:
           fi
           exit $status
 
+      - name: Software-Stückliste erzeugen
+        # Marco 02.01.2027: CycloneDX-Liste dessen, was PyInstaller wirklich eingepackt hat. Fehlt sie, hält das das Release nicht
+        # auf; der Schritt ist dann im Lauf als fehlgeschlagen zu sehen.
+        continue-on-error: true
+        run: python tools/stueckliste.py desktop "macOS-${{ matrix.typ }}" Output
+
       - name: .dmg als Artefakt hochladen
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: SHS-Pruefungsprogramm-macOS-${{ matrix.typ }}
-          path: Output/*.dmg
+          path: |
+            Output/*.dmg
+            Output/SHS-Stueckliste-*.cdx.json
 
   build-linux:
     # Vorschau (Marco 07.10.2026). Ubuntu 22.04 statt "latest": das Programm läuft dann auch
@@ -344,6 +360,12 @@ jobs:
           sudo apt-get remove -y shs-pruefungsprogramm
           exit $status
 
+      - name: Software-Stückliste erzeugen
+        # Marco 02.01.2027: CycloneDX-Liste dessen, was PyInstaller wirklich eingepackt hat. Fehlt sie, hält das das Release nicht
+        # auf; der Schritt ist dann im Lauf als fehlgeschlagen zu sehen.
+        continue-on-error: true
+        run: python tools/stueckliste.py desktop Linux Output
+
       - name: AppImage und .deb als Artefakt hochladen
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -351,6 +373,7 @@ jobs:
           path: |
             Output/*.AppImage
             Output/*.deb
+            Output/SHS-Stueckliste-*.cdx.json
 
   tests-gruen:
     # Marco 02.01.2027: Veröffentlicht wird nur, wenn der Testlauf (tests.yml) für genau diesen Commit grün ist. Der Tag startet
@@ -413,6 +436,7 @@ jobs:
             Output/*.dmg
             Output/*.AppImage
             Output/*.deb
+            Output/SHS-Stueckliste-*.cdx.json
           fail_on_unmatched_files: false
           # Kurze deutsche Beschreibung "Was ist neu" (wird vor jedem Build neu geschrieben),
           # darunter die automatisch erzeugte Commit-Liste.

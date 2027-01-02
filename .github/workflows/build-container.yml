@@ -167,6 +167,9 @@ jobs:
     needs: [smoke-test, tests-gruen]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+      version: ${{ steps.version.outputs.version }}
     permissions:
       contents: read
       packages: write # nötig, damit dieser Job bei einem Tag nach ghcr.io pushen darf
@@ -209,6 +212,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Image bauen und veröffentlichen
+        id: image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
@@ -220,3 +224,114 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
             ${{ env.IMAGE }}:latest
+
+  stuecklisten:
+    # Marco 02.01.2027: Software-Stücklisten (CycloneDX) der drei Images samt Systempaketen. Beim Tag vom veröffentlichten Image,
+    # sonst zur Probe von einem frisch gebauten, damit ein Fehler schon vor dem Release auffällt. Auf diesen Job wartet weder das
+    # Image noch das Release.
+    needs: [smoke-test, publish]
+    if: always() && needs.smoke-test.result == 'success' && (needs.publish.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read # das veröffentlichte Web-Image lesen
+    env:
+      # Nur Pakete, nicht jede einzelne Datei (die Listen wären sonst mehrfach so groß, ohne mehr zu sagen)
+      SYFT_FILE_METADATA_SELECTION: none
+      SYFT_CHECK_FOR_APP_UPDATE: "false"
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Python einrichten
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+
+      - name: Syft laden (feste Version, Prüfsumme)
+        # S-3: feste Version mit Prüfsumme (Stand 02.01.2027) - Updates bewusst hier anheben.
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/syft.tar.gz" https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz
+          echo "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8  $RUNNER_TEMP/syft.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP" syft
+
+      - name: Bei ghcr.io anmelden (nur bei einem Versions-Tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Web-Image zur Probe bauen (ohne Versions-Tag)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: docker build -f Containerfile -t shs-web:probe .
+
+      - name: Python-Ordner aus dem Web-Image holen
+        # Syft nennt die Bibliotheken nicht, die in Python-Paketen stecken (z. B. das OpenSSL von psycopg2). Der Container wird nur
+        # angelegt, nicht gestartet.
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          if [ -n "$DIGEST" ]; then image="$IMAGE@$DIGEST"; else image="shs-web:probe"; fi
+          kennung="$(docker create "$image")"
+          docker cp "$kennung:/usr/local/lib" "$RUNNER_TEMP/web-lib"
+          docker rm "$kennung" > /dev/null
+
+      - name: Stücklisten erzeugen und prüfen
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          version="$(tr -d '[:space:]' < version.txt)"
+          mkdir -p Output
+          if [ -n "$DIGEST" ]; then web="registry:$IMAGE@$DIGEST"; else web="docker:shs-web:probe"; fi
+          liste() { # $1 = Name, $2 = Image
+            "$RUNNER_TEMP/syft" scan -q "$2" --platform linux/amd64 -o "cyclonedx-json@1.6=Output/SHS-Stueckliste-$version-Container-$1-amd64.cdx.json"
+          }
+          liste Web "$web"
+          # Die Basis-Images mit Digest stehen nur in compose.yaml
+          python tools/stueckliste.py images > "$RUNNER_TEMP/images.txt"
+          while read -r name image; do liste "$name" "registry:$image" < /dev/null; done < "$RUNNER_TEMP/images.txt"
+          python tools/stueckliste.py ergaenzen "Output/SHS-Stueckliste-$version-Container-Web-amd64.cdx.json" "$RUNNER_TEMP/web-lib"
+          python tools/stueckliste.py pruefen Output/*.cdx.json
+
+      - name: Stücklisten als Artefakt hochladen
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SHS-Stuecklisten-Container
+          path: Output/*.cdx.json
+
+  stuecklisten-anhaengen:
+    # S-3: eigener Job mit Schreibrecht, der keinen Code des Projekts ausführt. Das Release legt build-installer.yml an und braucht
+    # dafür länger; hier wird nur darauf gewartet. Kommt es nicht (z. B. Windows-Build rot), bleibt der Job rot und lässt sich nach
+    # dem Release mit „Re-run failed jobs“ nachholen.
+    needs: stuecklisten
+    if: always() && needs.stuecklisten.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      contents: write # nötig, um die Dateien an das Release zu hängen
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Stücklisten holen
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: SHS-Stuecklisten-Container
+          path: Output
+
+      - name: Auf das Release warten und anhängen
+        run: |
+          for versuch in $(seq 1 120); do
+            if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" Output/*.cdx.json --clobber
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "::error::Das Release $GITHUB_REF_NAME gibt es nach zwei Stunden noch nicht. Danach hier „Re-run failed jobs“ wählen."
+          exit 1

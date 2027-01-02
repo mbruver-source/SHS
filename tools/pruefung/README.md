@@ -19,6 +19,7 @@ nie ungeprüft melden. Hypothesen getrennt von Belegtem.
 | `mutiere.py` | Mutationstest einer reinen Logik-Datei auf einer Kopie des Arbeitsstands (`git ls-files`). `--zeilen` begrenzt den Bereich, `--nur` prüft die Überlebenden eines früheren Laufs mit breiteren Tests nach. Verweigert Module mit Dateizugriff (Sperrliste) und Arbeitsordner im Projekt. |
 | `attribut_scan.py` | `self.<Name>`-Zugriffe ohne Definition in `app.py` und `desktop_*.py` (braucht PySide6). |
 | `link_check.py`, `anker_check.py` | Relative Links und Inhaltsverzeichnis-Anker in Markdown und HTML. |
+| `cve_abgleich.py` | Stücklisten (`SHS-Stueckliste-*.cdx.json`) mit den Datenbanken OSV und NVD abgleichen: Dateien angeben oder `--release` (lädt die des neuesten Releases mit `gh`). Der Bericht liegt nur in `_unveroeffentlicht/`; er nennt Treffer je Baustein, nicht, ob das Programm betroffen ist. Dauert wegen der Abfragegrenze der NVD rund zwei Minuten. |
 | `offen_check.py` | `OFFEN.md` gegen `entscheidungen/`. |
 
 ## Beispiele

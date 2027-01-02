@@ -30,6 +30,7 @@ ruft bump_version.py vor diesem Build automatisch auf und gibt dieselbe Nummer
 anschliessend an installer.iss (MyAppVersion) weiter - siehe README_INSTALLER.md.
 """
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -96,6 +97,12 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure, a.zipped_data)
+
+# Was wirklich eingepackt wird, Grundlage der Software-Stückliste (tools/stueckliste.py, Marco 02.01.2027).
+(Path(SPECPATH) / "build" / "stueckliste_inhalt.json").write_text(
+    json.dumps({art: [[str(teil) for teil in eintrag] for eintrag in getattr(a, art)] for art in ("pure", "binaries")}),
+    encoding="utf-8",
+)
 
 if WINDOWS:
     exe = EXE(

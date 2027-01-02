@@ -77,6 +77,27 @@ class TestWorkflows(unittest.TestCase):
         # always() im release-Job hebt die Sperre durch needs auf, deshalb ausdrücklich
         self.assertIn("needs.tests-gruen.result == 'success'", self._job(self._lesen("build-installer.yml"), "release"))
 
+    def test_stuecklisten_haengen_am_release_und_halten_es_nicht_auf(self):
+        installer, container = self._lesen("build-installer.yml"), self._lesen("build-container.yml")
+        self.assertIn("Output/SHS-Stueckliste-*.cdx.json", self._job(installer, "release"))
+        for job in ("build", "build-macos", "build-linux"):
+            with self.subTest(job=job):
+                self.assertRegex(self._job(installer, job), r"continue-on-error: true\n        run: python tools/stueckliste\.py desktop ")
+                self.assertRegex(self._job(installer, job), r"Output[\\/]SHS-Stueckliste-\*\.cdx\.json")
+        self.assertNotIn("stuecklisten", self._job(container, "publish"))
+        # S-3: Das Schreibrecht hat nur der Job, der keinen Code des Projekts ausführt
+        self.assertNotIn("contents: write", self._job(container, "stuecklisten"))
+        job = self._job(container, "stuecklisten")
+        self.assertIn("packages: read", job)
+        self.assertRegex(job, r"[0-9a-f]{64}  \$RUNNER_TEMP/syft\.tar\.gz\" \| sha256sum -c -")
+        self.assertIn("needs.publish.result == 'success' || !startsWith(github.ref, 'refs/tags/v')", job)
+        self.assertLess(job.index("stueckliste.py ergaenzen"), job.index("stueckliste.py pruefen Output/*.cdx.json"))
+        self.assertRegex((pathlib.Path(__file__).resolve().parent / "build.spec").read_text(encoding="utf-8"), r'getattr\(a, art\).*\("pure", "binaries"\)')
+        anhaengen = self._job(container, "stuecklisten-anhaengen")
+        self.assertIn("contents: write", anhaengen)
+        self.assertNotIn("actions/checkout", anhaengen)
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", anhaengen)
+
     def test_tests_laufen_nicht_noch_einmal_fuer_den_tag(self):
         ausloeser = re.search(r"^on:\n(?:  .*\n)+", self._lesen("tests.yml"), re.M).group()
         self.assertIn("  push:\n    branches:\n", ausloeser)

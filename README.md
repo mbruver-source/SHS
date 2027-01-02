@@ -161,5 +161,8 @@ mit `tools/drittlizenzen.py` erzeugt wird und neben dem installierten Programm l
 Programmordner, macOS im .dmg, Linux (.deb) unter `/usr/share/doc/shs-pruefungsprogramm/`,
 Container unter `/app/`; im AppImage steckt sie nur im gebündelten Programmordner).
 
+Welche Bausteine das sind, zeigt [STUECKLISTE.md](STUECKLISTE.md). Die genauen Stücklisten (SBOM, CycloneDX) je Paket und
+Container-Image hängen als `SHS-Stueckliste-….cdx.json` am [jeweiligen Release](https://github.com/mbruver-source/SHS/releases/latest).
+
 Die Windows-Installer sollen künftig kostenlos über die SignPath Foundation signiert werden;
 siehe [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) für Rollen und Freigabeprozess.

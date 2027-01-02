@@ -99,3 +99,22 @@ Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
 - **Caddy** bleibt: 2.11.9 ist die neueste Version, und das neuere Image enthält genau dasselbe.
 - **Geprüft:** mit echten Containern eine Web-Version mit 16.15, Konto, Termin und 30 Teilnehmern über die Container-Verwaltung auf 16.16
   aktualisiert; Termin und Ergebnisse danach gleich, Datenbank-Indizes in Ordnung.
+
+## 02.01.2027: Software-Stücklisten (SBOM) je Release (Marco)
+
+Noch nicht ausgeliefert. Marco wollte eine Liste aller Bausteine mit Versionen, dazu einen Verweis auf der Webseite und im Handbuch.
+
+- **Am Release** hängen künftig sieben Dateien `SHS-Stueckliste-X.Y.Z-….cdx.json` (CycloneDX): Windows, macOS Apple Silicon und Intel,
+  Linux sowie Web-Image, PostgreSQL und Caddy. Die Desktop-Listen beruhen auf dem, was PyInstaller wirklich einpackt
+  (`tools/stueckliste.py`); ein fertiges Werkzeug erkennt in der EXE nur die EXE selbst. Die Container liest Syft 1.58.0 (feste Version
+  mit Prüfsumme) samt Systempaketen. Bibliotheken, die in Python oder in Paketen wie Pillow und psycopg2 stecken, trägt das Werkzeug
+  nach, denn Syft nennt sie nicht. Verrät eine Datei ihre Version nicht, steht der Baustein ohne Version in der Liste. Was Qt selbst
+  einbaut, nennt PySide6 nirgends; darauf weist die Liste mit einem eigenen Eintrag hin.
+- **Im Repo:** `STUECKLISTE.md`, erzeugt und per Test mit `requirements*.txt`, `Containerfile`, `compose.yaml` und den Workflows verglichen.
+- **CVE-Prüfung:** `tools/pruefung/cve_abgleich.py` wertet die Stücklisten aus; der Bericht bleibt in `_unveroeffentlicht/`.
+- **Lokal erprobt:** Linux-Build im Container und alle drei Images; Windows nur eingeschränkt, weil PyInstaller mit dem Anaconda-Python
+  die Qt-Plugins nicht einpackt. **Erst auf GitHub prüfbar:** der echte Windows-Build, macOS, Linux auf Ubuntu 22.04 und das Anhängen ans Release.
+
+**Selbst entschieden:** Eine fehlende Stückliste hält das Release nicht auf (wie bei Mac und Linux), eine unvollständige wird gar nicht erst geschrieben. Bei jedem Push entstehen die
+Container-Listen zur Probe, damit ein Fehler vor dem Release auffällt. Die Container-Listen gelten für PCs (amd64). Das Schreibrecht für das
+Release hat ein eigener Job, der keinen Code des Projekts ausführt.

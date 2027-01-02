@@ -248,6 +248,10 @@ nichts unbemerkt ändert:
   des Datenbestands.
 - Die Python-Abhängigkeiten (`requirements-web.txt`, `requirements-postgres.txt`) haben
   nur Ober- und Untergrenzen. Fest ist ein Stand über das versionierte Image.
+- **Was genau enthalten ist,** steht in den Stücklisten `SHS-Stueckliste-X.Y.Z-Container-….cdx.json` am GitHub-Release, je eine
+  für Web-Image, PostgreSQL und Caddy samt Systempaketen und den in Python-Paketen eingebauten Bibliotheken
+  (Ausführung für PCs, amd64). Kurzfassung: [STUECKLISTE.md](STUECKLISTE.md),
+  nach einer Änderung der Versionen neu erzeugen mit `python tools/stueckliste.py uebersicht --schreiben`.
 
 Der web-Dienst und der Proxy laufen zusätzlich gehärtet: Dateisystem nur lesbar (beim web
 bis auf `/tmp`, beim Proxy bis auf `/data` und `/config`), keine Linux-Capabilities, keine
@@ -393,7 +397,8 @@ Der Tag-Push löst automatisch **beide** Workflows aus:
 - `build-installer.yml` → baut den Windows-Installer und veröffentlicht ihn als
   GitHub-Release.
 - `build-container.yml` → baut dieses Image und veröffentlicht es nach
-  `ghcr.io/<Repo-Besitzer>/shs-web`, getaggt sowohl mit `X.Y.Z` als auch mit `latest`.
+  `ghcr.io/<Repo-Besitzer>/shs-web`, getaggt sowohl mit `X.Y.Z` als auch mit `latest`. Danach hängt er die Stücklisten der
+  Images an das GitHub-Release (Job `stuecklisten-anhaengen`, wartet bis zu zwei Stunden darauf).
 
 Die aktuell laufende Version liefert `https://<Rechner>:5443/api/version`. Sie steht auch in der Fußzeile jeder Web-Seite (`{{ version }}` in
 `templates/base.html`, aus `version.py`) – lässt sich damit am Prüfungstag leicht mit
