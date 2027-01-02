@@ -13,9 +13,14 @@ Der Bericht nennt bewusst keine Skripte oder Nachstellungen.
 | H2 | Startnummern (`db_stamm.py`) | Die Datenebene prüfte Startnummern und Startnummern-Bereiche nicht; nur die Oberfläche begrenzte auf 1 bis 999. Fremddateien konnten unsinnige Bereiche oder Nummern einschleusen. | Prüfung in `set_veranstaltung` (lesbar, 1 bis `HOECHSTE_STARTNUMMER`, keine Überschneidung) und in `add_teilnehmer` (ganze Zahl im erlaubten Bereich, kein Wahrheitswert). | behoben (1.0.64) |
 | H3 | Wiederherstellen aus der Sicherung (`db_sicherung.py`) | Sehr lange Dateinamen (nahe 255 Zeichen) wurden akzeptiert; beim Wiederherstellen kommen Vorsatz und Endung der temporären Datei dazu. | Namen über 200 Zeichen gelten als unsicher und werden abgelehnt. | behoben (1.0.64) |
 | H4 | Web-Verwaltung (`app_web.py`) | Das Aufräumen abgelaufener Downloads iterierte ohne Sperre über ein von mehreren Threads verändertes Verzeichnis; gleichzeitige Anfragen konnten einen Fehler auslösen. | Iteration über eine Kopie, Entfernen mit `pop(…, None)` und Überspringen bereits entfernter Einträge. | behoben (1.0.64) |
-| H5 | Desktop-Statuszeilen | Namen mit echten HTML-Tags würden in Statuszeilen formatiert angezeigt. | Keine; kosmetisch, ein `QLabel` lädt nichts nach. | akzeptiert (C45) |
+| H5 | Desktop-Statuszeilen | Namen mit echten HTML-Tags würden in Statuszeilen formatiert angezeigt. | Keine; kosmetisch, ein `QLabel` lädt nichts nach. | akzeptiert (C45), überholt, siehe Nachtrag |
 
 ## Nicht ausgelöst
 
 H3 (Namenslänge im Wiederherstellen) und H4 (Thread-Rennen) wurden in der Durchsicht nicht ausgelöst, sondern aus dem
 Code abgeleitet; die Behebung ist eine Vorsichtsmaßnahme.
+
+## Nachtrag 02.01.2027 zu H5
+
+Die Aussage „ein `QLabel` lädt nichts nach“ war falsch. C45 ist überholt, die Statuszeilen zeigen reinen Text
+(`entscheidungen/C45-statuszeilen-ohne-plaintext.md`).

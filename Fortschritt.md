@@ -9,11 +9,13 @@ Der Monat Dezember 2026 steht unverändert in `historie/2026-12.md`; Verweise de
 ## 02.01.2027: Funde der monatlichen QS-Prüfung behoben
 
 Die monatliche Prüfung lief gegen 1.0.67 und meldete keine hohen, 10 mittlere und 9 geringe Funde. Marco hat alle zur Umsetzung
-freigegeben. Umgesetzt auf dem Zweig `qs-2027-01`, nur lokal committet, kein Build.
+freigegeben. Umgesetzt auf dem Zweig `qs-2027-01`, ausgeliefert mit 1.0.68.
 
 **Fehler**
 
-- **Sicherheitskorrektur** (Details folgen nach dem Release).
+- **Sicherheitskorrektur (S-1, veröffentlicht nach dem Release 1.0.68):** Die Ergebnistabelle deutete Notizen im Hinweis an der
+  Zelle als HTML (1.0.65 bis 1.0.67). Jetzt erscheinen sie wörtlich, ebenso der Hinweis am Web-Knopf der Checkliste. Bericht:
+  `berichte/Sicherheitspruefung-2027-01.md`. C45 (Statuszeilen) ist überholt.
 - **Veröffentlichen mit überlangen Altwerten:** hält weiter an, nennt jetzt aber die betroffenen Teilnehmer und Felder auf einmal, höchstens 15
   (Marco). Gekürzt wird nichts.
 - **„Rückgängig“ nach dem Löschen** holt auch Teilnehmer mit überlangem Altwert zurück.
@@ -55,7 +57,7 @@ Der Tag startet keinen eigenen Testlauf mehr, geprüft wird je Commit einmal. Ne
 
 ## 02.01.2027: Kopien ähnlich benannter Termine getrennt (Marco)
 
-Noch nicht ausgeliefert. Auf Marcos Frage nach weiteren Fehlfunktionen nachgestellt und auf sein Ja behoben.
+Ausgeliefert mit 1.0.68. Auf Marcos Frage nach weiteren Fehlfunktionen nachgestellt und auf sein Ja behoben.
 
 - **Fehler:** Termine, deren Namen sich nur in Zeichen unterscheiden, die im Namen der automatischen Kopie ersetzt werden oder am
   Ende wegfallen („A“ und „A-“), teilten sich die Plätze im Ordner „Auto-Sicherung“. Nach zehn Kopien des einen war vom anderen
@@ -69,7 +71,7 @@ Noch nicht ausgeliefert. Auf Marcos Frage nach weiteren Fehlfunktionen nachgeste
 
 ## 02.01.2027: Funde aus dem Funktionstest behoben (Marco)
 
-Noch nicht ausgeliefert. Der Funktionstest auf Marcos Wunsch (ganze Suite mit PostgreSQL, Prüfungstage nach alter und neuer PO, Web mit
+Ausgeliefert mit 1.0.68. Der Funktionstest auf Marcos Wunsch (ganze Suite mit PostgreSQL, Prüfungstage nach alter und neuer PO, Web mit
 mehreren Richtern, Zufallstests) fand keinen Fehler bei Bewertung, Rangliste, Zeitplan und Abrechnung, aber sechs kleine. Marco: alle beheben.
 
 - **Startfenster:** Anzeige des Speicherorts berichtigt (Fehler nur im Arbeitsstand, nicht in 1.0.67).
@@ -89,7 +91,7 @@ nennt das Feld, wie bei zu langen Angaben (Marco: nichts still ändern).
 
 ## 02.01.2027: Mitgelieferte Bausteine aktualisiert (Marco)
 
-Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
+Ausgeliefert mit 1.0.68. Planmäßiges Nachziehen vor dem nächsten Build:
 
 - **PostgreSQL** 16.15 → 16.16 und **Python im Web-Image** 3.14.10 → 3.14.11, beide mit dem aktuellen Basis-Image (`compose.yaml`,
   `container_verwaltung.py`, `Containerfile`). Die Hauptversion von PostgreSQL bleibt 16, bestehende Daten laufen ohne Umwandlung weiter.
@@ -117,7 +119,7 @@ Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
 
 ## 02.01.2027: Software-Stücklisten (SBOM) je Release (Marco)
 
-Noch nicht ausgeliefert. Marco wollte eine Liste aller Bausteine mit Versionen, dazu einen Verweis auf der Webseite und im Handbuch.
+Ausgeliefert mit 1.0.68. Marco wollte eine Liste aller Bausteine mit Versionen, dazu einen Verweis auf der Webseite und im Handbuch.
 
 - **Am Release** hängen künftig sieben Dateien `SHS-Stueckliste-X.Y.Z-….cdx.json` (CycloneDX): Windows, macOS Apple Silicon und Intel,
   Linux sowie Web-Image, PostgreSQL und Caddy. Die Desktop-Listen beruhen auf dem, was PyInstaller wirklich einpackt
