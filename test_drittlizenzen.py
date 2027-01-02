@@ -332,6 +332,12 @@ class TestStuecklisteDesktop(unittest.TestCase):
         self.assertEqual(stueckliste.ergaenzen(liste, self.ordner.parent), 6)
         self.assertEqual({t["name"]: t.get("version") for t in liste["components"]},
                          {"libtiff": "4.7", "xz": "5.8", "libwebp": "1.6", "neu": None, "openssl": "3.0.1", "libpq": None, "expat": "2.11.0"})
+        self._binaerdatei("_decimal.cpython-314.so", b"fest eingebaut", "lib-dynload")
+        self.assertEqual(stueckliste.ergaenzen(liste, self.ordner.parent), 1)
+        self.assertEqual(liste["components"][-1]["name"], "libmpdec")
+        import decimal
+        teile = stueckliste._bibliotheken_von_python({"_decimal": str(self.ordner.parent / "lib-dynload/_decimal.cpython-314.so")}, set())
+        self.assertIn(("libmpdec", decimal.__libmpdec_version__), [(t["name"], t.get("version")) for t in teile])
         with self.assertRaisesRegex(SystemExit, "site-packages"):
             stueckliste.ergaenzen(liste, self.ordner)
 
