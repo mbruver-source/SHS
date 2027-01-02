@@ -102,11 +102,12 @@ Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
 
 ## 02.01.2027: Build vorbereitet (Marco), noch nicht gebaut
 
-- **Geprüft auf dem Endstand:** ganze Testsuite mit Oberfläche und PostgreSQL 16.16 (6.457 Tests), Containerprobe mit HTTPS-Proxy,
-  Ersteinrichtung und Anmeldung, 34 automatisch erzeugte Screenshots neu aufgenommen und verglichen: keiner hat sich geändert.
+- **Geprüft:** ganze Testsuite auf dem letzten Commit mit Code (282d89d) samt Oberfläche, PostgreSQL 16.16 und pypdf 7. Containerprobe
+  mit HTTPS-Proxy: Ersteinrichtung mit anschließender Anmeldung, Terminauswahl und Benutzerverwaltung; ein Termin wurde dabei nicht
+  veröffentlicht (das prüfen die Tests). 34 automatisch erzeugte Screenshots neu aufgenommen und verglichen: keiner hat sich geändert.
 - **Ein Test berichtigt:** Er wollte ein Zeichen in PostgreSQL speichern, das diese Datenbank gar nicht annimmt. Auf GitHub wäre er
   gescheitert und hätte das Release gesperrt. Am Programm lag es nicht.
-- **Release-Notizen** für die nächste Version entworfen (`RELEASE_NOTES.md`). Versionsnummer, Handbuch-PDF und Screenshots mit der
+- **Release-Notizen** für die nächste Version entworfen (`RELEASE_NOTES.md`), Marco gibt sie noch frei. Versionsnummer, Handbuch-PDF und Screenshots mit der
   neuen Nummer folgen erst beim Build.
 
 ## 02.01.2027: Software-Stücklisten (SBOM) je Release (Marco)
