@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Collection
+from dataclasses import dataclass
 
 from flask import abort, redirect, render_template, request, send_file, session, url_for
 from markupsafe import Markup
@@ -503,6 +504,170 @@ def _vorheriger_start_text(conn) -> str | None:
     return f"Gespeichert: {name}. Weiter mit dem nächsten Start."
 
 
+@dataclass
+class _BogenZusatz:
+    """Notiz und Skizze eines Bogens. Nach dem Abschicken: `neu` die Eingabe (None: nicht im Formular), `gezeigt` der Stand, der
+    neben einer offenen Eingabe stand (sonst None), `vergleich` der Stand, gegen den ein Konflikt geprüft wird. `offen`: der
+    gespeicherte Stand, wenn die Eingabe nicht gespeichert ist."""
+    notiz_neu: str | None = None
+    notiz_gezeigt: str | None = None
+    notiz_vergleich: str | None = None
+    notiz_offen: str | None = None
+    skizze_neu: tuple | None = None
+    skizze_gezeigt: tuple | None = None
+    skizze_vergleich: tuple | None = None
+    skizze_offen: tuple | None = None
+
+
+def _bogen_zusatz_lesen(form, teilnehmer: dict, disziplin: str) -> tuple[_BogenZusatz, str | None, str | None]:
+    """Notiz und Skizze aus dem abgeschickten Bogen: (Werte, Fehlertext, betroffenes Feld „notiz“ oder „position“)."""
+    tid, stufe = teilnehmer["id"], teilnehmer["stufe"]
+    zusatz, fehler, fehlerfeld = _BogenZusatz(), None, None
+    if _BOGEN_NOTIZ_FELD.format(tid) in form:
+        zusatz.notiz_neu = _notiz_text(form.get(_BOGEN_NOTIZ_FELD.format(tid)))
+        if len(zusatz.notiz_neu) > db.NOTIZ_MAX:
+            fehler, fehlerfeld = f"Die Notiz ist zu lang: höchstens {db.NOTIZ_MAX} Zeichen sind möglich.", "notiz"
+    # Skizze (B21): nur wenn ALLE ihre Felder ankommen (Behältnis: Position und Kammer); ein unvollständiges Formular lässt die
+    # gespeicherte Angabe unangetastet, statt einen fehlenden Teil zu löschen.
+    felder = [_BOGEN_POSITION_FELD.format(tid)] + ([_BOGEN_KAMMER_FELD.format(tid)] if disziplin == "Behältnisstrecke" else [])
+    if all(feld in form for feld in felder):
+        try:
+            zusatz.skizze_neu = db.pruefe_skizze(disziplin, stufe, form.get(felder[0]), form.get(felder[1]) if len(felder) > 1 else None)
+        except ValueError as skizzen_fehler:
+            if fehler is None:
+                fehler, fehlerfeld = f"Position des Gegenstands: {skizzen_fehler}", "position"
+    zusatz.notiz_gezeigt = _feld_roh(form, f"{_GEZEIGT_FELD}notiz_{tid}")
+    zusatz.notiz_vergleich = form.get(_BOGEN_NOTIZ_GELADEN.format(tid)) if zusatz.notiz_gezeigt is None else zusatz.notiz_gezeigt
+    zusatz.skizze_gezeigt = _skizze_geladen(_feld_roh(form, f"{_GEZEIGT_FELD}skizze_{tid}"), disziplin, stufe)
+    zusatz.skizze_vergleich = zusatz.skizze_gezeigt or _skizze_geladen(form.get(_BOGEN_SKIZZE_GELADEN.format(tid)), disziplin, stufe)
+    return zusatz, fehler, fehlerfeld
+
+
+def _bogen_zusatz_wieder_offen(conn, teilnehmer_id: int, disziplin: str, zusatz: _BogenZusatz, ergebnis: dict,
+                               auch_neue: bool = False) -> tuple[list[str], str | None, tuple | None]:
+    """Wie _wieder_offen für Notiz und Skizze: (Hinweise, gespeicherte Notiz, gespeicherte Skizze), die Stände nur, wenn die
+    Eingabe offen ist."""
+    texte, notiz_stand, skizze_stand = [], None, None
+    aktuell = _notiz_text(ergebnis.get(db.NOTIZ_SPALTEN[disziplin]))
+    if zusatz.notiz_neu is not None and zusatz.notiz_vergleich is not None and _bleibt_offen(
+            zusatz.notiz_neu, _notiz_text(zusatz.notiz_vergleich), zusatz.notiz_gezeigt is not None, aktuell, auch_neue):
+        notiz_stand = aktuell
+        texte.append(f"Deine Notiz ist nicht gespeichert (aktuell: {_notiz_kurz(aktuell)})."
+                     + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+    aktuell = _skizze_gespeichert(ergebnis, disziplin)
+    if zusatz.skizze_neu is not None and _bleibt_offen(
+            zusatz.skizze_neu, zusatz.skizze_vergleich, zusatz.skizze_gezeigt is not None, aktuell, auch_neue):
+        skizze_stand = aktuell
+        texte.append(f"Position des Gegenstands: Deine Angabe ({_skizze_beschreiben(disziplin, zusatz.skizze_neu)}) ist nicht "
+                     f"gespeichert (aktuell: {_skizze_beschreiben(disziplin, aktuell)})."
+                     + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
+    return texte, notiz_stand, skizze_stand
+
+
+def _bogen_zusatz_rueckfrage(conn, teilnehmer: dict, disziplin: str, zusatz: _BogenZusatz, ergebnis: dict) -> list[str]:
+    """Offene Notiz und Skizze für die Bestätigungsseite (_offene_fuer_rueckfrage)."""
+    _texte, notiz_stand, skizze_stand = _bogen_zusatz_wieder_offen(conn, teilnehmer["id"], disziplin, zusatz, ergebnis, auch_neue=True)
+    staende, ersetzt = {}, []
+    if notiz_stand is not None:
+        staende["Notiz"] = _notiz_kurz(notiz_stand)
+        if notiz_stand == _notiz_text(zusatz.notiz_vergleich):
+            ersetzt.append("Notiz")
+    if skizze_stand:
+        staende["Position des Gegenstands"] = _skizze_beschreiben(disziplin, skizze_stand)
+        if skizze_stand == zusatz.skizze_vergleich:
+            ersetzt.append("Position des Gegenstands")
+    return _offene_fuer_rueckfrage(teilnehmer, _Konflikt([], staende), ersetzt, "bleibt, deine Eingabe wird nicht gespeichert")
+
+
+def _bogen_zusatz_schreiben(conn, teilnehmer_id: int, disziplin: str, zusatz: _BogenZusatz) -> tuple[bool, list[str]]:
+    """Speichert Notiz und Skizze: (etwas geschrieben, Konflikttexte); bei einem Konflikt steht der Stand in `zusatz`."""
+    geschrieben, texte = False, []
+    if zusatz.notiz_neu is not None:
+        stand = db.get_ergebnis(conn, teilnehmer_id) or {}
+        geschrieben, konflikt = _bogen_notiz_schreiben(
+            conn, teilnehmer_id, disziplin, zusatz.notiz_neu, zusatz.notiz_vergleich, stand)
+        if konflikt:
+            texte.append(konflikt)
+            zusatz.notiz_offen = _notiz_text(stand.get(db.NOTIZ_SPALTEN[disziplin]))
+    if zusatz.skizze_neu is not None:
+        stand = db.get_ergebnis(conn, teilnehmer_id) or {}
+        skizze_geschrieben, konflikt = _bogen_skizze_schreiben(
+            conn, teilnehmer_id, disziplin, zusatz.skizze_neu, zusatz.skizze_vergleich, stand)
+        geschrieben = geschrieben or skizze_geschrieben
+        if konflikt:
+            texte.append(konflikt)
+            zusatz.skizze_offen = _skizze_gespeichert(stand, disziplin)
+    return geschrieben, texte
+
+
+def _bogen_weiter(conn, teilnehmer_id: int, disziplin: str, andere_disziplinen: list[str], von: str | None, filter_: dict,
+                  geschrieben: bool) -> str:
+    """Adresse nach dem Speichern ohne Konflikt, je nach Knopf (Feld `weiter`, siehe bewertungsbogen)."""
+    weiter = request.form.get("weiter") or ""
+    if weiter == "tabelle":  # „Speichern und zurück …“
+        return _bogen_ruecksprung(von, teilnehmer_id, filter_, geschrieben)
+    if weiter == "naechster":  # „Speichern, nächster Start“ (Marco 21.11.2026)
+        naechster = _naechster_start(conn, teilnehmer_id, disziplin, filter_)
+        if naechster is None:  # letzter Start: zurück, woher der Bogen kam
+            _offene_davor_merken(conn, teilnehmer_id, disziplin, filter_)
+            return _bogen_ruecksprung(von, teilnehmer_id, filter_, geschrieben, letzter=True)
+        return url_for("bewertungsbogen", teilnehmer_id=naechster, disziplin=disziplin, vorher=teilnehmer_id,
+                       gespeichert=int(geschrieben), **filter_)
+    ziel = weiter.removeprefix("disziplin:")
+    if weiter.startswith("disziplin:") and ziel in andere_disziplinen:
+        # W8: „Speichern, weiter mit <Disziplin>“ - erst speichern (wie „Bogen“ in der Tabelle, C3).
+        return url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=ziel, gespeichert=int(geschrieben),
+                       aus=disziplin, **filter_)
+    return url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=disziplin, gespeichert=int(geschrieben), **filter_)
+
+
+def _bogen_bestaetigung(conn, teilnehmer: dict, disziplin: str, andere_disziplinen: list[str]) -> str | None:
+    """Meldung nach der Weiterleitung auf den Bogen (?gespeichert=0|1); andere Werte zeigen nichts."""
+    gespeichert, aus = request.args.get("gespeichert"), request.args.get("aus")
+    if gespeichert not in ("0", "1"):
+        return None
+    vorheriger = _vorheriger_start_text(conn)
+    if vorheriger is not None:
+        return vorheriger
+    if aus in andere_disziplinen:  # W8: aus einer anderen Disziplin gewechselt
+        return f"Gespeichert: {aus}." if gespeichert == "1" else f"Keine Änderungen zu speichern ({aus})."
+    return (_bogen_gespeichert_text(teilnehmer, db.get_ergebnis(conn, teilnehmer["id"]) or {}, disziplin) if gespeichert == "1"
+            else "Keine Änderungen zu speichern.")
+
+
+def _bogen_notiz_felder(teilnehmer_id: int, zusatz: _BogenZusatz, gespeichert: str, form, wieder: bool) -> dict:
+    """Notiz und ihre versteckten Felder fürs Template. `wieder`: Das Formular wird nur wieder angezeigt (_tabellenzeile)."""
+    feld, geladen_feld = _BOGEN_NOTIZ_FELD.format(teilnehmer_id), _BOGEN_NOTIZ_GELADEN.format(teilnehmer_id)
+    notiz = geladen = gespeichert
+    gezeigt = zusatz.notiz_offen
+    if wieder and feld in form:  # nach der Anmeldung fehlt eine unveränderte Notiz (_eingaben_lesen)
+        notiz = form.get(feld) or ""
+        if gezeigt is None and _einst_offen(zusatz.notiz_neu, zusatz.notiz_gezeigt and _notiz_text(zusatz.notiz_gezeigt)):
+            gezeigt = _NOTIZ_PASST_NIE
+        geladen = _feld_roh(form, geladen_feld) if gezeigt is not None else zusatz.notiz_vergleich
+    elif zusatz.notiz_offen is not None:
+        notiz, geladen = zusatz.notiz_neu, _feld_roh(form, geladen_feld)
+    return {"notiz": notiz, "notiz_geladen": geladen, "notiz_gezeigt": gezeigt, "notiz_offen": zusatz.notiz_offen}
+
+
+def _bogen_skizze_felder(teilnehmer_id: int, disziplin: str, zusatz: _BogenZusatz, gespeichert: tuple, form, wieder: bool) -> dict:
+    """Skizze (B21) und ihre versteckten Felder fürs Template, sonst wie _bogen_notiz_felder."""
+    geladen_feld = _BOGEN_SKIZZE_GELADEN.format(teilnehmer_id)
+    wahl, geladen = tuple("" if w is None else str(w) for w in gespeichert), _skizze_text_fuer_formular(gespeichert)
+    gezeigt = zusatz.skizze_offen
+    if wieder and geladen_feld in form or zusatz.skizze_offen is not None:
+        wahl = tuple(form.get(feld.format(teilnehmer_id)) or "" for feld in (_BOGEN_POSITION_FELD, _BOGEN_KAMMER_FELD))
+        geladen = _feld_roh(form, geladen_feld) or ""
+    if wieder and geladen_feld in form:
+        if gezeigt is None and zusatz.skizze_neu is not None and _einst_offen(zusatz.skizze_neu, zusatz.skizze_gezeigt):
+            gezeigt = _PAAR_PASST_NIE
+        if gezeigt is None and zusatz.skizze_vergleich is not None:
+            geladen = _skizze_text_fuer_formular(zusatz.skizze_vergleich)
+    return {"skizze_position": wahl[0], "skizze_kammer": wahl[1], "skizze_geladen": geladen,
+            "skizze_gezeigt": None if gezeigt is None else _skizze_text_fuer_formular(gezeigt),
+            "skizze_offen": None if zusatz.skizze_offen is None else _skizze_beschreiben(disziplin, zusatz.skizze_offen)}
+
+
 @app.route("/bewertungsbogen/<int:teilnehmer_id>/<disziplin>", methods=["GET", "POST"])
 @_termin_erforderlich
 def bewertungsbogen(conn, teilnehmer_id, disziplin):
@@ -528,90 +693,34 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
     von = request.args.get("von") if request.args.get("von") in _BOGEN_HERKUNFT_TEXT else None
     if von:
         filter_ = {"von": von}  # die Tabellenfilter gelten auf diesen Wegen nicht
-    notiz_feld = _BOGEN_NOTIZ_FELD.format(teilnehmer_id)
-    notiz_geladen_feld = _BOGEN_NOTIZ_GELADEN.format(teilnehmer_id)
-    position_feld = _BOGEN_POSITION_FELD.format(teilnehmer_id)
-    kammer_feld = _BOGEN_KAMMER_FELD.format(teilnehmer_id)
-    skizze_geladen_feld = _BOGEN_SKIZZE_GELADEN.format(teilnehmer_id)
-
-    fehler = None
-    konflikt = None
-    fehlerfeld = None  # betroffenes Feld außerhalb der Tabellen-Hilfen: „notiz“ oder „position“
-    formular = None
-    meldung = None
-    offen: dict[str, tuple] | None = None  # nicht gespeicherte Punkte und Status nach einem Konflikt, siehe _Konflikt
-    notiz_offen: str | None = None  # ebenso Notiz und Skizze: der in der Meldung genannte Stand
-    skizze_offen: tuple | None = None
-    offen_geblieben: _Konflikt | None = None
-    erlaeuterungen: list[str] = []
     neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
     # W8 (UX-Test Web 12/2026): die anderen Disziplinen desselben Dreikampf-Starts.
     andere_disziplinen = [d for d in _disziplinen_von(teilnehmer) if d != disziplin]
+
+    form = fehler = fehlerfeld = konflikt = meldung = None
+    zusatz = _BogenZusatz()
+    offen_geblieben = _Konflikt([], {})  # nicht gespeicherte Punkte und Status
+    erlaeuterungen: list[str] = []
+    wieder = False  # Das Formular wird nur wieder angezeigt, nichts ist gespeichert.
     if request.method == "POST":
         form = request.form
         plaene, fehler_je_id = _tabelle_pruefen(form, [teilnehmer_id], {teilnehmer_id: sicht}, neue_po, mit_haken=False)
-        fehler = fehler_je_id.get(teilnehmer_id)
+        zusatz, fehler, fehlerfeld = _bogen_zusatz_lesen(form, teilnehmer, disziplin)
+        if teilnehmer_id in fehler_je_id:
+            fehler, fehlerfeld = fehler_je_id[teilnehmer_id], None
         nur_anzeigen = _nur_anzeigen_text()
-        notiz_neu = _notiz_text(form.get(notiz_feld)) if notiz_feld in form else None
-        if fehler is None and notiz_neu is not None and len(notiz_neu) > db.NOTIZ_MAX:
-            fehler = f"Die Notiz ist zu lang: höchstens {db.NOTIZ_MAX} Zeichen sind möglich."
-            fehlerfeld = "notiz"
-        # Skizze (B21): nur, wenn das Formular die Felder schickt; Server-seitig geprüft (Bereich je LK).
-        skizze_neu = None
-        # Nur wenn ALLE Felder der Skizze ankommen (Behältnis: Position und Kammer); ein unvollständiges
-        # Formular lässt die gespeicherte Angabe unangetastet, statt einen fehlenden Teil zu löschen.
-        skizze_felder = [position_feld] + ([kammer_feld] if disziplin == "Behältnisstrecke" else [])
-        if all(f in form for f in skizze_felder):
-            try:
-                skizze_neu = db.pruefe_skizze(disziplin, teilnehmer["stufe"], form.get(position_feld),
-                                              form.get(kammer_feld) if disziplin == "Behältnisstrecke" else None)
-            except ValueError as skizzen_fehler:
-                if fehler is None:
-                    fehler, fehlerfeld = f"Position des Gegenstands: {skizzen_fehler}", "position"
-        # Notiz und Skizze: Vergleichsstand ist der neben einer offenen Eingabe gezeigte, sonst der geladene.
-        notiz_gezeigt = _feld_roh(form, f"{_GEZEIGT_FELD}notiz_{teilnehmer_id}")
-        notiz_vergleich = form.get(notiz_geladen_feld) if notiz_gezeigt is None else notiz_gezeigt
-        skizze_gezeigt = _skizze_geladen(_feld_roh(form, f"{_GEZEIGT_FELD}skizze_{teilnehmer_id}"), disziplin, teilnehmer["stufe"])
-        skizze_vergleich = skizze_gezeigt or _skizze_geladen(form.get(skizze_geladen_feld), disziplin, teilnehmer["stufe"])
-
-        def wieder_offen(ergebnis: dict, auch_neue: bool = False) -> tuple[_Konflikt, str | None, tuple | None]:
-            """Offene Eingaben des wieder angezeigten Bogens; dazu der Stand von Notiz und Skizze, wenn sie offen sind."""
-            konflikt = _zeile_wieder_offen(conn, sicht, form, ergebnis, neue_po, mit_haken=False)
-            texte, notiz_stand, skizze_stand = list(konflikt.texte), None, None
-            aktuell = _notiz_text(ergebnis.get(db.NOTIZ_SPALTEN[disziplin]))
-            if notiz_neu is not None and notiz_vergleich is not None and _bleibt_offen(
-                    notiz_neu, _notiz_text(notiz_vergleich), notiz_gezeigt is not None, aktuell, auch_neue):
-                notiz_stand = aktuell
-                texte.append(f"Deine Notiz ist nicht gespeichert (aktuell: {_notiz_kurz(aktuell)})."
-                             + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
-            aktuell = _skizze_gespeichert(ergebnis, disziplin)
-            if skizze_neu is not None and _bleibt_offen(
-                    skizze_neu, skizze_vergleich, skizze_gezeigt is not None, aktuell, auch_neue):
-                skizze_stand = aktuell
-                texte.append(f"Position des Gegenstands: Deine Angabe ({_skizze_beschreiben(disziplin, skizze_neu)}) ist nicht "
-                             f"gespeichert (aktuell: {_skizze_beschreiben(disziplin, aktuell)})."
-                             + _zuletzt_geaendert_text(conn, teilnehmer_id, disziplin))
-            return konflikt._replace(texte=texte), notiz_stand, skizze_stand
-
-        def offene_texte(stand: dict[int, dict], _folgen: Collection[int]) -> list[str]:
-            ergebnis = stand.get(teilnehmer_id) or {}
-            _, notiz_stand, skizze_stand = wieder_offen(ergebnis, auch_neue=True)
-            weitere = {"Notiz": (notiz_stand and _notiz_kurz(notiz_stand), notiz_stand == _notiz_text(notiz_vergleich)),
-                       "Position des Gegenstands": (skizze_stand and _skizze_beschreiben(disziplin, skizze_stand),
-                                                    skizze_stand == skizze_vergleich)}
-            if notiz_stand == "":
-                weitere["Notiz"] = (_notiz_kurz(""), weitere["Notiz"][1])
-            weitere = {name: wert for name, wert in weitere.items() if wert[0]}
-            return _zeile_offene_texte(conn, sicht, form, ergebnis, neue_po, mit_haken=False) + _offene_fuer_rueckfrage(
-                teilnehmer, _Konflikt([], {name: text for name, (text, _) in weitere.items()}),
-                [name for name, (_, ersetzt) in weitere.items() if ersetzt], "bleibt, deine Eingabe wird nicht gespeichert")
-
-        offen_geblieben = _Konflikt([], {})
-        if fehler is not None or nur_anzeigen is not None:
-            formular = form  # nichts gespeichert, alle Eingaben bleiben stehen
-            offen_geblieben, notiz_offen, skizze_offen = wieder_offen(db.get_ergebnis(conn, teilnehmer_id) or {})
-            konflikt_texte = ([] if fehler is not None else [nur_anzeigen]) + offen_geblieben.texte
+        wieder = fehler is not None or nur_anzeigen is not None
+        if wieder:
+            ergebnis = db.get_ergebnis(conn, teilnehmer_id) or {}
+            offen_geblieben = _zeile_wieder_offen(conn, sicht, form, ergebnis, neue_po, mit_haken=False)
+            texte, zusatz.notiz_offen, zusatz.skizze_offen = _bogen_zusatz_wieder_offen(conn, teilnehmer_id, disziplin, zusatz, ergebnis)
+            konflikt = ([] if fehler is not None else [nur_anzeigen]) + offen_geblieben.texte + texte
         else:
+            def offene_texte(stand: dict[int, dict], _folgen: Collection[int]) -> list[str]:
+                ergebnis = stand.get(teilnehmer_id) or {}
+                return (_zeile_offene_texte(conn, sicht, form, ergebnis, neue_po, mit_haken=False)
+                        + _bogen_zusatz_rueckfrage(conn, teilnehmer, disziplin, zusatz, ergebnis))
+
             seite, tabelle_geschrieben = _dq_speichern(
                 conn, _status_einheiten(plaene),
                 url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=disziplin, **filter_),
@@ -620,92 +729,27 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
             if seite is not None:
                 return seite
             gespeichert, konflikte = tabelle_geschrieben
-            offen_geblieben = konflikte.get(teilnehmer_id) or _Konflikt([], {})
-            konflikt_texte = list(offen_geblieben.texte)
-            geschrieben = teilnehmer_id in gespeichert
-            if notiz_neu is not None:
-                stand = db.get_ergebnis(conn, teilnehmer_id) or {}
-                notiz_geschrieben, notiz_konflikt = _bogen_notiz_schreiben(
-                    conn, teilnehmer_id, disziplin, notiz_neu, notiz_vergleich, stand)
-                geschrieben = geschrieben or notiz_geschrieben
-                if notiz_konflikt:
-                    konflikt_texte.append(notiz_konflikt)
-                    notiz_offen = _notiz_text(stand.get(db.NOTIZ_SPALTEN[disziplin]))
-            if skizze_neu is not None:
-                stand = db.get_ergebnis(conn, teilnehmer_id) or {}
-                skizze_geschrieben, skizze_konflikt = _bogen_skizze_schreiben(
-                    conn, teilnehmer_id, disziplin, skizze_neu, skizze_vergleich, stand)
-                geschrieben = geschrieben or skizze_geschrieben
-                if skizze_konflikt:
-                    konflikt_texte.append(skizze_konflikt)
-                    skizze_offen = _skizze_gespeichert(stand, disziplin)
-            if not konflikt_texte:
-                if form.get("weiter") == "tabelle":  # „Speichern und zurück …“
-                    return redirect(_bogen_ruecksprung(von, teilnehmer_id, filter_, geschrieben))
-                if form.get("weiter") == "naechster":  # „Speichern, nächster Start“ (Marco 21.11.2026)
-                    naechster = _naechster_start(conn, teilnehmer_id, disziplin, filter_)
-                    if naechster is None:  # letzter Start: zurück, woher der Bogen kam
-                        _offene_davor_merken(conn, teilnehmer_id, disziplin, filter_)
-                        return redirect(_bogen_ruecksprung(von, teilnehmer_id, filter_, geschrieben, letzter=True))
-                    return redirect(url_for("bewertungsbogen", teilnehmer_id=naechster, disziplin=disziplin,
-                                            vorher=teilnehmer_id, gespeichert=int(geschrieben), **filter_))
-                ziel = (form.get("weiter") or "").removeprefix("disziplin:")
-                if (form.get("weiter") or "").startswith("disziplin:") and ziel in andere_disziplinen:
-                    # W8: „Speichern, weiter mit <Disziplin>“ - erst speichern (wie „Bogen“ in der Tabelle, C3).
-                    return redirect(url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=ziel,
-                                            gespeichert=int(geschrieben), aus=disziplin, **filter_))
-                return redirect(url_for("bewertungsbogen", teilnehmer_id=teilnehmer_id, disziplin=disziplin,
-                                        gespeichert=int(geschrieben), **filter_))
+            offen_geblieben = konflikte.get(teilnehmer_id) or offen_geblieben
+            zusatz_geschrieben, texte = _bogen_zusatz_schreiben(conn, teilnehmer_id, disziplin, zusatz)
+            geschrieben = teilnehmer_id in gespeichert or zusatz_geschrieben
+            konflikt = offen_geblieben.texte + texte
+            if not konflikt:
+                return redirect(_bogen_weiter(conn, teilnehmer_id, disziplin, andere_disziplinen, von, filter_, geschrieben))
             if geschrieben:
                 meldung = "Die übrigen Eingaben wurden gespeichert."
         # Wie auf der Einzelseite: Nicht gespeicherte Eingaben bleiben stehen; nach dem Speichern zeigt alles andere den
         # aktuellen Stand.
-        konflikt, offen = konflikt_texte or None, offen_geblieben.offen
         erlaeuterungen = _konflikt_erlaeuterungen(
-            offen_geblieben._replace(offen={**offen, **{name: stand for name, stand in (
-                ("notiz", notiz_offen), ("skizze", skizze_offen)) if stand is not None}}),
+            offen_geblieben._replace(offen={**offen_geblieben.offen, **{name: stand for name, stand in (
+                ("notiz", zusatz.notiz_offen), ("skizze", zusatz.skizze_offen)) if stand is not None}}),
             _BOGEN_HERKUNFT_TEXT.get(von, "zur Tabelle"))
     else:
-        gespeichert_arg = request.args.get("gespeichert")
-        aus = request.args.get("aus")
-        if gespeichert_arg in ("0", "1"):
-            meldung = _vorheriger_start_text(conn)
-            if meldung is None and aus in andere_disziplinen:  # W8: aus einer anderen Disziplin gewechselt
-                meldung = (f"Gespeichert: {aus}." if gespeichert_arg == "1"
-                           else f"Keine Änderungen zu speichern ({aus}).")
-            elif meldung is None:
-                meldung = (_bogen_gespeichert_text(teilnehmer, db.get_ergebnis(conn, teilnehmer_id) or {}, disziplin)
-                           if gespeichert_arg == "1" else "Keine Änderungen zu speichern.")
+        meldung = _bogen_bestaetigung(conn, teilnehmer, disziplin, andere_disziplinen)
     meldung = _mit_auch_dq_hinweis(conn, meldung)
 
     ergebnis = db.get_ergebnis(conn, teilnehmer_id) or {}
-    zeile = _tabellenzeile(sicht, ergebnis, request.form if request.method == "POST" else None, fehler=fehler,
-                           konflikt=konflikt, offen=offen_geblieben, wieder=formular is not None, neue_po=neue_po)
-    gespeicherte_notiz = _notiz_text(ergebnis.get(db.NOTIZ_SPALTEN[disziplin]))
-    notiz_im_formular, skizze_im_formular = notiz_offen, skizze_offen  # Inhalt der Felder gezeigt_*
-    if formular is not None and notiz_feld in formular:  # nach der Anmeldung fehlt eine unveränderte Notiz (_eingaben_lesen)
-        notiz = (formular.get(notiz_feld) or "")
-        if notiz_offen is None and _einst_offen(notiz_neu, notiz_gezeigt and _notiz_text(notiz_gezeigt)):
-            notiz_im_formular = _NOTIZ_PASST_NIE
-        notiz_geladen = _feld_roh(formular, notiz_geladen_feld) if notiz_im_formular is not None else notiz_vergleich
-    else:
-        notiz = notiz_geladen = gespeicherte_notiz
-        if notiz_offen is not None:
-            notiz, notiz_geladen = notiz_neu, _feld_roh(form, notiz_geladen_feld)
-    # Skizze (B21): bei einem Fehler bleiben die Eingaben stehen, sonst der gespeicherte Stand.
-    skizze_gespeichert = _skizze_gespeichert(ergebnis, disziplin)
-    if formular is not None and skizze_geladen_feld in formular:
-        skizze_wahl = (formular.get(position_feld) or "", formular.get(kammer_feld) or "")
-        if skizze_offen is None and skizze_neu is not None and _einst_offen(skizze_neu, skizze_gezeigt):
-            skizze_im_formular = _PAAR_PASST_NIE
-        skizze_geladen = (_feld_roh(formular, skizze_geladen_feld) or "" if skizze_im_formular is not None or skizze_vergleich is None
-                          else _skizze_text_fuer_formular(skizze_vergleich))
-    else:
-        skizze_wahl = tuple("" if w is None else str(w) for w in skizze_gespeichert)
-        skizze_geladen = _skizze_text_fuer_formular(skizze_gespeichert)
-        if skizze_offen is not None:
-            skizze_wahl = (form.get(position_feld) or "", form.get(kammer_feld) or "")
-            skizze_geladen = _feld_roh(form, skizze_geladen_feld) or ""
+    zeile = _tabellenzeile(sicht, ergebnis, form, fehler=fehler, konflikt=konflikt or None, offen=offen_geblieben, wieder=wieder,
+                           neue_po=neue_po)
     hoechst_position, hoechst_kammer = db.skizze_hoechstwerte(disziplin, teilnehmer["stufe"])
     naechster = _naechster_teilnehmer(conn, teilnehmer_id, disziplin, filter_)
 
@@ -718,24 +762,17 @@ def bewertungsbogen(conn, teilnehmer_id, disziplin):
         gegenstand=db.gegenstand_fuer_disziplin(teilnehmer, disziplin),
         zeile=zeile,
         punkte=next(p for p in zeile["punkte"] if p["disziplin"] == disziplin),
-        notiz=notiz,
-        notiz_geladen=notiz_geladen,
+        **_bogen_notiz_felder(teilnehmer_id, zusatz, _notiz_text(ergebnis.get(db.NOTIZ_SPALTEN[disziplin])), form, wieder),
+        **_bogen_skizze_felder(teilnehmer_id, disziplin, zusatz, _skizze_gespeichert(ergebnis, disziplin), form, wieder),
         notiz_max=db.NOTIZ_MAX,
         erlaeuterungen=erlaeuterungen,
-        offen=offen or {},
-        notiz_offen=notiz_offen,
-        skizze_offen=None if skizze_offen is None else _skizze_beschreiben(disziplin, skizze_offen),
-        notiz_gezeigt=notiz_im_formular,
-        skizze_gezeigt=None if skizze_im_formular is None else _skizze_text_fuer_formular(skizze_im_formular),
+        offen=offen_geblieben.offen,
         fehlerfeld=fehlerfeld or zeile["fehlerfeld"],
         # Das PDF enthält nur benutzte Bögen und lässt sich über die Start-Nr. auf diesen Start eingrenzen.
         pdf_url=(url_for("ergebnis_boegen_pdf", nr=teilnehmer["startnummer"])
                  if teilnehmer.get("startnummer") and _bogen_benutzt(ergebnis) else None),
         # PO6: die Aufzählungspunkte der neuen PO einzeln, Wortlaut und Reihenfolge unverändert
         verleitungen=(db.verleitungen(neue_po).get((disziplin, teilnehmer["stufe"])) or "").split(" • "),
-        skizze_position=skizze_wahl[0],
-        skizze_kammer=skizze_wahl[1],
-        skizze_geladen=skizze_geladen,
         positionen=range(1, hoechst_position + 1),
         kammern=range(1, hoechst_kammer + 1) if hoechst_kammer else None,
         raster_beschriftung=_RASTER_BESCHRIFTUNG,

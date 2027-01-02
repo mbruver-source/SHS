@@ -787,58 +787,88 @@ def _geaendert_am_folgetag(u: Umfeld) -> str:
 
 
 def _gesamtstand(lage, u: Umfeld) -> Gesamtstand:
-    G = Gesamtstand
-    offen = "Noch nicht fertig eingerichtet" if u.begonnen else "Noch nicht eingerichtet"
-    einrichten = ("Weiter einrichten…" if u.begonnen else "Einrichten…", "einrichten")
+    """Der eine Satz zum Stand der Web-Version samt dem einen Knopf dazu. Die Stufen stehen in der Reihenfolge, in der sie
+    gelten: Die erste, die etwas zu sagen hat, entscheidet; jede spätere darf sich darauf verlassen."""
     if lage is None:
-        if u.eigener and u.abweichung is not None:
-            return G("offen", u.abweichung[0], u.abweichung[1] + ".", "Neu prüfen", "pruefen")
-        if u.eigener and u.eigener == u.version:
-            return _nur_adresse(u)
-        if u.eigener:
-            return G("ruhig", "Noch nicht geprüft", "Die Web-Version wurde für eine andere Programmversion eingerichtet.", "Neu prüfen", "pruefen")
-        return G("ruhig", offen, "Die Richter können ihre Punkte am Handy eintragen. Dafür läuft die Web-Version auf diesem "
-                 "Rechner. Sie bleibt auf diesem Rechner und im WLAN des Vereins, nicht im Internet.", *einrichten)
-    f, stand = lage.fakten, lage.stand
-    g = stand.generation if stand else None
+        return _ohne_messung(u)
+    return (_podman_stumm(lage, u) or _nicht_bereit(lage, u) or _nicht_gestartet(lage, u)
+            or _laufend(lage, u))
 
-    if _stumm(lage) and (u.eigener or f.container_unklar):
-        if u.antwortet:
-            podman = ("Die Web-Version antwortet. Nur das Hilfsprogramm Podman, mit dem sie sich starten und stoppen lässt, antwortet gerade nicht. "
-                      "Bitte den Rechner jetzt nicht neu starten. ")
-            koennen, b = eintragen(lage, u)
-            if koennen:
-                oben = G("unklar", KOENNEN_WEITER, podman + _geaendert_am_folgetag(u) + "Veröffentlichen und Holen gehen trotzdem."
-                         + _nicht_geholt(u), HOLEN, "holen", schild=_SCHILD_LAEUFT)
-                return oben if u.vorbei or u.heute_anderer else _nachmeldung(oben, u)
-            if koennen is None:
-                return replace(b.unklar, text=podman + b.unklar.text)
-            if u.vorbei or b.fehlt.aktion == "veroeffentlichen" and not (u.pruefungstag and not u.heute_anderer):
-                return G("unklar", "Podman antwortet nicht", podman + "Zum Stoppen bitte später neu prüfen." + _nicht_geholt(u) + _heute_weiter(lage, u), *(
-                    (HOLEN, "holen") if u.offen else ("Neu prüfen", "pruefen")), schild=_SCHILD_LAEUFT)
-            return replace(b.fehlt, text=podman + b.fehlt.text)
-        if u.pruefungstag or u.antwortet is None:
-            return G("unklar", "Unklar. Die Richter können vielleicht weiter eintragen", "Das Hilfsprogramm Podman antwortet gerade nicht. Bitte an "
-                     "einem Handy nachsehen, ob die Seite noch geht. Geht sie, einfach weitermachen. " + PAPIER, "Neu prüfen", "pruefen")
-        return G("unklar", "Unklar, ob die Web-Version läuft", "Das Hilfsprogramm Podman antwortet nicht, und die Web-Version ist nicht zu erreichen. "
-                 "Hilft „Neu prüfen“ nicht, den Rechner neu starten. Es geht nichts verloren.", "Neu prüfen", "pruefen")
 
-    laeuft = lage.zustand == "laeuft"
-    p = None if laeuft else blockiert(lage)
-    if p is not None:
-        if p.kennung == "port":
-            return G("offen", "Noch nicht bereit: Der Anschluss ist belegt", p.text, "Neu prüfen", "pruefen")
-        if p.kennung == "wsl" and f.neustart_noetig:
-            return G("offen", "Noch nicht bereit: Rechner neu starten", "Der erste Teil ist installiert. Bitte neu starten (Start → Ein/Aus → „Neu "
-                     "starten“, nicht „Herunterfahren“). Danach hier weitermachen, das Programm erinnert dich beim Öffnen daran.",
-                     "Weiter einrichten…", "einrichten")
-        if p.kennung in ("wsl", "podman", "maschine") and p.aktion:
-            return G("ruhig", offen, (
-                "Das Programm macht an derselben Stelle weiter" if u.begonnen else f"Das Programm lädt und installiert alles Nötige, zusammen {GESAMT_LADEN},")
-                     + " und fragt vor jedem Schritt. Am besten zu Hause mit gutem Internet. Die Web-Version bleibt auf diesem Rechner und im WLAN des "
-                     "Vereins, nicht im Internet.", *einrichten)
-        return G("offen", f"Noch nicht bereit: {p.titel}", p.text, "Neu prüfen", "pruefen")
+def _noch_einrichten(u: Umfeld) -> tuple[str, str, str]:
+    """(Titel, Knopf, Aktion), solange das Einrichten nicht fertig ist."""
+    if u.begonnen:
+        return "Noch nicht fertig eingerichtet", "Weiter einrichten…", "einrichten"
+    return "Noch nicht eingerichtet", "Einrichten…", "einrichten"
 
+
+def _ohne_messung(u: Umfeld) -> Gesamtstand:
+    """Die Lage wurde noch nicht geprüft: nur, was das Programm sich gemerkt hat."""
+    G = Gesamtstand
+    offen, *einrichten = _noch_einrichten(u)
+    if u.eigener and u.abweichung is not None:
+        return G("offen", u.abweichung[0], u.abweichung[1] + ".", "Neu prüfen", "pruefen")
+    if u.eigener and u.eigener == u.version:
+        return _nur_adresse(u)
+    if u.eigener:
+        return G("ruhig", "Noch nicht geprüft", "Die Web-Version wurde für eine andere Programmversion eingerichtet.", "Neu prüfen", "pruefen")
+    return G("ruhig", offen, "Die Richter können ihre Punkte am Handy eintragen. Dafür läuft die Web-Version auf diesem "
+             "Rechner. Sie bleibt auf diesem Rechner und im WLAN des Vereins, nicht im Internet.", *einrichten)
+
+
+def _podman_stumm(lage, u: Umfeld) -> Gesamtstand | None:
+    """Podman antwortet nicht. Meldet sich die Web-Version trotzdem, geht die Prüfung weiter."""
+    if not (_stumm(lage) and (u.eigener or lage.fakten.container_unklar)):
+        return None
+    G = Gesamtstand
+    if u.antwortet:
+        podman = ("Die Web-Version antwortet. Nur das Hilfsprogramm Podman, mit dem sie sich starten und stoppen lässt, antwortet gerade nicht. "
+                  "Bitte den Rechner jetzt nicht neu starten. ")
+        koennen, b = eintragen(lage, u)
+        if koennen:
+            oben = G("unklar", KOENNEN_WEITER, podman + _geaendert_am_folgetag(u) + "Veröffentlichen und Holen gehen trotzdem."
+                     + _nicht_geholt(u), HOLEN, "holen", schild=_SCHILD_LAEUFT)
+            return oben if u.vorbei or u.heute_anderer else _nachmeldung(oben, u)
+        if koennen is None:
+            return replace(b.unklar, text=podman + b.unklar.text)
+        if u.vorbei or b.fehlt.aktion == "veroeffentlichen" and not (u.pruefungstag and not u.heute_anderer):
+            return G("unklar", "Podman antwortet nicht", podman + "Zum Stoppen bitte später neu prüfen." + _nicht_geholt(u) + _heute_weiter(lage, u), *(
+                (HOLEN, "holen") if u.offen else ("Neu prüfen", "pruefen")), schild=_SCHILD_LAEUFT)
+        return replace(b.fehlt, text=podman + b.fehlt.text)
+    if u.pruefungstag or u.antwortet is None:
+        return G("unklar", "Unklar. Die Richter können vielleicht weiter eintragen", "Das Hilfsprogramm Podman antwortet gerade nicht. Bitte an "
+                 "einem Handy nachsehen, ob die Seite noch geht. Geht sie, einfach weitermachen. " + PAPIER, "Neu prüfen", "pruefen")
+    return G("unklar", "Unklar, ob die Web-Version läuft", "Das Hilfsprogramm Podman antwortet nicht, und die Web-Version ist nicht zu erreichen. "
+             "Hilft „Neu prüfen“ nicht, den Rechner neu starten. Es geht nichts verloren.", "Neu prüfen", "pruefen")
+
+
+def _nicht_bereit(lage, u: Umfeld) -> Gesamtstand | None:
+    """Am Rechner fehlt etwas (WSL, Podman, Maschine) oder ist im Weg (Anschluss belegt)."""
+    p = None if lage.zustand == "laeuft" else blockiert(lage)
+    if p is None:
+        return None
+    G = Gesamtstand
+    offen, *einrichten = _noch_einrichten(u)
+    if p.kennung == "port":
+        return G("offen", "Noch nicht bereit: Der Anschluss ist belegt", p.text, "Neu prüfen", "pruefen")
+    if p.kennung == "wsl" and lage.fakten.neustart_noetig:
+        return G("offen", "Noch nicht bereit: Rechner neu starten", "Der erste Teil ist installiert. Bitte neu starten (Start → Ein/Aus → „Neu "
+                 "starten“, nicht „Herunterfahren“). Danach hier weitermachen, das Programm erinnert dich beim Öffnen daran.",
+                 "Weiter einrichten…", "einrichten")
+    if p.kennung in ("wsl", "podman", "maschine") and p.aktion:
+        return G("ruhig", offen, (
+            "Das Programm macht an derselben Stelle weiter" if u.begonnen else f"Das Programm lädt und installiert alles Nötige, zusammen {GESAMT_LADEN},")
+                 + " und fragt vor jedem Schritt. Am besten zu Hause mit gutem Internet. Die Web-Version bleibt auf diesem Rechner und im WLAN des "
+                 "Vereins, nicht im Internet.", *einrichten)
+    return G("offen", f"Noch nicht bereit: {p.titel}", p.text, "Neu prüfen", "pruefen")
+
+
+def _nicht_gestartet(lage, u: Umfeld) -> Gesamtstand | None:
+    """Der Rechner ist so weit, aber die Web-Version fehlt, steht still oder passt nicht zu diesem Programm. None: Die
+    passende Web-Version läuft."""
+    G = Gesamtstand
+    offen, *einrichten = _noch_einrichten(u)
+    stand = lage.stand
     if stand and stand.konflikt:
         return G("offen", "Zwei Stände: Bitte entscheiden", "Die frühere Web-Version lief nach dem Aktualisieren noch einmal. In beiden Ständen kann "
                  "etwas eingetragen sein. Es wurde nichts gelöscht.", "Stand wählen…", "staende")
@@ -863,7 +893,7 @@ def _gesamtstand(lage, u: Umfeld) -> Gesamtstand:
                      f"({u.version}). Das Aktualisieren braucht einmal Internet (etwa 300 MB). Ist hier keins, genügt der Hotspot eines Handys."
                      + _nicht_geholt(u), "Aktualisieren…", "einrichten")
         return _gestoppt(lage, u)
-    if g is None:
+    if stand.generation is None:
         return G("ruhig", offen, "Es fehlt noch die Web-Version selbst. Sie bleibt auf diesem Rechner und im WLAN des Vereins, "
                  "nicht im Internet.", *einrichten)
     if lage.zustand == "unvollstaendig":
@@ -873,9 +903,43 @@ def _gesamtstand(lage, u: Umfeld) -> Gesamtstand:
                  "Weiter einrichten…", "einrichten")
     if lage.zustand in ("gestoppt", "teilweise"):
         return _gestoppt(lage, u)
+    return None
 
-    # Ab hier läuft die passende Web-Version.
+
+def _laufend(lage, u: Umfeld) -> Gesamtstand:
+    """Die passende Web-Version läuft: Können die Richter eintragen, und was ist als Nächstes zu tun?"""
     neu = "Die Adresse ist neu, weil dieser Rechner in einem anderen WLAN ist. " if u.adresse_neu else ""
+    anlass = _laufend_an_anderem_tag(lage, u, neu)
+    if anlass is not None:
+        return anlass
+    G = Gesamtstand
+    # Vor dem Prüfungstag hält das WLAN die Vorbereitung nicht auf; dann steht es nur als Hinweis dabei.
+    alle = [b for b in bedingungen(lage, u) if u.pruefungstag or b.name != WLAN]
+    koennen, b = _urteil(alle)
+    if koennen is False and b.fehlt.aktion == "veroeffentlichen" or koennen and u.geaendert and not u.pruefungstag:
+        return _vorbereitet(lage, u, neu, alle)
+    if koennen is False:
+        return b.fehlt
+    if koennen is None:
+        return b.unklar
+    if not u.pruefungstag and not lage.fakten.adressen_im_netz():
+        return _vorbereitet(lage, u, neu, alle)
+    if not u.pruefungstag and not u.tage_bekannt:
+        neu += _TAG_UNBEKANNT + " "
+    elif not u.pruefungstag and not _technik_offen(lage, u):
+        neu += "Bis zum Prüfungstag kannst du die Web-Version stoppen, dann genügt „Starten“. "
+    if _heute_fertig(u):
+        return G("bereit", *(FERTIG_BESTAETIGT, f"{neu}{ALLE_DA}".replace("alles ist geholt", _ANDERES_GEHOLT)) if u.anders_bestaetigt else (
+            FERTIG, f"{neu}{ALLE_DA}"), "Stoppen…", "stoppen", schild=_SCHILD_LAEUFT)
+    return _nachmeldung(G("bereit", KOENNEN, neu + "Am Ende die Ergebnisse holen." + (
+        " Das gespeicherte Passwort des Programms gilt nicht mehr, beim Holen fragt es danach." if u.passwort_falsch else "")
+             + _nicht_geholt(u), *((HOLEN, "holen") if u.pruefungstag or u.offen else ("Adresse kopieren", "kopieren"))), u)
+
+
+def _laufend_an_anderem_tag(lage, u: Umfeld, neu: str) -> Gesamtstand | None:
+    """Die Web-Version läuft, aber heute geht es nicht (nur) um die Prüfung des geöffneten Termins: Sie ist vorbei, war
+    gestern, oder heute ist die eines anderen Termins. None: wie gewohnt weiter."""
+    G = Gesamtstand
     if u.offen and (u.vorbei or _nur_ohne_tag_offen(u)):
         if u.verbindung == "eigen" and u.benutzer:
             titel, text, schild_offen = _offen_oben(replace(u, offen_andere=()), danach=_heute_weiter(lage, u))
@@ -899,27 +963,7 @@ def _gesamtstand(lage, u: Umfeld) -> Gesamtstand:
                              "Die Web-Version wird nicht mehr gebraucht.") if u.veroeffentlicht and not u.offen_andere else
                             ("Die Prüfung ist vorbei", "Die Web-Version wird für diesen Termin nicht mehr gebraucht." + _nicht_geholt(u))),
                  "Stoppen…", "stoppen")
-    # Vor dem Prüfungstag hält das WLAN die Vorbereitung nicht auf; dann steht es nur als Hinweis dabei.
-    alle = [b for b in bedingungen(lage, u) if u.pruefungstag or b.name != WLAN]
-    koennen, b = _urteil(alle)
-    if koennen is False and b.fehlt.aktion == "veroeffentlichen" or koennen and u.geaendert and not u.pruefungstag:
-        return _vorbereitet(lage, u, neu, alle)
-    if koennen is False:
-        return b.fehlt
-    if koennen is None:
-        return b.unklar
-    if not u.pruefungstag and not lage.fakten.adressen_im_netz():
-        return _vorbereitet(lage, u, neu, alle)
-    if not u.pruefungstag and not u.tage_bekannt:
-        neu += _TAG_UNBEKANNT + " "
-    elif not u.pruefungstag and not _technik_offen(lage, u):
-        neu += "Bis zum Prüfungstag kannst du die Web-Version stoppen, dann genügt „Starten“. "
-    if _heute_fertig(u):
-        return G("bereit", *(FERTIG_BESTAETIGT, f"{neu}{ALLE_DA}".replace("alles ist geholt", _ANDERES_GEHOLT)) if u.anders_bestaetigt else (
-            FERTIG, f"{neu}{ALLE_DA}"), "Stoppen…", "stoppen", schild=_SCHILD_LAEUFT)
-    return _nachmeldung(G("bereit", KOENNEN, neu + "Am Ende die Ergebnisse holen." + (
-        " Das gespeicherte Passwort des Programms gilt nicht mehr, beim Holen fragt es danach." if u.passwort_falsch else "")
-             + _nicht_geholt(u), *((HOLEN, "holen") if u.pruefungstag or u.offen else ("Adresse kopieren", "kopieren"))), u)
+    return None
 
 
 def _nicht_jetzt_aktualisieren(lage, u: Umfeld, laeuft_aber: str) -> Gesamtstand | None:
