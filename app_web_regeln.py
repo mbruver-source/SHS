@@ -517,9 +517,9 @@ def _einzelseite_altes_formular(formular, teilnehmer_id: int, disziplinen: list[
     bisheriger = dict(zip((f"dq_{teilnehmer_id}", f"abbruch_{teilnehmer_id}", f"dq_grund_{teilnehmer_id}"), _status_tupel(ergebnis or {})))
     bisheriger[f"dq_{teilnehmer_id}"] = "1" if bisheriger[f"dq_{teilnehmer_id}"] else ""
     if "geladen_status" not in formular and not any(f"suche_{d}" in formular or f"anzeige_{d}" in formular for d in disziplinen):
-        if ergebnis is None or f"geladen_{teilnehmer_id}" in formular or any(name in formular for name in bisheriger):
+        if ergebnis is None or f"geladen_{teilnehmer_id}" in formular:
             return formular
-        return MultiDict([*formular.items(multi=True), *bisheriger.items()])
+        return MultiDict([*((n, w) for n, w in formular.items(multi=True) if n not in bisheriger), *bisheriger.items()])
     punkte = [f"{art}_{d}" for d in disziplinen for art in ("suche", "anzeige")]
     alt = {*status, *punkte, *(f"geladen_{name}" for name in punkte), "geladen_status",
            *(f"{_GEZEIGT_FELD}{name}" for name in (*disziplinen, "status"))}

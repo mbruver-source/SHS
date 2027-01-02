@@ -144,7 +144,7 @@ def kopiere_termin_daten(quelle_conn, ziel_conn) -> dict[int, int]:
 
 class AngabenUnzulaessig(ValueError):
     """Ein Teilnehmer des Termins hat Angaben, die eine Meldung heute nicht mehr haben darf; der Text ist für den Nutzer
-    bestimmt und nennt alle Betroffenen."""
+    bestimmt und nennt die Betroffenen (höchstens _BETROFFENE_MAX einzeln)."""
 
 
 #: So viele Teilnehmer nennt AngabenUnzulaessig einzeln.

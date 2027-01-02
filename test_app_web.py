@@ -1149,7 +1149,7 @@ class TestAppWeb(_AppWebTestBasis):
         templates/ergebnis_erfassen.html) -,
         basierend auf dem gerade per GET geladenen Formularstand. Simuliert damit einen
         Richter, der die Seite geladen hat und sie (ggf. mit ein paar geänderten
-        Felder) wieder abschickt. Die Namen der Punktefelder stehen wie in den übrigen Tests ohne ID da (siehe _mit_id)."""
+        Feldern) wieder abschickt. Die Namen der Punktefelder stehen wie in den übrigen Tests ohne ID da (siehe _mit_id)."""
         daten = {f"geladen_{teilnehmer_id}": cls._formularfeld(html, f"geladen_{teilnehmer_id}")}
         for disziplin in disziplinen:
             for prefix in ("suche_", "anzeige_"):
@@ -7056,6 +7056,12 @@ class TestEinzelseiteKonflikt(_AppWebTestBasis):
                 with self.subTest(dq=dq, zusatz=zusatz):
                     db.setze_ergebnis_status(self.conn, self.dk, dq, False)
                     self.assertEqual(self.client.post(self.pfad, data={**alt, **zusatz}).status_code, 302)
+                    ergebnis = db.get_ergebnis(self.conn, self.dk)
+                    self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"]), (int(dq), 0))
+                with self.subTest(dq=dq, zusatz=zusatz, namen="heutige"):
+                    db.setze_ergebnis_status(self.conn, self.dk, dq, False)
+                    heute = {f"{n.removesuffix(f'_{self.dk}')}_{self.dk}": w for n, w in zusatz.items()}
+                    self.assertEqual(self.client.post(self.pfad, data={f"dq_grund_{self.dk}": "", **heute}).status_code, 302)
                     ergebnis = db.get_ergebnis(self.conn, self.dk)
                     self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"]), (int(dq), 0))
         self.client.post(self.pfad, data={})

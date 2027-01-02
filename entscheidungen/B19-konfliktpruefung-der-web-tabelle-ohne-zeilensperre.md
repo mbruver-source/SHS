@@ -21,7 +21,7 @@ sperrt PostgreSQL die Ergebniszeilen jetzt vor dem Lesen (`db_web.ergebnisse_spe
 gilt die Entscheidung unverändert.
 
 Ergänzung 02.01.2027: Der Bewertungsbogen liest den Stand jetzt wie die Seite je Teilnehmer direkt vor jedem Schreiben von
-Punkten neu, ebenso die Tabelle, wenn nur ein Start gespeichert wird. Das Zeitfenster ist dort damit kleiner, eine Sperre gibt
+Punkten neu, ebenso die Tabelle, wenn sie nur einen Start zeigt. Das Zeitfenster ist dort damit kleiner, eine Sperre gibt
 es weiter nicht. Für mehrere Zeilen der Tabelle gilt die Entscheidung unverändert.
 
 ## Grund

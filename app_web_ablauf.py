@@ -621,7 +621,7 @@ def _tabelle_schreiben(conn, plaene: dict, ergebnis_je_id: dict,
     (mit) disqualifiziert, werden gespeichert und nur nicht gewertet; endet ein als disqualifiziert
     abgeschickter Start ohne Sperre, werden sie nicht gespeichert, sondern genannt (_ohne_sperre_text).
     `mit_haken`: Konfliktzeilen bekommen den Haken „Meinen Wert übernehmen“ (Tabelle, nicht Bogen).
-    Ein einzelner Start (Seite je Teilnehmer, Bogen) wird vor jedem Schreiben von Punkten neu gelesen: Was jemand während
+    Ein einzelner Start (Seite je Teilnehmer, Bogen, Tabelle mit nur einer Zeile) wird vor jedem Schreiben von Punkten neu gelesen: Was jemand während
     dieses Speicherns einträgt, ist so noch ein Konflikt. Bei vielen Zeilen gilt der Stand vom Anfang (B19)."""
     gesammelt = _gesammelt_speichern(plaene)
     neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)

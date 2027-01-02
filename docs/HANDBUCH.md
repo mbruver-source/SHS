@@ -2403,8 +2403,8 @@ Das Programm fragt dann beim ersten Veröffentlichen oder Zurückholen danach.
    ihn dabei fest. Passt das nicht, weil zum Beispiel ein Bereich voll ist, steht dort **„Startnummern vergeben…“**. Mit
    **„Trotzdem veröffentlichen“** ordnet das Programm die Ergebnisse später nach Name, Hund und Prüfung zu. Teilnehmer mit „keine
    Teilnahme“ zählen nicht.
-   Steht bei Teilnehmern aus älteren Dateien eine zu lange Angabe (z. B. beim Telefon), hält das Veröffentlichen an und nennt alle
-   betroffenen Teilnehmer und Felder. Kürze sie unter **„Bearbeiten…“** und veröffentliche dann noch einmal.
+   Steht bei Teilnehmern aus älteren Dateien eine zu lange Angabe (z. B. beim Telefon), hält das Veröffentlichen an und nennt die
+   betroffenen Teilnehmer und Felder (höchstens 15 auf einmal). Kürze sie unter **„Bearbeiten…“** und veröffentliche dann noch einmal.
 3. Das Programm zeigt, welcher Termin mit wie vielen Teilnehmern übertragen wird (als „keine
    Teilnahme“ markierte werden nicht übernommen). Nach deiner Bestätigung lädt es
    diesen Stand in einer eigenen Datei hoch, ohne den Zeitplan; an deinen Daten ändert sich dabei nichts. Läuft die Web-Version
