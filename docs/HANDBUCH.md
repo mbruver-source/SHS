@@ -1444,7 +1444,7 @@ setzt die Filter zurück. **„Bewertungsbogen … (PDF)…“** unter der Tabel
   mit der Maus über die Zelle, steht der Text da. Ein **Doppelklick genau auf das Symbol** öffnet die
   Notiz zum Ansehen und Bearbeiten (höchstens 500 Zeichen, ein Zähler zeigt den Stand); ein Doppelklick
   sonst in der Zelle ändert wie gewohnt die Punkte. Über den **Rechtsklick** auf eine Zelle der
-  Disziplin gibt es immer **„Notiz zu <Disziplin> …“**, damit legst du auch eine neue Notiz an. **OK**
+  Disziplin gibt es immer **„Notiz zu &lt;Disziplin&gt; …“**, damit legst du auch eine neue Notiz an. **OK**
   speichert die Notiz sofort in der Termin-Datei; leer gelassen wird sie gelöscht. Noch nicht
   gespeicherte Punkte bleiben dabei unverändert und ungespeichert.
 - Suche und Filter blenden nur aus, ungespeicherte Eingaben bleiben erhalten. **„Weitere Aktionen“** →
@@ -2003,7 +2003,7 @@ je Teilnehmer (Teilnehmerliste, Namen antippen) trotzdem meist bequemer.
    wieder bei der letzten geänderten Zeile, die Meldung, z. B. **„Gespeichert: 3 Teilnehmer.“**, steht direkt über der Tabelle.
 
 Der **Status** zeigt den gespeicherten Stand mit denselben Worten wie am PC: „offen“, „4 Felder fehlen“ (gespeichert,
-aber noch nicht vollständig), „gespeichert“, „disqualifiziert“ oder „Abbruch: <Grund>“. **Als Administrator** steht darunter klein, wer zuletzt
+aber noch nicht vollständig), „gespeichert“, „disqualifiziert“ oder „Abbruch: &lt;Grund&gt;“. **Als Administrator** steht darunter klein, wer zuletzt
 etwas eingetragen hat und wann, z. B. „zuletzt richterin.a, vor 5 Min. (Trümmerfeld)“ (nach einem
 Tag als Datum in deutscher Zeit, „am 19.11.“); zeigt man mit
 der Maus darauf, erscheinen die Einzelheiten je Disziplin und für Disqualifiziert/Abbruch. Gemerkt

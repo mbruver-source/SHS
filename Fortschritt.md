@@ -156,3 +156,12 @@ Tests erscheint. Die Release-Notizen hat Marco mit der Anforderung des Builds fr
   zweiten Anlauf durch. Die drei Container-Listen sind mit Marcos Ja von Hand erzeugt (gleicher Ablauf wie im Workflow, mit dem neuen
   Schalter, Web-Liste aus dem veröffentlichten Image) und ans Release gehängt. Marco hat das Web-Image `shs-web` öffentlich gestellt; der
   Abruf ohne Anmeldung ist geprüft.
+
+## 02.01.2027: Website besser auffindbar (Marco)
+
+Noch nicht online. Handbuch und Umstieg wurden erst per JavaScript nachgeladen, Suchmaschinen sahen zunächst fast leere Seiten.
+
+- `tools/website_seiten.py` schreibt den Text aus `HANDBUCH.md` und `UMSTIEG.md` fest in die Seiten. Die Markdown-Dateien bleiben die einzige
+  Quelle. Nach jeder Änderung daran ausführen, sonst ist `test_website_seiten` rot. `marked.min.js` ist entfallen.
+- Neue Seite `pruefungsordnung-2027.html`: das Handbuch-Kapitel zur neuen PO mit drei Videos, in Sitemap und Startseite verlinkt.
+- Marco: Es heißt „Spürhundsport“, andere Schreibweisen kommen nicht auf die Website.

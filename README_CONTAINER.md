@@ -386,7 +386,8 @@ README_INSTALLER.md):
 python bump_version.py                 # Versionsnummer erhöhen
 python tools/handbuch_pdf.py           # PDF-Handbuch mit neuer Nummer
 python tools/handbuch_pdf.py --kurzanleitung   # Kurzanleitung Installation (PDF)
-git add version.txt version_info.txt version.py compose.yaml docs/HANDBUCH.md docs/HANDBUCH.pdf docs/INSTALLATION_KURZ.pdf
+python tools/website_seiten.py         # Handbuchtext in die Website-Seiten
+git add version.txt version_info.txt version.py compose.yaml docs/HANDBUCH.md docs/HANDBUCH.pdf docs/INSTALLATION_KURZ.pdf docs/*.html
 git commit -m "Version X.Y.Z"
 git push
 git tag vX.Y.Z && git push origin vX.Y.Z

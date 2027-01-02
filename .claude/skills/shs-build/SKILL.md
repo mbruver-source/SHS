@@ -60,11 +60,12 @@ Lege für die Schritte eine Aufgabenliste an und hake sie einzeln ab.
    neue Versionsnummer zeigen.
 3. `PY tools/handbuch_pdf.py` erzeugt `docs/HANDBUCH.pdf` neu. `PY tools/handbuch_pdf.py --kurzanleitung` erzeugt
    `docs/INSTALLATION_KURZ.pdf` (Kurzanleitung Installation, seit UX-Test 2026-11 T13) neu.
+4. `PY tools/website_seiten.py` schreibt den neuen Handbuchtext in die Seiten der Website (sonst ist `test_website_seiten` rot).
 
 ## 4. Tests
 
 ```
-PY -m unittest test_db test_db_fassade test_db_postgres_wrapper test_backup test_pdf_export test_app_web test_bump_version test_shs_core test_bewertung_referenz test_altversionen test_drittlizenzen test_ci_freigabe
+PY -m unittest test_db test_db_fassade test_db_postgres_wrapper test_backup test_pdf_export test_app_web test_bump_version test_shs_core test_bewertung_referenz test_altversionen test_drittlizenzen test_ci_freigabe test_website_seiten
 ```
 
 Dazu `ruff check .` (wie in der CI).

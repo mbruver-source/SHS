@@ -67,6 +67,7 @@ python tools/handbuch_pdf.py --kurzanleitung
    python bump_version.py
    python tools/handbuch_pdf.py
    python tools/handbuch_pdf.py --kurzanleitung
+   python tools/website_seiten.py
    ```
 
 2. **Die .exe bauen** (PyInstaller, `--onefile`, siehe `build.spec`):
@@ -194,9 +195,9 @@ ist, oder um den Build-Schritt nicht mehr manuell erledigen zu müssen.
 
 1. Lokal einmal `python bump_version.py` ausführen (oder die Zahl von Hand in
    `version.txt` setzen).
-2. `python tools/handbuch_pdf.py` ausführen, dann die geänderten
+2. `python tools/handbuch_pdf.py` und `python tools/website_seiten.py` ausführen, dann die geänderten
    `version.txt`/`version_info.txt`/`version.py` sowie `docs/HANDBUCH.md`/
-   `docs/HANDBUCH.pdf` committen und pushen.
+   `docs/HANDBUCH.pdf` und die Seiten `docs/*.html` committen und pushen.
 3. Einen Versions-Tag setzen und pushen:
 
    ```
@@ -250,7 +251,8 @@ Abbruch gar nicht erst zu provozieren:
 python bump_version.py
 python tools/handbuch_pdf.py
 python tools/handbuch_pdf.py --kurzanleitung
-git add version.txt version_info.txt version.py compose.yaml docs/HANDBUCH.md docs/HANDBUCH.pdf docs/INSTALLATION_KURZ.pdf
+python tools/website_seiten.py
+git add version.txt version_info.txt version.py compose.yaml docs/HANDBUCH.md docs/HANDBUCH.pdf docs/INSTALLATION_KURZ.pdf docs/*.html
 git commit -m "Version X.Y.Z"
 git push
 git tag vX.Y.Z && git push origin vX.Y.Z

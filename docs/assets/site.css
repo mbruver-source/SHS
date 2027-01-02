@@ -286,8 +286,6 @@ p { margin: 0; }
 .doku table { border-collapse: collapse; width: 100%; font-size: 0.93rem; margin: 0; }
 .doku th, .doku td { border-bottom: 1px solid var(--linie); padding: 0.55rem 0.7rem; text-align: left; vertical-align: top; }
 .doku th { background: var(--flaeche-2); font-weight: 650; }
-.doku .laden, .doku .fehler { color: var(--tinte-2); }
-.doku .fehler { color: var(--schlecht); }
 .doku h1 + p, .doku h1 + p + p { font-size: 1.07rem; }
 
 /* ---------- Schmal ---------- */

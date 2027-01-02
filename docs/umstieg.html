@@ -36,11 +36,19 @@
   </div>
 </header>
 
-<main class="anleitung" data-quelle="UMSTIEG.md">
+<main class="anleitung" data-kennung="098614e0e4707707">
   <div class="huelle">
     <aside class="inhalt-navi" aria-label="Kapitel">
       <p class="titel">Kapitel</p>
-      <ol></ol>
+      <ol>
+<!-- ERZEUGT navi: tools/website_seiten.py -->
+<li><a href="#was-gleich-bleibt">Was gleich bleibt</a></li>
+<li><a href="#was-sich-ändert">Was sich ändert</a></li>
+<li><a href="#was-mit-deinen-alten-daten-passiert">Was mit deinen alten Daten passiert</a></li>
+<li><a href="#empfohlener-umstieg-in-5-schritten">Empfohlener Umstieg in 5 Schritten</a></li>
+<li><a href="#häufige-fragen">Häufige Fragen</a></li>
+<!-- /ERZEUGT navi -->
+</ol>
       <div class="andere">
         <a href="handbuch.html">Zum Benutzerhandbuch</a>
         <a href="HANDBUCH.pdf">Handbuch als PDF</a>
@@ -50,11 +58,212 @@
     <div>
       <details class="inhalt-navi-mobil">
         <summary>Kapitel</summary>
-        <ol></ol>
+        <ol>
+<!-- ERZEUGT navi-mobil: tools/website_seiten.py -->
+<li><a href="#was-gleich-bleibt">Was gleich bleibt</a></li>
+<li><a href="#was-sich-ändert">Was sich ändert</a></li>
+<li><a href="#was-mit-deinen-alten-daten-passiert">Was mit deinen alten Daten passiert</a></li>
+<li><a href="#empfohlener-umstieg-in-5-schritten">Empfohlener Umstieg in 5 Schritten</a></li>
+<li><a href="#häufige-fragen">Häufige Fragen</a></li>
+<!-- /ERZEUGT navi-mobil -->
+</ol>
       </details>
       <article class="doku">
-        <p class="laden">Anleitung wird geladen …</p>
-        <noscript><p>Diese Seite braucht JavaScript. Die Anleitung steht auch <a href="https://github.com/mbruver-source/SHS/blob/main/docs/UMSTIEG.md">direkt auf GitHub</a>.</p></noscript>
+<!-- ERZEUGT text: nicht von Hand ändern, siehe tools/website_seiten.py -->
+<h1 id="umstieg-von-der-libreoffice-datei">Umstieg von der LibreOffice-Datei</h1>
+<p>Diese Anleitung ist für Vereine, die ihre Prüfungen bisher mit der LibreOffice-Datei
+<strong>„SHS Prüfungsprogramm“</strong> und den Serienbrief-Vorlagen für die Bewertungsbögen organisieren.</p>
+<p><strong>Kurz gesagt:</strong> Die Regeln bleiben gleich, der Ablauf wird einfacher. Du arbeitest nicht mehr
+in Tabellenblättern und Formeln, sondern in übersichtlichen Ansichten mit Eingabemasken, die links in
+einer Seitenleiste stehen. Die Bewertungsbögen
+entstehen direkt aus dem Programm, ohne Serienbrief.</p>
+<h2 id="was-gleich-bleibt">Was gleich bleibt</h2>
+<ul>
+<li>
+<p><strong>Wertnoten und Punktgrenzen</strong> wurden 1:1 aus der Tabelle „Hilfstabelle Wertnote“
+übernommen:</p>
+<div class="tabelle-huelle"><table>
+<thead>
+<tr>
+<th>Wertnote</th>
+<th>Einzeldisziplin (ED, max. 100)</th>
+<th>Dreikampf (DK, max. 300)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Vorzüglich (V)</td>
+<td>ab 96</td>
+<td>ab 286</td>
+</tr>
+<tr>
+<td>Sehr gut (SG)</td>
+<td>ab 90</td>
+<td>ab 270</td>
+</tr>
+<tr>
+<td>Gut (G)</td>
+<td>ab 80</td>
+<td>ab 240</td>
+</tr>
+<tr>
+<td>Befriedigend (B)</td>
+<td>ab 70</td>
+<td>ab 210</td>
+</tr>
+</tbody>
+</table></div>
+</li>
+<li>
+<p><strong>Bestanden</strong> ist nur, wer in <strong>jeder</strong> Disziplin mindestens 70 Punkte erreicht, bei DK
+also in allen drei. Sonst lautet das Ergebnis „nicht bestanden“ (nB), unabhängig von der
+Gesamtpunktzahl. Das entspricht genau der Formel in der alten Datei.</p>
+</li>
+<li>
+<p><strong>Rangliste</strong> je Leistungsklasse wie bisher: Punktgleiche erhalten denselben Platz,
+„nicht bestanden“ bekommt keinen Platz, zählt aber bei der Anzahl der Starter mit.</p>
+</li>
+<li>
+<p><strong>Druckausgaben</strong> wie Etiketten, Ergebnisliste und Statistik sind den bekannten Vorlagen
+nachgebaut. Der Bewertungsbogen hat denselben Aufbau wie die bisherigen Serienbrief-Vorlagen.</p>
+</li>
+</ul>
+<h2 id="was-sich-ändert">Was sich ändert</h2>
+<div class="tabelle-huelle"><table>
+<thead>
+<tr>
+<th>Bisher (LibreOffice)</th>
+<th>Jetzt (SHS-Prüfungsprogramm)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Eine <code>.ods</code>-Datei je Termin kopieren und selbst verwalten</td>
+<td><strong>Terminübersicht beim Start:</strong> Termin anlegen, öffnen, löschen. Das Programm verwaltet die Dateien selbst.</td>
+</tr>
+<tr>
+<td>„Mein Verein_Veranstaltung“</td>
+<td>Beim Anlegen des Termins bzw. Ansicht <strong>„Termindaten“</strong> → „Veranstaltungsdaten bearbeiten…“</td>
+</tr>
+<tr>
+<td>„Prüfungsteilnehmer“ (Stammdaten)</td>
+<td>Ansicht <strong>„Teilnehmer“</strong> mit Eingabemaske und Pflichtfeld-Prüfung</td>
+</tr>
+<tr>
+<td>„Prüfungsteilnehmer“ (Punkte eintragen)</td>
+<td>Ansicht <strong>„Ergebnisse eintragen“</strong>, eine Zeile je Teilnehmer</td>
+</tr>
+<tr>
+<td>„Übersicht Teilnehmer &amp; LK“</td>
+<td>Ansicht <strong>„Richter &amp; Behältnisse“</strong>, inklusive Bedarf an Leistungsrichtern</td>
+</tr>
+<tr>
+<td>„Hilfstabelle Rankingliste“</td>
+<td>Ansicht <strong>„Rangliste“</strong>, wird automatisch berechnet</td>
+</tr>
+<tr>
+<td>„Statistikblatt 1+2“</td>
+<td>Ansicht <strong>„Ausdrucke“</strong> → Statistik (PDF)</td>
+</tr>
+<tr>
+<td>„Druck_LU“, „Ergebnisliste für Verein“</td>
+<td>Ansicht <strong>„Ausdrucke“</strong> → Etiketten bzw. Ergebnisliste (PDF)</td>
+</tr>
+<tr>
+<td>„Übertrag für Serienbriefe“ → <code>SHS Bewertungsbögen_Serienbrief.ods</code> → 12 Serienbrief-Vorlagen</td>
+<td>Ansicht <strong>„Ausdrucke“</strong> → Bewertungsbögen (PDF). <strong>Kein Kopieren und kein Serienbrief mehr.</strong></td>
+</tr>
+<tr>
+<td>„Zeitplan“ (von Hand gepflegte Liste)</td>
+<td>Ansicht <strong>„Zeitplan“</strong>: Planung je Leistungsrichter mit automatischem Vorschlag, Zeiten werden berechnet</td>
+</tr>
+<tr>
+<td>Datei selbst kopieren/sichern</td>
+<td>Ansicht <strong>„Datensicherung“</strong>: alle Termine als eine ZIP-Datei, auf Wunsch mit Passwort</td>
+</tr>
+</tbody>
+</table></div>
+<p>So sieht ein Bewertungsbogen aus, den das Programm direkt erzeugt, ohne Serienbrief:</p>
+<img loading="lazy" width="710" height="782" src="bilder/bewertungsbogen.png" alt="Bewertungsbogen ED, Leistungsklasse 3, Trümmerfeld" width="480">
+<p><strong>Neu hinzugekommen:</strong></p>
+<ul>
+<li>Teilnehmer aus einem früheren Termin übernehmen („Teilnehmer“ → „Weitere Aktionen“ → „Aus anderem
+Termin importieren…“). Wer regelmäßig startet, muss nicht jedes Mal neu erfasst werden.</li>
+<li>Ausfüllbares Anmeldeformular (PDF) je Termin erzeugen und die zurückgeschickten Formulare
+direkt einlesen (Ansicht „Meldungen einlesen“).</li>
+<li>Andere Meldeformulare mit Hilfe einer KI einlesen (Ansicht „Meldungen einlesen“).</li>
+<li>Disqualifikation und Abbruch werden bei den Ergebnissen eigens erfasst.</li>
+<li>Nicht erschienene Teilnehmer per „Keine Teilnahme“ markieren (Ansicht „Teilnehmer“). Sie
+fallen dann aus Zeitplan, Wertung und Ausdrucken heraus, ohne gelöscht zu werden.</li>
+<li>Startnummern-Bereiche je Prüfung; fehlende Startnummern werden auf einen Klick vergeben.</li>
+<li>Teilnehmerlisten als CSV-Datei einlesen (aus Excel vorher als CSV speichern) und die Teilnehmerliste
+als CSV speichern (Ansicht „Meldungen einlesen“ bzw. „Ausdrucke“).</li>
+<li>Der Zeitplan warnt, wenn ein Dreikampf-Team zur selben Zeit an zwei Stellen steht.</li>
+<li>Ergebniseingabe durch mehrere Richter gleichzeitig im Browser (optional, siehe
+<a href="https://github.com/mbruver-source/SHS/blob/main/README_CONTAINER.md">README_CONTAINER.md</a>).</li>
+</ul>
+<p><strong>Weggefallen:</strong> Ergebnisse, Ranglisten und Statistik gibt es nicht mehr als Tabellenkalkulation
+(<code>.ods</code>/<code>.xlsx</code>), sondern als PDF. Nur die Teilnehmerliste lässt sich als CSV speichern.</p>
+<h2 id="was-mit-deinen-alten-daten-passiert">Was mit deinen alten Daten passiert</h2>
+<p>Frühere Termine aus der LibreOffice-Datei werden <strong>nicht</strong> automatisch übernommen. Das ist
+eine bewusste Entscheidung aus Datenschutzgründen: Teilnehmerdaten vergangener Prüfungen
+sollen nicht ungeprüft mitwandern.</p>
+<ul>
+<li><strong>Alte <code>.ods</code>-Dateien</strong> kannst du weiterhin mit LibreOffice öffnen, zum Nachschauen oder
+für Nachfragen. Löschen, sobald sie nicht mehr gebraucht werden.</li>
+<li><strong>Für einen neuen Termin</strong> erfasst du die Teilnehmer im Programm: von Hand, über
+„Meldungen einlesen“ aus den Meldeformularen oder ab dem zweiten Termin per Übernahme aus dem
+vorherigen.</li>
+</ul>
+<h2 id="empfohlener-umstieg-in-5-schritten">Empfohlener Umstieg in 5 Schritten</h2>
+<ol>
+<li><strong>Installieren:</strong> Setup-Datei von der
+<a href="https://github.com/mbruver-source/SHS/releases/latest">Release-Seite</a> laden und
+ausführen. Bei der Windows-Warnung „Weitere Informationen“ → „Trotzdem ausführen“.</li>
+<li><strong>Probelauf mit einem vergangenen Termin:</strong> Lege einen Testtermin an und trage einige
+Teilnehmer mit den Punkten einer bereits ausgewerteten Prüfung ein. Vergleiche Wertnoten
+und Rangliste mit der alten Datei. So siehst du selbst, dass die Ergebnisse
+übereinstimmen, und lernst das Programm ohne Zeitdruck kennen. Den Testtermin danach
+löschen.</li>
+<li><strong>Druck testen:</strong> Einen Bewertungsbogen und die Etiketten auf echtem Papier bzw.
+Klebeetiketten ausdrucken und prüfen, ob alles passt, bevor es am Prüfungstag darauf
+ankommt.</li>
+<li><strong>Ersten echten Termin anlegen:</strong> Veranstaltungsdaten und angebotene Prüfungen eintragen,
+Anmeldeformular (PDF) verschicken und die zurückgeschickten Formulare einlesen oder
+Teilnehmer von Hand erfassen, Zeitplan erstellen, Bewertungsbögen drucken.</li>
+<li><strong>Am Prüfungstag:</strong> Punkte in der Ansicht „Ergebnisse eintragen“ eingeben und regelmäßig
+speichern (Knopf oben rechts oder <strong>Strg+S</strong>). Danach Ergebnisliste, Etiketten und Statistik unter
+„Ausdrucke“ erzeugen. Zum Schluss eine <strong>Datensicherung</strong> erstellen.</li>
+</ol>
+<p>Wenn du beim ersten echten Termin auf Nummer sicher gehen willst: Die alte Datei parallel
+bereithalten. Nötig sollte das nicht sein.</p>
+<h2 id="häufige-fragen">Häufige Fragen</h2>
+<p><strong>Brauche ich am Prüfungstag Internet?</strong>
+Nein. Das Programm arbeitet vollständig offline. Internet brauchst du nur für die
+Update-Suche und für das (optionale) Einlesen von Meldeformularen per KI.</p>
+<p><strong>Kann ich das Programm auf mehreren Rechnern nutzen?</strong>
+Ja. Übertragen kannst du die Termine über die Ansicht „Datensicherung“: auf Rechner A eine
+Sicherung erstellen, auf Rechner B wiederherstellen. Gleichzeitig am selben Termin arbeiten
+geht mit der Desktop-App nicht, dafür gibt es die optionale Web-Version.</p>
+<p><strong>Wo liegen meine Daten?</strong>
+Im Ordner <code>SHS-Pruefungsprogramm\Termine</code> in deinem Benutzerprofil
+(z. B. <code>C:\Users\&lt;Name&gt;\SHS-Pruefungsprogramm\Termine</code>), eine Datei je Termin. Updates des
+Programms lassen diesen Ordner unberührt.</p>
+<p><strong>Was, wenn sich die Prüfungsordnung ändert?</strong>
+Das Programm richtet sich nach dem Datum der Prüfung: Bis 31.12.2026 gilt die bisherige
+Prüfungsordnung vom 01.07.2022, für Prüfungen ab dem 01.01.2027 die neue VDH PO-SHS (z. B.
+Gleichstand über die Suchleistung statt Stechen, bis zu zwei Einzeldisziplinen je Hund,
+Abbruch immer mit Teilbewertung). Du musst dafür nichts umstellen. Welche Fassung gilt, steht
+oben in der Hilfe unter „PO Stand“; die Änderungen beschreibt das
+<a href="handbuch.html">Benutzerhandbuch</a>. Kommen weitere Änderungen, passt sie ein Update an. Fragen
+und Hinweise bitte über die <a href="https://github.com/mbruver-source/SHS/issues">Issues</a>.</p>
+<p><strong>Wo finde ich Hilfe zur Bedienung?</strong>
+Ausführlich im <a href="handbuch.html">Benutzerhandbuch</a> (auch als <a href="HANDBUCH.pdf">PDF</a>), kurz im Programm
+unter <strong>„Hilfe“</strong> (unten in der Seitenleiste) oder mit <strong>F1</strong>, mit einem Abschnitt je Ansicht.</p>
+<p><strong>Ich habe einen Fehler gefunden oder einen Wunsch.</strong>
+Bitte über die <a href="https://github.com/mbruver-source/SHS/issues/new/choose">Issues</a> mit der
+Vorlage „Fehler melden“ bzw. „Idee / Wunsch“ melden, ohne echte Teilnehmerdaten.</p>
+<!-- /ERZEUGT text -->
       </article>
     </div>
   </div>
@@ -72,7 +281,6 @@
   </div>
 </footer>
 
-<script src="assets/marked.min.js"></script>
 <script src="assets/anleitung.js"></script>
 </body>
 </html>
