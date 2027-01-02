@@ -1478,7 +1478,8 @@ class TestPdfExport(unittest.TestCase):
         self.assertEqual(len(PdfReader(ziel).pages), 1)
         ziel2 = self._pfad("notiz_keine.pdf")
         pdf_export.erstelle_bewertungsbogen_pdf(self.conn, ohne_notiz, ziel2)
-        self.assertEqual(_text(ziel2).replace("Muster2", "Muster1").replace("Nr.\n2\n", "Nr.\n1\n"), text)
+        self.assertEqual(" ".join(_text(ziel2).split()).replace("Muster2", "Muster1").replace("Start-Nr. 2 ", "Start-Nr. 1 "),
+                         " ".join(text.split()))
 
     def test_kammer_nr_erscheint_im_bogen_und_dk_bleibt_bei_drei_seiten(self):
         # B21: angegebene Kammer steht auf der Linie, Behältnis eingekreist; DK-Seitenaufteilung bleibt.
@@ -2132,14 +2133,13 @@ class TestPdfExport(unittest.TestCase):
         pfad = self._pfad("ergebnisliste_abbr.pdf")
         pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
         text = _text(pfad)
-        # pypdf liefert jede Tabellenzelle als eigene Zeile.
-        zeilen = [z.strip() for z in text.splitlines()]
-        self.assertIn("Abbruch (ABBR)", zeilen)
-        self.assertIn("–", zeilen)
-        self.assertNotIn("0", zeilen)
+        # Wörter statt Zeilen: pypdf trennt Tabellenzellen je nach Version mit Zeilenumbruch oder Leerzeichen.
+        woerter = text.split()
+        self.assertIn("– Abbruch (ABBR)", " ".join(woerter))
+        self.assertNotIn("0", woerter)
         # UX-Test K3: Platz-Spalte "Abbr." statt "nB".
-        self.assertIn("Abbr.", zeilen)
-        self.assertNotIn("nB", zeilen)
+        self.assertIn("Abbr.", woerter)
+        self.assertNotIn("nB", woerter)
 
     def test_etiketten_ohne_verein_ohne_doppelkomma_und_nb_gekennzeichnet(self):
         # UX-Test 02.10.2026, K5.
@@ -2187,9 +2187,9 @@ class TestPdfExport(unittest.TestCase):
         setze_ergebnis_status(self.conn, tid, disqualifiziert=True, abbruch=False)
         pfad = self._pfad("ergebnisliste_disq.pdf")
         pdf_export.erstelle_ergebnisliste_pdf(self.conn, pfad)
-        zeilen = [z.strip() for z in _text(pfad).splitlines()]
-        self.assertIn("Disq.", zeilen)
-        self.assertNotIn("nB", zeilen)
+        woerter = _text(pfad).split()
+        self.assertIn("Disq.", woerter)
+        self.assertNotIn("nB", woerter)
 
     @unittest.skipUnless(PdfReader, "pypdf nicht installiert")
     def test_lange_listen_beginnen_auf_der_ersten_seite(self):
@@ -2890,8 +2890,8 @@ class TestPdfExport(unittest.TestCase):
         self.assertIsNone(pdf_export._abbruch_grund_text({"abbruch": 1, "disqualifiziert": 1}, neue_po=True))
         self.assertIsNone(pdf_export._abbruch_grund_text({"abbruch": 0}, neue_po=True))
 
-    def _dk_pkt_zeile(self, datum: str) -> list[str]:
-        """DK LK 1 mit Teilbewertung (Trümmer nur Suche, Fläche ganz, Behältnis leer) - die Zeilen der
+    def _dk_pkt_zeile(self, datum: str) -> str:
+        """DK LK 1 mit Teilbewertung (Trümmer nur Suche, Fläche ganz, Behältnis leer) - die Werte der
         Tabelle „Pkt. Trümmer / Pkt. Fläche / Pkt. Behältnis / GESAMT“ auf Seite 2 des Bogens."""
         set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(
@@ -2903,18 +2903,17 @@ class TestPdfExport(unittest.TestCase):
         pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
         seiten = PdfReader(pfad).pages
         self.assertEqual(len(seiten), 2)
-        zeilen = [z.strip() for z in seiten[1].extract_text().splitlines()]
-        anfang = zeilen.index("GESAMT") + 1
-        return zeilen[anfang:anfang + 4]
+        text = " ".join(seiten[1].extract_text().split())
+        return text.split("Pkt. Behältnis GESAMT ")[1].split(" Abbruch wegen")[0]
 
     def test_dk_teilbewertung_zeigt_teilpunkte_je_disziplin_ab_neuer_po(self):
         """Marco 15.12.2026: ab der neuen PO stehen bei Teilbewertung die eingetragenen Teilpunkte in den
         Pkt.-Zellen (leeres Feld zählt 0, „-“ ohne Eintrag), damit die GESAMT-Summe nachvollziehbar ist."""
-        self.assertEqual(self._dk_pkt_zeile("2027-01-01"), ["55", "80", "-", "135 (ABBR)"])
+        self.assertEqual(self._dk_pkt_zeile("2027-01-01"), "55 80 - 135 (ABBR)")
 
     def test_dk_teilbewertung_vor_neuer_po_unveraendert(self):
         # Bis 31.12.2026 bleibt eine nur teilweise erfasste Disziplin leer (R7 wie bisher).
-        self.assertEqual(self._dk_pkt_zeile("2026-12-31")[:2], ["80", "135 (ABBR)"])
+        self.assertEqual(self._dk_pkt_zeile("2026-12-31"), "80 135 (ABBR)")
 
     def _ed_ergebnis(self, nachname: str, nr: int, suche: int, anzeige: int) -> None:
         tid = add_teilnehmer(self.conn, NeuerTeilnehmer(

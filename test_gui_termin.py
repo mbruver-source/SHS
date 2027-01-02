@@ -150,6 +150,18 @@ def test_selbsttest_erfolg_und_fehlerfall(qtbot, tmp_path, monkeypatch):
     assert "ERGEBNIS: 1 Fehler" in text
 
 
+def test_selbsttest_bemerkt_fehlendes_pypdf(qtbot, tmp_path, monkeypatch):
+    import sys
+
+    import selbsttest
+
+    protokoll = tmp_path / "protokoll.txt"
+    monkeypatch.setitem(sys.modules, "pypdf", None)  # import pypdf schlägt fehl
+    assert selbsttest.fuehre_selbsttest_aus(str(protokoll)) == 1
+    fehler = [z for z in protokoll.read_text(encoding="utf-8").splitlines() if z.startswith("FEHLER")]
+    assert len(fehler) == 1 and "pypdf" in fehler[0], fehler
+
+
 def test_selbsttest_schritt_symbole(qtbot, tmp_path, monkeypatch):
     """Erscheinungsbild „Beagle“ (Marco 01.11.2026): fehlen die SVGs im Bundle, meldet der
     Selbsttest das als Fehler."""

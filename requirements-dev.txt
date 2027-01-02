@@ -10,11 +10,11 @@
 # requirements.txt (z. B. nur Daten-/Web-Tests) die PDF-Tests trotzdem ausführt.
 #
 # Obergrenzen (Codeprüfung 22.09., G12): jeweils "<" die nächste Major-Version NACH der
-# aktuell (Stand 22.09.2026) neuesten (pytest 9.1.x, pytest-qt 4.5.x, pypdf 6.19.x), damit
-# ein künftiger Major-Sprung die CI nicht unbemerkt ändert - Untergrenzen unverändert.
+# aktuell (Stand 22.09.2026) neuesten (pytest 9.1.x, pytest-qt 4.5.x, pypdf 7.4.x seit 02.01.2027), damit
+# ein künftiger Major-Sprung die CI nicht unbemerkt ändert - Untergrenzen unverändert (außer pypdf).
 pytest>=8.0,<10
 pytest-qt>=4.4,<5
-pypdf>=6.10,<7
+pypdf>=7.4.2,<8
 # cryptography: erzeugt in test_web_sync.py das Testzertifikat für den lokalen HTTPS-Server (sonst
 # die openssl-Kommandozeile; ohne beides entfallen die Pinning-Tests mit Server).
 cryptography>=42

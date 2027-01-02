@@ -86,3 +86,16 @@ mehreren Richtern, Zufallstests) fand keinen Fehler bei Bewertung, Rangliste, Ze
 
 **Selbst entschieden:** Eine zu volle Bogenseite wird verkleinert statt Angaben zu kürzen. Unsichtbare Zeichen entfernt das Programm nicht selbst, sondern
 nennt das Feld, wie bei zu langen Angaben (Marco: nichts still ändern).
+
+## 02.01.2027: Mitgelieferte Bausteine aktualisiert (Marco)
+
+Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
+
+- **PostgreSQL** 16.15 → 16.16 und **Python im Web-Image** 3.14.10 → 3.14.11, beide mit dem aktuellen Basis-Image (`compose.yaml`,
+  `container_verwaltung.py`, `Containerfile`). Die Hauptversion von PostgreSQL bleibt 16, bestehende Daten laufen ohne Umwandlung weiter.
+- **pypdf** 7.4.2 oder neuer (bisher 6.x). Fünf Tests in `test_pdf_export.py` hingen davon ab, wie pypdf Tabellenzellen trennt; sie
+  vergleichen jetzt Wörter und laufen mit beiden Versionen. Am Einlesen der Formulare war nichts zu ändern. Der Selbsttest des
+  gebauten Programms hätte ein fehlendes pypdf nicht bemerkt; jetzt prüft er die erwartete Meldung.
+- **Caddy** bleibt: 2.11.9 ist die neueste Version, und das neuere Image enthält genau dasselbe.
+- **Geprüft:** mit echten Containern eine Web-Version mit 16.15, Konto, Termin und 30 Teilnehmern über die Container-Verwaltung auf 16.16
+  aktualisiert; Termin und Ergebnisse danach gleich, Datenbank-Indizes in Ordnung.

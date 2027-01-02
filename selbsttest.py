@@ -205,11 +205,15 @@ def _pdfs(u: _Umgebung) -> str:
 
 def _anmeldeformular_einlesen(u: _Umgebung) -> str:
     import db_import
+    import pdf_export
 
+    formular = str(u.ordner / "Anmeldeformular einlesen.pdf")
+    pdf_export.erstelle_anmeldeformular_pdf(u.conn, formular)
     # Leeres Formular: muss sauber als "keine Prüfung angekreuzt" abgelehnt werden -
     # beweist, dass pypdf in der EXE funktioniert.
-    ergebnis = db_import.importiere_anmeldeformular_pdf(u.conn, [str(u.ordner / "Anmeldeformular.pdf")])
-    if ergebnis.importiert != 0 or len(ergebnis.fehler) != 1:
+    ergebnis = db_import.importiere_anmeldeformular_pdf(u.conn, [formular])
+    # Auch ein fehlendes pypdf ergäbe genau eine Fehlerzeile, deshalb zählt der Wortlaut.
+    if ergebnis.importiert != 0 or len(ergebnis.fehler) != 1 or "keine Prüfung angekreuzt" not in str(ergebnis.fehler[0]):
         raise AssertionError(f"unerwartetes Ergebnis {ergebnis}")
     return "pypdf"
 

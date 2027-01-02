@@ -52,7 +52,7 @@ from db_web_basis import termin_kennung
 from container_podman import Abgebrochen, ContainerFehler, LadeFehler, Podman, Zeitueberschreitung, fehlermeldung, version_aus
 
 #: Dieselben Digests wie in compose.yaml (test_container_verwaltung hält beide Stellen gleich).
-DB_IMAGE = "docker.io/library/postgres@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54"
+DB_IMAGE = "docker.io/library/postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084"
 PROXY_IMAGE = "docker.io/library/caddy@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b"
 #: Der Tag ist die Programmversion (version.py), die bump_version.py zusammen mit compose.yaml erhöht.
 WEB_IMAGE_NAME = "ghcr.io/mbruver-source/shs-web"
