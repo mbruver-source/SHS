@@ -280,7 +280,7 @@ def benutzer_anlegen(conn, benutzername: str, passwort: str, ist_admin: bool = F
     siehe _WEB_BENUTZER_INDEX_BENUTZERNAME_LOWER - schützt auch vor einer Schreibweise,
     die sich nur in Groß-/Kleinschreibung von einem vorhandenen Konto unterscheidet), sonst
     wirft dies denselben IntegrityError wie jede andere doppelt vergebene eindeutige Spalte
-    in diesem Modul. app_web.admin_benutzer() prüft das zwar schon vorher explizit, damit
+    in diesem Modul. app_web_verwaltung.admin_benutzer() prüft das zwar schon vorher explizit, damit
     der Admin sofort eine verständliche Fehlermeldung sieht - dieser Unique-Index ist die
     zusätzliche, race-sichere Absicherung auf Datenbankebene für den seltenen Fall zweier
     gleichzeitiger Anfragen (siehe dortiger Kommentar).
@@ -378,7 +378,7 @@ def benutzer_stand(conn, benutzername: str) -> dict | None:
     "ist_admin": bool}) oder None, falls das Konto nicht (mehr) existiert - anders als
     pruefe_login() OHNE Passwort-Prüfung, dient also nicht dem Login selbst, sondern der
     Re-Validierung einer bereits bestehenden Session (siehe
-    app_web._aktueller_benutzer_oder_redirect()).
+    app_web_basis._aktueller_benutzer_oder_redirect()).
 
     QS-Fund (21.09.): _login_erforderlich/_admin_erforderlich/_termin_erforderlich in
     app_web.py prüften bisher nur den in der (signierten, aber sonst ungeprüften)
@@ -480,7 +480,7 @@ def verbinde_postgres_server(dsn: str, password: str | None = None) -> _Postgres
     Termin - die Datenbank selbst wird von allen Terminen gemeinsam genutzt, siehe
     Abschnitts-Kommentar oben), z. B. "postgresql://benutzer:passwort@host:5432/shs".
     password: optional getrennt übergebenes Passwort (Sicherheitshinweis H-3, Secret-Datei
-    statt Passwort im DSN, siehe app_web.geheimnis_lesen). psycopg2 führt es mit dem DSN
+    statt Passwort im DSN, siehe app_web_basis.geheimnis_lesen). psycopg2 führt es mit dem DSN
     zusammen; Sonderzeichen müssen dann nicht URL-kodiert werden.
     """
     import psycopg2

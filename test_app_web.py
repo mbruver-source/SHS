@@ -1139,21 +1139,21 @@ class TestAppWeb(_AppWebTestBasis):
         angezeigten Formular steht bzw. es als Formulardaten eines "geladenen" Richters
         weiterverwenden."""
         treffer = re.search(rf'name="{re.escape(name)}"[^>]*value="([^"]*)"', html)
-        return treffer.group(1) if treffer else ""
+        assert treffer, f"Feld {name} fehlt auf der Seite"
+        return treffer.group(1)
 
     @classmethod
-    def _formulardaten_aus_seite(cls, html: str, disziplinen) -> dict:
+    def _formulardaten_aus_seite(cls, html: str, disziplinen, teilnehmer_id: int) -> dict:
         """Baut die Formulardaten nach, die ein Browser beim Absenden der Seite
-        mitschicken würde - inklusive der versteckten "geladen_*"-Felder (siehe
-        app_web_regeln._geladene_werte_aus_formular/templates/ergebnis_erfassen.html) -,
+        mitschicken würde - inklusive des versteckten Felds "geladen_<id>" (siehe
+        templates/ergebnis_erfassen.html) -,
         basierend auf dem gerade per GET geladenen Formularstand. Simuliert damit einen
         Richter, der die Seite geladen hat und sie (ggf. mit ein paar geänderten
-        Feldern) wieder abschickt."""
-        daten = {}
+        Felder) wieder abschickt. Die Namen der Punktefelder stehen wie in den übrigen Tests ohne ID da (siehe _mit_id)."""
+        daten = {f"geladen_{teilnehmer_id}": cls._formularfeld(html, f"geladen_{teilnehmer_id}")}
         for disziplin in disziplinen:
-            for prefix in ("suche_", "anzeige_", "geladen_suche_", "geladen_anzeige_"):
-                name = f"{prefix}{disziplin}"
-                daten[name] = cls._formularfeld(html, name)
+            for prefix in ("suche_", "anzeige_"):
+                daten[f"{prefix}{disziplin}"] = cls._formularfeld(html, f"{prefix}{disziplin}_{teilnehmer_id}")
         return daten
 
     def test_ergebnis_speichern_ed(self):
@@ -1597,8 +1597,8 @@ class TestAppWeb(_AppWebTestBasis):
         self._anmelden()
         seite_a = self.client.get(f"/teilnehmer/{teilnehmer_id}").data.decode()
         seite_b = self.client.get(f"/teilnehmer/{teilnehmer_id}").data.decode()
-        formular_a = self._formulardaten_aus_seite(seite_a, db.ALLE_DISZIPLINEN)
-        formular_b = self._formulardaten_aus_seite(seite_b, db.ALLE_DISZIPLINEN)
+        formular_a = self._formulardaten_aus_seite(seite_a, db.ALLE_DISZIPLINEN, teilnehmer_id)
+        formular_b = self._formulardaten_aus_seite(seite_b, db.ALLE_DISZIPLINEN, teilnehmer_id)
 
         formular_a["suche_Trümmerfeld"] = "50"
         formular_a["anzeige_Trümmerfeld"] = "30"
@@ -1639,8 +1639,8 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertIn("nur Werte von 0 bis 60".encode(), antwort.data)
         # Der korrekt eingegebene Wert der ANDEREN Disziplin steht weiterhin im
         # erneut angezeigten Formular, statt verworfen worden zu sein.
-        self.assertEqual(self._formularfeld(text, "suche_Flächensuche"), "42")
-        self.assertEqual(self._formularfeld(text, "anzeige_Flächensuche"), "22")
+        self.assertEqual(self._formularfeld(text, f"suche_Flächensuche_{teilnehmer_id}"), "42")
+        self.assertEqual(self._formularfeld(text, f"anzeige_Flächensuche_{teilnehmer_id}"), "22")
         # Nichts wurde gespeichert (wie bisher schon bei einem Validierungsfehler).
         ergebnis = db.get_ergebnis(self.conn, teilnehmer_id)
         self.assertIsNone(ergebnis["suche_truemmerfeld"])
@@ -1661,8 +1661,8 @@ class TestAppWeb(_AppWebTestBasis):
         self.assertEqual(antwort.status_code, 200)
         text = antwort.data.decode()
         self.assertIn("Suche UND Anzeige", text)
-        # Eingabe bleibt im Formular stehen (siehe _zeilen_aus_formular).
-        self.assertEqual(self._formularfeld(text, "suche_Trümmerfeld"), "45")
+        # Eingabe bleibt im Formular stehen.
+        self.assertEqual(self._formularfeld(text, f"suche_Trümmerfeld_{teilnehmer_id}"), "45")
         ergebnis = db.get_ergebnis(self.conn, teilnehmer_id)
         self.assertIsNone(ergebnis["suche_truemmerfeld"])
         self.assertIsNone(ergebnis["anzeige_truemmerfeld"])
@@ -1673,7 +1673,7 @@ class TestAppWeb(_AppWebTestBasis):
         ))
         self._anmelden()
         seite = self.client.get(f"/teilnehmer/{teilnehmer_id}").data.decode()
-        formular = self._formulardaten_aus_seite(seite, db.ALLE_DISZIPLINEN)
+        formular = self._formulardaten_aus_seite(seite, db.ALLE_DISZIPLINEN, teilnehmer_id)
         formular["suche_Flächensuche"] = "40"
         formular["anzeige_Flächensuche"] = "20"
         formular["anzeige_Trümmerfeld"] = "30"  # Suche fehlt
@@ -1702,7 +1702,7 @@ class TestAppWeb(_AppWebTestBasis):
         self.conn.commit()
         self._anmelden()
         seite = self.client.get(f"/teilnehmer/{teilnehmer_id}").data.decode()
-        formular = self._formulardaten_aus_seite(seite, db.ALLE_DISZIPLINEN)
+        formular = self._formulardaten_aus_seite(seite, db.ALLE_DISZIPLINEN, teilnehmer_id)
         self.assertEqual(formular["suche_Trümmerfeld"], "50")
         formular["suche_Flächensuche"] = "40"
         formular["anzeige_Flächensuche"] = "20"
@@ -1717,7 +1717,7 @@ class TestAppWeb(_AppWebTestBasis):
         # Bearbeitet der Richter den halben Altbestand dagegen selbst (weiterhin halb),
         # wird er abgelehnt.
         seite = self.client.get(f"/teilnehmer/{teilnehmer_id}").data.decode()
-        formular = self._formulardaten_aus_seite(seite, db.ALLE_DISZIPLINEN)
+        formular = self._formulardaten_aus_seite(seite, db.ALLE_DISZIPLINEN, teilnehmer_id)
         formular["suche_Trümmerfeld"] = "55"
         antwort = self.client.post(f"/teilnehmer/{teilnehmer_id}", data=formular)
         self.assertEqual(antwort.status_code, 200)
@@ -7047,6 +7047,39 @@ class TestEinzelseiteKonflikt(_AppWebTestBasis):
         self._eintragen(daten, self.F, "41", "21")
         self._konflikt(daten)  # gezeigt war 33/32, gespeichert ist 40/20
         self.assertEqual(self._punkte(self.F), (40, 20))
+
+    def test_ohne_geladenen_status_bleibt_der_status_unberuehrt(self):
+        """Gebaute Anfragen: auch mit mitgeschicktem Status, mit gemischten Namen und ganz ohne Felder."""
+        alt = {n: w for n, w in self._altes_formular().items() if n not in ("geladen_status", "dq", "dq_grund", "abbruch")}
+        for dq in (False, True):
+            for zusatz in ({"dq": "1"}, {"abbruch": "krankheit"}, {f"dq_{self.dk}": ""}, {f"dq_{self.dk}": "1"}):
+                with self.subTest(dq=dq, zusatz=zusatz):
+                    db.setze_ergebnis_status(self.conn, self.dk, dq, False)
+                    self.assertEqual(self.client.post(self.pfad, data={**alt, **zusatz}).status_code, 302)
+                    ergebnis = db.get_ergebnis(self.conn, self.dk)
+                    self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"]), (int(dq), 0))
+        self.client.post(self.pfad, data={})
+        self.assertEqual(db.get_ergebnis(self.conn, self.dk)["disqualifiziert"], 1)
+
+    def test_fremde_punkte_waehrend_des_speicherns_sind_ein_konflikt(self):
+        """Jemand speichert zwischen Status und Punkten desselben Speicherns (Seite je Teilnehmer und Bogen)."""
+        echt = app_web_ablauf._status_einheiten_schreiben
+
+        def dazwischen(*args, **kwargs):
+            ergebnis = echt(*args, **kwargs)
+            db.eintragen_ergebnis(self.conn, self.dk, self.T, 55, 35)
+            return ergebnis
+
+        for pfad in (self.pfad, f"/bewertungsbogen/{self.dk}/{self.T}"):
+            with self.subTest(pfad=pfad):
+                db.eintragen_ergebnis(self.conn, self.dk, self.T, None, None)
+                daten = {**_FormularLeser_daten(self.client.get(pfad).data.decode()),
+                         f"suche_{self.T}_{self.dk}": "40", f"anzeige_{self.T}_{self.dk}": "20"}
+                with patch_web("_status_einheiten_schreiben", side_effect=dazwischen):
+                    antwort = self.client.post(pfad, data=daten)
+                self.assertEqual(antwort.status_code, 200)
+                self.assertIn("(aktuell Suche/Anzeige: 55/35) - deine Eingabe 40/20 wurde nicht gespeichert.", antwort.data.decode())
+                self.assertEqual(self._punkte(self.T), (55, 35))
 
     def test_alte_eingaben_ueberstehen_die_anmeldung(self):
         daten = self._altes_formular()

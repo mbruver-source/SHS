@@ -156,8 +156,9 @@ def _seiten(app, tmp: Path, auswahl) -> dict[str, bytes]:
                 client = _client(app, rolle)
                 if pfad == "@fehler":
                     # Einzelstarter-Formular mit nur einem der beiden Felder (Suche ohne Anzeige) -> Fehlermeldung
-                    antwort = _formular_abschicken(client, f"/teilnehmer/{ids['Testuser7']}",
-                                                   suche_Flächensuche="45", anzeige_Flächensuche="")
+                    start = ids["Testuser7"]
+                    antwort = _formular_abschicken(client, f"/teilnehmer/{start}", **{
+                        f"suche_Flächensuche_{start}": "45", f"anzeige_Flächensuche_{start}": ""})
                     merken(name, antwort, "Bitte Suche UND Anzeige eintragen")
                 else:
                     pfad = pfad.replace("@dk", str(ids["Testuser2"])).replace("@bogen", str(ids["Testuser1"]))
@@ -171,7 +172,7 @@ def _seiten(app, tmp: Path, auswahl) -> dict[str, bytes]:
         _mit_termin(app, conn, lambda: merken(
             "handbuch_web_dq_bestaetigen",
             _formular_abschicken(_client(app, "richterin"), f"/teilnehmer/{start}",
-                                 dq="1", dq_grund="sozialvertraeglichkeit"),
+                                 **{f"dq_{start}": "1", f"dq_grund_{start}": "sozialvertraeglichkeit"}),
             "<h1>Disqualifikation bestätigen</h1>"))
         conn.close()
     return seiten

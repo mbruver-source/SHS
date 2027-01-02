@@ -43,8 +43,6 @@ from shs_core import (
     dq_wert,
 )
 
-#: Abbruch ohne Grund (Altdaten vor R7) als Wert für setze_status_mehrere.
-
 #: Zwei verschiedene Gründe für denselben Hund in EINEM Speichern: der weiter hinten stehende gilt.
 _DQ_RANG = (DQ_OHNE_GRUND, *(code for code in DQ_GRUENDE if code != DQ_GRUND_HUNDEFUEHRER), DQ_GRUND_HUNDEFUEHRER)
 

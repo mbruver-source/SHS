@@ -32,7 +32,9 @@ Der Tag startet keinen eigenen Testlauf mehr, geprüft wird je Commit einmal. Ne
   nutzen sie. Der Statustext heißt überall „disqualifiziert: …“ bzw. „Abbruch: …“, Punkte liest das Web so streng wie der PC.
 - `app_web.py` (4623 Zeilen) ist auf sieben Module aufgeteilt, B23 damit überholt.
 - Die Seite je Teilnehmer nutzt dieselben Feldnamen und denselben Speicherweg wie Tabelle und Bogen. Seiten, die über ein Update
-  hinweg offen waren, werden weiter angenommen (`_einzelseite_altes_formular`).
+  hinweg offen waren, werden weiter angenommen (`_einzelseite_altes_formular`). Seite und Bogen lesen wie bisher die Seite direkt vor
+  jedem Schreiben von Punkten neu; der Bogen meldet damit auch, was jemand in genau diesem Moment einträgt. `tools/lasttest_web.py`
+  und `tools/web_screenshots.py` kennen die neuen Feldnamen.
 - `container_weg._gesamtstand`, `bewertungsbogen` und `selbsttest` sind in benannte Schritte gegliedert, ohne Änderung am Verhalten
   (Gesamtstand: alte und neue Fassung mit rund 580.000 zufälligen Lagen verglichen, keine Abweichung).
 - Toter Code, veraltete Kommentare und doppelte Tests entfernt, Testlücken geschlossen (`sync_termin`, Tresor in der CI),

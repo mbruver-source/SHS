@@ -620,7 +620,9 @@ def _tabelle_schreiben(conn, plaene: dict, ergebnis_je_id: dict,
     Status in einer und die Punkte mit einem Commit je Wert. Punkte eines Starts, den dieses Speichern
     (mit) disqualifiziert, werden gespeichert und nur nicht gewertet; endet ein als disqualifiziert
     abgeschickter Start ohne Sperre, werden sie nicht gespeichert, sondern genannt (_ohne_sperre_text).
-    `mit_haken`: Konfliktzeilen bekommen den Haken „Meinen Wert übernehmen“ (Tabelle, nicht Bogen)."""
+    `mit_haken`: Konfliktzeilen bekommen den Haken „Meinen Wert übernehmen“ (Tabelle, nicht Bogen).
+    Ein einzelner Start (Seite je Teilnehmer, Bogen) wird vor jedem Schreiben von Punkten neu gelesen: Was jemand während
+    dieses Speicherns einträgt, ist so noch ein Konflikt. Bei vielen Zeilen gilt der Stand vom Anfang (B19)."""
     gesammelt = _gesammelt_speichern(plaene)
     neue_po = db.neue_po_gilt_fuer_veranstaltung(conn)
     einheiten = _status_einheiten(plaene)
@@ -652,7 +654,8 @@ def _tabelle_schreiben(conn, plaene: dict, ergebnis_je_id: dict,
                 status = _offener_status(status_neu, status_geladen, _status_tupel(stand), neue_po, mit_haken)._replace(
                     texte=[text], ursachen=frozenset({ursache}))
         geschrieben, punkte = _punkte_schreiben(
-            conn, tid, plan["zeile"], plan["werte"], plan["geladene_werte"], lambda stand=ergebnis: stand, status_neu[0],
+            conn, tid, plan["zeile"], plan["werte"], plan["geladene_werte"],
+            (lambda tid=tid: db.get_ergebnis(conn, tid) or {}) if len(plaene) == 1 else (lambda stand=ergebnis: stand), status_neu[0],
             extern_gesperrt=_extern_gesperrt(status_geladen, status_aktuell, neue_po), ohne_sperre=tid in ohne_sperre,
             ohne_haken=plan["ohne_haken"], commit=not gesammelt)
         if geschrieben:

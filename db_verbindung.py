@@ -919,7 +919,7 @@ def init_db(pfad: str) -> sqlite3.Connection:
 
     Schließt die gerade erst geöffnete Verbindung wieder, falls das Anlegen des Schemas/
     der Migrationen fehlschlägt (z. B. `pfad` ist gar keine gültige SQLite-Datenbank,
-    siehe app_web.admin_termin_veroeffentlichen()/admin_termin_zurueckholen(), QS-Fund
+    siehe app_web_verwaltung.admin_termin_veroeffentlichen()/admin_termin_zurueckholen(), QS-Fund
     21.09.) - sonst bliebe die Datei über die offene, nie wieder erreichbare Verbindung
     gesperrt (unter Windows verhindert das ein anschließendes os.remove() der
     temporären Upload-Datei mit einem PermissionError)."""

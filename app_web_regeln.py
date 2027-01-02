@@ -499,7 +499,7 @@ def _weggefallene_wahl_text(neu: tuple, geladen: tuple | None, aktuell: tuple) -
 # (gemeinsame Hilfen unten): ein Abbruch braucht einen Grund („ohne Grund“ nur als Altdatum),
 # bei Disqualifiziert oder (nur nach alter PO) Abbruch ohne Grund werden die Punkte gespeichert, aber nicht
 # gewertet, und der Status ist eine eigene Einheit mit Lost-Update-Schutz (_einheit_entscheiden). Der beim Laden
-# sichtbare Stand steht im versteckten Feld geladen_status („0|“, „1|krankheit“ ...; PO5: mit
+# sichtbare Status steht am Ende des versteckten Felds geladen_<id> („0|“, „1|krankheit“ ...; PO5: mit
 # Grund der Disqualifikation steht dessen Code statt der „1“, z. B. „sozialvertraeglichkeit|“).
 
 def _status_text(dq: bool, abbruch: str, dq_grund: str = "") -> str:
@@ -510,11 +510,15 @@ def _status_text(dq: bool, abbruch: str, dq_grund: str = "") -> str:
 def _einzelseite_altes_formular(formular, teilnehmer_id: int, disziplinen: list[str], ergebnis: dict | None = None) -> MultiDict:
     """Seite je Teilnehmer, die noch vor dem Umstieg auf die Feldnamen von Tabelle und Bogen geöffnet wurde (02.01.2027,
     Version nach 1.0.67): dieselben Eingaben mit den heutigen Namen; ein heutiges Formular unverändert. Ohne das wären
-    Eingaben, die über ein Update der Web-Version offen waren, beim Speichern still weg. Fehlt dem alten Formular der
-    Status, gilt der aus `ergebnis`, damit er unberührt bleibt."""
-    if "geladen_status" not in formular and not any(f"suche_{d}" in formular or f"anzeige_{d}" in formular for d in disziplinen):
-        return formular
+    Eingaben, die über ein Update der Web-Version offen waren, beim Speichern still weg. Fehlt einem Formular der geladene
+    Stand samt Status (nur bei gebauten Anfragen), gilt der Status aus `ergebnis`, damit er unberührt bleibt."""
     status = ("dq", "dq_grund", "abbruch")
+    bisheriger = dict(zip((f"dq_{teilnehmer_id}", f"abbruch_{teilnehmer_id}", f"dq_grund_{teilnehmer_id}"), _status_tupel(ergebnis or {})))
+    bisheriger[f"dq_{teilnehmer_id}"] = "1" if bisheriger[f"dq_{teilnehmer_id}"] else ""
+    if "geladen_status" not in formular and not any(f"suche_{d}" in formular or f"anzeige_{d}" in formular for d in disziplinen):
+        if f"geladen_{teilnehmer_id}" in formular or any(name in formular for name in bisheriger):
+            return formular
+        return MultiDict([*formular.items(multi=True), *bisheriger.items()])
     punkte = [f"{art}_{d}" for d in disziplinen for art in ("suche", "anzeige")]
     alt = {*status, *punkte, *(f"geladen_{name}" for name in punkte), "geladen_status",
            *(f"{_GEZEIGT_FELD}{name}" for name in (*disziplinen, "status"))}
@@ -526,8 +530,8 @@ def _einzelseite_altes_formular(formular, teilnehmer_id: int, disziplinen: list[
     if geladen_status is None and f"{_GEZEIGT_FELD}status" not in formular:
         dq, abbruch, dq_grund = _status_tupel(ergebnis or {})
         geladen_status = _status_text(dq, abbruch, dq_grund)
-        neu.update({f"dq_{teilnehmer_id}": "1" if dq else "", f"abbruch_{teilnehmer_id}": abbruch,
-                    f"dq_grund_{teilnehmer_id}": dq_grund})
+        for name, wert in bisheriger.items():  # ersetzt auch mitgeschickte Werte, MultiDict.update hängte nur an
+            neu[name] = wert
     if any(name.startswith("geladen_") for name in formular):
         neu[f"geladen_{teilnehmer_id}"] = "|".join([
             *(",".join(_feld_roh(formular, f"geladen_{art}_{d}") or "" for art in ("suche", "anzeige")) for d in disziplinen),

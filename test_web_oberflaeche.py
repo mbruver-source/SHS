@@ -106,6 +106,22 @@ def _bestand(html: str) -> dict:
     return leser.ergebnis()
 
 
+def _heutige_namen(formular: dict, neue_formulare: list[dict]) -> dict:
+    """Bewusst geändert (QS-Prüfung 02.01.2027): Die Seite je Teilnehmer benennt ihre Felder wie Tabelle und Bogen mit der ID des
+    Starts, und der geladene Stand steht in einem Feld geladen_<id> statt in einem je Wert."""
+    werte = {f["name"]: f["wert"] for f in formular["felder"]}
+    if "geladen_status" not in werte:
+        return formular
+    tid, = {f["name"].removeprefix("geladen_") for n in neue_formulare for f in n["felder"] if re.fullmatch(r"geladen_\d+", f["name"])}
+    disziplinen = [n.removeprefix("geladen_suche_") for n in werte if n.startswith("geladen_suche_")]
+    stand = "|".join([*(f"{werte[f'geladen_suche_{d}']},{werte[f'geladen_anzeige_{d}']}" for d in disziplinen), werte["geladen_status"]])
+    mit_id = {"dq", "dq_grund", "abbruch", *(f"{art}_{d}" for d in disziplinen for art in ("suche", "anzeige"))}
+    return {**formular, "felder": [
+        {"art": "hidden", "name": f"geladen_{tid}", "wert": stand},
+        *({**f, "name": f"{f['name']}_{tid}"} if f["name"] in mit_id else f
+          for f in formular["felder"] if not f["name"].startswith("geladen_"))]}
+
+
 def _absendeknoepfe(formular: dict) -> list[tuple[str, str]]:
     return [(f["name"], f["wert"]) for f in formular["felder"] if f["art"] == "button"]
 
@@ -160,7 +176,7 @@ class _Seiten(basis._AppWebTestBasis):
 
     def _abbrechen(self, pfad: str) -> str:
         """Disqualifikation eingeben und auf der Bestätigungsseite „Abbrechen“ wählen."""
-        daten = basis._FormularLeser_daten(self._senden(pfad, dq="1", dq_grund="fehlverhalten_hf"))
+        daten = basis._FormularLeser_daten(self._senden(pfad, **{f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "fehlverhalten_hf"}))
         return self.client.post(pfad, data={**daten, "dq_abbrechen": "1"}).data.decode()
 
     def _konto(self, name: str, passwort: str) -> None:
@@ -210,11 +226,11 @@ class _Seiten(basis._AppWebTestBasis):
             "bogen_dq": self._holen(bogen(self.dq, F)),
             "bogen_abbruch": self._holen(bogen(self.abbruch, T)),
             "bogen_letzter": self._holen(bogen(self.dk, T) + "?q=bello"),
-            "seite_fehler": self._senden(seite(self.ed), **{f"suche_{F}": "45", f"anzeige_{F}": ""}),
+            "seite_fehler": self._senden(seite(self.ed), **{f"suche_{F}_{self.ed}": "45", f"anzeige_{F}_{self.ed}": ""}),
             "tabelle_fehler": self._senden("/ergebnisse", **{f"suche_{F}_{self.ed}": "84", f"anzeige_{F}_{self.ed}": "30"}),
             "bogen_fehler": self._senden(bogen(self.ed, F), **{f"suche_{F}_{self.ed}": "45", f"anzeige_{F}_{self.ed}": ""}),
-            "dq_bestaetigen": self._senden(seite(self.ed), dq="1", dq_grund="sozialvertraeglichkeit"),
-            "dq_bestaetigen_umfang": self._senden(seite(self.ed), dq="1", dq_grund="fehlverhalten_hf"),
+            "dq_bestaetigen": self._senden(seite(self.ed), **{f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "sozialvertraeglichkeit"}),
+            "dq_bestaetigen_umfang": self._senden(seite(self.ed), **{f"dq_{self.ed}": "1", f"dq_grund_{self.ed}": "fehlverhalten_hf"}),
             "termin_abweichung": self._senden(seite(self.ed), 409, termin="termin_zwei"),
             "termin_abweichung_unbekannt": self._senden(seite(self.ed), 409, termin="weg"),
             "fehlerseite": self._holen("/teilnehmer/999999", 404),
@@ -238,7 +254,7 @@ class _Seiten(basis._AppWebTestBasis):
             s[name] = self._holen(pfad)
         self.client.post("/disziplinwahl", data={"disziplinen": ""})
         # Konflikte: jemand anderes speichert zwischen Laden und Speichern.
-        for name, pfad, zusatz in (("seite_konflikt", seite(self.ed), ""), ("tabelle_konflikt", "/ergebnisse", f"_{self.ed}"),
+        for name, pfad, zusatz in (("seite_konflikt", seite(self.ed), f"_{self.ed}"), ("tabelle_konflikt", "/ergebnisse", f"_{self.ed}"),
                                    ("bogen_konflikt", bogen(self.ed, F), f"_{self.ed}")):
             daten = basis._FormularLeser_daten(self._holen(pfad))
             db.eintragen_ergebnis(self.conn, self.ed, F, 50, 30)
@@ -246,7 +262,7 @@ class _Seiten(basis._AppWebTestBasis):
             s[name] = self.client.post(pfad, data=daten).data.decode()
             self._zurueck()
         # Dasselbe mit allem auf einmal: Punkte, Status, Notiz und Position, dazu eine fremde Disqualifikation in der Tabelle.
-        for name, pfad, zusatz in (("seite_konflikt_alles", seite(self.ed), ""), ("bogen_konflikt_alles", bogen(self.ed, F), f"_{self.ed}"),
+        for name, pfad, zusatz in (("seite_konflikt_alles", seite(self.ed), f"_{self.ed}"), ("bogen_konflikt_alles", bogen(self.ed, F), f"_{self.ed}"),
                                    ("tabelle_konflikt_alles", "/ergebnisse", f"_{self.ed}")):
             daten = basis._FormularLeser_daten(self._holen(pfad))
             db.eintragen_ergebnis(self.conn, self.ed, F, 50, 30)
@@ -278,7 +294,7 @@ class _Seiten(basis._AppWebTestBasis):
             db.setze_skizze(self.conn, self.ed, F, None)
             self._zurueck()
         # Disqualifikation bestätigt: Die Meldung nennt die mitbetroffenen Starts als Links.
-        for name, pfad, zusatz in (("seite_dq_gespeichert", seite(self.ed), ""), ("tabelle_dq_gespeichert", "/ergebnisse", f"_{self.ed}"),
+        for name, pfad, zusatz in (("seite_dq_gespeichert", seite(self.ed), f"_{self.ed}"), ("tabelle_dq_gespeichert", "/ergebnisse", f"_{self.ed}"),
                                    ("bogen_dq_gespeichert", bogen(self.ed, F), f"_{self.ed}")):
             daten = basis._FormularLeser_daten(self._senden(pfad, **{f"dq{zusatz}": "1", f"dq_grund{zusatz}": "fehlverhalten_hf"}))
             s[name] = self.client.post(pfad, data={**daten, f"dq_umfang_{self.ed}": "alle"}, follow_redirects=True).data.decode()
@@ -305,7 +321,7 @@ class _Seiten(basis._AppWebTestBasis):
         s = {"bogen_notiz_konflikt": self.client.post(pfad, data=daten).data.decode()}
         db.setze_notiz(self.conn, self.ed, F, None)
         db.setze_skizze(self.conn, self.ed, F, None)
-        s["seite_ohne_haekchen"] = self._senden(seite(self.ed), dq_grund="fehlverhalten_hf")
+        s["seite_ohne_haekchen"] = self._senden(seite(self.ed), **{f"dq_grund_{self.ed}": "fehlverhalten_hf"})
         s["tabelle_ohne_haekchen"] = self._senden("/ergebnisse", **{f"dq_grund_{self.ed}": "fehlverhalten_hf"})
         frei = {f"dq_{self.fall2}": None, f"dq_grund_{self.fall2}": ""}
         db.setze_status_mehrere(self.conn, {self.fall2: "fehlverhalten_hf"})
@@ -317,7 +333,7 @@ class _Seiten(basis._AppWebTestBasis):
         with angemeldet.session_transaction() as sitzung:
             konto = sitzung["benutzername"]
         for name, pfad, eingaben in (
-                ("seite", seite(self.lang), {f"suche_{F}": "41", f"anzeige_{F}": "22", "abbruch": "krankheit"}),
+                ("seite", seite(self.lang), {f"suche_{F}_{self.lang}": "41", f"anzeige_{F}_{self.lang}": "22", f"abbruch_{self.lang}": "krankheit"}),
                 ("bogen", bogen(self.lang, B), {f"suche_{B}_{self.lang}": "41", f"notiz_{self.lang}": notiz}),
                 ("tabelle", "/ergebnisse", {f"suche_{F}_{t['id']}": "41" for t in db.list_teilnehmer(self.conn)})):
             self.client = angemeldet
@@ -333,7 +349,7 @@ class _Seiten(basis._AppWebTestBasis):
         self.client = angemeldet
         s["seite_veraltet_werte"] = self.client.post(
             seite(self.ed), headers={"Origin": "http://localhost"},
-            data={**basis._FormularLeser_daten(self._holen(seite(self.ed))), "csrf_token": "alt", f"suche_{F}": "41"}).data.decode()
+            data={**basis._FormularLeser_daten(self._holen(seite(self.ed))), "csrf_token": "alt", f"suche_{F}_{self.ed}": "41"}).data.decode()
         return s
 
     def _zurueck(self) -> None:
@@ -451,6 +467,7 @@ class TestFormulareUndZiele(_Seiten):
                         self.assertRegex(knopf["text"], zeit)
                         knopf["text"] = re.sub(zeit, "", knopf["text"]).strip()
                 for formular in seite["formulare"]:
+                    formular = _heutige_namen(formular, neu[name]["formulare"])
                     # Bewusst geändert: Der Name des zu löschenden Kontos steht im Formularfeld statt in der Adresse.
                     konto = re.fullmatch(r"/admin/benutzer/(.+)/loeschen", formular["ziel"])
                     if konto:
@@ -468,9 +485,8 @@ class TestFormulareUndZiele(_Seiten):
                     # Marco 25.12.2026: Nach einem Konflikt bleibt auch auf Bogen und Tabelle die eigene Eingabe im Feld. Der
                     # gezeigte Stand des anderen steht in einem eigenen Feld gezeigt_*, der geladene bleibt unverändert.
                     if name.endswith(("/bogen_konflikt", "/tabelle_konflikt", "/seite_konflikt")):
-                        eigene = {f"suche_{F}_{self.ed}": "41", f"anzeige_{F}_{self.ed}": "22", f"geladen_{self.ed}": ",|0|",
-                                  f"geladen_suche_{F}": "", f"geladen_anzeige_{F}": ""}
-                        gezeigt = (f"gezeigt_{F}", "50,30") if name.endswith("/seite_konflikt") else (f"gezeigt_{self.ed}", "50,30||")
+                        eigene = {f"suche_{F}_{self.ed}": "41", f"anzeige_{F}_{self.ed}": "22", f"geladen_{self.ed}": ",|0|"}
+                        gezeigt = (f"gezeigt_{self.ed}", "50,30||")
                         self.assertTrue(any({"art": "hidden", "name": gezeigt[0], "wert": gezeigt[1]} in f["felder"]
                                             for f in neu[name]["formulare"]), gezeigt)
                         formular = {**formular, "felder": [{**f, "wert": eigene.get(f["name"], f.get("wert"))} if "wert" in f else f

@@ -730,7 +730,7 @@ class Richter:
         antwort = await self._browser.hole(ziel)
         inhalt = Seite(antwort.text)
         formular = inhalt.formular_mit("geladen_")
-        endung = "" if seite == EINZELSEITE else f"_{tid}"
+        endung = "" if "abbruch" in formular.felder else f"_{tid}"  # Seite je Teilnehmer bis 1.0.67 ohne ID (--repo)
         gesperrt = self._status_lesen(formular, endung)[0]
         eingaben: list[Eingabe] = []
         if was == "Status":
