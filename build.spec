@@ -93,8 +93,8 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # Das Programm nutzt das Netzwerkmodul von Qt nicht (web_sync.py nimmt das von Python). Ohne diese Zeile packt PyInstaller es mit
-    # ein und dazu fremde Bibliotheken, die zufällig auf dem Build-Rechner liegen (Marco 02.01.2027).
+    # Das Programm nutzt das Netzwerkmodul von Qt nicht (web_sync.py nimmt das von Python). Ohne diese Zeile packt PyInstaller die
+    # Anbindung daran ein und dazu fremde Bibliotheken, die zufällig auf dem Build-Rechner liegen (Marco 02.01.2027).
     excludes=["PySide6.QtNetwork"],
     noarchive=False,
 )

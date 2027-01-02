@@ -107,8 +107,8 @@ Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
   veröffentlicht (das prüfen die Tests). 34 automatisch erzeugte Screenshots neu aufgenommen und verglichen: keiner hat sich geändert.
 - **Ein Test berichtigt:** Er wollte ein Zeichen in PostgreSQL speichern, das diese Datenbank gar nicht annimmt. Auf GitHub wäre er
   gescheitert und hätte das Release gesperrt. Am Programm lag es nicht.
-- **Offene Punkte, Marco „Wie empfohlen“:** Das Netzwerkmodul von Qt wird nicht mehr mit eingepackt (`build.spec`), weil das Programm es
-  nicht nutzt. Der Selbsttest des Linux-Builds ist ohne das Modul in Ordnung, den des
+- **Offene Punkte, Marco „Wie empfohlen“:** Die Python-Anbindung an das Netzwerkmodul von Qt und dessen Zusatzdateien werden nicht mehr mit
+  eingepackt (`build.spec`), weil das Programm sie nicht nutzt. Die Qt-Bibliothek selbst kann dabei bleiben, andere Qt-Teile brauchen sie. Der Selbsttest des Linux-Builds ist ohne das Modul in Ordnung, den des
   Windows-Builds macht erst GitHub (mit dem Anaconda-Python startet das gebaute Programm auch ohne diese Änderung nicht). Die Grenzen der
   Stücklisten stehen als C55 in `OFFEN.md`, der Prüf-Agent führt `test_ci_freigabe` mit aus. Zurückgestellt bleiben die Bilder mit
   alter Schrift (C12) und Tests zu Teilbewertungen, die die Spalte nicht prüfen.
