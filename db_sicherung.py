@@ -397,7 +397,7 @@ def auto_sicherung_erstellen(
     if not hasattr(conn, "backup") or not termin_pfad:
         return None  # z. B. PostgreSQL: dort sichert der Datenbankserver
     jetzt = jetzt or datetime.datetime.now()
-    name = _sicherer_dateiname_teil(Path(termin_pfad).stem)
+    name = _kopien_name(Path(termin_pfad).stem)
     endung = AUTO_SICHERUNG_LOESCHEN_ENDUNG if vor_loeschen else ""
     if behalten is None:
         behalten = AUTO_SICHERUNG_LOESCHEN_BEHALTEN if vor_loeschen else AUTO_SICHERUNG_BEHALTEN
@@ -492,7 +492,7 @@ def _vor_ueberschreiben_aufheben(termin: Path, ordner: Path) -> Path:
     """Hebt `termin` samt noch nicht übernommener Änderungen als Kopie in `ordner` auf. Anders als bei
     auto_sicherung_erstellen ist ein Fehler hier einer: Ohne Kopie wird nichts überschrieben."""
     ordner.mkdir(parents=True, exist_ok=True)
-    name, zeit = _sicherer_dateiname_teil(termin.stem), datetime.datetime.now()
+    name, zeit = _kopien_name(termin.stem), datetime.datetime.now()
     while (ziel := ordner / f"{name}_{zeit.strftime(_ZEITSTEMPEL)}{AUTO_SICHERUNG_ERSETZT_ENDUNG}.sqlite").exists():
         zeit += datetime.timedelta(seconds=1)
     _stand_kopieren(termin, ziel)
@@ -591,15 +591,22 @@ def auto_sicherungen_zu_termin(termin_pfad: str, ordner: Path | None = None,
     zurückholen), normale und „vor dem Löschen“ gemischt: (Pfad, Zeitpunkt aus dem Dateinamen),
     neueste zuerst. Leer, wenn der Ordner fehlt oder nichts passt. Welche Art eine Kopie ist,
     sagt `ist_loeschen_kopie`. `auch_ersetzte`: dazu die vor dem Überschreiben aufgehobenen Stände."""
-    name = _sicherer_dateiname_teil(Path(termin_pfad).stem)
+    termin = Path(termin_pfad)
+    namen = [_kopien_name(termin.stem)]
     try:
+        # Bis 1.0.67 hießen die Kopien auch bei Sonderzeichen nur nach dem bereinigten Namen. Sie bleiben auffindbar, außer
+        # daneben liegt der Termin, der wirklich so heißt: Dann gehören sie wohl ihm.
+        bisher = _sicherer_dateiname_teil(termin.stem)
+        if bisher not in namen and not termin.with_name(f"{bisher}.sqlite").exists():
+            namen.append(bisher)
         ordner = ordner or auto_sicherung_ordner()
         endungen = ["", AUTO_SICHERUNG_LOESCHEN_ENDUNG, *([AUTO_SICHERUNG_ERSETZT_ENDUNG] if auch_ersetzte else [])]
-        dateien = [d for e in endungen for d in ordner.glob(f"{glob.escape(name)}_????-??-??_??????{e}.sqlite")]
+        dateien = [(n, d) for n in namen for e in endungen
+                   for d in ordner.glob(f"{glob.escape(n)}_????-??-??_??????{e}.sqlite")]
     except OSError:
         return []
     ergebnis = []
-    for datei in dateien:
+    for name, datei in dateien:
         try:
             zeit = datetime.datetime.strptime(
                 datei.stem[len(name) + 1:].removesuffix(AUTO_SICHERUNG_LOESCHEN_ENDUNG)
@@ -649,6 +656,16 @@ def kopie_art_text(pfad) -> str:
 
 def _sicherer_dateiname_teil(text: str) -> str:
     return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "-", text).strip(" .-") or "Termin"
+
+
+def _kopien_name(stamm: str) -> str:
+    """Name eines Termins in den Dateinamen seiner automatischen Kopien. Ändert das Bereinigen ihn („A-“ wird „A“), kommt eine
+    Prüfsumme des ganzen Namens dazu: Sonst teilten sich zwei Termine die Plätze und verdrängten gegenseitig ihre Kopien.
+    Groß- und Kleinschreibung zählt in der Prüfsumme nicht, weil Windows sie bei Dateinamen nicht unterscheidet."""
+    name = _sicherer_dateiname_teil(stamm)
+    if name == stamm:
+        return name
+    return f"{name}~{hashlib.sha256(stamm.casefold().encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
 
 
 def sicherung_erstellen(
@@ -1175,8 +1192,8 @@ def _versteckte_reste(ordner: Path) -> list[tuple[str, str, Path]]:
 def _letzter_aufgehobener(ordner: Path, name: str) -> Path | None:
     """Die zuletzt vor dem Überschreiben angelegte Kopie des Termins `name`. Hat jemand mit einer jüngeren weitergearbeitet, diese."""
     auto = ordner.parent / _AUTO_SICHERUNG_NAME
-    unveraendert = [d for _nr, d in _unveraenderte_aufgehobene(auto, _sicherer_dateiname_teil(Path(name).stem))]
-    bearbeitet = [d for d, _zeit in auto_sicherungen_zu_termin(name, auto, auch_ersetzte=True)
+    unveraendert = [d for _nr, d in _unveraenderte_aufgehobene(auto, _kopien_name(Path(name).stem))]
+    bearbeitet = [d for d, _zeit in auto_sicherungen_zu_termin(str(ordner / name), auto, auch_ersetzte=True)
                   if ist_ersetzt_kopie(d) and d not in unveraendert]
     if bearbeitet and (not unveraendert or bearbeitet[0].name > unveraendert[0].name):
         return bearbeitet[0]

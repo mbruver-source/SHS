@@ -1321,6 +1321,65 @@ class TestKopienVorDemLoeschen(unittest.TestCase):
                 self.assertEqual(sorted(ist_loeschen_kopie(p) for p, _z in kopien), [False, True])
                 self.assertTrue(all(z == jetzt for _p, z in kopien))
 
+    def test_aehnliche_namen_teilen_sich_keine_kopien(self):
+        """Namen, die sich nur in bereinigten Zeichen unterscheiden, sowie solche, die selbst wie eine Kopie enden (B15)."""
+        import datetime
+
+        from db_sicherung import auto_sicherung_erstellen, auto_sicherungen_zu_termin
+
+        tag = datetime.datetime(2026, 1, 2, 8, 0, 0)
+        for nr, (eigen, fremd) in enumerate([
+                ("A", "A-"), ("A-", "A"), ("A-", "A."), ("-", "Termin"), ("X", "X_2026-01-01_120000"),
+                ("X_2026-01-01_120000", "X"), ("X", "X_vor-Loeschen")]):
+            for vor_loeschen in (False, True):
+                with self.subTest(eigen=eigen, fremd=fremd, vor_loeschen=vor_loeschen):
+                    ordner = self.ordner / f"{nr}{vor_loeschen}"
+                    conn, pfad = self._termin(eigen)
+                    _conn, anderer = self._termin(fremd)
+                    eigene = [pathlib.Path(auto_sicherung_erstellen(
+                        conn, pfad, ordner, mindestabstand_sekunden=0, vor_loeschen=vor_loeschen,
+                        jetzt=tag + datetime.timedelta(minutes=i))) for i in range(3)]
+                    for i in range(12):
+                        self.assertIsNotNone(auto_sicherung_erstellen(
+                            conn, anderer, ordner, mindestabstand_sekunden=0, vor_loeschen=vor_loeschen,
+                            jetzt=tag + datetime.timedelta(hours=1, minutes=i)))
+                    self.assertEqual([p for p, _z in auto_sicherungen_zu_termin(pfad, ordner)], eigene[::-1])
+
+    def test_kopien_vor_dem_ueberschreiben_bei_aehnlichen_namen(self):
+        import db_sicherung
+
+        _conn, a = self._termin("A")
+        _conn, strich = self._termin("A-")
+        eigene = db_sicherung._vor_ueberschreiben_aufheben(pathlib.Path(a), self.ordner)
+        fremde = db_sicherung._vor_ueberschreiben_aufheben(pathlib.Path(strich), self.ordner)
+        self.assertEqual([d for d, _z in db_sicherung.auto_sicherungen_zu_termin(a, self.ordner, auch_ersetzte=True)], [eigene])
+        self.assertEqual([d for d, _z in db_sicherung.auto_sicherungen_zu_termin(strich, self.ordner, auch_ersetzte=True)], [fremde])
+        db_sicherung._aufgehobene_aufraeumen(fremde, {fremde})  # inhaltlich gleich, gehört aber zu einem anderen Termin
+        self.assertTrue(eigene.exists())
+
+    def test_schreibweise_aendert_die_pruefsumme_nicht(self):
+        import db_sicherung
+
+        gross, klein = db_sicherung._kopien_name("Herbst-"), db_sicherung._kopien_name("herbst-")
+        self.assertEqual(gross.casefold(), klein.casefold())
+        self.assertNotEqual(gross, db_sicherung._kopien_name("Herbst."))
+
+    def test_kopien_aus_aelteren_versionen_bleiben_auffindbar(self):
+        """Bis 1.0.67 hieß die Kopie von „A-“ wie eine von „A“."""
+        import datetime
+
+        from db_sicherung import auto_sicherung_erstellen, auto_sicherungen_zu_termin
+
+        conn, pfad = self._termin("A-")
+        self.ordner.mkdir()
+        alt = self.ordner / "A_2026-01-01_080000.sqlite"
+        alt.write_bytes(b"")
+        neu = auto_sicherung_erstellen(conn, pfad, self.ordner, behalten=1, jetzt=datetime.datetime(2026, 1, 2, 8))
+        self.assertEqual([p for p, _z in auto_sicherungen_zu_termin(pfad, self.ordner)], [pathlib.Path(neu), alt])
+        _conn, a = self._termin("A")  # jetzt gibt es den Termin, der wirklich so heißt
+        self.assertEqual([p for p, _z in auto_sicherungen_zu_termin(pfad, self.ordner)], [pathlib.Path(neu)])
+        self.assertEqual([p for p, _z in auto_sicherungen_zu_termin(a, self.ordner)], [alt])
+
     def test_ergebnis_unterschiede_ueberspringt_fehlende_spalten(self):
         import sqlite3
 
@@ -1857,6 +1916,12 @@ class TestUnterbrochenesErsetzen(unittest.TestCase):
             db_sicherung._vor_ueberschreiben_aufheben(self.ordner / name, self.auto)
         os.rename(self.ordner / name, self.ordner / f".{name}.x1.alt")
         (self.ordner / f".{name}.x3.tmp").write_bytes(b"neu")
+
+    def test_fehlender_termin_neben_einem_mit_aehnlichem_namen(self):
+        _termin_anlegen(self.ordner, "A-.sqlite", "Strich")
+        db_sicherung._vor_ueberschreiben_aufheben(self.a, self.auto)
+        self._abgebrochen("A-.sqlite")
+        self.assertEqual(self._hinweise(), [("A-.sqlite", "Strich")])
 
     def test_fehlender_termin_mit_kopie(self):
         self.assertEqual(self._hinweise(), [])

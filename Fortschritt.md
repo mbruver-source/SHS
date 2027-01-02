@@ -52,3 +52,17 @@ Der Tag startet keinen eigenen Testlauf mehr, geprüft wird je Commit einmal. Ne
 - Der Bewertungsbogen liest Punkte vor dem Schreiben neu (Ergänzung zu B19): dieselbe Funktion wie für die Seite je Teilnehmer.
 - Der einheitliche Statustext gilt auch im Bericht nach dem Übernehmen der Web-Ergebnisse.
 - Die Modulnamen `app_web_*`; der Startpunkt `app_web:app` bleibt, am Container ändert sich nichts.
+
+## 02.01.2027: Kopien ähnlich benannter Termine getrennt (Marco)
+
+Noch nicht ausgeliefert. Auf Marcos Frage nach weiteren Fehlfunktionen nachgestellt und auf sein Ja behoben.
+
+- **Fehler:** Termine, deren Namen sich nur in Zeichen unterscheiden, die im Namen der automatischen Kopie ersetzt werden oder am
+  Ende wegfallen („A“ und „A-“), teilten sich die Plätze im Ordner „Auto-Sicherung“. Nach zehn Kopien des einen war vom anderen
+  keine mehr da. Der in B15 beschriebene Fall (Name endet selbst auf Datum und Uhrzeit) tritt dagegen nicht auf, B15 ist erledigt.
+- **Lösung:** Solche Namen bekommen im Dateinamen der Kopie eine Prüfsumme („A~1a2b3c4d_…“), für alle drei Arten von Kopien. Bei
+  gewöhnlichen Namen ändert sich nichts.
+- **Selbst entschieden:** Kopien aus älteren Versionen bleiben auffindbar, außer daneben liegt der Termin, der wirklich so heißt;
+  dann zählen sie zu ihm und fallen wie bisher nach und nach weg. Umbenannt werden sie nicht, weil nicht feststeht, wem sie gehören.
+- **Checkbox „Halter weicht ab“:** kein Fehler im Programm. Der seit September als unklar markierte Test klickte neben das Kästchen;
+  er ist berichtigt und zählt wieder.

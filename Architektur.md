@@ -214,7 +214,8 @@ Ein Satz je Modul; Einzelheiten (Funktionen, Sonderfälle, Historie) stehen in `
   Öffnen (Mindestabstand 10 Minuten), beim Beenden (immer) und - nur bei eingeschaltetem Schalter
   unter „Einstellungen“ - vor jedem Löschen von Teilnehmern, je Termin die letzten 10 normalen
   und getrennt davon die letzten 5 „vor dem Löschen“ (Endung `_vor-Loeschen`, eigene Rotation,
-  Mindestabstand 10 Minuten, damit normales Starten sie nie verdrängt). Ebenfalls dort und getrennt liegt der
+  Mindestabstand 10 Minuten, damit normales Starten sie nie verdrängt). Enthält der Terminname Zeichen, die im Namen der Kopie
+  ersetzt werden oder am Ende wegfallen, trennt ihn eine Prüfsumme von ähnlichen Namen (`_kopien_name`). Ebenfalls dort und getrennt liegt der
   Stand, den „Sicherung wiederherstellen…“ überschreibt (`_vor-Ueberschreiben`, letzte 5 verschiedene Stände in der Reihenfolge des Anlegens, weiterbearbeitete bleiben):
   `sicherung_wiederherstellen` legt ihn immer vorher an, samt Änderungen in Journal oder WAL, und ersetzt ohne ihn nichts.
   Bricht es mitten im Ersetzen ab, schreibt das Startfenster nichts von selbst: `unterbrochene_ersetzungen` findet Termine, die fehlen

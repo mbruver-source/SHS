@@ -791,23 +791,6 @@ def test_halter_block_ist_standardmaessig_ausgeblendet_und_leer(qtbot):
         assert getattr(ergebnis, feld) is None
 
 
-@pytest.mark.xfail(
-    reason=(
-        "CI-Fund (20./21.09.), DREI Fix-Versuche gescheitert (qtbot.wait, "
-        "qtbot.waitExposed, isHidden() statt isVisible()) - gruppe_halter meldet sich "
-        "nach dem Einblenden-Klick in der offscreen-CI weiterhin als (fälschlich?) "
-        "versteckt, ganz gleich welche Qt-Sichtbarkeits-API geprüft wird. Da isHidden() "
-        "NUR das von setVisible() direkt gesetzte Flag von gruppe_halter selbst prüft "
-        "(keine Vorfahren-Kette mehr), ist eine reine Testumgebungs-Ursache jetzt "
-        "unwahrscheinlicher als bei den ersten beiden Versuchen - siehe Rückfrage an "
-        "Marco in Fortschritt.md, ob die Checkbox in der ECHTEN Anwendung mit der "
-        "neuen QScrollArea (aus dem UX-Fix direkt vor diesem Testlauf) noch "
-        "funktioniert; die bisherige Bestätigung stammt von VOR diesem UX-Fix. Bis "
-        "geklärt ist, ob das ein reines Testartefakt oder ein echter Regressions-Bug "
-        "ist, blockiert dieser eine Test nicht länger die CI für alle anderen Fixes."
-    ),
-    strict=False,
-)
 def test_halter_checkbox_blendet_block_ein_und_uebernimmt_werte(qtbot):
     dialog = TeilnehmerDialog(vergebene_nummern=set())
     qtbot.addWidget(dialog)
@@ -816,8 +799,9 @@ def test_halter_checkbox_blendet_block_ein_und_uebernimmt_werte(qtbot):
     dialog.vorname.setText("Max")
     dialog.rufname_hund.setText("Bello")
 
-    qtbot.mouseClick(dialog.halter_weicht_ab, Qt.MouseButton.LeftButton)
-    qtbot.wait(50)
+    # Auf das Kästchen, nicht in die Mitte: Das Feld ist so breit wie das Fenster, rechts vom Text wirkt ein Klick nicht.
+    kaestchen = QPoint(10, dialog.halter_weicht_ab.height() // 2)
+    qtbot.mouseClick(dialog.halter_weicht_ab, Qt.MouseButton.LeftButton, pos=kaestchen)
     assert dialog.gruppe_halter.isHidden() is False
 
     dialog.halter_vorname.setText("Peter")
@@ -843,9 +827,8 @@ def test_halter_checkbox_blendet_block_ein_und_uebernimmt_werte(qtbot):
 
     # Checkbox wieder deaktivieren: Block verschwindet und die Werte fließen NICHT mehr
     # in ergebnis() ein, obwohl sie noch in den Feldern stehen (siehe TeilnehmerDialog.ergebnis()).
-    qtbot.mouseClick(dialog.halter_weicht_ab, Qt.MouseButton.LeftButton)
-    qtbot.wait(50)
-    assert dialog.gruppe_halter.isHidden() is True  # siehe Kommentar oben zu isHidden() vs. isVisible()
+    qtbot.mouseClick(dialog.halter_weicht_ab, Qt.MouseButton.LeftButton, pos=kaestchen)
+    assert dialog.gruppe_halter.isHidden() is True
     ergebnis_ohne = dialog.ergebnis()
     assert ergebnis_ohne.halter_vorname is None
     assert ergebnis_ohne.halter_mitgliedsverein is None
