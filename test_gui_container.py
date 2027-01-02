@@ -3431,13 +3431,13 @@ def test_haengendes_netzlaufwerk_haelt_nichts_auf(qtbot, bereich, lager, termin,
     _geholt(lager)
     ende, aufrufe = threading.Event(), []
     monkeypatch.setattr(dc.web_beleg, "belege_der_datei", lambda p: aufrufe.append(p) or ende.wait(30) and {})
-    monkeypatch.setattr(dc._belege_auffrischen, "__defaults__", (0.3,))
+    monkeypatch.setattr(dc._belege_auffrischen, "__defaults__", (1.5,))  # so lange würde die Oberfläche stehen, wenn sie wartete
     try:
         for _ in range(2):
             lager.fragen.clear()
             beginn = time.monotonic()
             bereich.stoppen_btn.click()
-            assert time.monotonic() - beginn < 0.25  # die Oberfläche wartet nie
+            assert time.monotonic() - beginn < 1  # die Oberfläche wartet nie (Luft für langsame Rechner, sonst hält der Test das Release auf)
             fertig(qtbot, bereich)
             assert "nicht lesen" in lager.fragen[-1][1]
         assert len(aufrufe) == 1  # kein zweiter Faden auf dasselbe Laufwerk

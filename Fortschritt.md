@@ -100,7 +100,7 @@ Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
 - **Geprüft:** mit echten Containern eine Web-Version mit 16.15, Konto, Termin und 30 Teilnehmern über die Container-Verwaltung auf 16.16
   aktualisiert; Termin und Ergebnisse danach gleich, Datenbank-Indizes in Ordnung.
 
-## 02.01.2027: Build vorbereitet (Marco), noch nicht gebaut
+## 02.01.2027: Build vorbereitet (Marco)
 
 - **Geprüft:** ganze Testsuite auf dem letzten Commit mit Code (282d89d) samt Oberfläche, PostgreSQL 16.16 und pypdf 7. Containerprobe
   mit HTTPS-Proxy: Ersteinrichtung mit anschließender Anmeldung, Terminauswahl und Benutzerverwaltung; ein Termin wurde dabei nicht
@@ -133,3 +133,15 @@ Noch nicht ausgeliefert. Marco wollte eine Liste aller Bausteine mit Versionen, 
 **Selbst entschieden:** Eine fehlende Stückliste hält das Release nicht auf (wie bei Mac und Linux), eine unvollständige wird gar nicht erst geschrieben. Bei jedem Push entstehen die
 Container-Listen zur Probe, damit ein Fehler vor dem Release auffällt. Die Container-Listen gelten für PCs (amd64). Das Schreibrecht für das
 Release hat ein eigener Job, der keinen Code des Projekts ausführt.
+
+## Version 1.0.68 (02.01.2027, Build auf Marcos Anforderung)
+
+Gebündelt sind alle Abschnitte oben seit 1.0.67: Funde der QS-Prüfung und des Funktionstests, getrennte Kopien ähnlich benannter Termine,
+aktualisierte Bausteine (PostgreSQL 16.16, Python 3.14.11, pypdf 7), Software-Stücklisten und die Sperre, dass ein Release nur mit grünen
+Tests erscheint. Die Release-Notizen hat Marco mit der Anforderung des Builds freigegeben.
+
+- Handbuch- und Kurzanleitungs-PDF neu erzeugt, Bilder mit der neuen Versionsnummer neu aufgenommen (3 haben sich geändert).
+- Ganze Testsuite mit Oberfläche und PostgreSQL: 6.444 bestanden, 15 übersprungen, ein Zeittest unter voller Rechnerlast rot (0,44 s statt
+  höchstens 0,25 s), einzeln achtmal grün. Die Grenze liegt jetzt bei 1 s (Marco), danach alle Tests der Datei wiederholt.
+- Erster Build mit der Sperre und den Stücklisten. Nach dem Release nachsehen: sieben Stücklisten am Release, ihr Inhalt für Windows,
+  danach `handbuch_github_assets.png` erneuern.
