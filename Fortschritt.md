@@ -149,3 +149,7 @@ Tests erscheint. Die Release-Notizen hat Marco mit der Anforderung des Builds fr
 - **Nach dem Push:** Der Job `stuecklisten` scheiterte auf GitHub an der Liste für PostgreSQL. Syft lässt unter Linux Programme weg, die zu
   einem Debian-Paket gehören; die lokale Probe lief mit Syft für Windows, das sie nennt. Ein Schalter im Workflow behebt das (nachgestellt
   mit Syft für Linux: gleiche Liste wie in der Probe). Er wirkt erst ab dem nächsten Release.
+- **Release 1.0.68 (02.01.2027) vollständig:** Der Mac-Build für Apple-Chips fand bei GitHub zuerst keinen freien Rechner und lief im
+  zweiten Anlauf durch. Die drei Container-Listen sind mit Marcos Ja von Hand erzeugt (gleicher Ablauf wie im Workflow, mit dem neuen
+  Schalter, Web-Liste aus dem veröffentlichten Image) und ans Release gehängt. Marco hat das Web-Image `shs-web` öffentlich gestellt; der
+  Abruf ohne Anmeldung ist geprüft.
