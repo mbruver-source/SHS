@@ -16,6 +16,7 @@ freigegeben. Umgesetzt auf dem Zweig `qs-2027-01`, ausgeliefert mit 1.0.68.
 - **Sicherheitskorrektur (S-1, veröffentlicht nach dem Release 1.0.68):** Die Ergebnistabelle deutete Notizen im Hinweis an der
   Zelle als HTML (1.0.65 bis 1.0.67). Jetzt erscheinen sie wörtlich, ebenso der Hinweis am Web-Knopf der Checkliste. Bericht:
   `berichte/Sicherheitspruefung-2027-01.md`. C45 (Statuszeilen) ist überholt.
+  Zwei Tests dazu stehen mit Marcos Ja im Repo (nur harmlose Formatierung, keine Nachstellung).
 - **Veröffentlichen mit überlangen Altwerten:** hält weiter an, nennt jetzt aber die betroffenen Teilnehmer und Felder auf einmal, höchstens 15
   (Marco). Gekürzt wird nichts.
 - **„Rückgängig“ nach dem Löschen** holt auch Teilnehmer mit überlangem Altwert zurück.

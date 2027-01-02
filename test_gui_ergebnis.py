@@ -2204,6 +2204,18 @@ def test_notiz_symbol_und_tooltip_bei_vorhandener_notiz(qtbot, termin):
     assert "Höchstens" in item.toolTip() and "Notiz: Hund war unruhig" in item.toolTip()
 
 
+def test_notiz_steht_woertlich_im_hinweis(qtbot, termin):
+    """S-1 (1.0.68): Der Hinweis an der Zelle zeigt die Notiz genau so, wie sie eingetragen ist, nie als HTML gedeutet."""
+    from PySide6.QtGui import QTextDocument
+    conn, _ = termin
+    notiz = "<b>A</b> & <qt>B"
+    tab, _ = _notiz_tab(qtbot, conn, notiz)
+    hinweis = tab.tabelle.item(0, _suche_spalte("Flächensuche")).toolTip()
+    dokument = QTextDocument()
+    dokument.setHtml(hinweis)
+    assert dokument.toPlainText() == f"Notiz: {notiz}" and hinweis.startswith("<qt>")
+
+
 def test_kein_notiz_symbol_ohne_notiz(qtbot, termin):
     conn, _ = termin
     tab, _ = _notiz_tab(qtbot, conn)

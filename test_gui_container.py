@@ -2693,6 +2693,23 @@ def test_gestoppt_nennt_was_fehlt(qtbot, bereich, lager):
     assert "Es fehlt noch: Handys freigeben, Zugänge für die Richter anlegen" in bereich.stand_text.text()
 
 
+def test_web_hinweis_der_checkliste_woertlich(qtbot, tmp_path, monkeypatch):
+    """S-1 (1.0.68): Der Hinweis am Web-Knopf enthält Angaben zum Termin und wird nie als HTML gedeutet."""
+    import desktop_checkliste
+    from db import init_db, set_veranstaltung
+    from types import SimpleNamespace
+    text = "<b>Verein</b>: Ergebnisse noch nicht geholt"
+    hinweis = SimpleNamespace(titel="Ergebnisse holen", text=text, vorn=True, auswahl=("web", "holen"))
+    monkeypatch.setattr(desktop_checkliste.desktop_container, "ueberblick_hinweise", lambda *_: [hinweis])
+    conn = init_db(str(tmp_path / "t.db"))
+    set_veranstaltung(conn, verein="V", ort="O", datum="13.03.2027")
+    ansicht = desktop_checkliste.ChecklisteAnsicht(conn)
+    qtbot.addWidget(ansicht)
+    ansicht._web = True
+    ansicht.aktualisieren()
+    assert ansicht.web_btn.toolTip() == "<qt>&lt;b&gt;Verein&lt;/b&gt;: Ergebnisse noch nicht geholt</qt>"
+
+
 def test_checkliste_nennt_die_web_version_nur_wenn_benutzt(qtbot, lager, tmp_path, monkeypatch):
 
     import desktop_checkliste
