@@ -4067,6 +4067,34 @@ class TestZeitplan(unittest.TestCase):
         self.assertIn("PLZ ist zu lang (höchstens 40 Zeichen, hier 41); Telefon ist zu lang (höchstens 40 Zeichen, hier 45)", zeilen[0])
         self.assertTrue(zeilen[1].startswith("– Conrad, "))
 
+    def test_veroeffentlichen_nennt_notizen_und_unzulaessige_zeichen(self):
+        """Funktionstest 02.01.2027: Solche Dateien scheiterten erst am Server oder ohne den Namen des Teilnehmers."""
+        from contextlib import closing
+
+        from db import AngabenUnzulaessig, init_db, kopiere_termin_daten, setze_notiz
+        set_veranstaltung(self.conn, verein="V", datum="2027-03-01", ort="O\0rt")
+        lang = self._teilnehmer("ED", 1, "Flächensuche", nachname="Albers", startnummer=4)
+        null = self._teilnehmer("ED", 1, "Flächensuche", nachname="Brandt", startnummer=5)
+        self.conn.execute("UPDATE teilnehmer SET verein = ? WHERE id = ?", ("A\0B", null))
+        gut = self._teilnehmer("ED", 1, "Flächensuche", nachname="Conrad", startnummer=6)
+        for tid, notiz in ((lang, "x"), (null, "a\0b"), (gut, "n" * 500)):
+            setze_notiz(self.conn, tid, "Flächensuche", notiz)
+        # Bleibt in der Datei, darf also nicht sperren:
+        self.conn.execute("UPDATE veranstaltung SET ausdrucke = ?, vereins_nr = ?", ("x\0y", "1" * 41))
+        self.conn.execute("UPDATE ergebnisse SET notiz_flaechensuche = ? WHERE teilnehmer_id = ?", ("n" * 3000, lang))
+        self.conn.commit()
+        with closing(init_db(":memory:")) as ziel:
+            with self.assertRaises(AngabenUnzulaessig) as fehler:
+                kopiere_termin_daten(self.conn, ziel)
+            self.assertEqual(list_teilnehmer(ziel), [])
+        zeilen = str(fehler.exception).splitlines()[1:]
+        self.assertEqual(len(zeilen), 4)
+        self.assertEqual(zeilen.pop(0), "– Termindaten: Vereins-Nr. ist zu lang (höchstens 40 Zeichen, hier 41)")
+        self.assertTrue(zeilen[0].startswith("– Termindaten: Ort enthält ein unzulässiges"))
+        self.assertTrue(zeilen[1].startswith("– Nr. 4 Albers, ") and "Flächensuche: Die Notiz ist zu lang (höchstens 500" in zeilen[1])
+        self.assertTrue(zeilen[2].startswith("– Nr. 5 Brandt, ") and "Verein enthält" in zeilen[2] and "Notiz zu Flächensuche enthält" in zeilen[2])
+        self.assertNotIn("\0", str(fehler.exception))
+
     def test_veroeffentlichen_kuerzt_eine_lange_liste(self):
         from contextlib import closing
 

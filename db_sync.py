@@ -39,6 +39,7 @@ from shs_core import (
     dq_code,
 )
 from db_stamm import (
+    FELD_BEZEICHNUNGEN,
     meldung_aus_zeile,
     add_teilnehmer,
     get_teilnehmer,
@@ -50,6 +51,7 @@ from db_stamm import (
     speichere_disziplin_einzeln,
     speichere_standard_dauer,
     teilnehmer_maengel,
+    VERANSTALTUNG_LAENGEN,
     zeitplan_disziplin_einzeln,
 )
 from db_verbindung import (
@@ -151,20 +153,56 @@ class AngabenUnzulaessig(ValueError):
 _BETROFFENE_MAX = 15
 
 
-def _angaben_pruefen(starter: list[tuple[dict, NeuerTeilnehmer]]) -> None:
+#: Textfelder der Termindaten, die ins Web gehen, mit ihrer Bezeichnung.
+_TERMINFELDER = {feld: name for feld, (name, _hoechstens) in VERANSTALTUNG_LAENGEN.items()} | {
+    "datum": "Datum", "zeitplan_start": "Beginn des Zeitplans", "angebotene_pruefungen": "Angebotene Prüfungen",
+    "startnummer_bereiche": "Startnummern-Bereiche", "lr_abrechnung": "Abrechnung der Richter", "checkliste": "Checkliste",
+    "checkliste_eigene": "Eigene Punkte der Checkliste"}
+
+
+def _termin_maengel(veranstaltung: dict | None) -> list[str]:
+    """Was an den Termindaten das Veröffentlichen verhindert. Felder, die nur in der Datei bleiben, zählen nicht."""
+    werte = {feld: (veranstaltung or {}).get(feld) for feld in _TERMINFELDER}
+    lang = [f"{name} ist zu lang (höchstens {hoechstens} Zeichen, hier {len(werte[feld])})"
+            for feld, (name, hoechstens) in VERANSTALTUNG_LAENGEN.items() if isinstance(werte[feld], str) and len(werte[feld]) > hoechstens]
+    return lang + _mit_unzulaessigem_zeichen({_TERMINFELDER[feld]: wert for feld, wert in werte.items()})
+
+
+def _mit_unzulaessigem_zeichen(angaben: dict) -> list[str]:
+    """Felder mit einem NUL-Zeichen: PostgreSQL nimmt es nicht an. Im Programm ist es nicht zu sehen."""
+    return [f"{FELD_BEZEICHNUNGEN.get(feld, feld)} enthält ein unzulässiges, unsichtbares "
+            "Zeichen (bitte leeren und neu eintippen)" for feld, wert in angaben.items() if isinstance(wert, str) and "\0" in wert]
+
+
+def _notiz_maengel(ergebnis: dict | None) -> list[str]:
+    """Was setze_notiz an den Notizen zum Bewertungsbogen ablehnt (Funktionstest 02.01.2027)."""
+    maengel = []
+    for disziplin, spalte in NOTIZ_SPALTEN.items():
+        wert = (ergebnis or {}).get(spalte)
+        if not wert:
+            continue
+        try:
+            pruefe_notiz(wert)
+        except ValueError as exc:
+            maengel.append(f"{disziplin}: {str(exc).rstrip('.')}")
+    return maengel + _mit_unzulaessigem_zeichen(
+        {f"Notiz zu {d}": (ergebnis or {}).get(s) for d, s in NOTIZ_SPALTEN.items()})
+
+
+def _angaben_pruefen(starter: list[tuple[dict, NeuerTeilnehmer]], ergebnisse: dict[int, dict | None], veranstaltung: dict | None) -> None:
     """Wirft AngabenUnzulaessig, bevor etwas geschrieben ist (QS-Prüfung 02.01.2027: Ein einziger überlanger Altwert, z. B. im
     Feld Telefon, verhinderte das Veröffentlichen, ohne den Teilnehmer zu nennen). Gekürzt wird nichts (Marco 02.01.2027)."""
-    zeilen = []
+    zeilen = [f"Termindaten: {mangel}" for mangel in _termin_maengel(veranstaltung)]
     for alt, neu in starter:
-        maengel = list(teilnehmer_maengel(neu))
+        maengel = [*teilnehmer_maengel(neu), *_mit_unzulaessigem_zeichen(vars(neu)), *_notiz_maengel(ergebnisse.get(alt["id"]))]
         if maengel:
             nummer = f"Nr. {_einzeilig(alt['startnummer'], 20)} " if alt.get("startnummer") is not None else ""
             zeilen.append(f"{nummer}{_teilnehmer_kurztext(alt)}: {'; '.join(maengel)}")
     if zeilen:
         rest = len(zeilen) - _BETROFFENE_MAX
         raise AngabenUnzulaessig(
-            "Der Termin lässt sich so nicht veröffentlichen. Bitte diese Angaben im Programm unter „Bearbeiten…“ "
-            "ändern und dann noch einmal veröffentlichen:\n"
+            "Der Termin lässt sich so nicht veröffentlichen. Bitte diese Angaben im Programm ändern (Teilnehmer unter "
+            "„Bearbeiten…“, Notizen unter „Ergebnisse eintragen“, Vereins- und Termindaten unter „Termindaten“) und dann noch einmal veröffentlichen:\n"
             + "\n".join(f"– {zeile}" for zeile in zeilen[:_BETROFFENE_MAX])
             + (f"\n… und {rest} weitere" if rest > 0 else ""))
 
@@ -173,6 +211,9 @@ def _kopiere_termin_daten_ohne_commit(quelle_conn, ziel_conn) -> dict[int, int]:
     """Der eigentliche Kopiervorgang von kopiere_termin_daten(), ohne Commit (jeder Schreibaufruf mit
     commit=False)."""
     veranstaltung = get_veranstaltung(quelle_conn)
+    starter = [(alt, meldung_aus_zeile(alt)) for alt in list_teilnehmer(quelle_conn, nur_teilnehmende=True)]
+    ergebnisse = {alt["id"]: get_ergebnis(quelle_conn, alt["id"]) for alt, _neu in starter}
+    _angaben_pruefen(starter, ergebnisse, veranstaltung)
     if veranstaltung:
         set_veranstaltung(
             ziel_conn,
@@ -207,13 +248,11 @@ def _kopiere_termin_daten_ohne_commit(quelle_conn, ziel_conn) -> dict[int, int]:
         speichere_disziplin_einzeln(ziel_conn, zeitplan_disziplin_einzeln(veranstaltung), commit=False)
 
     id_zuordnung: dict[int, int] = {}
-    starter = [(alt, meldung_aus_zeile(alt)) for alt in list_teilnehmer(quelle_conn, nur_teilnehmende=True)]
-    _angaben_pruefen(starter)
     for alt, neu in starter:
         neue_id = add_teilnehmer(ziel_conn, neu, commit=False)
         id_zuordnung[alt["id"]] = neue_id
 
-        alte_ergebnisse = get_ergebnis(quelle_conn, alt["id"])
+        alte_ergebnisse = ergebnisse[alt["id"]]
         if alte_ergebnisse:
             for disziplin, (spalte_suche, spalte_anzeige) in DISZIPLIN_SPALTEN.items():
                 suche, anzeige = alte_ergebnisse[spalte_suche], alte_ergebnisse[spalte_anzeige]

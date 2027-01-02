@@ -183,6 +183,7 @@ def test_startfenster_ist_nie_hoeher_als_der_bildschirm(qtbot, start, darstellun
         assert fenster.hinweis_label.toolTip() == _klartext_tooltip(pfad) and "Schrift zu klein" in zweiter_satz
         assert QFontMetrics(fenster.hinweis_label.font()).horizontalAdvance(ort) <= fenster.hinweis_label.width()
         assert (pfad in ort) == ("langer" not in pfad) or "…" in ort
+        assert ort.startswith(f"Neue Termine werden standardmäßig unter {pfad[:3]}") and "<" not in ort and "&" not in ort
 
 
 def test_startfenster_mit_langem_knopf_passt(qtbot, start, darstellung_speicher, monkeypatch):

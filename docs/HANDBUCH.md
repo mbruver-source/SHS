@@ -2405,6 +2405,7 @@ Das Programm fragt dann beim ersten Veröffentlichen oder Zurückholen danach.
    Teilnahme“ zählen nicht.
    Steht bei Teilnehmern aus älteren Dateien eine zu lange Angabe (z. B. beim Telefon), hält das Veröffentlichen an und nennt die
    betroffenen Teilnehmer und Felder (höchstens 15 auf einmal). Kürze sie unter **„Bearbeiten…“** und veröffentliche dann noch einmal.
+   Dasselbe gilt für zu lange Notizen (ändern unter **„Ergebnisse eintragen“**) und für unsichtbare, unzulässige Zeichen in einer Angabe, auch in den **„Termindaten“**.
 3. Das Programm zeigt, welcher Termin mit wie vielen Teilnehmern übertragen wird (als „keine
    Teilnahme“ markierte werden nicht übernommen). Nach deiner Bestätigung lädt es
    diesen Stand in einer eigenen Datei hoch, ohne den Zeitplan; an deinen Daten ändert sich dabei nichts. Läuft die Web-Version

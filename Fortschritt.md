@@ -66,3 +66,23 @@ Noch nicht ausgeliefert. Auf Marcos Frage nach weiteren Fehlfunktionen nachgeste
   dann zählen sie zu ihm und fallen wie bisher nach und nach weg. Umbenannt werden sie nicht, weil nicht feststeht, wem sie gehören.
 - **Checkbox „Halter weicht ab“:** kein Fehler im Programm. Der seit September als unklar markierte Test klickte neben das Kästchen;
   er ist berichtigt und zählt wieder.
+
+## 02.01.2027: Funde aus dem Funktionstest behoben (Marco)
+
+Noch nicht ausgeliefert. Der Funktionstest auf Marcos Wunsch (ganze Suite mit PostgreSQL, Prüfungstage nach alter und neuer PO, Web mit
+mehreren Richtern, Zufallstests) fand keinen Fehler bei Bewertung, Rangliste, Zeitplan und Abrechnung, aber sechs kleine. Marco: alle beheben.
+
+- **Startfenster:** Der Speicherort steht wieder ohne Formatierungszeichen da (Fehler nur im Arbeitsstand, nicht in 1.0.67).
+- **Dreikampf-Bogen:** Ein langer Grund bei Abbruch oder Disqualifikation ergab eine dritte Seite. Die Spalte GESAMT ist dann breiter, und
+  reicht der Platz trotzdem nicht (sehr lange Angaben, Notizen), wird die Seite etwas verkleinert. Ohne Status sieht der Bogen aus wie bisher.
+- **Lange Namen in Listen:** Ein langer Namensteil nach einem Bindestrich („Mini-Schokoladenkeks“) ragte in die Nachbarspalte. Er wird
+  jetzt getrennt wie ein Wort ohne Bindestrich. Kürzere Doppelnamen brechen weiter am Bindestrich um (Marco 01.11.2026).
+- **Bindestrich im Ausdruck:** Aus „Max & Anna-Lena“ konnte „AnnaLena“ werden. Ursache war reportlab, wenn eine Tabelle den Umbruch
+  mehrmals berechnet; `pdf_export.Paragraph` beginnt jetzt jedes Mal beim ganzen Text. Auch mit reportlab 5.2.0 getestet.
+- **Beschädigte Sicherung:** Manche Schäden kamen als technischer Fehler an, jetzt mit einer verständlichen Meldung. Fehlende oder gesperrte
+  Dateien melden sich weiter als solche.
+- **Veröffentlichen:** Auch zu lange Notizen und unzulässige unsichtbare Zeichen werden vorher mit Teilnehmer und Feld genannt,
+  ebenso solche Mängel in den Termindaten.
+
+**Selbst entschieden:** Eine zu volle Bogenseite wird verkleinert statt Angaben zu kürzen. Unsichtbare Zeichen entfernt das Programm nicht selbst, sondern
+nennt das Feld, wie bei zu langen Angaben (Marco: nichts still ändern).

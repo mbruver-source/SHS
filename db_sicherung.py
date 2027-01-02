@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import bz2
 import datetime
+import errno
 import glob
 import hashlib
 import json
@@ -22,6 +23,7 @@ import os
 import re
 import shutil
 import sqlite3
+import struct
 import tempfile
 import zipfile
 import zlib
@@ -186,13 +188,40 @@ class _BegrenzterEntpacker:
         return b"".join(teile)
 
 
+#: Womit zipfile und pyzipper an verfälschten Angaben im ZIP scheitern, ohne sie selbst als Schaden zu melden.
+_ZIP_ANGABEN_FALSCH = (EOFError, struct.error, AttributeError, KeyError, IndexError, TypeError)
+
+
+@contextmanager
+def _zip_schaden_melden() -> Iterator[None]:
+    """Übersetzt beim Öffnen und Lesen eines ZIPs Folgefehler verfälschter Angaben in den ValueError „beschädigt“. Ein OSError bleibt
+    einer (Datei fehlt, kein Zugriff). Nur EINVAL ohne Dateinamen ist mehrdeutig: Es kommt bei einer unmöglichen Stelle in der
+    Datei, unter Windows aber auch, wenn das Laufwerk weg ist. Die Meldung nennt dann beides."""
+    try:
+        yield
+    except _ZIP_ANGABEN_FALSCH as exc:
+        raise ValueError(_BESCHAEDIGT.format(f"{type(exc).__name__} {exc}".strip())) from exc
+    except OSError as exc:
+        if exc.errno != errno.EINVAL or exc.filename is not None:
+            raise
+        raise ValueError("Die Sicherung lässt sich nicht lesen: Sie ist beschädigt, oder das Laufwerk mit der Datei ist nicht mehr "
+                         f"erreichbar.\n\nTechnische Angabe: {exc.strerror}") from exc
+
+
 def _lesen_begrenzt(zf, name: str) -> bytes:
-    """Liest den ZIP-Eintrag `name` blockweise und bricht mit ValueError ab, sobald mehr Bytes
+    """Inhalt des Eintrags `name`; ein Schaden im ZIP wird ValueError, ein fehlender Eintrag bleibt KeyError."""
+    info = zf.getinfo(name)
+    with _zip_schaden_melden():
+        return _eintrag_lesen(zf, info)
+
+
+def _eintrag_lesen(zf, info) -> bytes:
+    """Liest den ZIP-Eintrag `info` blockweise und bricht mit ValueError ab, sobald mehr Bytes
     kommen, als das ZIP-Verzeichnis angibt (höchstens _MAX_DATEIGROESSE). Ein Eintrag mit zu kleiner
     Größenangabe wird so nie vollständig entpackt (Sicherheitskorrektur D-3); `zf.read` hätte
     erst den ganzen Datenstrom entpackt und danach gekürzt. Bei LZMA und BZIP2 begrenzt
     _BegrenzterEntpacker die Ausgabe je Schritt (zipfile selbst kennt dort keine Grenze)."""
-    info = zf.getinfo(name)
+    name = info.filename
     grenze = min(info.file_size, _MAX_DATEIGROESSE)
     teile = []
     gelesen = 0
@@ -799,7 +828,9 @@ def _zip_oeffnen(zip_pfad: str, passwort: str | None):
     (Marco 07.10.2026, Nachtrag zur Verifikation)."""
     geoeffnet = False
     try:
-        with pyzipper.AESZipFile(zip_pfad) as zf:
+        with _zip_schaden_melden():
+            zip_datei = pyzipper.AESZipFile(zip_pfad)
+        with zip_datei as zf:
             geoeffnet = True
             if passwort:
                 zf.setpassword(passwort.encode("utf-8"))

@@ -646,6 +646,35 @@ class TestPdfExport(unittest.TestCase):
         for teil in ("Müller-", "Lüdenscheidt-", "Großkopf"):
             self.assertIn(teil, text)
 
+    def test_bindestrich_bleibt_bei_mehrfachem_umbruch_stehen(self):
+        """Funktionstest 02.01.2027: Im Ausdruck stand „AnnaLena“, weil Tabellen den Umbruch mehrmals berechnen."""
+        for text in ("Max &amp; Anna-Lena", "<b>Hund:</b> Anna-Lena", "Anna-Lena"):
+            for breite in range(20, 130, 3):
+                absatz = pdf_export.Paragraph(text, pdf_export._TEXT)
+                for _ in range(3):
+                    absatz.wrap(breite, 1000)
+                    with self.subTest(text=text, breite=breite):
+                        self.assertIn("Anna-Lena", self._zeichen(absatz))
+
+    def test_langer_namensteil_nach_dem_bindestrich_bleibt_in_der_spalte(self):
+        """Funktionstest 02.01.2027: „Mini-Schokoladenkeks“ ragte in die Nachbarspalte."""
+        for text in ("Mini-Schokoladenkeks", "<b>Hund:</b> Mini-Schokoladenkeks", "Schokoladenkeks-Mini &amp; Rex"):
+            for breite in range(35, 130, 3):
+                absatz = pdf_export.Paragraph(text, pdf_export._TEXT)
+                for anlauf in (breite, 500, breite):
+                    absatz.wrap(anlauf, 1000)
+                rest = min(z[0] if absatz.blPara.kind == 0 else z.extraSpace for z in absatz.blPara.lines)
+                with self.subTest(text=text, breite=breite):
+                    self.assertGreaterEqual(rest, -0.01)
+                    self.assertIn("Schokoladenkeks", self._zeichen(absatz))
+
+    @staticmethod
+    def _zeichen(absatz) -> str:
+        """Alle gedruckten Zeichen eines umbrochenen Absatzes ohne Leerzeichen."""
+        zeilen = absatz.blPara.lines
+        teile = [w for z in zeilen for w in z[1]] if absatz.blPara.kind == 0 else [w.text for z in zeilen for w in z.words]
+        return "".join("".join(teile).split())
+
     def test_etikett_pruefungsfeld_bleibt_einzeilig(self):
         """Nachtest 2 (N5): Das Etikett zeigt die Prüfung wie überall („Behältnisse LK 3“) -
         jede Bezeichnung muss bei fester Zeilenhöhe in eine Zeile passen."""
@@ -1103,6 +1132,33 @@ class TestPdfExport(unittest.TestCase):
                 self.assertIn("von 300 P", seiten[1])
                 # Punkte-Band-Tabelle nur noch 2x (unter Trümmerfeld und Behältnis)
                 self.assertEqual("".join(seiten).count("von 100 P"), 2)
+
+    def test_bewertungsbogen_dk_bleibt_mit_abbruch_und_dq_zweiseitig(self):
+        """Funktionstest 02.01.2027: Ein langer Grund im Feld GESAMT schob die Notentabelle auf eine dritte Seite."""
+        extrem = {**self._LANGE_NAMEN, "zwingername": "Crazy Cooper of the Silver Highland Moor " * 4, "rufname_hund": "Anna-Lena " * 9,
+                  "nachname": "Musterin-Beispielhauser " * 4, "vorname": "Sabine-Charlotte " * 5,
+                  "verein": "Hundesportverein Musterstadt-Nord e.V. " * 5}
+        notiz = "Hund sucht sehr ausdauernd, Anzeige deutlich und sicher. " * 8
+        nummer = 0
+        for datum, stufe, namen in [(d, s, n) for d in ("2026-12-31", "2027-01-01") for s in (1, 2, 3)
+                                    for n in (self._LANGE_NAMEN, extrem)]:
+            set_veranstaltung(self.conn, verein="SGV Köppern e.V.", datum=datum, ort="Köppern")
+            for grund, dq in (("verletzung_hf", False), ("ungehorsam", False), ("sozialvertraeglichkeit", True), ("fehlverhalten_hf", True)):
+                nummer += 1
+                tid = add_teilnehmer(self.conn, NeuerTeilnehmer(**namen, art="DK", stufe=stufe, startnummer=nummer))
+                for disziplin in ("Trümmerfeld", "Flächensuche", "Behältnisstrecke"):
+                    eintragen_ergebnis(self.conn, tid, disziplin, suche=50, anzeige=35)
+                    if namen is extrem:
+                        setze_notiz(self.conn, tid, disziplin, notiz)
+                setze_ergebnis_status(self.conn, tid, dq, not dq, **{"dq_grund" if dq else "abbruch_grund": grund})
+                pfad = self._pfad(f"bogen_dk_status_{nummer}.pdf")
+                pdf_export.erstelle_bewertungsbogen_pdf(self.conn, tid, pfad)
+                seiten = [s.extract_text() for s in PdfReader(pfad).pages]
+                with self.subTest(datum=datum, stufe=stufe, grund=grund, extrem=namen is extrem):
+                    self.assertEqual(len(seiten), 2)
+                    self.assertIn("austragender Verein", seiten[0])
+                    self.assertIn("von 300 P", seiten[1])
+                    self.assertIn("(DISQ)" if dq else "(ABBR)", seiten[1])
 
     # --- Dreikampf LK 1: ein Suchgegenstand für alle drei Disziplinen (Frage 80/81, 24.12.2026) ---
 

@@ -385,7 +385,8 @@ class StartDialog(QDialog):
             karte.inhalt.addWidget(knopf, 0, Qt.AlignLeft)
         # UX-Test 02.10.2026, U14: Laien fanden das Design "Hoher Kontrast" nicht.
         self.hinweis_label = UmbruchLabel(name="leise")
-        self.hinweis_label.setToolTip(_klartext_tooltip(_pfad_anzeige(str(termine_ordner()))))
+        self._speicherort = _pfad_anzeige(str(termine_ordner()))
+        self.hinweis_label.setToolTip(_klartext_tooltip(self._speicherort))
         self._speicherort_zeigen()
 
         innen = QVBoxLayout()
@@ -432,7 +433,7 @@ class StartDialog(QDialog):
         """Der Ordner steht in einer Zeile, ein langer Pfad in der Mitte gekürzt. Der ganze steht unter dem Mauszeiger."""
         satz, masse = "Neue Termine werden standardmäßig unter {} gespeichert.", QFontMetrics(self.hinweis_label.font())
         platz = self.hinweis_label.width() - masse.horizontalAdvance(satz.format("")) - 4
-        pfad = masse.elidedText(self.hinweis_label.toolTip(), Qt.ElideMiddle, max(platz, masse.horizontalAdvance("M" * 12)))
+        pfad = masse.elidedText(self._speicherort, Qt.ElideMiddle, max(platz, masse.horizontalAdvance("M" * 12)))
         text = satz.format(pfad) + "\nSchrift zu klein oder zu blass? „Einstellungen“ → „Sehr groß“ oder „Hoher Kontrast“."
         if text != self.hinweis_label.text():
             self.hinweis_label.setText(text)

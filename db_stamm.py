@@ -295,6 +295,9 @@ _FELD_LAENGEN: tuple[tuple[str, str, int], ...] = (
     ("halter_mitgliedsnummer", "Mitgliedsnummer des Halters", 40), ("halter_lu_nr", "LU-Nr. des Halters", 40),
 )
 FELD_LAENGEN: dict[str, int] = {feld: hoechstens for feld, _name, hoechstens in _FELD_LAENGEN}
+FELD_BEZEICHNUNGEN: dict[str, str] = {feld: name for feld, name, _hoechstens in _FELD_LAENGEN} | {
+    "art": "Art der Prüfung", "disziplin": "Disziplin", "gegenstand_1_disziplin": "Disziplin zu Gegenstand 1",
+    "gegenstand_2_disziplin": "Disziplin zu Gegenstand 2", "gegenstand_3_disziplin": "Disziplin zu Gegenstand 3"}
 SCHULTERHOEHE_MIN = 1
 SCHULTERHOEHE_MAX = 100  # wie die Eingabe im Teilnehmer-Dialog
 

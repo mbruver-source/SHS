@@ -9,6 +9,7 @@ import datetime
 import os
 import pathlib
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -687,6 +688,39 @@ class TestSicherungInhalt(unittest.TestCase):
         with patch.object(pyzipper.AESZipFile, "open", side_effect=zlib.error("invalid stored block lengths")):
             with self.assertRaisesRegex(ValueError, "beschädigt"):
                 sicherung_inhalt(self.zip_pfad)
+
+    def test_jedes_verfaelschte_byte_ergibt_eine_verstaendliche_meldung(self):
+        """Funktionstest 02.01.2027: Manche Schäden kamen als EOFError, struct.error, AttributeError oder KeyError an."""
+        _termin_anlegen(self.ordner, "a.sqlite")
+        for passwort in (None, "geheim"):
+            sicherung_erstellen(self.zip_pfad, passwort=passwort, ordner=self.ordner)
+            heil = pathlib.Path(self.zip_pfad).read_bytes()
+            for stelle in (*range(0, 60), *range(-150, 0)):
+                for wert in (0, 127, 255):
+                    daten = bytearray(heil)
+                    daten[stelle] = wert
+                    pathlib.Path(self.zip_pfad).write_bytes(daten)
+                    with self.subTest(passwort=passwort, stelle=stelle, wert=wert):
+                        with contextlib.suppress(ValueError, PasswortFalschError):
+                            sicherung_inhalt(self.zip_pfad, passwort)
+                        with contextlib.suppress(ValueError, PasswortFalschError, KeyError):  # KeyError: Eintrag heißt jetzt anders
+                            sicherung_wiederherstellen(self.zip_pfad, {"a.sqlite": "b.sqlite"}, passwort, ordner=self.ordner)
+
+    def test_folgefehler_beim_lesen_heissen_beschaedigt(self):
+        _termin_anlegen(self.ordner, "a.sqlite")
+        sicherung_erstellen(self.zip_pfad, ordner=self.ordner)
+        for fehler in (EOFError(), struct.error("unpack"), AttributeError("x"), OSError(22, "Invalid argument")):
+            with self.subTest(fehler=fehler), patch.object(pyzipper.AESZipFile, "open", side_effect=fehler):
+                with self.assertRaisesRegex(ValueError, "beschädigt"):
+                    sicherung_inhalt(self.zip_pfad)
+
+    def test_fehlende_oder_gesperrte_sicherung_bleibt_ein_dateifehler(self):
+        with self.assertRaises(FileNotFoundError):
+            sicherung_inhalt(str(self.ordner / "fehlt.zip"))
+        _termin_anlegen(self.ordner, "a.sqlite")
+        sicherung_erstellen(self.zip_pfad, ordner=self.ordner)
+        with patch.object(pyzipper.AESZipFile, "open", side_effect=OSError(5, "Stick abgezogen")), self.assertRaises(OSError):
+            sicherung_inhalt(self.zip_pfad)
 
     def test_zip_nur_mit_traversal_eintraegen_wirft_value_error(self):
         with zipfile.ZipFile(self.zip_pfad, "w") as zf:

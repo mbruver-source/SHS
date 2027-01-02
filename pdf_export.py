@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sqlite3
 import sys
 from datetime import datetime
@@ -42,12 +43,13 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as rl_canvas
+from reportlab.platypus.paragraph import Paragraph as _Absatz
 from reportlab.platypus.tables import CellStyle
 from reportlab.platypus import (
     HRFlowable,
+    KeepInFrame,
     KeepTogether,
     PageBreak,
-    Paragraph,
     SimpleDocTemplate,
     Spacer,
     Table,
@@ -187,6 +189,52 @@ for _stil in _STYLES.byName.values():
     # statt mitten im Wort (A6-Prüfung, Marco 01.11.2026). Steht hier, weil die Stile unten
     # die Werte ihres Elternstils beim Anlegen übernehmen.
     _stil.embeddedHyphenation = 1
+
+
+class Paragraph(_Absatz):
+    """Absatz, dessen Umbruch am Bindestrich (embeddedHyphenation) auch in schmalen Spalten stimmt (Funktionstest 02.01.2027):
+
+    - reportlab merkt sich den Umbruch in den Textstücken und entfernt beim nächsten wrap() den Bindestrich, an dem getrennt
+      wurde („Anna-Lena“ wurde „AnnaLena“). Tabellen rufen wrap() mehrmals auf; hier beginnt jeder Aufruf beim ganzen Text.
+    - Ein Namensteil, der allein nicht in die Zeile passt, ragte nach dem Umbruch am Bindestrich in die Nachbarspalte. Dann
+      wird wie bei Wörtern ohne Bindestrich mitten im Wort getrennt."""
+
+    def wrap(self, availWidth, availHeight):
+        if not hasattr(self, "_ganzer_text"):
+            # Die Hälften eines über die Seite geteilten Absatzes können aus schon umbrochenen Stücken ohne `text` bestehen:
+            # die bleiben, wie sie sind.
+            ganz = all(hasattr(f, "text") for f in self.frags)
+            self._ganzer_text = [f.clone() for f in self.frags] if ganz else None
+            self._ganzer_stil = self.style
+        if self._ganzer_text is not None:
+            self.frags = [f.clone() for f in self._ganzer_text]
+            stil = self.style = self._ganzer_stil
+            platz = availWidth - stil.leftIndent - stil.rightIndent
+            if stil.embeddedHyphenation and _breitester_namensteil(self.frags) > platz:
+                self.style = stil.clone(stil.name, embeddedHyphenation=0)
+        return super().wrap(availWidth, availHeight)
+
+
+def _breitester_namensteil(stuecke) -> float:
+    """Breite des längsten Teils mit Bindestrich davor oder dahinter („Mini-“, „Schokoladenkeks“), 0 ohne Bindestrich."""
+    breiteste = breite = 0.0
+    am_bindestrich = False
+    for stueck in stuecke:
+        if getattr(stueck, "lineBreak", False):
+            breite, am_bindestrich = 0.0, False
+        for teil in re.split(r"(\s|-)", stueck.text):
+            if teil == "-":
+                breiteste = max(breiteste, breite + stringWidth(teil, stueck.fontName, stueck.fontSize))
+                breite, am_bindestrich = 0.0, True
+            elif teil.isspace():
+                breite, am_bindestrich = 0.0, False
+            else:
+                breite += stringWidth(teil, stueck.fontName, stueck.fontSize)
+                if am_bindestrich:
+                    breiteste = max(breiteste, breite)
+    return breiteste
+
+
 _TITEL = ParagraphStyle("SHSTitel", parent=_STYLES["Heading1"], fontSize=14, spaceAfter=2 * mm)
 _LK_TITEL = ParagraphStyle("SHSLkTitel", parent=_STYLES["Heading1"], fontSize=20, spaceAfter=0)
 _ABSCHNITT = ParagraphStyle("SHSAbschnitt", parent=_STYLES["Heading2"], fontSize=13, spaceBefore=4 * mm, spaceAfter=1 * mm, alignment=1)
@@ -869,7 +917,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
             ergebnis[a_spalte] if ergebnis else None,
         )
 
-    def abschnitt(disziplin: str, mit_wertungsnoten: bool = True) -> KeepTogether:
+    def abschnitt(disziplin: str, mit_wertungsnoten: bool = True) -> list:
         # Zu dieser Disziplin gehört nur der Gegenstand, der ihr auch tatsächlich
         # zugeordnet ist (siehe gegenstand_fuer_disziplin) - gilt einheitlich für ED und DK.
         suche, anzeige = einzelpunkte[disziplin]
@@ -878,10 +926,10 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         # Skizze (B21) ebenso mit .get; die Kammer gibt es nur bei der Behältnisstrecke.
         position = ergebnis.get(POSITION_SPALTEN[disziplin]) if ergebnis else None
         kammer = ergebnis.get(KAMMER_SPALTE) if ergebnis and disziplin == "Behältnisstrecke" else None
-        return KeepTogether(_bewertungsabschnitt(
+        return _bewertungsabschnitt(
             disziplin, t["stufe"], suche, anzeige, gegenstand_fuer_disziplin(t, disziplin), mit_wertungsnoten,
             notiz=notiz, position=position, kammer=kammer, neue_po=neue_po,
-        ))
+        )
 
     verein = veranstaltung["verein"] if veranstaltung else ""
     datum = _datum_kurz(veranstaltung["datum"]) if veranstaltung else ""
@@ -892,7 +940,7 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
 
     status_abk = _status_abkuerzung(ergebnis)
     if t["art"] == "DK" and nur_disziplin is not None:
-        story.append(abschnitt(nur_disziplin))
+        story.append(KeepTogether(abschnitt(nur_disziplin)))
         story.extend(fusszeile)
         return story
     if t["art"] == "DK":
@@ -901,13 +949,11 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
         # Flächensuche + Behältnisstrecke + Gesamt. Ein DK-Bogen hat damit immer genau
         # 2 Seiten - beim beidseitigen Druck des Sammel-PDFs steht so nie ein anderes Team
         # auf der Rückseite.
-        story.append(abschnitt("Trümmerfeld"))
-        story.extend(fusszeile)
-        story.append(PageBreak())
-        story.append(_dk_folgeseiten_kopf(t))
-        story.append(abschnitt("Flächensuche", mit_wertungsnoten=False))
-        story.append(abschnitt("Behältnisstrecke"))
-        story.append(Spacer(1, 3 * mm))
+        # Passt eine Seite nicht (sehr lange Angaben, Notizen), wird sie etwas verkleinert statt eine weitere zu beginnen.
+        seite_1 = [*story, *abschnitt("Trümmerfeld"), *fusszeile]
+        story = [KeepInFrame(0, 0, seite_1, mode="shrink"), PageBreak()]
+        seite_2 = [_dk_folgeseiten_kopf(t), *abschnitt("Flächensuche", mit_wertungsnoten=False),
+                   *abschnitt("Behältnisstrecke"), Spacer(1, 3 * mm)]
         vollstaendig = all(einzelpunkte[d][0] is not None and einzelpunkte[d][1] is not None for d in ALLE_DISZIPLINEN)
         gesamt_zeile = ["Pkt. Trümmer", "Pkt. Fläche", "Pkt. Behältnis", "GESAMT"]
         werte_zeile = [
@@ -934,7 +980,9 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
             werte_zeile.append(f"{gesamt}  ({wertnote.abkuerzung})")
         else:
             werte_zeile.append("")
-        gesamt_tabelle = Table([gesamt_zeile, werte_zeile], colWidths=[42.5 * mm] * 4)
+        # Mit Status steht rechts der ganze Grund: breitere Spalte, damit er in eine Zeile passt (Funktionstest 02.01.2027).
+        breiten = [42.5 * mm] * 4 if status_abk is None else [27 * mm] * 3 + [89 * mm]
+        gesamt_tabelle = Table([gesamt_zeile, werte_zeile], colWidths=breiten)
         gesamt_tabelle.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.black),
             ("BACKGROUND", (0, 0), (-1, 0), colors.whitesmoke),
@@ -944,10 +992,11 @@ def _bewertungsbogen_story(t: dict, ergebnis: dict | None, veranstaltung: dict |
             # R7: Die GESAMT-Zelle mit Abbruchgrund ist mehrzeilig - Nachbarwerte mittig.
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ]))
-        story.append(KeepTogether([gesamt_tabelle, Spacer(1, 2 * mm), _wertungsnoten_tabelle_dk()]))
+        seite_2 += [gesamt_tabelle, Spacer(1, 2 * mm), _wertungsnoten_tabelle_dk()]
+        story.append(KeepInFrame(0, 0, seite_2, mode="shrink"))
         return story
 
-    story.append(abschnitt(t["disziplin"]))
+    story.append(KeepTogether(abschnitt(t["disziplin"])))
     if status_abk is not None:
         # ED bei Disqualifiziert/Abbruch (Marcos Entscheidung 22.09., Nachtrag zu M3): die
         # Gesamtpunktzahl der Disziplin oben bleibt wie beim DK-Bogen als Dokumentation
