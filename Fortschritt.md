@@ -145,3 +145,4 @@ Tests erscheint. Die Release-Notizen hat Marco mit der Anforderung des Builds fr
   höchstens 0,25 s), einzeln achtmal grün. Die Grenze liegt jetzt bei 1 s (Marco), danach alle Tests der Datei wiederholt.
 - Erster Build mit der Sperre und den Stücklisten. Nach dem Release nachsehen: sieben Stücklisten am Release, ihr Inhalt für Windows,
   danach `handbuch_github_assets.png` erneuern.
+- Testdaten der Version 1.0.68 für die Upgrade-Tests angelegt, Quellcode-Spiegel nachgezogen und Datei für Datei verglichen.
