@@ -100,6 +100,10 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn("needs.publish.result == 'success' || !startsWith(github.ref, 'refs/tags/v')", job)
         self.assertLess(job.index("stueckliste.py ergaenzen"), job.index("stueckliste.py pruefen Output/*.cdx.json"))
         self.assertRegex((pathlib.Path(__file__).resolve().parent / "build.spec").read_text(encoding="utf-8"), r'getattr\(a, art\).*\("pure", "binaries"\)')
+        anhaengen = self._job(container, "stuecklisten-anhaengen")
+        self.assertIn("contents: write", anhaengen)
+        self.assertNotIn("actions/checkout", anhaengen)
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", anhaengen)
 
     def test_netzwerkmodul_von_qt_wird_nicht_eingepackt(self):
         """Solange kein Programmteil es nutzt (Marco 02.01.2027)."""
@@ -107,10 +111,6 @@ class TestWorkflows(unittest.TestCase):
         self.assertRegex((ordner / "build.spec").read_text(encoding="utf-8"), r'\n    excludes=\["PySide6\.QtNetwork"\],')
         nutzer = [d.name for d in ordner.glob("*.py") if not d.name.startswith("test_") and "QtNetwork" in d.read_text(encoding="utf-8")]
         self.assertEqual(nutzer, [])
-        anhaengen = self._job(container, "stuecklisten-anhaengen")
-        self.assertIn("contents: write", anhaengen)
-        self.assertNotIn("actions/checkout", anhaengen)
-        self.assertIn("startsWith(github.ref, 'refs/tags/v')", anhaengen)
 
     def test_tests_laufen_nicht_noch_einmal_fuer_den_tag(self):
         ausloeser = re.search(r"^on:\n(?:  .*\n)+", self._lesen("tests.yml"), re.M).group()
