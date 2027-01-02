@@ -15,10 +15,10 @@ Diese Version behebt Fehler und bringt die mitgelieferten Bausteine auf den neue
 
 ### Web-Version
 
-- **Veröffentlichen:** Sind Angaben zu lang oder enthalten sie unzulässige Zeichen, nennt das Programm vorher alle betroffenen Teilnehmer und
-  Felder auf einmal. Gekürzt wird nichts.
+- **Veröffentlichen:** Sind Angaben zu lang oder enthalten sie unzulässige Zeichen, nennt das Programm vorher die betroffenen Teilnehmer und
+  Felder auf einmal (bei sehr vielen die ersten 15). Gekürzt wird nichts.
 - Unzulässige Zeichen in einer Eingabe führen zu einer verständlichen Meldung statt zu „Fehler im Programm“.
-- Nach einem Update können sich gleich mehrere Richter gleichzeitig anmelden.
+- Nach einem Update können mehrere Richter gleichzeitig denselben Termin öffnen, ohne dass es zu einem Fehler kommt.
 - Punkte nimmt das Web jetzt genauso streng an wie das Programm am PC: nur Ziffern, zum Beispiel nicht „+5“.
 - PostgreSQL 16.16 und Python 3.14.11. Vorhandene Termine laufen ohne Umwandlung weiter.
 

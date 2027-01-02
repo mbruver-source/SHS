@@ -82,13 +82,20 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn("Output/SHS-Stueckliste-*.cdx.json", self._job(installer, "release"))
         for job in ("build", "build-macos", "build-linux"):
             with self.subTest(job=job):
-                self.assertRegex(self._job(installer, job), r"continue-on-error: true\n        run: python tools/stueckliste\.py desktop ")
+                self.assertRegex(self._job(installer, job), r"continue-on-error: true\n        run: python tools/stueckliste\.py desktop "
+                                 + {"build": "Windows ", "build-macos": '"macOS-', "build-linux": "Linux "}[job])
                 self.assertRegex(self._job(installer, job), r"Output[\\/]SHS-Stueckliste-\*\.cdx\.json")
         self.assertNotIn("stuecklisten", self._job(container, "publish"))
         # S-3: Das Schreibrecht hat nur der Job, der keinen Code des Projekts ausführt
         self.assertNotIn("contents: write", self._job(container, "stuecklisten"))
         job = self._job(container, "stuecklisten")
         self.assertIn("packages: read", job)
+        self.assertIn('web="registry:$IMAGE@$DIGEST"', job)
+        self.assertIn('image="$IMAGE@$DIGEST"', job)
+        self.assertEqual(job.count("DIGEST: ${{ needs.publish.outputs.digest }}"), 2)
+        self.assertIn("digest: ${{ steps.image.outputs.digest }}", self._job(container, "publish"))
+        self.assertIn('docker cp "$kennung:/usr/local/lib" "$RUNNER_TEMP/web-lib"', job)
+        self.assertIn('-Container-Web-amd64.cdx.json" "$RUNNER_TEMP/web-lib"', job)
         self.assertRegex(job, r"[0-9a-f]{64}  \$RUNNER_TEMP/syft\.tar\.gz\" \| sha256sum -c -")
         self.assertIn("needs.publish.result == 'success' || !startsWith(github.ref, 'refs/tags/v')", job)
         self.assertLess(job.index("stueckliste.py ergaenzen"), job.index("stueckliste.py pruefen Output/*.cdx.json"))

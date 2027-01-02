@@ -144,6 +144,7 @@ _IN_PYTHON = {
     "_ssl": ("openssl", "openssl", "libssl.so"), "_sqlite3": ("sqlite", "sqlite3", "libsqlite3.so"), "pyexpat": ("expat", "expat", "libexpat.so"),
     "_zstd": ("zstd", "libzstd", "libzstd.so"), "zlib": ("zlib", "zlib", "libz.so"), "_bz2": ("bzip2", "bzip2", "libbz2.so"),
     "_lzma": ("xz", "xz-utils", "liblzma.so"), "_ctypes": ("libffi", "libffi", "libffi.so"),
+    "_decimal": ("libmpdec", "mpdecimal", "libmpdec.so"),
 }
 
 
@@ -162,6 +163,9 @@ def _version_in_python(modul: str) -> str | None:
         case "_zstd":
             from compression import zstd
             return zstd.zstd_version
+        case "_decimal":
+            import decimal
+            return decimal.__libmpdec_version__
         case "zlib":
             import zlib
             return zlib.ZLIB_RUNTIME_VERSION
@@ -246,7 +250,7 @@ def _eingebaute_bibliotheken(verteilung: metadata.Distribution, module: set[str]
     je_name: dict[str, list[str | os.PathLike]] = {}
     for datei in dateien:
         # „libssl-8bd944e8.so.3“ (Linux, auditwheel), „libicuuc.so.73“ (Qt), „libfreetype.6.dylib“ (macOS, delocate)
-        treffer = re.match(r"lib([A-Za-z0-9_+]+?)(?:-[0-9a-f]{8})?(?:\.so[.\d]*|[.\d]*\.dylib)$", os.path.basename(datei))
+        treffer = re.match(r"lib([A-Za-z0-9_+]+?)(?:-[0-9a-f]{8})?(?:\.so[.\d]*|(?:\.\d[.\d]*)?\.dylib)$", os.path.basename(datei))
         if treffer and not re.match(r"Qt\d|pyside|shiboken", treffer[1]) and "/plugins/" not in str(datei).replace("\\", "/"):
             je_name.setdefault(_DATEINAMEN.get(treffer[1], treffer[1].lower()), []).append(datei)
     for name, quellen in je_name.items():
@@ -332,6 +336,7 @@ def desktop(paket: str, inhalt: dict[str, list[list[str]]]) -> tuple[dict, list[
             teile.append(_bestandteil(s["name"], s["version"], purl))
     if laufzeit:
         teile.append(_allgemein("Microsoft Visual C++ Runtime", None))
+    ohne_zuordnung = []
     teile += [_bestandteil(titel, None, lizenz=lizenz, art="data") for titel, _datei, lizenz in drittlizenzen.EIGENE_DATEIEN["desktop"]]
     werkzeuge = _bauwerkzeuge()
     if paket == "Windows":
@@ -346,6 +351,7 @@ def desktop(paket: str, inhalt: dict[str, list[list[str]]]) -> tuple[dict, list[
             teile.append(_allgemein("openssl", version, datei=os.path.basename(name)))
         else:
             teile.append(_bestandteil(name, None, art="file"))
+            ohne_zuordnung.append(name)
     teile = _ohne_doppelte(teile)
 
     version = _lesen("version.txt").strip()
@@ -367,7 +373,7 @@ def desktop(paket: str, inhalt: dict[str, list[list[str]]]) -> tuple[dict, list[
         },
         "components": teile,
         "dependencies": [{"ref": "shs", "dependsOn": [t["bom-ref"] for t in teile]}],
-    }, [name for name, _quelle in unklar]
+    }, ohne_zuordnung
 
 
 def ergaenzen(liste: dict, ordner: Path) -> int:
@@ -381,10 +387,12 @@ def ergaenzen(liste: dict, ordner: Path) -> int:
     for verteilung in metadata.distributions(path=[str(pakete)]):
         dateien = [verteilung.locate_file(d) for d in verteilung.files or [] if re.search(r"\.so(\.|$)", str(d))]
         gefunden += _eingebaute_bibliotheken(verteilung, None, dateien)
-    for datei in ordner.glob("**/lib-dynload/pyexpat.*.so"):
-        if (inhalt := _inhalt(datei)) and b"libexpat.so" not in inhalt:
-            version = re.search(rb"expat_(\d+\.\d+\.\d+)", inhalt)
-            gefunden.append(_allgemein("expat", version[1].decode() if version else None, enthalten_in="Python"))
+    for modul, muster in (("pyexpat", rb"expat_(\d+\.\d+\.\d+)"), ("_decimal", None)):  # libmpdec nennt seine Version in der Datei nicht
+        name, _quellpaket, system = _IN_PYTHON[modul]
+        for datei in ordner.glob(f"**/lib-dynload/{modul}.*.so"):
+            if (inhalt := _inhalt(datei)) and system.encode() not in inhalt:
+                version = re.search(muster, inhalt) if muster else None
+                gefunden.append(_allgemein(name, version[1].decode() if version else None, enthalten_in="Python"))
     vorhanden = {t.get("bom-ref") for t in liste["components"]}
     neu = [t for t in _ohne_doppelte(gefunden) if t["bom-ref"] not in vorhanden]
     liste["components"] += neu

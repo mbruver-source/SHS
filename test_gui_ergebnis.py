@@ -583,7 +583,7 @@ def test_ergebnis_nur_ein_feld_geleert_zeigt_fehlermeldung_statt_stillem_datenve
 # Bildschirmgröße nicht auf einen Blick sichtbar ist, sondern nach rechts gescrollt werden
 # muss - Schriftgröße und Spaltenbreiten sollen sich so an die Fensterbreite anpassen, dass
 # bei maximiertem Fenster kein horizontales Scrollen mehr nötig ist (siehe
-# _spaltenbreiten_anpassen/_ergebnis_spaltenbreiten_verteilen).
+# _spaltenbreiten_anpassen).
 
 
 def test_ergebnis_tabelle_passt_bei_typischer_maximierter_breite_ohne_scrollbalken(qtbot, conn):
@@ -653,8 +653,7 @@ def test_ergebnis_tabelle_schrumpft_punktespalten_nicht_unter_minimum_bei_schmal
 # _spaltenbreiten_anpassen bemisst das Spaltenminimum jetzt zusätzlich an der breitesten
 # Headerzeile (siehe header_zeilen_breite() dort). Ein eigener GUI-Test dafür bräuchte
 # Pixel-genaue Text-/Schriftmetrik-Annahmen und wäre kaum wartbar - die Kernlogik
-# (Minimum je Spalte) bleibt bewusst nur über die bestehenden Funktionstests von
-# _ergebnis_spaltenbreiten_verteilen abgedeckt.
+# (Minimum je Spalte) bleibt bewusst nur über die Tests oben abgedeckt.
 
 
 # --- Ergebniserfassung: Sortierung per Spaltenklick ---------------------------------

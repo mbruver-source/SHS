@@ -236,6 +236,8 @@ class TestStuecklisteDesktop(unittest.TestCase):
         self.inhalt["binaries"].append(["fremd.dll", str(self.ordner.parent / "woanders" / "fremd.dll"), "BINARY"])
         teile, unklar, _liste = self._teile()
         self.assertEqual(unklar, ["fremd.dll"])
+        self.inhalt["binaries"].append(self._binaerdatei("libcrypto-3-x64.dll", b"OpenSSL 3.0.1 14 Dec 2021", "anderes"))
+        self.assertEqual(self._teile()[1], ["fremd.dll"])  # erkanntes OpenSSL gilt nicht als unbekannt
         self.assertEqual(teile["fremd.dll"]["type"], "file")
 
     def _binaerdatei(self, name, inhalt, *ordner):
@@ -301,6 +303,19 @@ class TestStuecklisteDesktop(unittest.TestCase):
         (self.ordner / "PIL/_imaging.so").write_bytes(b"libxcb-1234.so")
         self.assertIn("libxcb", namen({"PIL._imaging"}))
 
+    def test_namen_der_mac_bibliotheken(self):
+        teile = stueckliste._eingebaute_bibliotheken(self.pakete[2], None, [f"x/reportlab/.dylibs/{n}" for n in (
+            "liblcms2.2.dylib", "libopenjp2.2.5.4.dylib", "libpng16.16.dylib", "libfreetype.6.dylib", "libz.dylib")])
+        self.assertEqual([t["name"] for t in teile], ["littlecms", "openjpeg", "libpng", "freetype", "z"])
+
+    def test_liste_von_auditwheel(self):
+        rpm = "pkg:rpm/centos/krb5-libs@1.15.1-55.el7_9"
+        paket = self._paket("psycopg2-binary", "2.9", ["psycopg2_binary.libs/libkrb5-fcafa220.so.3.3"], {"components": [
+            {"type": "library", "bom-ref": "selbst", "name": "psycopg2_binary", "version": "2.9"},
+            *[{"type": "library", "bom-ref": f"{rpm}#{n}", "name": "krb5-libs", "version": "1.15.1-55.el7_9", "purl": rpm} for n in "ab"]]})
+        teile = stueckliste._eingebaute_bibliotheken(paket, None, ["x/psycopg2_binary.libs/libkrb5-fcafa220.so.3.3"])
+        self.assertEqual([(t["name"], t["purl"]) for t in teile], [("krb5-libs", rpm)])
+
     def test_qt_plugins_sind_keine_fremden_bibliotheken(self):
         qt = self.pakete[0]
         teile = stueckliste._eingebaute_bibliotheken(qt, set(), [
@@ -312,6 +327,7 @@ class TestStuecklisteDesktop(unittest.TestCase):
         self.pakete.append(self._paket("psycopg2-binary", "2.9", ["psycopg2_binary.libs/libcrypto-fb8d5b21.so.3", "psycopg2_binary.libs/libpq-a17e3caa.so.5"]))
         (self.ordner / "psycopg2_binary.libs/libcrypto-fb8d5b21.so.3").write_bytes(b"OpenSSL 3.0.1 14 Dec 2021")
         self._binaerdatei("pyexpat.cpython-314.so", b"expat_2.11.0", "lib-dynload")
+        self._binaerdatei("_decimal.cpython-314.so", b"\0libmpdec.so.4\0", "lib-dynload")  # vom System, steht schon in der Liste von Syft
         liste = {"components": [{"bom-ref": "pkg:generic/libtiff@4.7", "name": "libtiff", "version": "4.7"}]}
         self.assertEqual(stueckliste.ergaenzen(liste, self.ordner.parent), 6)
         self.assertEqual({t["name"]: t.get("version") for t in liste["components"]},
@@ -333,6 +349,12 @@ class TestStuecklisteDesktop(unittest.TestCase):
         self.assertTrue(ziel.exists())
         with self.assertRaisesRegex(SystemExit, "pyside6_essentials"):
             stueckliste.pruefen("SHS-Stueckliste-1-Windows.cdx.json", liste("python"))
+        web = liste("python", "flask", "waitress", "psycopg2-binary", "reportlab", "openssl", "pillow", "libjpeg-turbo", "expat")
+        stueckliste.pruefen("SHS-Stueckliste-1-Container-Web-amd64.cdx.json", web)
+        for teil in web["components"]:
+            ohne = {**web, "components": [{k: v for k, v in t.items() if k != "version" or t is not teil} for t in web["components"]]}
+            with self.subTest(teil["name"]), self.assertRaisesRegex(SystemExit, teil["name"]):
+                stueckliste.pruefen("SHS-Stueckliste-1-Container-Web-amd64.cdx.json", ohne)
 
     def test_fehlender_baustein_bricht_ab(self):
         self.inhalt["pure"] = [z for z in self.inhalt["pure"] if z[0] != "pypdf"]
@@ -392,6 +414,7 @@ class TestCveAbgleich(unittest.TestCase):
         for version, erwartet in (("3.5.9", True), ("3.5.0", True), ("3.5.10", False), ("3.4.9", False)):
             self.assertEqual(cve_abgleich.betroffen(bereich, "openssl:openssl", version), erwartet, version)
         self.assertFalse(cve_abgleich.betroffen(bereich, "anderer:openssl", "3.5.9"))
+        self.assertFalse(cve_abgleich.betroffen(eintrag(versionEndExcluding="4", vulnerable=False), "openssl:openssl", "3.5.9"))
         self.assertTrue(cve_abgleich.betroffen(eintrag(genau="1.0.2k"), "openssl:openssl", "1.0.2k"))
         self.assertFalse(cve_abgleich.betroffen(eintrag(genau="1.0.2k"), "openssl:openssl", "1.0.2l"))
         self.assertIsNone(cve_abgleich.betroffen(eintrag(), "openssl:openssl", "3.5.9"))  # nennt keine Versionen: von Hand prüfen
@@ -423,6 +446,8 @@ class TestCveAbgleich(unittest.TestCase):
         liste = {"components": [system("expat", "2.9-1", "debian-13"), system("neu", "1", "debian-99"), system("libpq5", "19.0-1.pgdg13", "debian-13"), eigenes,
                                 {"type": "library", "name": "zstd", "version": "1.5", "purl": "pkg:generic/zstd@1.5"}, system("libzstd", "1:1.5-2", "debian-13"),
                                 {"type": "library", "name": "xz", "version": "9", "purl": "pkg:generic/xz@9"}, system("xz-utils", "5.8-1", "debian-13")]}
+        shadow = {"type": "library", "name": "shadow", "version": "1:4.17-1"}
+        liste["components"] += [{**shadow, "purl": "pkg:deb/Debian/passwd@1:4.17-1?distro=debian-13&upstream=shadow"}, {**shadow, "purl": "pkg:generic/shadow@1:4.17-1"}]
         bericht, gefunden, offen = cve_abgleich.abgleichen(
             {"a": liste}, lambda fragen: {f: ["ALT"] if f[2] == "0.0.1" and f[0] == "Debian:13" else [] for f in fragen}, lambda n, v: (["CVE-9"], ["CVE-0"]), lambda s: None)
         self.assertIn("neu 1 (OSV kennt Debian:99 nicht)", bericht)
@@ -430,6 +455,7 @@ class TestCveAbgleich(unittest.TestCase):
         self.assertIn("- expat 2.9 (NVD): CVE-9.", bericht)  # eigenes Exemplar neben dem gleichnamigen Systempaket
         self.assertIn("- xz 9 (NVD): CVE-9.", bericht)  # andere Version als das Systempaket
         self.assertNotIn("zstd", bericht)
+        self.assertNotIn("shadow", bericht)
         self.assertIn("expat 2.9 (Meldung ohne Versionsangabe: CVE-0)", bericht)
         self.assertEqual((gefunden, offen), (2, 4))
 

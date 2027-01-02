@@ -58,7 +58,7 @@ def _vom_system(teil: dict, systemversionen: dict[str, str]) -> bool:
     """Meldet Syft hier nur noch einmal ein Systempaket? Eingebaute Bibliotheken (shs:enthalten_in) sind eigene Exemplare."""
     version = systemversionen.get(SYSTEMNAMEN.get(teil["name"].lower(), teil["name"].lower()), "")
     eigenes = any(p["name"].startswith("shs:") for p in teil.get("properties", []))
-    return not eigenes and bool(teil.get("version")) and version.rpartition(":")[2].startswith(teil["version"])
+    return not eigenes and bool(teil.get("version")) and version.rpartition(":")[2].startswith(teil["version"].rpartition(":")[2])
 
 
 def osv_abfrage(teil: dict, system_version: str = "") -> tuple[str, str, str] | None:
@@ -72,6 +72,7 @@ def osv_abfrage(teil: dict, system_version: str = "") -> tuple[str, str, str] | 
         return "Go", name, version.removeprefix("v")
     if art in ("deb", "apk"):
         system, _, paket = name.partition("/")
+        system = system.lower()  # Syft schreibt manchmal „Debian“
         if "pgdg" in version:  # Pakete des PostgreSQL-Projekts, OSV führt nur die von Debian
             return None
         stand = zusatz.get("distro", "").rpartition("-")[2]

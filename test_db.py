@@ -4072,6 +4072,8 @@ class TestZeitplan(unittest.TestCase):
         from contextlib import closing
 
         from db import AngabenUnzulaessig, init_db, kopiere_termin_daten, setze_notiz
+        if not isinstance(self.conn, sqlite3.Connection):
+            self.skipTest("PostgreSQL speichert das NUL-Zeichen gar nicht erst; veröffentlicht wird immer aus einer SQLite-Datei")
         set_veranstaltung(self.conn, verein="V", datum="2027-03-01", ort="O\0rt")
         lang = self._teilnehmer("ED", 1, "Flächensuche", nachname="Albers", startnummer=4)
         null = self._teilnehmer("ED", 1, "Flächensuche", nachname="Brandt", startnummer=5)

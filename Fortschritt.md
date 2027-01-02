@@ -72,7 +72,7 @@ Noch nicht ausgeliefert. Auf Marcos Frage nach weiteren Fehlfunktionen nachgeste
 Noch nicht ausgeliefert. Der Funktionstest auf Marcos Wunsch (ganze Suite mit PostgreSQL, Prüfungstage nach alter und neuer PO, Web mit
 mehreren Richtern, Zufallstests) fand keinen Fehler bei Bewertung, Rangliste, Zeitplan und Abrechnung, aber sechs kleine. Marco: alle beheben.
 
-- **Startfenster:** Der Speicherort steht wieder ohne Formatierungszeichen da (Fehler nur im Arbeitsstand, nicht in 1.0.67).
+- **Startfenster:** Anzeige des Speicherorts berichtigt (Fehler nur im Arbeitsstand, nicht in 1.0.67).
 - **Dreikampf-Bogen:** Ein langer Grund bei Abbruch oder Disqualifikation ergab eine dritte Seite. Die Spalte GESAMT ist dann breiter, und
   reicht der Platz trotzdem nicht (sehr lange Angaben, Notizen), wird die Seite etwas verkleinert. Ohne Status sieht der Bogen aus wie bisher.
 - **Lange Namen in Listen:** Ein langer Namensteil nach einem Bindestrich („Mini-Schokoladenkeks“) ragte in die Nachbarspalte. Er wird
@@ -99,6 +99,15 @@ Noch nicht ausgeliefert. Planmäßiges Nachziehen vor dem nächsten Build:
 - **Caddy** bleibt: 2.11.9 ist die neueste Version, und das neuere Image enthält genau dasselbe.
 - **Geprüft:** mit echten Containern eine Web-Version mit 16.15, Konto, Termin und 30 Teilnehmern über die Container-Verwaltung auf 16.16
   aktualisiert; Termin und Ergebnisse danach gleich, Datenbank-Indizes in Ordnung.
+
+## 02.01.2027: Build vorbereitet (Marco), noch nicht gebaut
+
+- **Geprüft auf dem Endstand:** ganze Testsuite mit Oberfläche und PostgreSQL 16.16 (6.457 Tests), Containerprobe mit HTTPS-Proxy,
+  Ersteinrichtung und Anmeldung, 34 automatisch erzeugte Screenshots neu aufgenommen und verglichen: keiner hat sich geändert.
+- **Ein Test berichtigt:** Er wollte ein Zeichen in PostgreSQL speichern, das diese Datenbank gar nicht annimmt. Auf GitHub wäre er
+  gescheitert und hätte das Release gesperrt. Am Programm lag es nicht.
+- **Release-Notizen** für die nächste Version entworfen (`RELEASE_NOTES.md`). Versionsnummer, Handbuch-PDF und Screenshots mit der
+  neuen Nummer folgen erst beim Build.
 
 ## 02.01.2027: Software-Stücklisten (SBOM) je Release (Marco)
 
