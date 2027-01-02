@@ -13,7 +13,7 @@ stattdessen mit der SQLite-Datei arbeiten bzw. eine von den Tests steuerbare Ter
 ein steuerbares Veröffentlichen-Ergebnis/einen steuerbaren Übertragungsbericht liefern -
 diese Funktionen selbst sind bereits in test_db.py (TestTerminverwaltungPostgres/
 TestBenutzerkontenPostgres/TestTerminSyncPostgres) gegen einen echten PostgreSQL-Server
-geprüft. Der Datei-Upload/-Download selbst (app_web._hochgeladene_termin_datei_speichern/
+geprüft. Der Datei-Upload/-Download selbst (app_web_regeln._hochgeladene_termin_datei_speichern/
 send_file) läuft dagegen echt, mit einer harmlosen leeren .sqlite-Datei als Upload-Inhalt
 (eine 0-Byte-Datei ist eine gültige, leere SQLite-Datenbank).
 
@@ -45,12 +45,20 @@ from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, quote, unquote, urlsplit
-from db_testhilfen import patch_db
+from db_testhilfen import patch_db, patch_web
 
+from flask import session
 from flask.testing import FlaskClient
+from werkzeug.datastructures import MultiDict
 
 import app_web
+import app_web_ablauf
+import app_web_api
+import app_web_basis
+import app_web_regeln
+import app_web_verwaltung
 import db
+from version import VERSION
 
 
 def _ohne_leerraum(text: str) -> str:
@@ -83,7 +91,7 @@ def _termin_info(schema_name: str, **override) -> db.TerminInfoPostgres:
 class _NichtSchliessendeVerbindung:
     """Wickelt die eine, für den gesamten Testfall offene SQLite-Verbindung, ignoriert
     aber .close() - im echten Betrieb öffnet/schließt app_web je HTTP-Anfrage eine neue
-    PostgreSQL-Verbindung (siehe app_web._postgres_verbindung), hier soll die
+    PostgreSQL-Verbindung (siehe app_web_basis._postgres_verbindung), hier soll die
     Termin-Datei dagegen über mehrere Anfragen EINES Tests hinweg bestehen bleiben."""
     def __init__(self, conn):
         self._conn = conn
@@ -135,7 +143,7 @@ def _fake_importiere_ergebnisse(fall, postgres_conn, schema_name, sqlite_conn):
 # (noch ungesetzten) Attribut abgeleitet.
 class _CsrfTestClient(FlaskClient):
     """Test-Client, der jeder POST-Anfrage automatisch ein gültiges CSRF-Token beilegt
-    (siehe app_web._csrf_pruefen/_csrf_token) - genau wie es ein echter Browser hätte,
+    (siehe app_web_basis._csrf_pruefen/_csrf_token) - genau wie es ein echter Browser hätte,
     der zuvor die Seite mit dem jeweiligen Formular aufgerufen und dessen verstecktes
     csrf_token-Feld übernommen hätte. Ohne das müssten alle ~30 POST-Testaufrufe in
     dieser Datei einzeln um dieses rein technische Feld ergänzt werden, obwohl sie
@@ -413,7 +421,7 @@ class TestAppWeb(_AppWebTestBasis):
         self._anmelden()
         with self.client.session_transaction() as sitzung:
             sitzung["schema_name"] = "termin_gibt_es_nicht"
-        original = app_web.db.oeffne_termin_postgres
+        original = db.oeffne_termin_postgres
 
         def oeffnen(conn, schema_name):
             if schema_name == "termin_gibt_es_nicht":
@@ -423,7 +431,7 @@ class TestAppWeb(_AppWebTestBasis):
         # Kette: / -> /teilnehmer (veraltetes Schema wird entfernt) -> /termin-waehlen -> /teilnehmer
         # mit dem einzigen echten Termin; endet nach wenigen Schritten (keine Schleife).
         pfade = []
-        with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=oeffnen):
+        with patch.object(db, "oeffne_termin_postgres", side_effect=oeffnen):
             adresse = "/"
             for _ in range(6):
                 antwort = self.client.get(adresse)
@@ -438,7 +446,7 @@ class TestAppWeb(_AppWebTestBasis):
         """Dann steht er mit einer Meldung in der Auswahl, statt dass die Seiten hin und her leiten."""
         self._anmelden()
         self.termine = [_termin_info(_TEST_SCHEMA, verein="Testverein")]
-        with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=RuntimeError("gestört")), \
+        with patch.object(db, "oeffne_termin_postgres", side_effect=RuntimeError("gestört")), \
                 self.assertLogs(app_web.app.logger, "ERROR"):
             for antwort in (self.client.get("/teilnehmer", follow_redirects=True),
                             self.client.post("/termin-waehlen", data={"schema_name": _TEST_SCHEMA}, follow_redirects=True)):
@@ -569,7 +577,7 @@ class TestAppWeb(_AppWebTestBasis):
             self.assertIn("hochgeladen am 26.09.2026 um 0:30 Uhr", seite)  # Tageswechsel in deutscher Zeit
 
     def test_hochladezeit_heute_und_ohne_zeitpunkt(self):
-        text = app_web._hochgeladen_text
+        text = app_web_basis._hochgeladen_text
         winter = datetime(2026, 12, 27, 8, 40, tzinfo=timezone.utc)
         self.assertEqual(text(winter, jetzt=winter), "hochgeladen heute um 9:40 Uhr")
         self.assertEqual(text("2026-12-27T08:40:00", jetzt=winter), "hochgeladen heute um 9:40 Uhr")
@@ -629,7 +637,7 @@ class TestAppWeb(_AppWebTestBasis):
         def _schema_existiert_nicht_mehr(conn, schema_name):
             raise Exception("Schema existiert nicht mehr (simuliert gelöscht)")
 
-        with patch("app_web.db.oeffne_termin_postgres", _schema_existiert_nicht_mehr):
+        with patch("db.oeffne_termin_postgres", _schema_existiert_nicht_mehr):
             antwort = self.client.get("/teilnehmer")
         self.assertEqual(antwort.status_code, 302)
         self.assertIn("/termin-waehlen", antwort.headers["Location"])
@@ -702,7 +710,7 @@ class TestAppWeb(_AppWebTestBasis):
         Server-Fehlerseite durchschlagen, sondern muss dieselbe verständliche Meldung wie
         beim normalen Duplikat zeigen."""
         self._anmelden()
-        with patch("app_web.db.liste_benutzer", return_value=[]):
+        with patch("db.liste_benutzer", return_value=[]):
             antwort = self.client.post(
                 "/admin/benutzer",
                 data={
@@ -774,7 +782,7 @@ class TestAppWeb(_AppWebTestBasis):
         seite = self.client.get("/admin/benutzer").data.decode()
         self.assertRegex(seite, r'<div class="fehler" role="alert">Benutzer „chef“ wurde nicht gelöscht')
         with self.client.session_transaction() as sitzung:
-            sitzung[app_web._LOESCHMELDUNG_TERMIN] = ["Der Termin wurde nicht gelöscht.", True]
+            sitzung[app_web_verwaltung._LOESCHMELDUNG_TERMIN] = ["Der Termin wurde nicht gelöscht.", True]
         seite = self.client.get("/admin/termine").data.decode()
         self.assertIn('<div class="fehler" role="alert">Der Termin wurde nicht gelöscht.</div>', seite)
         self.assertNotIn("karte-erfolg", seite.split("<main")[1])
@@ -885,7 +893,7 @@ class TestAppWeb(_AppWebTestBasis):
     def test_platzhalter_und_zu_kurze_geheimnisse_werden_abgelehnt(self):
         """Sicherheitsprüfung 03.10.2026, S-2: Werte aus .env.example bzw. zu kurze Werte
         verhindern den Start; leer bleibt erlaubt."""
-        pruefe = app_web.pruefe_web_geheimnisse
+        pruefe = app_web_basis.pruefe_web_geheimnisse
         pruefe("", "")
         pruefe("a" * 64, "b" * 16)
         for schluessel, code in (
@@ -906,16 +914,16 @@ class TestAppWeb(_AppWebTestBasis):
             with open(pfad, "w", encoding="utf-8") as datei:
                 datei.write("  aus-der-datei\r\n")
             with patch.dict(os.environ, {"SHS_TEST_GEHEIMNIS_FILE": pfad, "SHS_TEST_GEHEIMNIS": "aus-env"}):
-                self.assertEqual(app_web.geheimnis_lesen("SHS_TEST_GEHEIMNIS"), "aus-der-datei")
+                self.assertEqual(app_web_basis.geheimnis_lesen("SHS_TEST_GEHEIMNIS"), "aus-der-datei")
 
     def test_geheimnis_ohne_datei_kommt_aus_der_umgebung(self):
         with patch.dict(os.environ, {"SHS_TEST_GEHEIMNIS": " aus-env \n"}):
             os.environ.pop("SHS_TEST_GEHEIMNIS_FILE", None)
-            self.assertEqual(app_web.geheimnis_lesen("SHS_TEST_GEHEIMNIS"), "aus-env")
+            self.assertEqual(app_web_basis.geheimnis_lesen("SHS_TEST_GEHEIMNIS"), "aus-env")
         with patch.dict(os.environ, {}):
             os.environ.pop("SHS_TEST_GEHEIMNIS", None)
             os.environ.pop("SHS_TEST_GEHEIMNIS_FILE", None)
-            self.assertEqual(app_web.geheimnis_lesen("SHS_TEST_GEHEIMNIS"), "")
+            self.assertEqual(app_web_basis.geheimnis_lesen("SHS_TEST_GEHEIMNIS"), "")
 
     def test_nicht_lesbare_secret_datei_bricht_mit_klarer_meldung_ab(self):
         """Ist <NAME>_FILE gesetzt, die Datei aber nicht lesbar, darf die Web-Version nicht
@@ -925,7 +933,7 @@ class TestAppWeb(_AppWebTestBasis):
             fehlt = os.path.join(ordner, "fehlt.txt")
             with patch.dict(os.environ, {"SHS_TEST_GEHEIMNIS_FILE": fehlt, "SHS_TEST_GEHEIMNIS": "aus-env"}):
                 with self.assertRaises(RuntimeError) as kontext:
-                    app_web.geheimnis_lesen("SHS_TEST_GEHEIMNIS")
+                    app_web_basis.geheimnis_lesen("SHS_TEST_GEHEIMNIS")
         self.assertIn("SHS_TEST_GEHEIMNIS_FILE", str(kontext.exception))
         self.assertIn("nicht lesbar", str(kontext.exception))
 
@@ -938,7 +946,7 @@ class TestAppWeb(_AppWebTestBasis):
                 datei.write(" \n")
             with patch.dict(os.environ, {"SHS_TEST_GEHEIMNIS_FILE": pfad}):
                 with self.assertRaises(RuntimeError) as kontext:
-                    app_web.geheimnis_lesen("SHS_TEST_GEHEIMNIS")
+                    app_web_basis.geheimnis_lesen("SHS_TEST_GEHEIMNIS")
         self.assertIn("ist leer", str(kontext.exception))
 
     def test_db_passwort_wird_getrennt_an_die_verbindung_gereicht(self):
@@ -957,7 +965,7 @@ class TestAppWeb(_AppWebTestBasis):
                     "db.verbinde_postgres_server", verbinden
                 ):
                     with app_web.app.app_context():
-                        app_web._postgres_verbindung()
+                        app_web_basis._postgres_verbindung()
                 self.assertEqual(aufrufe, [(app_web.app.config["SHS_POSTGRES_DSN"], erwartet)])
 
     def test_rollenaenderung_wird_ohne_neuanmeldung_uebernommen(self):
@@ -1058,24 +1066,24 @@ class TestAppWeb(_AppWebTestBasis):
 
     def test_listen_status_vorrang_und_fehlende_ergebniszeile(self):
         dk = {"art": "DK", "disziplin": None}
-        self.assertEqual(app_web._listen_status(dk, {})["art"], "offen")
+        self.assertEqual(app_web_regeln._listen_status(dk, {})["art"], "offen")
         spalten = db.DISZIPLIN_SPALTEN[db.ALLE_DISZIPLINEN[0]]
         teilpunkte = {spalten[0]: 40, spalten[1]: 30}
         # Abbruch geht vor „teilweise“, Disqualifiziert vor Abbruch.
-        self.assertEqual(app_web._listen_status(dk, {**teilpunkte, "abbruch": 1})["art"], "abbruch")
-        self.assertEqual(app_web._listen_status(dk, {**teilpunkte, "abbruch": 1, "disqualifiziert": 1})["art"], "dq")
-        self.assertEqual(app_web._listen_status(dk, teilpunkte)["art"], "teilweise")
+        self.assertEqual(app_web_regeln._listen_status(dk, {**teilpunkte, "abbruch": 1})["art"], "abbruch")
+        self.assertEqual(app_web_regeln._listen_status(dk, {**teilpunkte, "abbruch": 1, "disqualifiziert": 1})["art"], "dq")
+        self.assertEqual(app_web_regeln._listen_status(dk, teilpunkte)["art"], "teilweise")
 
     def test_listen_status_angefangene_disziplin_ist_teilweise(self):
         # Marco nach der QS in U13: auch nur Suche (oder nur Anzeige) zählt als angefangen.
         such, anz = db.DISZIPLIN_SPALTEN["Flächensuche"]
         ed = {"art": "ED", "disziplin": "Flächensuche"}
-        self.assertEqual(app_web._listen_status(ed, {such: 40}), {"text": "teilweise", "art": "teilweise"})
-        self.assertEqual(app_web._listen_status(ed, {anz: 0})["art"], "teilweise")  # 0 ist ein Wert
-        self.assertEqual(app_web._listen_status(ed, {such: None, anz: None})["art"], "offen")
+        self.assertEqual(app_web_regeln._listen_status(ed, {such: 40}), {"text": "teilweise", "art": "teilweise"})
+        self.assertEqual(app_web_regeln._listen_status(ed, {anz: 0})["art"], "teilweise")  # 0 ist ein Wert
+        self.assertEqual(app_web_regeln._listen_status(ed, {such: None, anz: None})["art"], "offen")
         dk = {"art": "DK", "disziplin": None}
         halb = {db.DISZIPLIN_SPALTEN[d][0]: 10 for d in db.ALLE_DISZIPLINEN}
-        self.assertEqual(app_web._listen_status(dk, halb)["text"], f"teilweise (0 von {len(db.ALLE_DISZIPLINEN)})")
+        self.assertEqual(app_web_regeln._listen_status(dk, halb)["text"], f"teilweise (0 von {len(db.ALLE_DISZIPLINEN)})")
 
     def test_teilnehmerliste_ed_vollstaendig_ist_bewertet(self):
         tid = db.add_teilnehmer(self.conn, db.NeuerTeilnehmer(
@@ -1125,7 +1133,7 @@ class TestAppWeb(_AppWebTestBasis):
     def _formulardaten_aus_seite(cls, html: str, disziplinen) -> dict:
         """Baut die Formulardaten nach, die ein Browser beim Absenden der Seite
         mitschicken würde - inklusive der versteckten "geladen_*"-Felder (siehe
-        app_web._geladene_werte_aus_formular/templates/ergebnis_erfassen.html) -,
+        app_web_regeln._geladene_werte_aus_formular/templates/ergebnis_erfassen.html) -,
         basierend auf dem gerade per GET geladenen Formularstand. Simuliert damit einen
         Richter, der die Seite geladen hat und sie (ggf. mit ein paar geänderten
         Feldern) wieder abschickt."""
@@ -1720,7 +1728,7 @@ class TestAppWeb(_AppWebTestBasis):
         """Eine Datei mit der richtigen Endung (.sqlite), aber ungültigem Inhalt - QS-Fund
         21.09.: db.init_db() scheitert dabei mit sqlite3.DatabaseError ("file is not a
         database", eine Unterklasse von sqlite3.Error), siehe
-        app_web._ungueltige_termin_datei_fehler."""
+        app_web_verwaltung._ungueltige_termin_datei_fehler."""
         return (io.BytesIO(b"das ist keine sqlite-datenbank, nur irgendein text"), "termin.sqlite")
 
     @staticmethod
@@ -1954,7 +1962,7 @@ class TestAppWeb(_AppWebTestBasis):
         """QS-Fund (19./20.09.): klickt der Administrator den Download-Link nach
         "Ergebnisse zurückholen" nie an, blieben Eintrag UND die temporäre .sqlite-Datei
         mit personenbezogenen Teilnehmer-/Ergebnisdaten unbegrenzt lange liegen (siehe
-        Kommentar bei app_web._ausstehende_downloads). Simuliert hier einen "alten"
+        Kommentar bei app_web_basis._ausstehende_downloads). Simuliert hier einen "alten"
         Eintrag direkt (statt _DOWNLOAD_TOKEN_GUELTIGKEIT_SEKUNDEN in einem Test wirklich
         abzuwarten) und prüft, dass ein beliebiger Aufruf einer admin-geschützten Ansicht
         (hier: die Terminliste selbst) ihn zusammen mit der Datei abräumt."""
@@ -1962,14 +1970,14 @@ class TestAppWeb(_AppWebTestBasis):
         fd, temp_pfad = tempfile.mkstemp(suffix=".sqlite")
         os.close(fd)
         alter_token = secrets.token_urlsafe(16)
-        app_web._ausstehende_downloads[alter_token] = (
+        app_web_basis._ausstehende_downloads[alter_token] = (
             temp_pfad, "alt.sqlite",
-            self._monotonic_vor(app_web._DOWNLOAD_TOKEN_GUELTIGKEIT_SEKUNDEN + 1),
+            self._monotonic_vor(app_web_basis._DOWNLOAD_TOKEN_GUELTIGKEIT_SEKUNDEN + 1),
         )
 
         self.client.get("/admin/termine")
 
-        self.assertNotIn(alter_token, app_web._ausstehende_downloads)
+        self.assertNotIn(alter_token, app_web_basis._ausstehende_downloads)
         self.assertFalse(os.path.exists(temp_pfad))
 
     def test_admin_laesst_noch_gueltige_download_tokens_unangetastet(self):
@@ -1978,11 +1986,11 @@ class TestAppWeb(_AppWebTestBasis):
         os.close(fd)
         self.addCleanup(lambda: os.path.exists(temp_pfad) and os.remove(temp_pfad))
         frischer_token = secrets.token_urlsafe(16)
-        app_web._ausstehende_downloads[frischer_token] = (temp_pfad, "frisch.sqlite", time.monotonic())
+        app_web_basis._ausstehende_downloads[frischer_token] = (temp_pfad, "frisch.sqlite", time.monotonic())
 
         self.client.get("/admin/termine")
 
-        self.assertIn(frischer_token, app_web._ausstehende_downloads)
+        self.assertIn(frischer_token, app_web_basis._ausstehende_downloads)
         self.assertTrue(os.path.exists(temp_pfad))
 
     @staticmethod
@@ -2034,7 +2042,7 @@ class TestAppWeb(_AppWebTestBasis):
 
     def test_termin_ohne_auswertbaren_stand_bleibt_loeschbar(self):
         self._anmelden()
-        with patch("app_web._listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
+        with patch_web("_listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
             seite = self._termin_loeschseite()
             self.assertIn("Anzahl nicht ermittelbar", seite)
             self.assertNotIn("bewertet", seite.split("<h1>")[1])
@@ -2043,7 +2051,7 @@ class TestAppWeb(_AppWebTestBasis):
 
     def test_termin_inzwischen_wieder_auswertbar_fragt_neu(self):
         self._anmelden()
-        with patch("app_web._listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
+        with patch_web("_listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
             seite = self._termin_loeschseite()
         self.assertIn("Termin löschen?", self._termin_endgueltig_loeschen(seite).data.decode())
         self.assertEqual(self.geloeschte_termine, [])
@@ -2337,20 +2345,20 @@ class TestErgebnistabelle(_AppWebTestBasis):
     def test_vor_wann(self):
         from datetime import datetime, timezone
         jetzt = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
-        self.assertEqual(app_web._vor_wann("2026-11-20T11:59:30+00:00", jetzt), "gerade eben")
-        self.assertEqual(app_web._vor_wann("2026-11-20T11:55:00+00:00", jetzt), "vor 5 Min.")
-        self.assertEqual(app_web._vor_wann("2026-11-20T09:00:00+00:00", jetzt), "vor 3 Std.")
-        self.assertEqual(app_web._vor_wann("2026-11-18T09:00:00+00:00", jetzt), "am 18.11.")
-        self.assertEqual(app_web._vor_wann("kaputt", jetzt), "?")
+        self.assertEqual(app_web_regeln._vor_wann("2026-11-20T11:59:30+00:00", jetzt), "gerade eben")
+        self.assertEqual(app_web_regeln._vor_wann("2026-11-20T11:55:00+00:00", jetzt), "vor 5 Min.")
+        self.assertEqual(app_web_regeln._vor_wann("2026-11-20T09:00:00+00:00", jetzt), "vor 3 Std.")
+        self.assertEqual(app_web_regeln._vor_wann("2026-11-18T09:00:00+00:00", jetzt), "am 18.11.")
+        self.assertEqual(app_web_regeln._vor_wann("kaputt", jetzt), "?")
 
     def test_vor_wann_datum_in_deutscher_zeit(self):
         # Marco nach der QS in U13: 23:30 UTC ist in Deutschland schon der nächste Tag.
         from datetime import datetime, timezone
         jetzt = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
-        self.assertEqual(app_web._vor_wann("2026-11-18T23:30:00+00:00", jetzt), "am 19.11.")  # Winterzeit +1
-        self.assertEqual(app_web._vor_wann("2026-11-18T22:30:00+00:00", jetzt), "am 18.11.")
+        self.assertEqual(app_web_regeln._vor_wann("2026-11-18T23:30:00+00:00", jetzt), "am 19.11.")  # Winterzeit +1
+        self.assertEqual(app_web_regeln._vor_wann("2026-11-18T22:30:00+00:00", jetzt), "am 18.11.")
         sommer = datetime(2026, 7, 25, 12, 0, tzinfo=timezone.utc)
-        self.assertEqual(app_web._vor_wann("2026-07-18T22:30:00+00:00", sommer), "am 19.07.")  # Sommerzeit +2
+        self.assertEqual(app_web_regeln._vor_wann("2026-07-18T22:30:00+00:00", sommer), "am 19.07.")  # Sommerzeit +2
 
     def test_vor_wann_ohne_zonendaten_faellt_auf_die_eu_regel_zurueck(self):
         import zoneinfo
@@ -2362,11 +2370,11 @@ class TestErgebnistabelle(_AppWebTestBasis):
 
         jetzt = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
         with mock.patch.object(zoneinfo, "ZoneInfo", fehlt):
-            self.assertEqual(app_web._vor_wann("2026-11-18T23:30:00+00:00", jetzt), "am 19.11.")
+            self.assertEqual(app_web_regeln._vor_wann("2026-11-18T23:30:00+00:00", jetzt), "am 19.11.")
 
     def test_deutsche_zeit_ohne_zonendaten_nach_eu_regel(self):
         from datetime import datetime, timezone
-        regel = app_web._deutsche_zeit_nach_eu_regel
+        regel = app_web_regeln._deutsche_zeit_nach_eu_regel
         # 2026: Sommerzeit vom 29.03. 01:00 UTC bis 25.10. 01:00 UTC
         self.assertEqual(regel(datetime(2026, 3, 29, 0, 59, tzinfo=timezone.utc)).utcoffset().total_seconds(), 3600)
         self.assertEqual(regel(datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)).utcoffset().total_seconds(), 7200)
@@ -2385,7 +2393,7 @@ class TestErgebnistabelle(_AppWebTestBasis):
                       datetime(2027, 1, 15, tzinfo=timezone.utc), datetime(2027, 7, 15, tzinfo=timezone.utc)):
             for stunde in range(72):
                 t = start + timedelta(hours=stunde)
-                self.assertEqual(app_web._deutsche_zeit_nach_eu_regel(t).utcoffset(),
+                self.assertEqual(app_web_regeln._deutsche_zeit_nach_eu_regel(t).utcoffset(),
                                  t.astimezone(berlin).utcoffset(), t)
 
     def test_web_aenderungen_nie_in_der_termin_datei(self):
@@ -2786,7 +2794,7 @@ class TestErgebnistabelle(_AppWebTestBasis):
                     ablauf.append("schreiben")
                     return echt(*args, **kwargs)
 
-                with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", grenze), \
+                with patch_web("_TABELLE_SAMMELSPEICHERN_UEBER", grenze), \
                         patch.object(db, "ergebnisse_sperren", lambda conn: ablauf.append("sperren")), \
                         patch.object(db, "eintragen_ergebnis", schreiben):
                     self._speichern(daten)
@@ -3518,9 +3526,9 @@ class TestBewertungsbogen(_AppWebTestBasis):
         self.assertIn("5 Futterverleitungen", html)
 
     def test_skizze_allein_zaehlt_als_benutzter_bogen(self):
-        self.assertFalse(app_web._bogen_benutzt({"position_truemmerfeld": None}))
-        self.assertTrue(app_web._bogen_benutzt({"position_truemmerfeld": 4}))
-        self.assertTrue(app_web._bogen_benutzt({"kammer_behaeltnis": 2}))
+        self.assertFalse(app_web_regeln._bogen_benutzt({"position_truemmerfeld": None}))
+        self.assertTrue(app_web_regeln._bogen_benutzt({"position_truemmerfeld": 4}))
+        self.assertTrue(app_web_regeln._bogen_benutzt({"kammer_behaeltnis": 2}))
 
     def test_unveraenderte_notiz_ueberschreibt_fremde_aenderung_nicht(self):
         self._anmelden()
@@ -4124,7 +4132,7 @@ class TestLizenzseite(_AppWebTestBasis):
 
     def test_fehlende_drittlizenzen_zeigen_hinweis_statt_fehler(self):
         fehlt = os.path.join(tempfile.gettempdir(), "gibt-es-nicht-" + secrets.token_hex(8) + ".txt")
-        with patch.object(app_web, "DRITTLIZENZEN_DATEI", fehlt):
+        with patch_web("DRITTLIZENZEN_DATEI", fehlt):
             antwort = self.client.get("/lizenzen")
         self.assertEqual(antwort.status_code, 200)
         self.assertIn("wird beim Bauen des Container-Images erzeugt".encode(), antwort.data)
@@ -4133,14 +4141,14 @@ class TestLizenzseite(_AppWebTestBasis):
 
     def test_fehlende_lizenzdatei_zeigt_hinweis_statt_fehler(self):
         fehlt = os.path.join(tempfile.gettempdir(), "gibt-es-nicht-" + secrets.token_hex(8))
-        with patch.object(app_web, "LIZENZ_DATEI", fehlt):
+        with patch_web("LIZENZ_DATEI", fehlt):
             antwort = self.client.get("/lizenzen")
         self.assertEqual(antwort.status_code, 200)
         self.assertIn(b"Die Lizenzdatei (LICENSE) fehlt", antwort.data)
 
     def test_lizenztexte_werden_maskiert(self):
         pfad = self._datei("Paket <script>x</script> & Co")
-        with patch.object(app_web, "DRITTLIZENZEN_DATEI", pfad):
+        with patch_web("DRITTLIZENZEN_DATEI", pfad):
             antwort = self.client.get("/lizenzen")
         self.assertEqual(antwort.status_code, 200)
         self.assertNotIn(b"<script>x</script>", antwort.data)
@@ -4502,7 +4510,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
         daten = self._formular("/ergebnisse")
         daten.update({f"dq_{self.ed}": "1", f"suche_{self.F}_{self.ed}": "50", f"anzeige_{self.F}_{self.ed}": "30",
                       f"suche_{self.T}_{rex2}": "44", f"anzeige_{self.T}_{rex2}": "33"})
-        with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", 0), \
+        with patch_web("_TABELLE_SAMMELSPEICHERN_UEBER", 0), \
                 patch.object(db, "ergebnisse_sperren", wraps=db.ergebnisse_sperren) as sperren:
             antwort = self._bestaetigen("/ergebnisse", self.client.post("/ergebnisse", data=daten))
         self.assertEqual(antwort.status_code, 302)
@@ -4904,11 +4912,11 @@ class TestNeuePoWeb(_AppWebTestBasis):
                     wahl = {f"dq_umfang_{self.ed}": "alle"}
                     if bestaetigt:
                         seite = self.client.post(pfad, data=daten)
-                        with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+                        with patch.object(db, "setze_status_mehrere", schreiben):
                             seite = self._bestaetigen(pfad, seite, **wahl)
                         self.assertIn("Bitte noch einmal prüfen", seite.data.decode())
                     else:
-                        with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+                        with patch.object(db, "setze_status_mehrere", schreiben):
                             seite = self.client.post(pfad, data=daten)
                     self.assertIn("mit Cid", seite.data.decode())
                     alle = (self.ed, *bekannt, *neu)
@@ -4918,7 +4926,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
 
     def test_huelle_der_bestaetigungsseite_sperrt_die_umhuellte_verbindung(self):
         roh = MagicMock()
-        huelle = app_web._EineTransaktion(db._PostgresConnection(roh))
+        huelle = app_web_ablauf._EineTransaktion(db._PostgresConnection(roh))
         huelle.ergebnisse_sperren()
         self.assertEqual([c.args[0] for c in roh.cursor.return_value.execute.call_args_list],
                          ["SELECT teilnehmer_id FROM ergebnisse ORDER BY teilnehmer_id FOR UPDATE"])
@@ -4937,7 +4945,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
             db.eintragen_ergebnis(self.conn, self.ed, self.F, 41, 21)
             db.setze_ergebnis_status(self.conn, rex2, False, True, abbruch_grund="ungehorsam")
 
-        with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", 0), \
+        with patch_web("_TABELLE_SAMMELSPEICHERN_UEBER", 0), \
                 patch.object(db, "ergebnisse_sperren", anderer_speichert):
             antwort = self.client.post("/ergebnisse", data=daten)
         self.assertEqual(antwort.status_code, 200)
@@ -4963,7 +4971,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
                 ablauf = []
 
                 def sperren(conn):
-                    self.assertNotIsInstance(conn, app_web._EineTransaktion)
+                    self.assertNotIsInstance(conn, app_web_ablauf._EineTransaktion)
                     ablauf.append("sperren")
 
                 def lesen(conn):
@@ -4976,7 +4984,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
                     ablauf.append("schreiben")
                     return schreiben_echt(conn, *args, **kwargs)
 
-                with patch.object(app_web, "_TABELLE_SAMMELSPEICHERN_UEBER", 200 if bestaetigt else 0), \
+                with patch_web("_TABELLE_SAMMELSPEICHERN_UEBER", 200 if bestaetigt else 0), \
                         patch.object(db, "ergebnisse_sperren", sperren), \
                         patch.object(db, "ergebnisse_je_teilnehmer", lesen), \
                         patch.object(db, "setze_status_mehrere", schreiben):
@@ -5009,10 +5017,10 @@ class TestNeuePoWeb(_AppWebTestBasis):
                     wahl = {f"dq_umfang_{self.ed}": "alle"}
                     if bestaetigt:
                         seite = self.client.post(pfad, data=daten)
-                    with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+                    with patch.object(db, "setze_status_mehrere", schreiben):
                         antwort = (self._bestaetigen(pfad, seite, **wahl) if bestaetigt
                                    else self.client.post(pfad, data=daten))
-                    self.assertEqual((antwort.status_code, len(aufrufe)), (200, app_web._DQ_VERSUCHE))
+                    self.assertEqual((antwort.status_code, len(aufrufe)), (200, app_web_regeln._DQ_VERSUCHE))
                     self.assertIn("Bitte speichere noch einmal.", antwort.data.decode())
                     self.assertEqual(self._dq_werte(*ids), [None] * len(ids))
                     leser = _FormularLeser()
@@ -5035,7 +5043,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
                 original(conn, {self.ed: self.HF})
             return original(conn, *args, **kwargs)
 
-        with patch.object(app_web.db, "setze_status_mehrere", schreiben):
+        with patch.object(db, "setze_status_mehrere", schreiben):
             antwort = self.client.post("/ergebnisse", data=daten)
         self.assertIn("wurde inzwischen von jemand anderem", antwort.data.decode())
         self.assertEqual(self._dq_werte(self.ed), [self.HF])
@@ -5104,7 +5112,7 @@ class TestNeuePoWeb(_AppWebTestBasis):
         alt = app_web.app.config.get("PROPAGATE_EXCEPTIONS")
         app_web.app.config["PROPAGATE_EXCEPTIONS"] = False  # sonst reicht der Testclient die Ausnahme durch
         try:
-            with patch.object(app_web.db, "eintragen_ergebnis", side_effect=sqlite3.OperationalError("disk I/O error")):
+            with patch.object(db, "eintragen_ergebnis", side_effect=sqlite3.OperationalError("disk I/O error")):
                 antwort = self._bestaetigen("/ergebnisse", seite)
         finally:
             app_web.app.config["PROPAGATE_EXCEPTIONS"] = alt
@@ -5167,13 +5175,13 @@ class TestNeuePoWeb(_AppWebTestBasis):
 
     def test_auch_dq_merken_sammelt_nur_im_selben_termin(self):
         with app_web.app.test_request_context():
-            app_web.session["schema_name"] = "termin_a"
-            app_web._auch_dq_merken([11])
-            app_web._auch_dq_merken([12, 11])
-            self.assertEqual(app_web.session[app_web._AUCH_DQ_SCHLUESSEL], {"termin": "termin_a", "ids": [11, 12]})
-            app_web.session["schema_name"] = "termin_b"  # anderer Termin: das Gemerkte gilt nicht mehr
-            app_web._auch_dq_merken([13])
-            self.assertEqual(app_web.session[app_web._AUCH_DQ_SCHLUESSEL], {"termin": "termin_b", "ids": [13]})
+            session["schema_name"] = "termin_a"
+            app_web_ablauf._auch_dq_merken([11])
+            app_web_ablauf._auch_dq_merken([12, 11])
+            self.assertEqual(session[app_web_regeln._AUCH_DQ_SCHLUESSEL], {"termin": "termin_a", "ids": [11, 12]})
+            session["schema_name"] = "termin_b"  # anderer Termin: das Gemerkte gilt nicht mehr
+            app_web_ablauf._auch_dq_merken([13])
+            self.assertEqual(session[app_web_regeln._AUCH_DQ_SCHLUESSEL], {"termin": "termin_b", "ids": [13]})
 
     def test_auch_dq_hinweis_uebergeht_geloeschte_und_nennt_zurueckgezogene_starts(self):
         keine = self._teilnehmer("Muster", "Anna", "Rex", 2, self.T)
@@ -5181,39 +5189,39 @@ class TestNeuePoWeb(_AppWebTestBasis):
         geloescht = self._teilnehmer("Muster", "Anna", "Rex", 3, self.T)
         db.delete_teilnehmer(self.conn, geloescht)
         with app_web.app.test_request_context():
-            app_web.session["schema_name"] = "termin_a"
-            app_web._auch_dq_merken([geloescht])
-            self.assertEqual(app_web._mit_auch_dq_hinweis(self.conn, "Gespeichert."), "Gespeichert.")
-            self.assertNotIn(app_web._AUCH_DQ_SCHLUESSEL, app_web.session)
-            app_web._auch_dq_merken([geloescht, keine])
+            session["schema_name"] = "termin_a"
+            app_web_ablauf._auch_dq_merken([geloescht])
+            self.assertEqual(app_web_ablauf._mit_auch_dq_hinweis(self.conn, "Gespeichert."), "Gespeichert.")
+            self.assertNotIn(app_web_regeln._AUCH_DQ_SCHLUESSEL, session)
+            app_web_ablauf._auch_dq_merken([geloescht, keine])
             self.assertEqual(
-                app_web._mit_auch_dq_hinweis(self.conn, None),
+                app_web_ablauf._mit_auch_dq_hinweis(self.conn, None),
                 "Auch disqualifiziert: Start-Nr. 2, Muster, Anna mit Rex (Trümmer LK 1, keine Teilnahme).")
 
     def test_einzelseite_kaputtes_geladen_status_passt_zu_keinem_stand(self):
         for roh in ("kaputt|", "0", "1|gibtsnicht"):
-            status = app_web._einzelseite_status_lesen({"geladen_status": roh, "dq": "1"})
+            status = app_web_regeln._einzelseite_status_lesen({"geladen_status": roh, "dq": "1"})
             self.assertEqual(status["geladen"], (None, "", ""), roh)
             self.assertTrue(status["dq"])
-        self.assertEqual(app_web._einzelseite_status_lesen({"geladen_status": "fehlverhalten_hf|krankheit"})["geladen"],
+        self.assertEqual(app_web_regeln._einzelseite_status_lesen({"geladen_status": "fehlverhalten_hf|krankheit"})["geladen"],
                          (True, "krankheit", "fehlverhalten_hf"))
 
     def test_einheit_entscheiden_ueberspringt_unveraendertes(self):
         for unveraendert, schon_gleich in ((True, False), (False, True), (True, True)):
-            self.assertEqual(app_web._einheit_entscheiden(unveraendert, schon_gleich, True, False),
-                             app_web._UEBERSPRINGEN)
-        self.assertEqual(app_web._einheit_entscheiden(False, False, True, False), app_web._KONFLIKT)
-        self.assertEqual(app_web._einheit_entscheiden(False, False, True, True), app_web._SCHREIBEN)
+            self.assertEqual(app_web_regeln._einheit_entscheiden(unveraendert, schon_gleich, True, False),
+                             app_web_regeln._UEBERSPRINGEN)
+        self.assertEqual(app_web_regeln._einheit_entscheiden(False, False, True, False), app_web_regeln._KONFLIKT)
+        self.assertEqual(app_web_regeln._einheit_entscheiden(False, False, True, True), app_web_regeln._SCHREIBEN)
 
     def test_status_einheiten_und_aenderung_committen_standardmaessig(self):
         self.assertFalse(self.conn.in_transaction)
         with app_web.app.test_request_context():
-            app_web.session["benutzername"] = "richter"
-            app_web._aenderung_merken(self.conn, self.ed, db.BEREICH_STATUS)
+            session["benutzername"] = "richter"
+            app_web_ablauf._aenderung_merken(self.conn, self.ed, db.BEREICH_STATUS)
             self.assertFalse(self.conn.in_transaction)
-            freigabe = app_web._DqFreigabe(frozenset(), app_web._dq_pruefwert(
+            freigabe = app_web_regeln._DqFreigabe(frozenset(), app_web_regeln._dq_pruefwert(
                 db.dq_vorschau(self.conn, {self.ed: None})))
-            geschrieben, konflikte, _plan = app_web._status_einheiten_schreiben(
+            geschrieben, konflikte, _plan = app_web_ablauf._status_einheiten_schreiben(
                 self.conn, {self.ed: ((False, "krankheit", ""), (False, "", ""))}, {}, freigabe)
             self.assertEqual((geschrieben, konflikte), ({self.ed}, {}))
             self.assertFalse(self.conn.in_transaction)
@@ -5222,9 +5230,9 @@ class TestNeuePoWeb(_AppWebTestBasis):
     def test_status_einheiten_melden_konflikt_als_nicht_geschrieben(self):
         db.setze_ergebnis_status(self.conn, self.ed, False, True, abbruch_grund="krankheit")  # jemand anderes
         with app_web.app.test_request_context():
-            geschrieben, konflikte, plan = app_web._status_einheiten_schreiben(
+            geschrieben, konflikte, plan = app_web_ablauf._status_einheiten_schreiben(
                 self.conn, {self.ed: ((True, "", ""), (False, "", ""))},
-                {self.ed: db.get_ergebnis(self.conn, self.ed)}, app_web._DqFreigabe(frozenset(), ""))
+                {self.ed: db.get_ergebnis(self.conn, self.ed)}, app_web_regeln._DqFreigabe(frozenset(), ""))
         self.assertEqual((geschrieben, plan), (set(), None))
         self.assertIn("inzwischen von jemand anderem geändert", konflikte[self.ed])
         self.assertFalse(db.get_ergebnis(self.conn, self.ed)["disqualifiziert"])
@@ -5498,7 +5506,7 @@ class TestFunktionstestRichterWeb(_AppWebTestBasis):
 
 class TestCsrfSchutz(_AppWebTestBasis):
     """Prüft den CSRF-Mechanismus selbst (QS-Review 19./20.09., siehe
-    app_web._csrf_pruefen/_csrf_token) - bewusst mit dem UNVERÄNDERTEN Flask-Test-Client
+    app_web_basis._csrf_pruefen/_csrf_token) - bewusst mit dem UNVERÄNDERTEN Flask-Test-Client
     (FlaskClient statt des _CsrfTestClient von oben, der diesen Schutz für TestAppWeb
     automatisch umgeht), damit hier tatsächlich geprüft wird, was ein echter Browser
     ohne (oder mit einem falschen) Token erlebt. Erbt von _AppWebTestBasis (nicht von
@@ -5574,7 +5582,7 @@ class TestCsrfSchutz(_AppWebTestBasis):
                 self.assertEqual(antwort.status_code, 400)
                 self.assertIn("Das hat nicht geklappt", antwort.get_data(as_text=True))
         for text, unzulaessig in (("a\ud800", True), ("\udfff", True), ("Zoë 🐕", False), ("", False)):
-            self.assertEqual(app_web._unzulaessige_zeichen(text), unzulaessig)
+            self.assertEqual(app_web_basis._unzulaessige_zeichen(text), unzulaessig)
         for koerper in ({"benutzername": "a\x00", "passwort": "x"}, {"benutzername": "a", "passwort": "\ud800"}):
             with self.subTest(koerper=koerper):
                 self.assertEqual(self.client.post("/api/login", json=koerper).status_code, 400)
@@ -5612,12 +5620,12 @@ class TestApiDesktop(_AppWebTestBasis):
         super().setUp()
         app_web.app.test_client_class = FlaskClient
         self.client = app_web.app.test_client()
-        app_web._login_fehlversuche.clear()
+        app_web_api._login_fehlversuche.clear()
         db.admin_einrichten(self.conn, self._API_ADMIN, self._API_PASSWORT)
         db.benutzer_anlegen(self.conn, "helfer", "helferpasswort")
 
     def tearDown(self):
-        app_web._login_fehlversuche.clear()
+        app_web_api._login_fehlversuche.clear()
         super().tearDown()
 
     def _login(self, benutzername=None, passwort=None, client=None):
@@ -5671,7 +5679,7 @@ class TestApiDesktop(_AppWebTestBasis):
         self.assertEqual(self.client.post("/api/login", json={"benutzername": 1, "passwort": 2}).status_code, 400)
 
     def test_ratenbegrenzung_sperrt_die_client_ip(self):
-        for _ in range(app_web._LOGIN_MAX_FEHLVERSUCHE):
+        for _ in range(app_web_api._LOGIN_MAX_FEHLVERSUCHE):
             self.assertEqual(self._login(passwort="falsch").status_code, 401)
         gesperrt = self._login(passwort="falsch")
         self.assertEqual(gesperrt.status_code, 429)
@@ -5683,7 +5691,7 @@ class TestApiDesktop(_AppWebTestBasis):
     def test_ratenbegrenzung_zaehlt_nicht_je_benutzername(self):
         # Fehlversuche einer fremden IP mit dem Admin-Namen sperren den Admin nicht aus.
         fremd = app_web.app.test_client()
-        for _ in range(app_web._LOGIN_MAX_FEHLVERSUCHE + 2):
+        for _ in range(app_web_api._LOGIN_MAX_FEHLVERSUCHE + 2):
             antwort = fremd.post(
                 "/api/login",
                 json={"benutzername": self._API_ADMIN, "passwort": "falsch"},
@@ -5693,29 +5701,29 @@ class TestApiDesktop(_AppWebTestBasis):
         self.assertEqual(self._login().status_code, 200)
 
     def test_ratenbegrenzung_je_client_ip_mit_wechselnden_namen(self):
-        for nummer in range(app_web._LOGIN_MAX_FEHLVERSUCHE):
+        for nummer in range(app_web_api._LOGIN_MAX_FEHLVERSUCHE):
             self.assertEqual(self._login(benutzername=f"unbekannt{nummer}", passwort="x").status_code, 401)
         # Ein weiterer Benutzername von derselben IP ist ebenfalls gesperrt.
         self.assertEqual(self._login().status_code, 429)
 
     def test_ratenbegrenzung_laeuft_nach_dem_zeitfenster_ab(self):
         jetzt = [1000.0]
-        with patch.object(app_web, "_api_zeit", lambda: jetzt[0]):
-            for _ in range(app_web._LOGIN_MAX_FEHLVERSUCHE):
+        with patch_web("_api_zeit", lambda: jetzt[0]):
+            for _ in range(app_web_api._LOGIN_MAX_FEHLVERSUCHE):
                 self._login(passwort="falsch")
             self.assertEqual(self._login().status_code, 429)
-            jetzt[0] += app_web._LOGIN_FENSTER_SEKUNDEN + 1
+            jetzt[0] += app_web_api._LOGIN_FENSTER_SEKUNDEN + 1
             self.assertEqual(self._login().status_code, 200)
 
     def test_erfolgreicher_login_setzt_den_benutzerzaehler_zurueck(self):
-        for _ in range(app_web._LOGIN_MAX_FEHLVERSUCHE - 1):
+        for _ in range(app_web_api._LOGIN_MAX_FEHLVERSUCHE - 1):
             self._login(passwort="falsch")
         self.assertEqual(self._login().status_code, 200)
         self.assertEqual(self._login(passwort="falsch").status_code, 401)
 
     def test_web_login_bleibt_ohne_ratenbegrenzung(self):
         # Bewusst akzeptiert (CLAUDE.md) - die Begrenzung gilt nur für /api/login.
-        for _ in range(app_web._LOGIN_MAX_FEHLVERSUCHE + 3):
+        for _ in range(app_web_api._LOGIN_MAX_FEHLVERSUCHE + 3):
             antwort = self.client.post("/", data={"benutzername": "x", "passwort": "y"})
             self.assertNotEqual(antwort.status_code, 429)
 
@@ -5743,9 +5751,9 @@ class TestApiDesktop(_AppWebTestBasis):
     def test_version_ohne_anmeldung_und_ohne_datenbank(self):
         self.conn.execute("DELETE FROM web_benutzer")  # auch vor der Ersteinrichtung
         self.conn.commit()
-        with patch.object(app_web, "_postgres_verbindung", side_effect=AssertionError("ohne Datenbank")):
+        with patch_web("_postgres_verbindung", side_effect=AssertionError("ohne Datenbank")):
             antwort = self.client.get("/api/version")
-        self.assertEqual((antwort.status_code, antwort.get_json()), (200, {"version": app_web.VERSION}))
+        self.assertEqual((antwort.status_code, antwort.get_json()), (200, {"version": VERSION}))
         self.assertNotIn("Set-Cookie", antwort.headers)
 
     def test_neues_passwort_beendet_sitzung_und_token(self):
@@ -5764,7 +5772,7 @@ class TestApiDesktop(_AppWebTestBasis):
 
     def test_abgelaufenes_token_ergibt_401(self):
         kopf = self._kopf()
-        with patch.object(app_web, "_API_TOKEN_GUELTIGKEIT_SEKUNDEN", -1):
+        with patch_web("_API_TOKEN_GUELTIGKEIT_SEKUNDEN", -1):
             self.assertEqual(self.client.get("/api/termine", headers=kopf).status_code, 401)
 
     def test_token_eines_geloeschten_kontos_ergibt_401(self):
@@ -5843,7 +5851,7 @@ class TestApiDesktop(_AppWebTestBasis):
         antwort = self.client.get("/api/termine/termin_3/ergebnisse", headers=self._kopf())
         self.assertEqual(antwort.status_code, 409)
         self.assertIn("nicht lesbar", antwort.get_json()["fehler"])
-        with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=RuntimeError("geheim")), \
+        with patch.object(db, "oeffne_termin_postgres", side_effect=RuntimeError("geheim")), \
                 self.assertLogs(app_web.app.logger, "ERROR"):
             antwort = self.client.get("/api/termine/termin_4/ergebnisse", headers=self._kopf())
         self.assertEqual((antwort.status_code, antwort.get_json()),
@@ -5854,7 +5862,7 @@ class TestApiDesktop(_AppWebTestBasis):
         # ein von Hand gebautes Helfer-Token wird mit 403 abgewiesen.
         from itsdangerous import URLSafeTimedSerializer
         konto = db.benutzer_stand(self.conn, "helfer")
-        token = URLSafeTimedSerializer(app_web.app.secret_key, salt=app_web._API_TOKEN_SALZ).dumps(
+        token = URLSafeTimedSerializer(app_web.app.secret_key, salt=app_web_api._API_TOKEN_SALZ).dumps(
             {"b": konto["benutzername"], "k": konto["kennung"]}
         )
         self.assertEqual(self.client.get("/api/termine", headers=self._kopf(token)).status_code, 403)
@@ -5909,14 +5917,14 @@ class TestApiDesktop(_AppWebTestBasis):
 
     def test_veroeffentlichen_loescht_die_temp_datei(self):
         temp_dateien = []
-        original = app_web._hochgeladene_termin_datei_speichern
+        original = app_web_regeln._hochgeladene_termin_datei_speichern
 
         def merken(datei):
             pfad = original(datei)
             temp_dateien.append(pfad)
             return pfad
 
-        with patch.object(app_web, "_hochgeladene_termin_datei_speichern", merken):
+        with patch_web("_hochgeladene_termin_datei_speichern", merken):
             self._veroeffentlichen(TestAppWeb._echte_sqlite_datei_mit_veranstaltung("Testverein", "2026-09-19"))
             self._veroeffentlichen(TestAppWeb._kaputte_sqlite_datei())
         self.assertEqual(len(temp_dateien), 2)
@@ -5943,7 +5951,7 @@ class TestApiDesktop(_AppWebTestBasis):
         self.assertIn("keine gültige SHS-Termin-Datei", antwort.get_json()["fehler"])
 
     def test_veroeffentlichen_zu_gross_ergibt_413(self):
-        with patch.object(app_web, "_API_MAX_UPLOAD_BYTES", 2000):
+        with patch_web("_API_MAX_UPLOAD_BYTES", 2000):
             antwort = self._veroeffentlichen((io.BytesIO(b"\0" * 5000), "gross.sqlite"))
         self.assertEqual(antwort.status_code, 413)
         self.assertIn("zu groß", antwort.get_json()["fehler"])
@@ -6036,7 +6044,7 @@ class TestApiDesktop(_AppWebTestBasis):
         self.client.post("/", data={"benutzername": self._API_ADMIN, "passwort": self._API_PASSWORT})
         self.assertEqual(self.client.post(pfad, json={"pruefwert": "x"}).status_code, 401)  # Cookie zählt hier nie
         konto = db.benutzer_stand(self.conn, "helfer")
-        helfer = self._kopf(app_web._api_token_erzeugen(konto))
+        helfer = self._kopf(app_web_api._api_token_erzeugen(konto))
         self.assertEqual(self.client.post(pfad, json={"pruefwert": "x"}, headers=helfer).status_code, 403)
         for koerper in ({}, {"pruefwert": None}, {"pruefwert": ""}, {"pruefwert": 1}, []):
             self.assertEqual(self.client.post(pfad, json=koerper, headers=kopf).status_code, 400, koerper)
@@ -6046,9 +6054,9 @@ class TestApiDesktop(_AppWebTestBasis):
         self.assertEqual(self.client.post("/api/termine/termin_8/loeschen", json={"pruefwert": "x"}, headers=kopf).status_code, 409)
         self.assertEqual(self.client.get(pfad, headers=kopf).status_code, 405)
         for ausgang, status in (("geloescht", 200), ("weg", 404), ("geaendert", 409), ("belegt", 503)):
-            with patch.object(app_web.db, "loesche_termin_wenn_unveraendert", return_value=ausgang):
+            with patch.object(db, "loesche_termin_wenn_unveraendert", return_value=ausgang):
                 self.assertEqual(self.client.post(pfad, json={"pruefwert": "x"}, headers=kopf).status_code, status)
-        with patch.object(app_web.db, "loesche_termin_wenn_unveraendert", side_effect=RuntimeError("geheim")), \
+        with patch.object(db, "loesche_termin_wenn_unveraendert", side_effect=RuntimeError("geheim")), \
                 self.assertLogs(app_web.app.logger, "ERROR"):
             antwort = self.client.post(pfad, json={"pruefwert": "x"}, headers=kopf)
         self.assertEqual(antwort.status_code, 500)
@@ -6063,11 +6071,11 @@ class TestApiDesktop(_AppWebTestBasis):
             self.assertIn("fehler", antwort.get_json())
 
     def test_secure_cookie_standard_ist_an(self):
-        self.assertTrue(app_web._umgebung_ein("SHS_GIBT_ES_NICHT", True))
+        self.assertTrue(app_web_basis._umgebung_ein("SHS_GIBT_ES_NICHT", True))
         with patch.dict(os.environ, {"SHS_WEB_COOKIE_SECURE": "0"}):
-            self.assertFalse(app_web._umgebung_ein("SHS_WEB_COOKIE_SECURE", True))
+            self.assertFalse(app_web_basis._umgebung_ein("SHS_WEB_COOKIE_SECURE", True))
         with patch.dict(os.environ, {"SHS_WEB_COOKIE_SECURE": "1"}):
-            self.assertTrue(app_web._umgebung_ein("SHS_WEB_COOKIE_SECURE", True))
+            self.assertTrue(app_web_basis._umgebung_ein("SHS_WEB_COOKIE_SECURE", True))
         self.assertTrue(app_web.app.config["SESSION_COOKIE_SECURE"])
 
 
@@ -6180,7 +6188,7 @@ class TestAppWebPostgres(unittest.TestCase):
         schema = self._veroeffentlichen(self._termin_datei("VereinA")).schema_name
         db.admin_einrichten(self.pg, "apiadmin", "api_passwort_123")
         self.pg.commit()
-        app_web._login_fehlversuche.clear()
+        app_web_api._login_fehlversuche.clear()
         client = FlaskClient(app_web.app, app_web.app.response_class)
         token = client.post("/api/login", json={"benutzername": "apiadmin", "passwort": "api_passwort_123"}).get_json()["token"]
         kopf, pfad = {"Authorization": f"Bearer {token}"}, f"/api/termine/{schema}"
@@ -6503,13 +6511,13 @@ class TestUxTestWebBlockW(_AppWebTestBasis):
         dk = {"art": "DK", "disziplin": None}
         s, a = db.DISZIPLIN_SPALTEN[self.T]
         voll = {spalte: 10 for spalten in db.DISZIPLIN_SPALTEN.values() for spalte in spalten}
-        self.assertEqual(app_web._tabellen_stand(dk, {}), "offen")
-        self.assertEqual(app_web._tabellen_stand(dk, {s: 0, a: 0}), "4 Felder fehlen")  # 0 ist ein Wert
-        self.assertEqual(app_web._tabellen_stand(dk, {**voll, s: None}), "1 Feld fehlt")
-        self.assertEqual(app_web._tabellen_stand(dk, voll), "gespeichert")
-        self.assertEqual(app_web._tabellen_stand({"art": "ED", "disziplin": self.T}, {s: 40, a: 30}), "gespeichert")
-        self.assertEqual(app_web._tabellen_stand(dk, {s: 40, "disqualifiziert": 1}), "disqualifiziert")
-        self.assertEqual(app_web._tabellen_stand(dk, {s: 40, a: 1, "abbruch": 1, "abbruch_grund": "krankheit"}),
+        self.assertEqual(app_web_regeln._tabellen_stand(dk, {}), "offen")
+        self.assertEqual(app_web_regeln._tabellen_stand(dk, {s: 0, a: 0}), "4 Felder fehlen")  # 0 ist ein Wert
+        self.assertEqual(app_web_regeln._tabellen_stand(dk, {**voll, s: None}), "1 Feld fehlt")
+        self.assertEqual(app_web_regeln._tabellen_stand(dk, voll), "gespeichert")
+        self.assertEqual(app_web_regeln._tabellen_stand({"art": "ED", "disziplin": self.T}, {s: 40, a: 30}), "gespeichert")
+        self.assertEqual(app_web_regeln._tabellen_stand(dk, {s: 40, "disqualifiziert": 1}), "disqualifiziert")
+        self.assertEqual(app_web_regeln._tabellen_stand(dk, {s: 40, a: 1, "abbruch": 1, "abbruch_grund": "krankheit"}),
                          "Abbruch: " + db.abbruch_statustext("krankheit"))
         # Farbe wie am PC (desktop_ergebnis_zellen._status_malen): „n Felder fehlen“ im selben neutralen Schild wie „offen“.
         with app_web.app.test_request_context():
@@ -7155,7 +7163,7 @@ class TestAbgelaufeneAnmeldung(_WebUxBasis):
         html = antwort.data.decode()
         self.assertEqual(html.count("<dd>41</dd>"), 40)
         self.assertIn(f"… und {len(eingaben) - 40} weitere Angaben.", html)
-        with patch.object(app_web, "_EINGABEN_MAX_ZEICHEN", 100):  # zu viel: nur die Liste
+        with patch_web("_EINGABEN_MAX_ZEICHEN", 100):  # zu viel: nur die Liste
             _client, antwort = self._abgelaufen("/ergebnisse", **eingaben)
         self.assertIn("Notiere dir die Eingaben", antwort.data.decode())
         self.assertNotIn('name="eingaben"', antwort.data.decode())
@@ -7195,7 +7203,7 @@ class TestAbgelaufeneAnmeldung(_WebUxBasis):
     # --- Robuster bei großen und fehlerhaften Anfragen --------------------------------------------------
 
     def _verpackt(self, html) -> dict:
-        return app_web._eingaben_auspacken(_FormularLeser_daten(html)["eingaben"])
+        return app_web_ablauf._eingaben_auspacken(_FormularLeser_daten(html)["eingaben"])
 
     def test_nur_geaenderte_felder_gehen_mit(self):
         db.setze_notiz(self.conn, self.dk, self.T, "Gespeicherte Notiz")
@@ -7252,15 +7260,15 @@ class TestAbgelaufeneAnmeldung(_WebUxBasis):
                 vergleiche["eq"] += 1
                 return int(self) == int(anderes)
 
-        formular = app_web.MultiDict([(f"geladen_{nr}", "") for nr in range(30_000)] + [("geladen_007", "")])
-        with patch.object(app_web, "int", Zahl, create=True):
-            ids = app_web._zeilen_ids_aus_formular(formular)
+        formular = MultiDict([(f"geladen_{nr}", "") for nr in range(30_000)] + [("geladen_007", "")])
+        with patch.object(app_web_regeln, "int", Zahl, create=True):
+            ids = app_web_regeln._zeilen_ids_aus_formular(formular)
         self.assertEqual((len(ids), ids[:3]), (30_000, [0, 1, 2]))
         self.assertLess(vergleiche["eq"], 100_000)
 
     def test_zu_grosses_formular_ohne_anmeldung_wird_nicht_ausgewertet(self):
         def senden(koerper):
-            with patch.object(app_web, "_eingaben_lesen", wraps=app_web._eingaben_lesen) as lesen:
+            with patch_web("_eingaben_lesen", wraps=app_web_regeln._eingaben_lesen) as lesen:
                 antwort = app_web.app.test_client().post("/ergebnisse", data=koerper, headers={"Origin": "http://localhost"},
                                                          content_type="application/x-www-form-urlencoded")
             self.assertEqual(antwort.status_code, 403)
@@ -7271,13 +7279,13 @@ class TestAbgelaufeneAnmeldung(_WebUxBasis):
         self.assertEqual(senden(zeile), (1, True))
         self.assertEqual(senden(zeile + "".join(f"&geladen_{nr}=" for nr in range(1000, 31_000))), (0, False))  # zu viele Felder
         self.assertEqual(senden(zeile + "&x=1" * 10_001), (0, False))  # auch gleichnamige zählen
-        with patch.object(app_web, "_felder_weiterreichen", side_effect=AssertionError):
+        with patch_web("_felder_weiterreichen", side_effect=AssertionError):
             self.assertEqual(senden(zeile + "&x=" + "A" * 600_000), (0, False))  # zu groß
 
     def test_grosse_unbekannte_felder_gehen_nicht_mit(self):
         client, antwort = self._abgelaufen(f"/teilnehmer/{self.ed}", **{f"suche_{self.F}": "52", "x": "A" * 400_000})
         self.assertLess(len(antwort.data), 60_000)
-        with patch.object(app_web, "URLSafeTimedSerializer", side_effect=AssertionError):  # vor dem Verpacken gemessen
+        with patch_web("URLSafeTimedSerializer", side_effect=AssertionError):  # vor dem Verpacken gemessen
             _client, antwort = self._abgelaufen(f"/teilnehmer/{self.ed}", **{f"suche_{self.F}": "5" * 300_000})
         self.assertEqual(antwort.status_code, 403)
         self.assertNotIn('name="eingaben"', antwort.data.decode())
@@ -7291,7 +7299,7 @@ class TestAbgelaufeneAnmeldung(_WebUxBasis):
 
     def test_fehlerseite_scheitert_nie(self):
         daten = {**_FormularLeser_daten(self._html(f"/teilnehmer/{self.ed}")), f"suche_{self.F}": "52", "csrf_token": "alt"}
-        with patch.object(app_web, "render_template", side_effect=RuntimeError("intern")), self.assertLogs(app_web.app.logger, "ERROR"):
+        with patch_web("render_template", side_effect=RuntimeError("intern")), self.assertLogs(app_web.app.logger, "ERROR"):
             for antwort, code, text in (
                     (self.client.get("/gibt-es-nicht"), 404, "Diese Seite gibt es nicht"),
                     (self.client.post(f"/teilnehmer/{self.ed}", data=daten, headers={"Origin": "http://localhost"}), 403, "Kein Zugriff")):
@@ -7299,13 +7307,13 @@ class TestAbgelaufeneAnmeldung(_WebUxBasis):
                 self.assertIn(text, antwort.data.decode())
                 self.assertNotIn("intern", antwort.data.decode())
         with patch.dict(app_web.app.config, {"PROPAGATE_EXCEPTIONS": False, "TESTING": False}), \
-                patch.object(app_web, "render_template", side_effect=RuntimeError("intern")), self.assertLogs(app_web.app.logger, "ERROR"):
+                patch_web("render_template", side_effect=RuntimeError("intern")), self.assertLogs(app_web.app.logger, "ERROR"):
             antwort = self.client.get("/teilnehmer")
         self.assertEqual(antwort.status_code, 500)
         self.assertIn("Fehler im Programm", antwort.data.decode())
         # Die Liste der Eingaben gehört nur zur Seite mit Code 403.
         with patch.dict(app_web.app.config, {"PROPAGATE_EXCEPTIONS": False, "TESTING": False}), \
-                patch.object(app_web, "_anfrage_von_eigener_seite", side_effect=RuntimeError) as pruefen, \
+                patch_web("_anfrage_von_eigener_seite", side_effect=RuntimeError) as pruefen, \
                 self.assertLogs(app_web.app.logger, "ERROR"):
             antwort = self.client.post(f"/teilnehmer/{self.ed}", data=daten)
         self.assertEqual((antwort.status_code, pruefen.call_count), (403, 1))
@@ -7386,7 +7394,7 @@ class TestWebUxRunde2(_WebUxBasis):
 
     def _status(self, tid) -> tuple:
         ergebnis = db.get_ergebnis(self.conn, tid)
-        return bool(ergebnis["disqualifiziert"]), db.dq_code(ergebnis) or "", app_web._abbruch_code(ergebnis)
+        return bool(ergebnis["disqualifiziert"]), db.dq_code(ergebnis) or "", app_web_regeln._abbruch_code(ergebnis)
 
     def test_fremd_geaenderte_disqualifikation_endet_nur_angekuendigt(self):
         """Die eigene Rücknahme ersetzt eine fremde Änderung nicht. Fällt sie als Folge der Rücknahme an einem anderen
@@ -7661,8 +7669,8 @@ class TestWebUxRunde2(_WebUxBasis):
 
         def senden(ziel, inhalt):
             gemerkt = []
-            speichern = app_web._hochgeladene_termin_datei_speichern
-            with patch.object(app_web, "_hochgeladene_termin_datei_speichern",
+            speichern = app_web_regeln._hochgeladene_termin_datei_speichern
+            with patch_web("_hochgeladene_termin_datei_speichern",
                               side_effect=lambda d: gemerkt.append(speichern(d)) or gemerkt[-1]):
                 antwort = self.client.post(ziel, content_type="multipart/form-data",
                                            data={"sqlite_datei": (io.BytesIO(inhalt), "t.sqlite")})
@@ -7688,7 +7696,7 @@ class TestWebUxRunde2(_WebUxBasis):
                         self.assertNotIn("passen nicht zusammen", html)
                     self.client.get(re.search(r"/admin/termine/download/[\w-]+", html).group())
         with patch.object(db, "importiere_ergebnisse_aus_postgres", side_effect=RuntimeError), \
-                patch.object(app_web.os, "remove", wraps=os.remove) as entfernen, self.assertRaises(RuntimeError):
+                patch.object(os, "remove", wraps=os.remove) as entfernen, self.assertRaises(RuntimeError):
             senden(holen, datei())
         self.assertFalse(os.path.exists(entfernen.call_args[0][0]))
 
@@ -7745,7 +7753,7 @@ class TestWebUxRunde2(_WebUxBasis):
         """Das Lesen des Stands hält Sperren; ohne rollback warteten zwei gleichzeitig Löschende aufeinander."""
         pfad, ablauf = f"/admin/termine/{_TEST_SCHEMA}/loeschen", []
         seite = self.client.post(pfad).data.decode()
-        lesen_echt = app_web._listen_zeilen
+        lesen_echt = app_web_regeln._listen_zeilen
 
         class Verbindung(_NichtSchliessendeVerbindung):
             def rollback(self):
@@ -7761,7 +7769,7 @@ class TestWebUxRunde2(_WebUxBasis):
             return True
 
         with patch.object(db, "verbinde_postgres_server", lambda *_a, **_k: Verbindung(self.conn)), \
-                patch.object(app_web, "_listen_zeilen", lesen), patch.object(db, "loesche_termin_postgres", loeschen):
+                patch_web("_listen_zeilen", lesen), patch.object(db, "loesche_termin_postgres", loeschen):
             self.client.post(pfad, data={**_FormularLeser_daten(seite), "bestaetigt": "1"})
         self.assertEqual(ablauf[:ablauf.index("löschen") + 1][-3:], ["lesen", "rollback", "löschen"])
 
@@ -7781,7 +7789,7 @@ class TestHakenJeKonfliktzeile(_WebUxBasis):
 
     def _status(self, tid) -> tuple:
         ergebnis = db.get_ergebnis(self.conn, tid) or {}
-        return bool(ergebnis.get("disqualifiziert")), db.dq_code(ergebnis) or "", app_web._abbruch_code(ergebnis)
+        return bool(ergebnis.get("disqualifiziert")), db.dq_code(ergebnis) or "", app_web_regeln._abbruch_code(ergebnis)
 
     def _post(self, daten, **eingaben):
         return self.client.post(self.PFAD, data={k: v for k, v in {**daten, **eingaben}.items() if v is not None})
@@ -8083,7 +8091,7 @@ class TestOffeneKonflikteBleiben(_WebUxBasis):
         self.client.post("/ergebnisse", data=_FormularLeser_daten(html))
         ergebnis = db.get_ergebnis(self.conn, self.ed_zweit)
         self.assertFalse(ergebnis["disqualifiziert"])
-        self.assertEqual(app_web._abbruch_code(ergebnis), "krankheit")
+        self.assertEqual(app_web_regeln._abbruch_code(ergebnis), "krankheit")
 
     def test_konflikt_bleibt_ueber_zwischenschritte_offen(self):
         for pfad, zusatz in self._seiten().items():
@@ -8182,13 +8190,13 @@ class TestOffeneKonflikteBleiben(_WebUxBasis):
     def test_gleicher_wert_zwischendurch_hebt_den_schutz_nicht_auf_status(self):
         self._einst_offen(
             lambda grund: db.setze_ergebnis_status(self.conn, self.ed, False, bool(grund), abbruch_grund=grund or None),
-            lambda: app_web._abbruch_code(db.get_ergebnis(self.conn, self.ed)), lambda zusatz: {f"abbruch{zusatz}": "ungehorsam"},
+            lambda: app_web_regeln._abbruch_code(db.get_ergebnis(self.conn, self.ed)), lambda zusatz: {f"abbruch{zusatz}": "ungehorsam"},
             ("", "ungehorsam", "krankheit"), {"/ergebnisse": f"_{self.ed}"})
         # Einzelseite und Bogen: Der Eingabefehler steht bei den Punkten, die Rückfrage zur Disqualifikation träfe den Status.
         with patch.object(self, "_wieder_zeigen", self._punktfehler):
             self._einst_offen(
                 lambda grund: db.setze_ergebnis_status(self.conn, self.ed, False, bool(grund), abbruch_grund=grund or None),
-                lambda: app_web._abbruch_code(db.get_ergebnis(self.conn, self.ed)), lambda zusatz: {f"abbruch{zusatz}": "ungehorsam"},
+                lambda: app_web_regeln._abbruch_code(db.get_ergebnis(self.conn, self.ed)), lambda zusatz: {f"abbruch{zusatz}": "ungehorsam"},
                 ("", "ungehorsam", "krankheit"), dict(list(self._seiten().items())[:2]), ("Eingabefehler", "Anmeldung"))
 
     def _punktfehler(self, schritt, pfad, zusatz, daten) -> dict:
@@ -8294,7 +8302,7 @@ class TestKonflikteZufaellig(_WebUxBasis):
     LAEUFE = int(os.environ.get("SHS_KONFLIKT_LAEUFE", "150"))
     SAAT = int(os.environ.get("SHS_KONFLIKT_SAAT", "1"))
     ABBRUECHE = ("", "krankheit", "ungehorsam")
-    PASST_NIE = ("passt nie", "", "")  # Vergleichsstand einer einst offenen Eingabe, siehe app_web._PASST_NIE
+    PASST_NIE = ("passt nie", "", "")  # Vergleichsstand einer einst offenen Eingabe, siehe app_web_regeln._PASST_NIE
 
     # Eine Einheit ist (Start, Art, Disziplin): Punkte, Status, Notiz und Skizze werden je für sich gespeichert.
 
@@ -8310,7 +8318,7 @@ class TestKonflikteZufaellig(_WebUxBasis):
         for tid, art, disziplin in einheiten:
             ergebnis = db.get_ergebnis(self.conn, tid) or {}
             if art == "status":
-                wert = (bool(ergebnis.get("disqualifiziert")), db.dq_code(ergebnis) or "", app_web._abbruch_code(ergebnis))
+                wert = (bool(ergebnis.get("disqualifiziert")), db.dq_code(ergebnis) or "", app_web_regeln._abbruch_code(ergebnis))
             elif art == "notiz":
                 wert = ergebnis.get(db.NOTIZ_SPALTEN[disziplin]) or ""
             else:
@@ -8365,7 +8373,7 @@ class TestKonflikteZufaellig(_WebUxBasis):
                     teile = daten.get("gezeigt_status" if einzeln else f"gezeigt_{tid}", "|").split("|")
                     if teile[-2]:
                         werte[u] = (teile[-2] != "0", teile[-2] if teile[-2] not in ("0", "1") else "", teile[-1])
-            return {u: self.PASST_NIE if app_web._PASST_NIE in wert or wert == app_web._NOTIZ_PASST_NIE else wert
+            return {u: self.PASST_NIE if app_web_regeln._PASST_NIE in wert or wert == app_web_regeln._NOTIZ_PASST_NIE else wert
                     for u, wert in werte.items()}
         for tid, art, disziplin in self._einheiten(seite):
             if art == "notiz":
@@ -8475,7 +8483,7 @@ class TestKonflikteZufaellig(_WebUxBasis):
 
     @staticmethod
     def _status_text(ergebnis) -> str:
-        return (app_web._tabellen_status_text(ergebnis) if ergebnis.get("disqualifiziert") or ergebnis.get("abbruch")
+        return (app_web_regeln._tabellen_status_text(ergebnis) if ergebnis.get("disqualifiziert") or ergebnis.get("abbruch")
                 else "kein Abbruch, nicht disqualifiziert")
 
     def _zu_lesen(self, seite, html, u) -> bool:
@@ -8489,7 +8497,7 @@ class TestKonflikteZufaellig(_WebUxBasis):
             meldung = zeile.split("konflikt-zeile")[-1] if "konflikt-zeile" in zeile else ""
             if art == "status":
                 return f"(aktuell: {self._status_text(ergebnis)})" in meldung
-            text = app_web._paar_text(*paar)
+            text = app_web_regeln._paar_text(*paar)
             return any(disziplin in satz and f"Suche/Anzeige: {text})" in satz or "Gespeichert sind weiter" in satz
                        and f"{disziplin} {text}" in satz for satz in meldung.split("<br>"))
         if art == "notiz":
@@ -8497,7 +8505,7 @@ class TestKonflikteZufaellig(_WebUxBasis):
             return (f"<div>{escape(notiz)}</div>" if notiz else "Gespeichert: keine Notiz.") in html
         if art == "skizze":
             teil = html.split('class="skizze', 1)[1]
-            text = app_web._skizze_beschreiben(disziplin, app_web._skizze_gespeichert(ergebnis, disziplin))
+            text = app_web_regeln._skizze_beschreiben(disziplin, app_web_regeln._skizze_gespeichert(ergebnis, disziplin))
         elif art == "status":
             teil = html.split('class="status-auswahl')[1].split('class="skizze')[0]
             text = self._status_text(ergebnis)
@@ -8968,7 +8976,7 @@ class TestDisziplinwahl(_AppWebTestBasis):
 
     def test_nicht_mehr_vorhandener_termin_hebt_die_wahl_auf(self):
         self._waehlen(self.T)
-        with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=RuntimeError("weg")), \
+        with patch.object(db, "oeffne_termin_postgres", side_effect=RuntimeError("weg")), \
                 self.assertLogs(app_web.app.logger, "ERROR"):
             self.client.get("/teilnehmer")
         with self.client.session_transaction() as sitzung:

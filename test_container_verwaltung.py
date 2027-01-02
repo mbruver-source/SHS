@@ -819,10 +819,10 @@ class TestVersion(MitAttrappe):
                       (HIER / ".github/workflows/build-container.yml").read_text(encoding="utf-8"))
 
     def test_auskunft_des_dienstes(self):
-        """Der Aufruf im Container und die Adresse in app_web.py gehören zusammen."""
+        """Der Aufruf im Container und die Adresse in app_web_api.py gehören zusammen."""
         adresse = re.search(r"localhost:5000/api(/\w+)'", cw.Verwaltung._DIENST_VERSION)[1]
-        self.assertIn(f'@api.get("{adresse}")', (HIER / "app_web.py").read_text(encoding="utf-8"))
-        self.assertIn('return jsonify({"version": VERSION})', (HIER / "app_web.py").read_text(encoding="utf-8"))
+        self.assertIn(f'@api.get("{adresse}")', (HIER / "app_web_api.py").read_text(encoding="utf-8"))
+        self.assertIn('return jsonify({"version": VERSION})', (HIER / "app_web_api.py").read_text(encoding="utf-8"))
 
     def test_falsche_version_im_image(self):
         v = verwaltung(self.a)

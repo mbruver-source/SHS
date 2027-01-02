@@ -70,12 +70,12 @@ services:
         condition: service_healthy
     environment:
       # Format/Details siehe db.verbinde_postgres_server() bzw. app_web.py. DSN bewusst
-      # ohne Passwort - das kommt getrennt aus der Secret-Datei (H-3, app_web.geheimnis_lesen).
+      # ohne Passwort - das kommt getrennt aus der Secret-Datei (H-3, app_web_basis.geheimnis_lesen).
       SHS_POSTGRES_DSN: postgresql://${SHS_DB_USER:-shs}@db:5432/${SHS_DB_NAME:-shs}
       SHS_POSTGRES_PASSWORD_FILE: /run/secrets/shs_db_passwort
       SHS_WEB_SECRET_KEY_FILE: /run/secrets/shs_web_secret_key
       # Einrichtungs-Code für das Anlegen des ersten Administrators (Codeprüfung 22.09.,
-      # G1) - ohne ihn verweigert app_web.py die Ersteinrichtung, siehe README_CONTAINER.md.
+      # G1) - ohne ihn verweigert die Web-Version die Ersteinrichtung, siehe README_CONTAINER.md.
       SHS_ADMIN_SETUP_CODE_FILE: /run/secrets/shs_admin_setup_code
       # Session-Cookie nur über HTTPS (der Proxy unten stellt es sicher); nur ohne Proxy
       # über http auf "0" setzen.

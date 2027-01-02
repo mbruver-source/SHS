@@ -130,15 +130,15 @@ class TestSeiten(unittest.TestCase):
 
     def test_jeder_konflikttext_der_web_version_wird_zugeordnet(self):
         """Die Texte kommen aus app_web selbst, damit eine neue Formulierung hier auffällt."""
-        import app_web
-        texte = [app_web._gesperrt_konflikt_text({"disqualifiziert": 1}, [(T, 50, 30)]),
-                 app_web._ohne_sperre_text([T], True)]
+        import app_web_regeln
+        texte = [app_web_regeln._gesperrt_konflikt_text({"disqualifiziert": 1}, [(T, 50, 30)]),
+                 app_web_regeln._ohne_sperre_text([T], True)]
         for text in texte:
             with self.subTest(text):
                 self.assertTrue(lasttest._meldung_betrifft(text, PUNKTE))
                 self.assertFalse(lasttest._meldung_betrifft(text, (1, "Punkte", "Flächensuche")))
         self.assertTrue(lasttest._meldung_betrifft(
-            app_web._status_konflikt_text({}, "wurde inzwischen von jemand anderem geändert"), STATUS))
+            app_web_regeln._status_konflikt_text({}, "wurde inzwischen von jemand anderem geändert"), STATUS))
 
     def test_unerwartete_antwort_wird_gemeldet(self):
         problem, ausgaenge = self._ausgaenge("<p>Etwas anderes</p>", _eingabe(

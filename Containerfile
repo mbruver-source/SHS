@@ -42,7 +42,8 @@ RUN python tools/drittlizenzen.py web THIRD_PARTY_LICENSES.txt && rm -r tools sy
 # damit db_import.py/db_sicherung.py - Desktop, brauchen pypdf/pyzipper - nicht mitkommen).
 COPY db.py db_verbindung.py db_stamm.py db_ergebnisse.py db_zeitplan.py db_disqualifikation.py db_termine.py db_web.py db_web_basis.py db_sync.py web_beleg.py ./
 COPY shs_core.py app_web.py version.py ./
-# Sammel-PDF der Bewertungsbögen (app_web.ergebnis_boegen_pdf, Import erst beim Aufruf): pdf_export.py
+COPY app_web_regeln.py app_web_basis.py app_web_ablauf.py app_web_eingabe.py app_web_verwaltung.py app_web_api.py ./
+# Sammel-PDF der Bewertungsbögen (app_web_eingabe.ergebnis_boegen_pdf, Import erst beim Aufruf): pdf_export.py
 # importiert nur reportlab, db, lr_abrechnung (nur Standardbibliothek) und shs_core; die Schriften
 # liegen in fonts/ (oben kopiert, gefunden über den Ordner neben pdf_export.py).
 COPY pdf_export.py lr_abrechnung.py ./

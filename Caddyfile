@@ -24,7 +24,7 @@
 	tls /run/secrets/tls_zertifikat /run/secrets/tls_schluessel
 
 	# Termin-Dateien sind sonst deutlich kleiner als 1 MB; die API begrenzt selbst auf
-	# 100 MB (app_web._API_MAX_UPLOAD_BYTES) - hier eine etwas höhere äußere Grenze.
+	# 100 MB (app_web_api._API_MAX_UPLOAD_BYTES) - hier eine etwas höhere äußere Grenze.
 	request_body {
 		max_size 110MB
 	}

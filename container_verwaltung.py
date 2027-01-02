@@ -600,7 +600,7 @@ class Verwaltung:
             raise LadeFehler(f"Das geladene Image passt nicht zum Programm: erwartet Version {r.version}, gefunden {falsch[:40]}. "
                              "Es wird nicht benutzt.")
 
-    #: Läuft im Web-Container: die Version, die der laufende Dienst selbst nennt (app_web.api_version).
+    #: Läuft im Web-Container: die Version, die der laufende Dienst selbst nennt (app_web_api.api_version).
     _DIENST_VERSION = (
         "import json, urllib.request\n"
         "print(json.load(urllib.request.urlopen('http://localhost:5000/api/version', timeout=10))['version'])\n")

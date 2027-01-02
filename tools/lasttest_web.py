@@ -197,6 +197,7 @@ def _als_server(konfig_datei: Path) -> None:
     import waitress
 
     import app_web
+    import version
     import db
 
     if Path(app_web.__file__).resolve().parent != repo:
@@ -217,7 +218,7 @@ def _als_server(konfig_datei: Path) -> None:
         trusted_proxy_headers={"x-forwarded-for"})
     halb = ordner / "bereit.tmp"
     halb.write_text(json.dumps({
-        "port": server.effective_port, "haupt": haupt, "neben": neben, "version": getattr(app_web, "VERSION", "?"),
+        "port": server.effective_port, "haupt": haupt, "neben": neben, "version": version.VERSION,
         "punkte": db.DISZIPLIN_SPALTEN, "notizen": getattr(db, "NOTIZ_SPALTEN", {})}), encoding="utf-8")
     halb.replace(ordner / "bereit.json")
     server.run()

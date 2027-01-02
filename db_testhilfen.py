@@ -40,6 +40,8 @@ class patch_db:  # noqa: N801 - heißt wie mock.patch
     haben. Als Kontextmanager (`with patch_db(...) as ersatz`) oder mit start()/stop() benutzbar;
     der Ersatz ist wie bei `mock.patch` ein MagicMock mit `kwargs`, wenn `new` fehlt."""
 
+    _module = MODULE
+
     def __init__(self, name: str, new=mock.DEFAULT, **kwargs):
         self._name = name
         self._new = mock.MagicMock(**kwargs) if new is mock.DEFAULT else new
@@ -48,14 +50,14 @@ class patch_db:  # noqa: N801 - heißt wie mock.patch
     def start(self):
         stapel = contextlib.ExitStack()
         gefunden = False
-        for modulname in MODULE:
+        for modulname in self._module:
             modul = importlib.import_module(modulname)
             if hasattr(modul, self._name):
                 stapel.enter_context(mock.patch.object(modul, self._name, self._new))
                 gefunden = True
         if not gefunden:
             stapel.close()
-            raise AttributeError(f"{self._name} gibt es in keinem Datenschicht-Modul")
+            raise AttributeError(f"{self._name} gibt es in keinem der Module {self._module}")
         self._stapel = stapel
         return self._new
 
@@ -69,3 +71,9 @@ class patch_db:  # noqa: N801 - heißt wie mock.patch
 
     def __exit__(self, *_exc) -> None:
         self.stop()
+
+
+class patch_web(patch_db):  # noqa: N801
+    """Dasselbe für die Module der Web-Version (app_web_*.py, seit 02.01.2027 aufgeteilt)."""
+
+    _module = tuple(f"app_web_{teil}" for teil in ("regeln", "basis", "ablauf", "eingabe", "verwaltung", "api"))

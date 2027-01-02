@@ -497,10 +497,10 @@ class TestMitServer(unittest.TestCase):
     def test_upload_grenze_des_clients_entspricht_der_des_servers(self):
         """Durchsicht 28.11.2026: Eine Datei zwischen den Grenzen wurde erst nach dem Hochladen mit 413 abgelehnt."""
         try:
-            import app_web
+            import app_web_api
         except ImportError:
             self.skipTest("Flask nicht installiert")
-        self.assertEqual(web_sync.MAX_UPLOAD_BYTES, app_web._API_MAX_UPLOAD_BYTES)
+        self.assertEqual(web_sync.MAX_UPLOAD_BYTES, app_web_api._API_MAX_UPLOAD_BYTES)
 
     def test_veroeffentlichen_antwort_ohne_schema_name(self):
         self._anmelden()

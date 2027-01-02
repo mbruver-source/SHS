@@ -37,9 +37,10 @@ from werkzeug.serving import WSGIRequestHandler, make_server
 import testumgebung  # noqa: F401 - vor allen Programm-Modulen: nie in die echten Einstellungen schreiben
 
 import app_web
+import app_web_api
 import db
 import web_sync
-from db_testhilfen import patch_db
+from db_testhilfen import patch_db, patch_web
 from test_app_web import _CsrfTestClient, _FormularLeser
 from test_web_sync import _fingerabdruck_der_datei, _zertifikat_erzeugen
 
@@ -240,8 +241,8 @@ class TestEndeZuEndeWeb(unittest.TestCase):
         alter_dsn = app_web.app.config.get("SHS_POSTGRES_DSN")
         app_web.app.config["SHS_POSTGRES_DSN"] = "postgresql://test-dsn"
         self.addCleanup(app_web.app.config.__setitem__, "SHS_POSTGRES_DSN", alter_dsn)
-        app_web._login_fehlversuche.clear()
-        self.addCleanup(app_web._login_fehlversuche.clear)
+        app_web_api._login_fehlversuche.clear()
+        self.addCleanup(app_web_api._login_fehlversuche.clear)
 
         # Web-Admin über die echte Konten-Logik (Passwort-Hashing ist langsam: weitere Konten nur bei Bedarf).
         self.assertTrue(db.admin_einrichten(self.sim.verbindung(), _ADMIN, _ADMIN_PW))
@@ -678,7 +679,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
         """Zwischen Prüfen und Löschen gibt es keine Lücke: Dort scheitert das Speichern eines Richters."""
         schema = self._veroeffentlichen()[0]["schema_name"]
         _liste, stand, _kennung = self.client.web_stand(schema)
-        versuche, echt = [], app_web._api_pruefwert
+        versuche, echt = [], app_web_api._api_pruefwert
 
         def pruefwert(termin, teilnehmer):
             wert = echt(termin, teilnehmer)
@@ -693,7 +694,7 @@ class TestEndeZuEndeWeb(unittest.TestCase):
                 richter.close()
             return wert
 
-        with mock.patch.object(app_web, "_api_pruefwert", pruefwert):
+        with patch_web("_api_pruefwert", pruefwert):
             self.assertTrue(self.client.loesche_wenn_unveraendert(schema, stand))
         self.assertEqual(versuche, ["database is locked"])
 

@@ -223,19 +223,19 @@ class TestHaertungSicherungUndDownloads(unittest.TestCase):  # H3, H4
     def test_bereinigung_uebersteht_bereits_entfernten_eintrag(self):
         import time
 
-        import app_web
+        import app_web_basis
 
         class Woerterbuch(dict):
             def pop(self, token, *standard):
                 dict.pop(self, token, None)  # ein anderer Thread entfernt ihn zuerst
                 return dict.pop(self, token, *standard)
 
-        original = app_web._ausstehende_downloads
-        app_web._ausstehende_downloads = Woerterbuch({"x": ("gibt-es-nicht", "x", time.monotonic() - 10 ** 6)})
+        original = app_web_basis._ausstehende_downloads
+        app_web_basis._ausstehende_downloads = Woerterbuch({"x": ("gibt-es-nicht", "x", time.monotonic() - 10 ** 6)})
         try:
-            app_web._bereinige_abgelaufene_downloads()  # früher KeyError
+            app_web_basis._bereinige_abgelaufene_downloads()  # früher KeyError
         finally:
-            app_web._ausstehende_downloads = original
+            app_web_basis._ausstehende_downloads = original
         self.assertNotIn("x", original)
 
 

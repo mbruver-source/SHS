@@ -30,6 +30,7 @@ from urllib.parse import unquote
 import app_web
 import db
 import test_app_web as basis
+from db_testhilfen import patch_web
 
 BESTAND = Path(__file__).resolve().parent / "testdaten" / "web_formulare.json"
 T, F, B = db.ALLE_DISZIPLINEN
@@ -369,7 +370,7 @@ class _Seiten(basis._AppWebTestBasis):
             "benutzer_loeschen": abschicken(konto_pfad, {"benutzername": "helfer"}),
             "benutzer_loeschen_geaendert": abschicken(konto_pfad, {"benutzername": "helfer", "bestaetigt": "1", "stand": "alt"}),
             "benutzer_letzter_admin": abschicken(konto_pfad, {"benutzername": basis._ADMIN_NAME})}
-        with patch("app_web._listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
+        with patch_web("_listen_zeilen", side_effect=KeyError("unlesbar")), self.assertLogs(app_web.app.logger, "ERROR"):
             loeschen["termin_loeschen_ohne_zahlen"] = abschicken(termin_pfad(basis._TEST_SCHEMA), {})
         loeschen["benutzer_geloescht"] = bestaetigen(konto_pfad, loeschen["benutzer_loeschen"])
         db.benutzer_anlegen(self.conn, "zweite.leitung", "leitungspasswort", ist_admin=True)
@@ -410,7 +411,7 @@ class _Seiten(basis._AppWebTestBasis):
             seiten.update({f"{rolle}/{k}": v for k, v in self._seiten_termin().items()})
             if rolle == "admin":
                 seiten.update({f"{rolle}/{k}": v for k, v in self._seiten_verwaltung().items()})
-            with patch.object(app_web.db, "oeffne_termin_postgres", side_effect=RuntimeError("gestört")), \
+            with patch.object(db, "oeffne_termin_postgres", side_effect=RuntimeError("gestört")), \
                     self.assertLogs(app_web.app.logger, "ERROR"):
                 seiten[f"{rolle}/termin_waehlen_nicht_geoeffnet"] = self._holen("/teilnehmer")
             self.client.post("/termin-waehlen", data={"schema_name": basis._TEST_SCHEMA})
