@@ -45,5 +45,10 @@ Der Tag startet keinen eigenen Testlauf mehr, geprüft wird je Commit einmal. Ne
 - Funktionen, die nur noch Tests nutzten, sind samt diesen Tests gelöscht; behalten sind `moegliche_berichtigungen`, `offene_titel`,
   `zellzustand` und `rechnung_texte`, weil die Tests damit das Programm prüfen.
 - Der Linter prüft nur ungenutzte und undefinierte Namen und Syntaxfehler, keine Stilfragen.
+- Der Linter sperrt ein Release genauso wie ein roter Test.
+- Punkte liest das Web so streng wie der PC: „+5“, „4_5“ und fremde Ziffern werden abgelehnt.
+- Seiten je Teilnehmer, die vor einem Update geöffnet wurden (Feldnamen bis 1.0.67), werden weiter angenommen. Fehlt einer
+  Anfrage der geladene Status, bleibt der gespeicherte unberührt.
+- Der Bewertungsbogen liest Punkte vor dem Schreiben neu (Ergänzung zu B19): dieselbe Funktion wie für die Seite je Teilnehmer.
 - Der einheitliche Statustext gilt auch im Bericht nach dem Übernehmen der Web-Ergebnisse.
 - Die Modulnamen `app_web_*`; der Startpunkt `app_web:app` bleibt, am Container ändert sich nichts.

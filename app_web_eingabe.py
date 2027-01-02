@@ -133,7 +133,7 @@ def ergebnis_erfassen(conn, teilnehmer_id):
     erlaeuterungen: list[str] = []
     wieder = False  # Das Formular wird nur wieder angezeigt, nichts ist gespeichert.
     if request.method == "POST":
-        form = _einzelseite_altes_formular(request.form, teilnehmer_id, disziplinen, db.get_ergebnis(conn, teilnehmer_id))
+        form = _einzelseite_altes_formular(request.form, teilnehmer_id, disziplinen, db.get_ergebnis(conn, teilnehmer_id) or {})
         plaene, fehler_je_id = _tabelle_pruefen(form, [teilnehmer_id], {teilnehmer_id: teilnehmer}, neue_po, mit_haken=False)
         fehler = fehler_je_id.get(teilnehmer_id)
         nur_anzeigen = _nur_anzeigen_text()

@@ -20,6 +20,10 @@ Erg채nzung 23.12.2026: Beim Sammelspeichern (체ber 200 Zeilen) und auf der Best�
 sperrt PostgreSQL die Ergebniszeilen jetzt vor dem Lesen (`db_web.ergebnisse_sperren`). F체r das normale Speichern
 gilt die Entscheidung unver채ndert.
 
+Erg채nzung 02.01.2027: Der Bewertungsbogen liest den Stand jetzt wie die Seite je Teilnehmer direkt vor jedem Schreiben von
+Punkten neu, ebenso die Tabelle, wenn nur ein Start gespeichert wird. Das Zeitfenster ist dort damit kleiner, eine Sperre gibt
+es weiter nicht. F체r mehrere Zeilen der Tabelle gilt die Entscheidung unver채ndert.
+
 ## Grund
 
 Das Zeitfenster ist sehr klein, wie schon auf der Einzelseite (siehe C7). Eine echte Sperre brauchte

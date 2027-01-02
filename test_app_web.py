@@ -7060,6 +7060,9 @@ class TestEinzelseiteKonflikt(_AppWebTestBasis):
                     self.assertEqual((ergebnis["disqualifiziert"], ergebnis["abbruch"]), (int(dq), 0))
         self.client.post(self.pfad, data={})
         self.assertEqual(db.get_ergebnis(self.conn, self.dk)["disqualifiziert"], 1)
+        # Auf dem Weg über die Anmeldung wird kein Status erfunden.
+        for felder in ({f"suche_{self.T}_{self.dk}": "41"}, {f"suche_{self.T}": "41"}):
+            self.assertNotIn(f"dq_{self.dk}", app_web_regeln._einzelseite_altes_formular(MultiDict(felder), self.dk, [self.T]))
 
     def test_fremde_punkte_waehrend_des_speicherns_sind_ein_konflikt(self):
         """Jemand speichert zwischen Status und Punkten desselben Speicherns (Seite je Teilnehmer und Bogen)."""
